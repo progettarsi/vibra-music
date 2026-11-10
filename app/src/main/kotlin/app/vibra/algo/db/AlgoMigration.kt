@@ -12,6 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 internal val ALGO_MIGRATION: Migration = object : Migration(40, 41) {
     override fun migrate(db: SupportSQLiteDatabase) {
         ALGO_SCHEMA.forEach(db::execSQL)
+        // Room validates every table after a migration, and the playlist entity does not declare
+        // this index: left in place, the database fails to open. DatabaseCallback.onOpen creates it
+        // again right after validation (the 39 -> 40 migration does the same).
+        db.execSQL("DROP INDEX IF EXISTS index_playlist_browseId")
     }
 }
 
