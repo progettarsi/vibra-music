@@ -5,7 +5,6 @@
 package app.vibra.algo
 
 import android.content.Context
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import app.vibra.algo.db.AlgoSignal
 import app.vibra.algo.features.FeatureFetcher
@@ -42,7 +41,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -136,14 +134,14 @@ class AlgoEngine @Inject constructor(
         try {
             val now = System.currentTimeMillis()
             profile.load(now)
-            val done = context.dataStore.data.catch { emit(emptyPreferences()) }.first()[AlgoBackfillDoneKey] ?: false
-            if (!done) {
-                if (profile.size == 0) {
-                    val artists = dao.songArtists().groupBy({ it.songId }, { it.artistId })
-                    val result = backfill(dao.historyPlays(), artists, dao.likedSongs(), now)
-                    profile.replace(result.affinities, result.explore)
-                }
-                context.dataStore.edit { it[AlgoBackfillDoneKey] = true }
+            // An empty profile is built from the listening history the app already keeps. Whether
+            // that is needed is read from the database itself, not from a setting: a restored
+            // backup replaces the database and merges the settings, so a flag in the settings
+            // would say "done" about a library that was never read.
+            if (profile.size == 0 && dao.signalCount() == 0 && !profile.wasReset) {
+                val artists = dao.songArtists().groupBy({ it.songId }, { it.artistId })
+                val result = backfill(dao.historyPlays(), artists, dao.likedSongs(), now)
+                profile.replace(result.affinities, result.explore)
             }
         } catch (error: Exception) {
             Timber.w("Algo warm-up failed: %s", error.javaClass.simpleName)
@@ -242,7 +240,6 @@ class AlgoEngine @Inject constructor(
             profile.clear()
             session = SessionState()
             _inspector.value = emptyList()
-            context.dataStore.edit { it[AlgoBackfillDoneKey] = true }
         }.join()
     }
 }

@@ -14,6 +14,9 @@ import kotlin.math.tanh
 
 internal data class AffinityKey(val kind: Int, val ref: String, val bucket: Int)
 
+/** A row of the explore table that is not a moment of the week: it records a reset. */
+private const val RESET_MARK = -1
+
 internal data class AffinityValue(val score: Double, val pos: Double, val neg: Double, val updatedAt: Long)
 
 internal fun applyDelta(old: AffinityValue?, delta: Double, now: Long, halfLifeMs: Long): AffinityValue {
@@ -52,6 +55,9 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
         private set
 
     val size get() = affinities.size
+
+    /** The listener asked to start from zero: the history must not be read back in. */
+    val wasReset get() = explore.containsKey(RESET_MARK)
 
     suspend fun load(now: Long) {
         affinities.clear()
@@ -186,6 +192,9 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
         dao.clearProfile()
         affinities.clear()
         explore.clear()
+        // Kept in the database so that it travels with it and disappears when a backup replaces it.
+        explore[RESET_MARK] = ExploreState.EMPTY
+        dao.upsertExplore(listOf(AlgoExplore(RESET_MARK, 0.0, 0.0, System.currentTimeMillis())))
         synchronized(plays) { plays.clear() }
     }
 }

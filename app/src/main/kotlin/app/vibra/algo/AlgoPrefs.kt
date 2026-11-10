@@ -11,6 +11,3 @@ val AlgoEnabledKey = booleanPreferencesKey("vibraAlgoEnabled")
 
 /** Lets the engine ask MusicBrainz, AcousticBrainz and ListenBrainz about a song (title and artist leave the phone). */
 val AlgoExternalKey = booleanPreferencesKey("vibraAlgoExternal")
-
-/** The listening history has been read into the taste profile once. */
-val AlgoBackfillDoneKey = booleanPreferencesKey("vibraAlgoBackfillDone")
