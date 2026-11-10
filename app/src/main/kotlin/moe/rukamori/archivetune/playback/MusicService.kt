@@ -475,6 +475,8 @@ class MusicService :
     private var lastLoginRecoveryPrompt: Pair<String, Long>? = null
     // Vibra: only this coordinator publishes errors to the presentation layer.
     @Inject lateinit var playbackAttempts: PlaybackAttemptController
+    // Vibra: personalization engine; every use is behind algo.active.
+    @Inject lateinit var algo: app.vibra.algo.AlgoEngine
     private var playbackErrorRecoveryJob: Job? = null
     private var nextHistorySessionToken = 0L
     private var currentHistorySessionToken = 0L
@@ -1001,7 +1003,12 @@ class MusicService :
         lastAudioOutputDeviceSignature = currentAudioOutputDeviceSignature()
         audioOutputResolver.refresh()
 
-        player = ProgressivePlayer(player, castPlaybackRepository::playbackWindow)
+        player = ProgressivePlayer(player, castPlaybackRepository::playbackWindow).also { logical ->
+            // Vibra: a transport "next" is the only reliable sign of a skip.
+            logical.onTransport = { next ->
+                if (algo.active) algo.signals.noteAdvance(if (next) app.vibra.algo.signal.AdvanceCause.USER_NEXT else app.vibra.algo.signal.AdvanceCause.USER_PREV)
+            }
+        }
         player.addListener(this@MusicService)
         player.addListener(sleepTimer)
         mediaLibrarySessionCallback.apply {
@@ -2154,6 +2161,7 @@ class MusicService :
             crossfadeHandoffProgress = 0f
             localPlayer.pauseAtEndOfMediaItems = false
             player.volume = 0f
+            if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.CROSSFADE) // Vibra
             player.seekTo(targetIndex, incomingPosition)
             player.playWhenReady = shouldContinuePlayback
             if (shouldContinuePlayback) {
@@ -2402,6 +2410,7 @@ class MusicService :
         if (!shouldResumePlayback || player.currentMediaItem == null) return
 
         if (primaryAtEnd && targetIndex != C.INDEX_UNSET) {
+            if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.CROSSFADE) // Vibra
             player.seekTo(targetIndex, 0L)
         }
         player.play()
@@ -2830,6 +2839,7 @@ class MusicService :
                     .firstOrNull { index -> player.getMediaItemAt(index).mediaId == snapshot.mediaId }
                     ?: return false
             }
+        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.RECOVERY) // Vibra
         player.seekTo(targetIndex, snapshot.positionMs)
         player.prepare()
         player.playWhenReady = snapshot.playWhenReady
@@ -3020,6 +3030,7 @@ class MusicService :
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = false
         currentQueue = queue
+        if (algo.active) algo.signals.onQueueStarted(app.vibra.algo.steer.queueKindOf(queue)) // Vibra
         queueTitle = null
         player.shuffleModeEnabled = false
 
@@ -3049,6 +3060,11 @@ class MusicService :
                 }
             // A provider can answer after a newer queue has already started.
             if (generation != queueLoadGeneration) return@launch
+            // Vibra: a radio is curated before it is queued; albums, playlists and lists pass untouched.
+            if (algo.active && app.vibra.algo.steer.queueKindOf(queue) == app.vibra.algo.signal.QueueKind.RADIO) {
+                initialStatus = algo.steering.curateInitial(initialStatus).filterPlaybackContent(hideExplicit, hideVideo)
+                if (generation != queueLoadGeneration) return@launch
+            }
             if (!autoLoadMoreEnabled && queue.shouldExpandToFullQueueWhenAutoLoadMoreDisabled() && queue.hasNextPage()) {
                 val expandedItems = initialStatus.items.toMutableList()
                 var pagesLoaded = 0
@@ -3151,10 +3167,16 @@ class MusicService :
                 queueTitle = initialStatus.title
             }
 
-            val radioItems =
+            var radioItems =
                 initialStatus.items.filter { item ->
                     item.mediaId != currentMediaId
                 }
+            if (algo.active) { // Vibra
+                radioItems =
+                    algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
+                        .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                if (generation != queueLoadGeneration) return@launch
+            }
 
             if (radioItems.isNotEmpty()) {
                 val itemCount = player.mediaItemCount
@@ -3167,6 +3189,7 @@ class MusicService :
             }
 
             currentQueue = radioQueue
+            if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
         }
     }
 
@@ -3234,6 +3257,12 @@ class MusicService :
                         newItems += page.filter { knownIds.add(it.mediaId) }
                     }
 
+                    if (algo.active && newItems.isNotEmpty()) { // Vibra
+                        val curated =
+                            algo.steering.curatePage(newItems, knownIds, currentMeta).filterPlaybackContent(hideExplicit, hideVideo)
+                        newItems.clear()
+                        newItems += curated
+                    }
                     if (generation != infiniteQueueGeneration) return@launch
 
                     if (newItems.isNotEmpty()) {
@@ -3242,11 +3271,14 @@ class MusicService :
                     }
 
                     currentQueue = radioQueue
+                    if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
 
                     if (player.playbackState == Player.STATE_ENDED ||
                         player.mediaItemCount == player.currentMediaItemIndex + 1
                     ) {
                         player.seekToNext()
+                        // Vibra: the queue ran out and moved on by itself; this is not a skip.
+                        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.AUTO)
                         player.play()
                     }
                 } catch (e: CancellationException) {
@@ -3279,6 +3311,7 @@ class MusicService :
         clearAutomix()
         cancelQueueLoad()
         currentQueue = EmptyQueue
+        algo.signals.onStopped() // Vibra
         queueTitle = null
         waitingForNetworkConnection.value = false
         currentMediaMetadata.value = null
@@ -3320,6 +3353,7 @@ class MusicService :
     internal fun removeQueueEntries(entries: List<app.vibra.playback.QueueEntry>): QueueRemoval? {
         val logical = player as? ProgressivePlayer ?: return null
         return logical.removeOccurrences(entries.mapTo(mutableSetOf()) { it.uid })?.let {
+            if (algo.active) algo.signals.onRemoved(entries) // Vibra: taking a row out says "not this".
             QueueRemoval.logical(logical, it).also { removal -> pendingQueueRemoval = removal }
         }
     }
@@ -3331,6 +3365,7 @@ class MusicService :
     internal fun restoreQueueItems(removal: QueueRemoval): Boolean {
         if (pendingQueueRemoval !== removal) return false
         pendingQueueRemoval = null
+        algo.signals.onRestored() // Vibra: the undo takes the signal back.
         return removal.restore(queueEditPlayer())
     }
 
@@ -3339,6 +3374,65 @@ class MusicService :
     }
 
     private fun queueEditPlayer(): Player = player
+
+    // Vibra: ids of everything queued, so the engine never adds a song twice.
+    private fun queuedSongIds(): Set<String> =
+        (player as? ProgressivePlayer)?.queue?.rows?.mapTo(HashSet()) { it.metadata.id } ?: emptySet()
+
+    private fun isCastConnected(): Boolean =
+        (castPlaybackRepository.screenState.value as? moe.rukamori.archivetune.cast.CastScreenState.Success)
+            ?.uiState?.isConnected == true
+
+    private fun canSteerQueue(logical: ProgressivePlayer): Boolean =
+        algo.active && !logical.shuffleModeEnabled && !logical.isPreparingSource && !isCastConnected() &&
+            !isRestoringPersistentState && !isHydratingRestoredQueue && player.repeatMode == REPEAT_MODE_OFF
+
+    // Vibra: once a track has ended the engine may re-order what is queued, or restart a radio
+    // the listener keeps skipping. Shuffle, Cast, repeat and a queue being restored are left alone.
+    private fun steerAfterTransition() {
+        val logical = player as? ProgressivePlayer ?: return
+        if (!canSteerQueue(logical)) return
+        algo.steering.afterTransition(logical, scope, { canSteerQueue(logical) }, ::restartSkippedRadio)
+    }
+
+    private fun restartSkippedRadio(seedId: String?) {
+        val logical = player as? ProgressivePlayer ?: return
+        if (queueLoadJob?.isActive == true || infiniteQueueJob?.isActive == true || nextPageJob?.isActive == true) return
+        val managed = currentQueue as? app.vibra.algo.steer.AlgoManaged
+        val seed = seedId ?: player.currentMetadata?.id ?: return
+        if (managed == null && seed.isLocalMediaId()) return
+        val generation = queueLoadGeneration
+        nextPageJob = scope.launch(SilentHandler) {
+            val hideExplicit = dataStore.get(HideExplicitKey, false)
+            val hideVideo = dataStore.get(HideVideoKey, false)
+            val radioQueue =
+                if (managed != null) currentQueue else YouTubeQueue(WatchEndpoint(videoId = seed), followAutomixPreview = true)
+            val known = queuedSongIds()
+            val fresh =
+                withContext(Dispatchers.IO) {
+                    if (managed != null) radioQueue.nextPage().filterPlaybackContent(hideExplicit, hideVideo)
+                    else radioQueue.getInitialStatus().filterPlaybackContent(hideExplicit, hideVideo).items
+                }.filter { it.mediaId !in known }
+            if (generation != queueLoadGeneration) return@launch
+            val items =
+                if (managed != null) fresh
+                else algo.steering.curatePage(fresh, known).filterPlaybackContent(hideExplicit, hideVideo)
+            if (items.isEmpty() || generation != queueLoadGeneration || !canSteerQueue(logical)) return@launch
+            // Only what the radio itself queued goes away; anything the listener added stays.
+            val stale =
+                logical.queue.rows.drop(logical.currentMediaItemIndex + 1)
+                    .filter { it.metadata.algoOrigin != 0 && !it.metadata.userQueued }
+                    .mapTo(HashSet()) { it.uid }
+            if (stale.isNotEmpty()) logical.removeOccurrences(stale)
+            player.addMediaItems(items)
+            currentQueue = radioQueue
+        }
+    }
+
+    // Vibra: called by the queue UI just before it jumps to a row.
+    internal fun noteQueueJump() {
+        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.USER_JUMP)
+    }
 
     fun moveQueueItemToNext(mediaItemIndex: Int) {
         (player as? ProgressivePlayer)?.let { logical ->
@@ -4089,6 +4183,16 @@ class MusicService :
         previousId?.let { resolveAudioStream.invalidate(it, StreamPurpose.PLAYBACK) }
         playbackAttempts.begin(mediaItem?.mediaId)
 
+        // Vibra: the play-time counter still belongs to the track that is leaving.
+        if (algo.active) {
+            algo.signals.onTransition(
+                currentHistoryPlayedMs(),
+                app.vibra.algo.signal.fallbackCause(reason),
+                mediaItem?.metadata,
+            )
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) steerAfterTransition()
+        }
+
         if (sleepTimer.pauseWhenSongEnd) {
             pauseFromSleepTimer()
             return
@@ -4140,8 +4244,16 @@ class MusicService :
                             hideVideo = dataStore.get(HideVideoKey, false),
                         )
                 if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
+                // Vibra: the engine's own queue has no item to skip; a radio page is curated first.
+                var page = if (pagingQueue is app.vibra.algo.steer.AlgoManaged) mediaItems else mediaItems.drop(1)
+                if (algo.active && app.vibra.algo.steer.queueKindOf(pagingQueue) == app.vibra.algo.signal.QueueKind.RADIO) {
+                    page =
+                        algo.steering.curatePage(page, queuedSongIds())
+                            .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                    if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
+                }
                 if (player.playbackState != STATE_IDLE) {
-                    player.addMediaItems(mediaItems.drop(1))
+                    player.addMediaItems(page)
                 } else {
 
                 }

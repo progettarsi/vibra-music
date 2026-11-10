@@ -121,6 +121,8 @@ fun VibraHomeScreen(
     viewModel: HomeViewModel,
 ) {
     val forYou: ForYouViewModel = hiltViewModel()
+    val algoHome: app.vibra.algo.home.AlgoHomeViewModel = hiltViewModel()
+    val algoPlan by algoHome.plan.collectAsStateWithLifecycle()
     val connection = LocalPlayerConnection.current
     val context = LocalContext.current
     val online by forYou.online.collectAsStateWithLifecycle()
@@ -145,6 +147,20 @@ fun VibraHomeScreen(
     val success = state as? HomeScreenState.Success
     val playForYou = { forYou.play(success?.uiState, connection) { Toast.makeText(context, R.string.vibra_for_you_unavailable, Toast.LENGTH_SHORT).show() } }
     val feedSections by rememberUpdatedState(success?.uiState?.homePage?.sections.orEmpty())
+
+    // The engine ranks the shelves of a feed once, when it arrives; scrolling adds shelves without
+    // re-ranking, so the page does not move under the finger.
+    val homeUi = success?.uiState
+    val feedId = homeUi?.homePage?.sections?.firstOrNull()?.blockKey()
+    LaunchedEffect(feedId, homeUi?.similarRecommendations?.size, homeUi?.forgottenFavorites?.isEmpty()) {
+        val ui = homeUi ?: return@LaunchedEffect
+        algoHome.update(
+            feedId = feedId,
+            firstPage = ui.homePage?.sections.orEmpty().map { it.blockKey() to it.items },
+            similar = ui.similarRecommendations.map { "similar_${it.title.id}" to it.items },
+            showRotation = ui.forgottenFavorites.isEmpty(),
+        )
+    }
 
     // Endless home: tell the feed which recommendations were really on
     // screen — rows the user lingered on, not prefetched pages — so it does not offer
@@ -177,6 +193,7 @@ fun VibraHomeScreen(
                 success?.let {
                     homeBlocks(
                         ui = it.uiState,
+                        plan = algoPlan,
                         onForYou = playForYou,
                         actions = actions,
                         navController = navController,
@@ -296,6 +313,7 @@ private val LogoRowHeight = LogoTopGap + 35.dp + 18.dp
 @Composable
 private fun homeBlocks(
     ui: HomeUiState,
+    plan: app.vibra.algo.home.AlgoHomePlan,
     onForYou: () -> Unit,
     actions: VibraItemActions,
     navController: NavController,
@@ -373,6 +391,34 @@ private fun homeBlocks(
             ) { size, modifier -> SongsBlock(songs = songs, size = size, modifier = modifier) }
     }
 
+    // ── The engine's own blocks: what fits this moment, then what it found ─────────
+    val engineTitles =
+        mapOf(
+            app.vibra.algo.home.AlgoHomeSection.Kind.MOMENT to stringResource(R.string.vibra_algo_moment),
+            app.vibra.algo.home.AlgoHomeSection.Kind.DISCOVERIES to stringResource(R.string.vibra_algo_discoveries),
+            app.vibra.algo.home.AlgoHomeSection.Kind.ROTATION to stringResource(R.string.vibra_algo_rotation),
+        )
+
+    fun engineBlock(kind: app.vibra.algo.home.AlgoHomeSection.Kind, relevance: Float): VibraBlock? {
+        val section = plan.section(kind) ?: return null
+        val title = engineTitles.getValue(kind)
+        val rows =
+            section.songs.map { song ->
+                SongEntry(
+                    key = song.id,
+                    title = song.title,
+                    subtitle = song.artists.joinToString { it.name },
+                    thumbnailUrl = song.thumbnailUrl,
+                    duration = song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                    onClick = { actions.playPick(song) },
+                )
+            }
+        return VibraBlock(key = section.key, relevance = relevance, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { size, modifier ->
+            SongsBlock(songs = rows, size = size, title = title, modifier = modifier)
+        }
+    }
+    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.MOMENT, 0.8f)?.let { blocks += it }
+
     // ── Keep listening + your playlist ─────────────────────────────────────────────
     val keepListening = ui.keepListening.firstOrNull { it !is Playlist }
     if (keepListening != null) {
@@ -403,6 +449,8 @@ private fun homeBlocks(
             }
     }
 
+    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.DISCOVERIES, 0.7f)?.let { blocks += it }
+
     // ── Shelves: recommendations from your library, then the feed ──────────────────
     // "Similar to" shelves are named after the artist or song they start from, not after
     // what they hold, so they go untitled.
@@ -423,7 +471,9 @@ private fun homeBlocks(
                     )
                 }
     var step = 0
-    shelves.forEach { shelf ->
+    // The engine puts the shelves closest to the listener's taste first; the sizes still follow
+    // the rhythm, so the best shelf is the one that gets the spotlight.
+    plan.order(shelves) { it.key }.forEach { shelf ->
         val onTitleClick = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
         val songs = shelf.items.filterIsInstance<SongItem>()
         if (songs.size >= SongListMin && songs.size * 10 >= shelf.items.size * 6) {
@@ -484,6 +534,7 @@ private fun homeBlocks(
                 SongsBlock(songs = songs, size = size, title = title, modifier = modifier)
             }
     }
+    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.ROTATION, 0.6f)?.let { blocks += it }
     return blocks
 }
 

@@ -43,6 +43,7 @@ internal class ForYouBag {
 class ForYouViewModel @Inject constructor(
     private val database: MusicDatabase,
     private val downloads: DownloadUtil,
+    private val algo: app.vibra.algo.AlgoEngine,
     network: NetworkMonitor,
 ) : ViewModel() {
     val online = network.isOnline.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -74,7 +75,18 @@ class ForYouViewModel @Inject constructor(
                 }
                 val first = ui?.quickPicks?.firstOrNull()?.id ?: (ui?.remoteQuickPicks?.items?.filterIsInstance<SongItem>()?.firstOrNull()?.id)
                 val chosen = bag.choose(candidates.map { it.id }, player.mediaMetadata.value?.id, first)
-                if (chosen == null) unavailable() else {
+                // The engine builds an endless queue that adapts while it plays; the shuffled list
+                // below stays as the fallback when it is off, offline or has too little to go on.
+                val adaptive =
+                    if (offline || !algo.active) emptyList()
+                    else algo.steering.forYou(
+                        candidates,
+                        setOfNotNull(player.mediaMetadata.value?.id),
+                        app.vibra.algo.AlgoTuning.FOR_YOU_FIRST,
+                    )
+                if (adaptive.size >= 8) {
+                    player.playQueue(app.vibra.algo.steer.AlgoQueue(algo, "For You", adaptive, candidates))
+                } else if (chosen == null) unavailable() else {
                     val ordered = candidates.shuffled().sortedBy { if (it.id == chosen) 0 else 1 }
                     player.playQueue(ListQueue(title = "For You", items = ordered.lazyMediaItems { metadataOf(it) }))
                 }

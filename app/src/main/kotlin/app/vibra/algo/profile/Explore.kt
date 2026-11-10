@@ -1,0 +1,93 @@
+/*
+ * Vibra (2026) — GPL-3.0 License.
+ * Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.algo.profile
+
+import app.vibra.algo.AlgoTuning
+import app.vibra.algo.signal.Outcome
+import java.util.Random
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Evidence for and against new music, as the two counts of a Beta distribution. Drawing from it
+ * (Thompson sampling) gives a share of discoveries that follows what the listener accepted, and
+ * still tries again now and then when the evidence is thin.
+ */
+data class ExploreState(val alpha: Double, val beta: Double) {
+    val mean get() = if (alpha + beta <= 0.0) 0.0 else alpha / (alpha + beta)
+
+    operator fun plus(other: ExploreState) = ExploreState(alpha + other.alpha, beta + other.beta)
+
+    companion object {
+        val EMPTY = ExploreState(0.0, 0.0)
+    }
+}
+
+/** Someone who replays a few songs starts near zero discoveries; someone who rarely repeats starts high. */
+internal fun explorePrior(distinctSongs: Int, plays: Int): ExploreState {
+    val variety = if (plays <= 0) 0.5 else (distinctSongs.toDouble() / plays).coerceIn(0.0, 1.0)
+    val share = (AlgoTuning.EXPLORE_MAX * variety).coerceIn(AlgoTuning.EXPLORE_MIN, AlgoTuning.EXPLORE_MAX)
+    return ExploreState(
+        AlgoTuning.EXPLORE_PRIOR_STRENGTH * share,
+        AlgoTuning.EXPLORE_PRIOR_STRENGTH * (1 - share),
+    )
+}
+
+/** What a discovery's outcome adds; anything else leaves the counts alone. */
+internal fun exploreEvidence(outcome: Outcome): ExploreState =
+    when (outcome) {
+        Outcome.COMPLETED, Outcome.REPLAYED -> ExploreState(1.0, 0.0)
+        Outcome.LIKED -> ExploreState(2.0, 0.0)
+        Outcome.SKIP, Outcome.QUEUE_REMOVED -> ExploreState(0.0, 1.0)
+        Outcome.EARLY_SKIP -> ExploreState(0.0, 1.5)
+        else -> ExploreState.EMPTY
+    }
+
+/** Older evidence fades a little at every update, so a change of habits shows within weeks. */
+internal fun updateExplore(state: ExploreState, evidence: ExploreState, weight: Double = 1.0): ExploreState =
+    if (evidence == ExploreState.EMPTY) state
+    else ExploreState(
+        state.alpha * AlgoTuning.EXPLORE_FORGET + evidence.alpha * weight,
+        state.beta * AlgoTuning.EXPLORE_FORGET + evidence.beta * weight,
+    )
+
+/** How many of [count] slots go to discoveries for this draw. */
+internal fun discoverySlots(state: ExploreState, count: Int, random: Random): Int {
+    if (count <= 0) return 0
+    val share = sampleBeta(state.alpha, state.beta, random).coerceAtMost(AlgoTuning.EXPLORE_CAP)
+    return (share * count).roundToInt().coerceIn(0, count)
+}
+
+internal fun sampleBeta(alpha: Double, beta: Double, random: Random): Double {
+    val a = alpha.coerceAtLeast(1e-3)
+    val b = beta.coerceAtLeast(1e-3)
+    val x = sampleGamma(a, random)
+    val y = sampleGamma(b, random)
+    return if (x + y <= 0.0) a / (a + b) else x / (x + y)
+}
+
+/** Marsaglia–Tsang; shapes below one are lifted and scaled back. */
+private fun sampleGamma(shape: Double, random: Random): Double {
+    if (shape < 1.0) {
+        val u = random.nextDouble().coerceAtLeast(1e-12)
+        return sampleGamma(shape + 1.0, random) * u.pow(1.0 / shape)
+    }
+    val d = shape - 1.0 / 3.0
+    val c = 1.0 / sqrt(9.0 * d)
+    while (true) {
+        var x: Double
+        var v: Double
+        do {
+            x = random.nextGaussian()
+            v = 1.0 + c * x
+        } while (v <= 0.0)
+        v = v * v * v
+        val u = random.nextDouble().coerceAtLeast(1e-12)
+        if (u < 1.0 - 0.0331 * x * x * x * x) return d * v
+        if (ln(u) < 0.5 * x * x + d * (1.0 - v + ln(v))) return d * v
+    }
+}

@@ -1,0 +1,130 @@
+/*
+ * Vibra (2026) — GPL-3.0 License.
+ * Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.algo.score
+
+import app.vibra.algo.AlgoTuning
+import app.vibra.algo.features.SongFeatures
+import app.vibra.algo.profile.AffinityKind
+import app.vibra.algo.profile.ProfileView
+import app.vibra.algo.session.SessionState
+import app.vibra.algo.session.cosine
+import app.vibra.algo.session.featureVector
+import kotlin.math.abs
+import moe.rukamori.archivetune.models.MediaMetadata
+
+/** A song that could be played next. */
+data class Candidate(
+    val metadata: MediaMetadata,
+    /** 1 = first in the list it came from (YouTube's own order), 0 = last. */
+    val rankPrior: Double,
+    val features: SongFeatures = SongFeatures.NONE,
+    /** Added by the engine rather than proposed by YouTube. */
+    val extra: Boolean = false,
+) {
+    val id get() = metadata.id
+    val artistIds: List<String> get() = metadata.artists.mapNotNull { it.id }
+}
+
+data class ScoreContext(val bucket: Int, val now: Long)
+
+/** How new a song is to the listener. */
+enum class Novelty { KNOWN, KNOWN_ARTIST, NEW }
+
+data class Scored(
+    val candidate: Candidate,
+    val score: Double,
+    val novelty: Novelty,
+    /** Similarity to the session on tags alone; null when either side has no tags. */
+    val tagSimilarity: Float?,
+) {
+    val id get() = candidate.id
+    val discovery get() = novelty == Novelty.NEW
+}
+
+private const val ARTIST_KNOWN = 0.1
+
+/**
+ * One number per candidate. YouTube's own order is one term among the others, so with an empty
+ * profile and no tags the result is YouTube's order; every missing piece of data counts as zero.
+ */
+internal fun score(candidate: Candidate, profile: ProfileView, session: SessionState, context: ScoreContext): Scored {
+    val metadata = candidate.metadata
+    val artists = candidate.artistIds
+    val tags = candidate.features.tags
+
+    val song = profile.affinity(AffinityKind.SONG, metadata.id, context.bucket, context.now)
+    val artist =
+        artists.maxOfOrNull { profile.affinity(AffinityKind.ARTIST, it, context.bucket, context.now) } ?: 0.0
+    val tag =
+        if (tags.isEmpty()) 0.0
+        else {
+            val total = tags.values.sum().toDouble()
+            if (total <= 0.0) 0.0
+            else tags.entries.sumOf { (name, weight) ->
+                profile.affinity(AffinityKind.TAG, name, context.bucket, context.now) * weight
+            } / total
+        }
+
+    val vector = featureVector(artists, tags)
+    val like = cosine(vector, session.liked)
+    val dislike = cosine(vector, session.disliked)
+    val energy = candidate.features.energy?.let { own -> session.energy?.let { 1.0 - 2.0 * abs(own - it) } } ?: 0.0
+    val duration =
+        when {
+            metadata.duration <= 0 -> 0.0
+            metadata.duration in 90..420 -> 1.0
+            else -> -1.0
+        }
+    val liked = metadata.liked || song > 0.9
+    val known = profile.known(metadata.id) || metadata.liked || metadata.inLibrary != null
+    val novelty =
+        when {
+            known -> Novelty.KNOWN
+            artist > ARTIST_KNOWN -> Novelty.KNOWN_ARTIST
+            else -> Novelty.NEW
+        }
+
+    val total =
+        AlgoTuning.W_YT_RANK * candidate.rankPrior +
+            AlgoTuning.W_SONG * song +
+            AlgoTuning.W_ARTIST * artist +
+            AlgoTuning.W_TAG * tag +
+            AlgoTuning.W_SESSION_LIKE * like -
+            AlgoTuning.W_SESSION_DISLIKE * dislike +
+            AlgoTuning.W_ENERGY * energy +
+            AlgoTuning.W_LIKED * (if (liked) 1.0 else 0.0) +
+            AlgoTuning.W_DURATION * duration -
+            AlgoTuning.W_FATIGUE * profile.fatigue(metadata.id, context.now) -
+            AlgoTuning.W_SKIPPED_NOW * (if (metadata.id in session.skipped) 1.0 else 0.0) -
+            AlgoTuning.W_JUST_PLAYED * (if (metadata.id in session.recent) 1.0 else 0.0) -
+            AlgoTuning.W_RECENT_ARTIST * (if (artists.any { it in session.recentArtists }) 1.0 else 0.0)
+
+    val sessionTags = session.liked.filterKeys { !it.startsWith("a:") }
+    return Scored(
+        candidate = candidate,
+        score = total,
+        novelty = novelty,
+        tagSimilarity = if (tags.isEmpty() || sessionTags.isEmpty()) null else cosine(tags, sessionTags),
+    )
+}
+
+/** Scores a list in the order it came, turning positions into the rank prior. */
+internal fun scoreAll(
+    songs: List<MediaMetadata>,
+    features: Map<String, SongFeatures>,
+    profile: ProfileView,
+    session: SessionState,
+    context: ScoreContext,
+    extra: Boolean = false,
+    prior: (index: Int, size: Int) -> Double = { index, size -> if (size <= 1) 1.0 else 1.0 - index.toDouble() / (size - 1) },
+): List<Scored> =
+    songs.mapIndexed { index, song ->
+        score(
+            Candidate(song, prior(index, songs.size), features[song.id] ?: SongFeatures.NONE, extra),
+            profile,
+            session,
+            context,
+        )
+    }

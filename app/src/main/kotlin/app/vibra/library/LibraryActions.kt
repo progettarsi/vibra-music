@@ -115,6 +115,10 @@ class LibraryActions internal constructor(
         enqueueWork = { scheduleLibraryWork(context) },
     )
 
+    /** Told when a song's like is switched on or off; the personalization engine listens here. */
+    @Volatile
+    var onLikeChanged: ((songId: String, liked: Boolean) -> Unit)? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainMutex = Mutex()
     private val playlistOutbox = PlaylistOutbox(
@@ -473,6 +477,7 @@ class LibraryActions internal constructor(
             if (current != next) {
                 update(next)
                 if (!current.isLocal) enqueue(VIDEO, id, id, next.liked)
+                if (current.liked != next.liked) onLikeChanged?.invoke(id, next.liked)
             }
             next
         }

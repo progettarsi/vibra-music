@@ -258,4 +258,18 @@
     <string name="vibra_lyrics_share_failed">Impossibile aprire la condivisione. Riprova.</string>
     <string name="vibra_lyrics_story_format">Storia 9:16</string>
     <string name="vibra_lyrics_square_format">Quadrato 1:1</string>
+    <string name="vibra_algo_moment">Per questo momento</string>
+    <string name="vibra_algo_discoveries">Scoperte per te</string>
+    <string name="vibra_algo_rotation">Di nuovo in rotazione</string>
+    <string name="vibra_algo_title">Personalizzazione</string>
+    <string name="vibra_algo_enabled">Consigli intelligenti</string>
+    <string name="vibra_algo_enabled_summary">Impara da ascolti, salti e like per adattare la coda, Per te e la Home. Tutto resta su questo dispositivo.</string>
+    <string name="vibra_algo_external">Dati musicali online</string>
+    <string name="vibra_algo_external_summary">Cerca generi e velocità su MusicBrainz e Deezer. Titoli e nomi degli artisti vengono inviati a questi servizi.</string>
+    <string name="vibra_algo_reset">Azzera personalizzazione</string>
+    <string name="vibra_algo_reset_summary">Dimentica ciò che ha imparato sui tuoi gusti e ricomincia</string>
+    <string name="vibra_algo_reset_confirm">Tutto ciò che è stato imparato dai tuoi ascolti verrà cancellato. Libreria e cronologia non vengono toccate.</string>
+    <string name="vibra_algo_reset_done">Personalizzazione azzerata</string>
+    <string name="vibra_algo_inspector">Cosa ha capito il motore</string>
+    <string name="vibra_algo_inspector_empty">Riproduci qualcosa: ogni brano che finisce compare qui.</string>
 </resources>

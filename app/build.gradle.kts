@@ -216,7 +216,9 @@ android {
         }
         debug {
             buildConfigField("boolean", "GATEKEEPER_ENABLED", "false")
-            applicationIdSuffix = ".debug"
+            // Vibra (custom-algo branch only): its own app, because this branch moves the database
+            // to version 41 and installing a main build over it would wipe the library.
+            applicationIdSuffix = ".algo"
             isDebuggable = true
         }
         create("benchmark") {

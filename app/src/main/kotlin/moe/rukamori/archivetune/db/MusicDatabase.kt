@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 40
+private const val CURRENT_VERSION = 41
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -109,6 +109,10 @@ class MusicDatabase(
 ) : DatabaseDao by delegate.dao {
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper
+
+    // Vibra: the personalization engine keeps its tables behind its own DAO.
+    val algo: app.vibra.algo.db.AlgoDao
+        get() = delegate.algoDao
 
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
@@ -154,6 +158,12 @@ class MusicDatabase(
         app.vibra.spotify.SpotifyImportMap::class,
         app.vibra.library.LibraryMutation::class,
         app.vibra.library.PlaylistEdit::class,
+        app.vibra.algo.db.AlgoSignal::class,
+        app.vibra.algo.db.AlgoAffinity::class,
+        app.vibra.algo.db.AlgoExplore::class,
+        app.vibra.algo.db.AlgoSongFeature::class,
+        app.vibra.algo.db.AlgoSongTag::class,
+        app.vibra.algo.db.AlgoCandidate::class,
         SongEntity::class,
         ArtistEntity::class,
         AlbumEntity::class,
@@ -210,6 +220,7 @@ class MusicDatabase(
 @TypeConverters(Converters::class)
 abstract class InternalDatabase : RoomDatabase() {
     abstract val dao: DatabaseDao
+    abstract val algoDao: app.vibra.algo.db.AlgoDao
 
     companion object {
         const val DB_NAME = "song.db"
@@ -227,6 +238,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         MIGRATION_1_2,
                         LIBRARY_MUTATION_MIGRATION,
                         PLAYLIST_OUTBOX_MIGRATION,
+                        app.vibra.algo.db.ALGO_MIGRATION,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .fallbackToDestructiveMigration()
@@ -319,7 +331,7 @@ abstract class InternalDatabase : RoomDatabase() {
                 val candidate =
                     Room
                         .databaseBuilder(context, InternalDatabase::class.java, file.absolutePath)
-                        .addMigrations(MIGRATION_1_2, LIBRARY_MUTATION_MIGRATION, PLAYLIST_OUTBOX_MIGRATION, *universalMigrations)
+                        .addMigrations(MIGRATION_1_2, LIBRARY_MUTATION_MIGRATION, PLAYLIST_OUTBOX_MIGRATION, app.vibra.algo.db.ALGO_MIGRATION, *universalMigrations)
                         .build()
                 try {
                     candidate.openHelper.writableDatabase

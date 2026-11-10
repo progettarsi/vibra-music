@@ -1,0 +1,191 @@
+/*
+ * Vibra (2026) — GPL-3.0 License.
+ * Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.algo.profile
+
+import app.vibra.algo.AlgoTuning
+import app.vibra.algo.db.AlgoAffinity
+import app.vibra.algo.db.AlgoDao
+import app.vibra.algo.db.AlgoExplore
+import app.vibra.algo.signal.Outcome
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.tanh
+
+internal data class AffinityKey(val kind: Int, val ref: String, val bucket: Int)
+
+internal data class AffinityValue(val score: Double, val pos: Double, val neg: Double, val updatedAt: Long)
+
+internal fun applyDelta(old: AffinityValue?, delta: Double, now: Long, halfLifeMs: Long): AffinityValue {
+    val base = old?.let { decayed(it.score, now - it.updatedAt, halfLifeMs) } ?: 0.0
+    return AffinityValue(
+        score = base + delta,
+        pos = (old?.pos ?: 0.0) + if (delta > 0) delta else 0.0,
+        neg = (old?.neg ?: 0.0) + if (delta < 0) -delta else 0.0,
+        updatedAt = maxOf(now, old?.updatedAt ?: now),
+    )
+}
+
+/** Read side of the profile, so scoring can be tested without a database. */
+interface ProfileView {
+    /** Taste for a song, artist or tag right now, in -1..1, mixing "always" with the current moment. */
+    fun affinity(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double
+
+    /** The listener has heard this song through before. */
+    fun known(songId: String): Boolean
+
+    /** 0 = not heard lately, 1 = played so much recently that it needs a rest. */
+    fun fatigue(songId: String, now: Long): Double
+}
+
+/**
+ * The taste profile in memory, mirrored to the database. Reads are lock-free from any thread;
+ * writes come from the engine's single worker.
+ */
+class ProfileStore(private val dao: AlgoDao) : ProfileView {
+    private val affinities = ConcurrentHashMap<AffinityKey, AffinityValue>()
+    private val explore = ConcurrentHashMap<Int, ExploreState>()
+    private val plays = ArrayDeque<Pair<String, Long>>()
+
+    @Volatile
+    var loaded = false
+        private set
+
+    val size get() = affinities.size
+
+    suspend fun load(now: Long) {
+        affinities.clear()
+        dao.affinities().forEach {
+            affinities[AffinityKey(it.kind, it.ref, it.bucket)] = AffinityValue(it.score, it.pos, it.neg, it.updatedAt)
+        }
+        explore.clear()
+        dao.explore().forEach { explore[it.bucket] = ExploreState(it.alpha, it.beta) }
+        val recent =
+            dao.signalsSince(now - 7 * AlgoTuning.DAY_MS).filter {
+                val outcome = Outcome.of(it.outcome)
+                outcome == Outcome.COMPLETED || outcome == Outcome.REPLAYED || outcome == Outcome.PARTIAL
+            }
+        synchronized(plays) {
+            plays.clear()
+            recent.forEach { plays.addLast(it.songId to it.at) }
+        }
+        loaded = true
+    }
+
+    private fun raw(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double =
+        affinities[AffinityKey(kind.code, ref, bucket)]
+            ?.let { decayed(it.score, now - it.updatedAt, kind.halfLifeMs) } ?: 0.0
+
+    override fun affinity(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double {
+        val always = raw(kind, ref, GLOBAL_BUCKET, now)
+        val moment = if (bucket == GLOBAL_BUCKET) 0.0 else raw(kind, ref, bucket, now)
+        return tanh(AlgoTuning.GLOBAL_WEIGHT * always + AlgoTuning.BUCKET_WEIGHT * moment)
+    }
+
+    override fun known(songId: String): Boolean =
+        (affinities[AffinityKey(AffinityKind.SONG.code, songId, GLOBAL_BUCKET)]?.pos ?: 0.0) >= AlgoTuning.KNOWN_POSITIVE
+
+    override fun fatigue(songId: String, now: Long): Double {
+        var day = 0
+        var week = 0
+        synchronized(plays) {
+            plays.forEach { (id, at) ->
+                if (id == songId) {
+                    if (now - at < AlgoTuning.DAY_MS) day++ else week++
+                }
+            }
+        }
+        return (day * 0.5 + week * 0.1).coerceAtMost(1.0)
+    }
+
+    fun notePlay(songId: String, now: Long) {
+        synchronized(plays) {
+            plays.addLast(songId to now)
+            while (plays.isNotEmpty() && now - plays.first().second > 7 * AlgoTuning.DAY_MS) plays.removeFirst()
+        }
+    }
+
+    /** Writes every delta to "always" and to the moment it happened in. */
+    suspend fun apply(deltas: List<AffinityDelta>, bucket: Int, now: Long) {
+        if (deltas.isEmpty()) return
+        val rows = ArrayList<AlgoAffinity>(deltas.size * 2)
+        deltas.forEach { delta ->
+            val buckets = if (bucket == GLOBAL_BUCKET) intArrayOf(GLOBAL_BUCKET) else intArrayOf(GLOBAL_BUCKET, bucket)
+            buckets.forEach { target ->
+                val key = AffinityKey(delta.kind.code, delta.ref, target)
+                val value = applyDelta(affinities[key], delta.delta, now, delta.kind.halfLifeMs)
+                affinities[key] = value
+                rows += AlgoAffinity(key.kind, key.ref, key.bucket, value.score, value.pos, value.neg, value.updatedAt)
+            }
+        }
+        dao.upsertAffinities(rows)
+    }
+
+    /** The evidence about new music for a moment: what holds always plus what holds then. */
+    fun exploreFor(bucket: Int): ExploreState =
+        (explore[GLOBAL_BUCKET] ?: explorePrior(0, 0)) +
+            (if (bucket == GLOBAL_BUCKET) ExploreState.EMPTY else explore[bucket] ?: ExploreState.EMPTY)
+
+    suspend fun addExplore(bucket: Int, evidence: ExploreState, now: Long) {
+        if (evidence == ExploreState.EMPTY) return
+        val always = updateExplore(explore[GLOBAL_BUCKET] ?: explorePrior(0, 0), evidence, weight = 0.5)
+        explore[GLOBAL_BUCKET] = always
+        val rows = mutableListOf(AlgoExplore(GLOBAL_BUCKET, always.alpha, always.beta, now))
+        if (bucket != GLOBAL_BUCKET) {
+            val moment = updateExplore(explore[bucket] ?: ExploreState.EMPTY, evidence)
+            explore[bucket] = moment
+            rows += AlgoExplore(bucket, moment.alpha, moment.beta, now)
+        }
+        dao.upsertExplore(rows)
+    }
+
+    /**
+     * How far the profile can be trusted, 0..1. With few known songs "never heard" describes
+     * nearly everything, so rules about discoveries are relaxed until the profile has grown.
+     */
+    fun confidence(): Double {
+        val known = affinities.entries.count {
+            it.key.kind == AffinityKind.SONG.code && it.key.bucket == GLOBAL_BUCKET && it.value.pos >= AlgoTuning.KNOWN_POSITIVE
+        }
+        return (known / AlgoTuning.CONFIDENT_KNOWN_SONGS).coerceIn(0.0, 1.0)
+    }
+
+    /** Strongest entries of a kind, for the Home planner and the inspector. */
+    fun top(kind: AffinityKind, bucket: Int, limit: Int, now: Long): List<Pair<String, Double>> =
+        affinities.keys
+            .asSequence()
+            .filter { it.kind == kind.code && it.bucket == GLOBAL_BUCKET }
+            .map { it.ref to affinity(kind, it.ref, bucket, now) }
+            .filter { it.second > 0.0 }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .toList()
+
+    /** Songs that mattered once and have faded: their positive history is much larger than their score now. */
+    fun faded(limit: Int, now: Long): List<String> =
+        affinities.entries
+            .asSequence()
+            .filter { it.key.kind == AffinityKind.SONG.code && it.key.bucket == GLOBAL_BUCKET && it.value.pos >= 4.0 }
+            .map { it.key.ref to decayed(it.value.score, now - it.value.updatedAt, AffinityKind.SONG.halfLifeMs) }
+            .filter { it.second in 0.2..1.5 }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+            .toList()
+
+    suspend fun replace(rows: List<AlgoAffinity>, exploreRows: List<AlgoExplore>) {
+        rows.chunked(500).forEach { dao.upsertAffinities(it) }
+        dao.upsertExplore(exploreRows)
+        rows.forEach {
+            affinities[AffinityKey(it.kind, it.ref, it.bucket)] = AffinityValue(it.score, it.pos, it.neg, it.updatedAt)
+        }
+        exploreRows.forEach { explore[it.bucket] = ExploreState(it.alpha, it.beta) }
+    }
+
+    suspend fun clear() {
+        dao.clearProfile()
+        affinities.clear()
+        explore.clear()
+        synchronized(plays) { plays.clear() }
+    }
+}

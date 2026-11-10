@@ -144,6 +144,9 @@ fun AdvancedSettings(navController: NavController) {
                 }
             }
 
+            // Vibra: the personalization engine.
+            app.vibra.algo.ui.AlgoSettingsGroup()
+
             // Vibra: Canvas and music videos together; "Songs only" is the engine's hide-video switch,
             // which also keeps videos out of queues, radios and results.
             PreferenceGroup(title = stringResource(R.string.vibra_canvas_and_videos)) {

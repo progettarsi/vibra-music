@@ -1,0 +1,100 @@
+/*
+ * Vibra (2026) — GPL-3.0 License.
+ * Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.algo
+
+/** Every number the engine can be tuned with lives here, so a change is one edit. */
+internal object AlgoTuning {
+    const val DAY_MS = 24 * 60 * 60 * 1_000L
+    const val MINUTE_MS = 60 * 1_000L
+
+    // How a track ended.
+    const val COMPLETE_FRACTION = 0.5
+    const val COMPLETE_MS = 30_000L
+    const val EARLY_SKIP_MS = 10_000L
+    const val EARLY_SKIP_FRACTION = 0.10
+    const val LISTENED_FRACTION = 0.80
+    const val UNKNOWN_DURATION_LISTENED_MS = 120_000L
+    const val CAUSE_FRESH_MS = 5_000L
+    const val REMOVAL_CONFIRM_MS = 6_000L
+    const val REMOVAL_BULK_LIMIT = 10
+
+    // Long-term taste.
+    const val SONG_HALF_LIFE_MS = 45 * DAY_MS
+    const val ARTIST_HALF_LIFE_MS = 90 * DAY_MS
+    const val TAG_HALF_LIFE_MS = 60 * DAY_MS
+    const val ARTIST_SHARE = 0.5
+    const val TAG_SHARE = 0.3
+    const val GLOBAL_WEIGHT = 0.6
+    const val BUCKET_WEIGHT = 0.4
+    const val KNOWN_POSITIVE = 0.9
+
+    // The last minutes.
+    const val SESSION_ALPHA = 0.3f
+    const val SESSION_HALF_LIFE_MS = 20 * MINUTE_MS
+    const val SESSION_IDLE_MS = 30 * MINUTE_MS
+    const val SESSION_VECTOR_SIZE = 48
+    const val SESSION_RECENT = 40
+
+    // Discovery share.
+    const val EXPLORE_PRIOR_STRENGTH = 8.0
+    const val EXPLORE_MIN = 0.03
+    const val EXPLORE_MAX = 0.35
+    const val EXPLORE_CAP = 0.40
+    const val EXPLORE_FORGET = 0.98
+    const val DISCOVERY_COOLDOWN_TRACKS = 6
+
+    // Candidate score.
+    const val W_YT_RANK = 0.20
+    const val W_SONG = 0.20
+    const val W_ARTIST = 0.15
+    const val W_TAG = 0.15
+    const val W_SESSION_LIKE = 0.20
+    const val W_SESSION_DISLIKE = 0.25
+    const val W_ENERGY = 0.10
+    const val W_LIKED = 0.08
+    const val W_DURATION = 0.03
+    const val W_FATIGUE = 0.25
+    const val W_SKIPPED_NOW = 0.60
+    const val W_RECENT_ARTIST = 0.15
+    const val W_JUST_PLAYED = 0.50
+    const val ARTIST_SHARE_CAP = 0.25
+
+    // What the engine adds to a page of YouTube's proposals.
+    const val MIN_PAGE = 8
+    const val EXTRA_SHARE = 0.15
+    const val CONFIDENT_KNOWN_SONGS = 50.0
+    const val FAMILIAR_PRIOR = 0.5
+    const val FOR_YOU_FIRST = 20
+    const val FOR_YOU_PAGE = 15
+    const val FOR_YOU_JITTER = 0.08
+
+    // Looking for candidates on the network: by event, inside a budget.
+    const val POOL_REQUESTS_PER_HOUR = 6
+    const val POOL_REQUESTS_PER_DAY = 40
+    const val POOL_LOW_WATER = 40
+    const val MUSICBRAINZ_PER_DAY = 30
+    const val DEEZER_PER_DAY = 60
+    const val LISTENBRAINZ_PER_DAY = 12
+    const val MOOD_CRAWL_EVERY_MS = 6 * 60 * MINUTE_MS
+    const val MISS_RETRY_MS = 30 * DAY_MS
+
+    // When YouTube wanders off.
+    const val DRIFT_SIMILARITY = 0.15
+    const val DRIFT_BAD_SCORE = -0.2
+    const val DRIFT_DROP_SCORE = -0.5
+    const val DRIFT_SKIP_STREAK = 2
+    const val RESEED_SKIP_STREAK = 3
+    const val CURATE_TIMEOUT_MS = 400L
+    const val RERANK_WINDOW = 60
+    const val RERANK_HEAD = 8
+
+    // Housekeeping.
+    const val SIGNAL_RETENTION_MS = 180 * DAY_MS
+    const val AFFINITY_RETENTION_MS = 120 * DAY_MS
+    const val AFFINITY_FLOOR = 0.02
+    const val CANDIDATE_SERVED_RETENTION_MS = 30 * DAY_MS
+    const val CANDIDATE_UNSERVED_RETENTION_MS = 21 * DAY_MS
+    const val CANDIDATE_CAP = 600
+}

@@ -83,7 +83,10 @@ class PlayerConnection(
     fun seekToEntry(uid: Long) {
         val logical = player as? app.vibra.playback.ProgressivePlayer ?: return
         val index = logical.queue.indexOf(uid)
-        if (index >= 0) { player.seekToDefaultPosition(index); player.playWhenReady = true }
+        if (index >= 0) {
+            service.noteQueueJump() // Vibra: a tap on a queue row is the listener's own choice.
+            player.seekToDefaultPosition(index); player.playWhenReady = true
+        }
     }
     internal fun removeQueueEntries(entries: List<app.vibra.playback.QueueEntry>): QueueRemoval? =
         service.removeQueueEntries(entries)
