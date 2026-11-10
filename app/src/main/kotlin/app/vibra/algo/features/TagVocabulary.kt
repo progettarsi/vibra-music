@@ -21,6 +21,7 @@ internal object TagVocabulary {
             Mood("workout", 0.90f, listOf("workout", "allenamento", "gym", "palestra", "fitness")),
             Mood("energy", 0.85f, listOf("energ", "carica", "pump")),
             Mood("party", 0.85f, listOf("party", "festa", "club")),
+            Mood("aggressive", 0.90f, listOf("aggress")),
             Mood("romance", 0.35f, listOf("roman", "love", "amore")),
             Mood("sad", 0.25f, listOf("sad", "trist", "malincon", "heartbreak")),
             Mood("feelgood", 0.65f, listOf("feel good", "buonumore", "happy", "felic", "good vibes")),
@@ -73,6 +74,23 @@ internal object TagVocabulary {
             }
         }
         return if (weight > 0f) sum / weight else null
+    }
+
+    /**
+     * Mood tags and an energy figure from AcousticBrainz's probabilities. A mood becomes a tag only
+     * when the classifier is fairly sure; energy leans on what is aggressive or made for a party,
+     * and away from what is relaxed.
+     */
+    fun fromAcoustic(moods: Map<String, Double>): Pair<List<Pair<String, Float>>, Float?> {
+        val names = mapOf("happy" to "feelgood", "sad" to "sad", "relaxed" to "chill", "aggressive" to "aggressive", "party" to "party", "acoustic" to "acoustic", "electronic" to "electronic")
+        val tags = names.mapNotNull { (label, tag) -> moods[label]?.takeIf { it >= 0.6 }?.let { tag to it.toFloat() } }
+        val aggressive = moods["aggressive"]
+        val party = moods["party"]
+        val relaxed = moods["relaxed"]
+        val energy =
+            if (aggressive == null || party == null || relaxed == null) null
+            else (0.4 * aggressive + 0.3 * party + 0.3 * (1.0 - relaxed)).toFloat()
+        return tags to energy
     }
 
     /** Keeps the strongest tags of a counted list (MusicBrainz), scaled so the top one is 1. */

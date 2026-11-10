@@ -264,7 +264,7 @@
     <string name="vibra_algo_enabled">Smart recommendations</string>
     <string name="vibra_algo_enabled_summary">Learns from what you play, skip and like to shape the queue, For You and Home. Everything stays on this device.</string>
     <string name="vibra_algo_external">Online music data</string>
-    <string name="vibra_algo_external_summary">Looks up genres and tempo on MusicBrainz and Deezer. Song titles and artist names are sent to those services.</string>
+    <string name="vibra_algo_external_summary">Looks up genres, mood and tempo on MusicBrainz, AcousticBrainz and ListenBrainz. Song titles and artist names are sent to MusicBrainz.</string>
     <string name="vibra_algo_reset">Reset personalization</string>
     <string name="vibra_algo_reset_summary">Forgets what was learned about your taste and starts again</string>
     <string name="vibra_algo_reset_confirm">Everything learned from your listening will be erased. Your library and history are not touched.</string>

@@ -265,7 +265,7 @@
     <string name="vibra_algo_enabled">Consigli intelligenti</string>
     <string name="vibra_algo_enabled_summary">Impara da ascolti, salti e like per adattare la coda, Per te e la Home. Tutto resta su questo dispositivo.</string>
     <string name="vibra_algo_external">Dati musicali online</string>
-    <string name="vibra_algo_external_summary">Cerca generi e velocità su MusicBrainz e Deezer. Titoli e nomi degli artisti vengono inviati a questi servizi.</string>
+    <string name="vibra_algo_external_summary">Cerca generi, mood e velocità su MusicBrainz, AcousticBrainz e ListenBrainz. Titoli e nomi degli artisti vengono inviati a MusicBrainz.</string>
     <string name="vibra_algo_reset">Azzera personalizzazione</string>
     <string name="vibra_algo_reset_summary">Dimentica ciò che ha imparato sui tuoi gusti e ricomincia</string>
     <string name="vibra_algo_reset_confirm">Tutto ciò che è stato imparato dai tuoi ascolti verrà cancellato. Libreria e cronologia non vengono toccate.</string>

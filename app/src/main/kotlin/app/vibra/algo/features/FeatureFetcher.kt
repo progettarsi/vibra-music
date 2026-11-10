@@ -15,13 +15,15 @@ import app.vibra.algo.db.AlgoSongFeature
 import app.vibra.algo.db.AlgoSongTag
 import app.vibra.algo.net.AlgoHttp
 import app.vibra.algo.net.OkHttpAlgoHttp
-import app.vibra.algo.net.deezerSearchUrl
-import app.vibra.algo.net.deezerTrackUrl
+import app.vibra.algo.net.acousticBrainzHighUrl
+import app.vibra.algo.net.acousticBrainzLowUrl
 import app.vibra.algo.net.listenBrainzSimilarArtistsUrl
 import app.vibra.algo.net.listenBrainzTopRecordingsUrl
 import app.vibra.algo.net.musicBrainzArtistUrl
-import app.vibra.algo.net.parseDeezerSearch
-import app.vibra.algo.net.parseDeezerTrack
+import app.vibra.algo.net.musicBrainzRecordingUrl
+import app.vibra.algo.net.parseAcousticHigh
+import app.vibra.algo.net.parseAcousticLow
+import app.vibra.algo.net.parseMusicBrainzRecording
 import app.vibra.algo.net.parseMusicBrainzArtist
 import app.vibra.algo.net.parseSimilarArtists
 import app.vibra.algo.net.parseTopRecordings
@@ -46,7 +48,7 @@ import moe.rukamori.archivetune.utils.isLowDataModeActive
 object FeatureSource {
     const val YOUTUBE = 1
     const val MUSICBRAINZ = 2
-    const val DEEZER = 4
+    const val ACOUSTICBRAINZ = 8
 }
 
 object FeatureStatus {
@@ -59,7 +61,7 @@ private val MoodAtKey = longPreferencesKey("vibraAlgoMoodAt")
 
 /**
  * Collects what can be known about how music sounds without analysing audio: moods from YouTube's
- * own categories, genres from MusicBrainz (by artist), tempo from Deezer. It works a little at a
+ * own categories, genres from MusicBrainz (by artist), tempo and mood from AcousticBrainz. It works a little at a
  * time, each service inside its own daily allowance, and remembers misses so nothing is asked twice.
  */
 class FeatureFetcher internal constructor(
@@ -71,7 +73,7 @@ class FeatureFetcher internal constructor(
     private val dao get() = database.algo
     private val working = Mutex()
     private val musicBrainz = RequestBudget(AlgoTuning.MUSICBRAINZ_PER_DAY, AlgoTuning.MUSICBRAINZ_PER_DAY)
-    private val deezer = RequestBudget(AlgoTuning.DEEZER_PER_DAY, AlgoTuning.DEEZER_PER_DAY)
+    private val acousticBrainz = RequestBudget(AlgoTuning.ACOUSTICBRAINZ_PER_DAY, AlgoTuning.ACOUSTICBRAINZ_PER_DAY)
     private val listenBrainz = RequestBudget(AlgoTuning.LISTENBRAINZ_PER_DAY, AlgoTuning.LISTENBRAINZ_PER_DAY)
 
     private fun networkAllowed() = PowerSave.level.value == PowerSaveLevel.OFF && !context.isLowDataModeActive()
@@ -160,7 +162,12 @@ class FeatureFetcher internal constructor(
         if (changed) engine.features.invalidateAll()
     }
 
-    /** Tempo of the listener's strongest songs, from Deezer. */
+    /**
+     * Tempo and mood of the listener's strongest songs, as measured from the audio by
+     * AcousticBrainz. MusicBrainz says which recording a title is; AcousticBrainz then only sees
+     * that id. Its archive stops in 2022, so recent releases come back empty and are remembered
+     * as misses.
+     */
     private suspend fun measureSongs(now: Long) {
         val top = engine.profile.top(AffinityKind.SONG, GLOBAL_BUCKET, 80, now).map { it.first }
         if (top.isEmpty()) return
@@ -172,24 +179,39 @@ class FeatureFetcher internal constructor(
             }.take(4)
         if (pending.isEmpty()) return
         val songs = database.getSongsByIds(pending).filter { !it.song.isLocal && !it.song.isPodcast }
+        val mbids = LinkedHashMap<String, String?>()
         for (song in songs) {
-            if (!deezer.take(2, now)) break
+            if (!musicBrainz.take(1, now)) break
             val artist = song.artists.firstOrNull()?.name.orEmpty()
-            val id = parseDeezerSearch(http.get(deezerSearchUrl(song.song.title, artist), 32_000), artist, song.song.duration)
-            val track = id?.let { parseDeezerTrack(http.get(deezerTrackUrl(it), 16_000)) }
+            mbids[song.song.id] =
+                parseMusicBrainzRecording(http.get(musicBrainzRecordingUrl(song.song.title, artist), 6_000), song.song.duration)
+            delay(1_100) // MusicBrainz allows one request a second.
+        }
+        if (mbids.isEmpty()) return
+        val found = mbids.values.filterNotNull().distinct()
+        val measured = found.isNotEmpty() && acousticBrainz.take(2, now)
+        val low = if (measured) parseAcousticLow(http.get(acousticBrainzLowUrl(found), 16_000)) else emptyMap()
+        val high = if (measured) parseAcousticHigh(http.get(acousticBrainzHighUrl(found), 96_000)) else emptyMap()
+        // Recordings were identified but the allowance for measuring them is spent: ask again later.
+        if (found.isNotEmpty() && !measured) return
+        mbids.forEach { (songId, mbid) ->
+            val rhythm = mbid?.let(low::get)
+            val (tags, moodEnergy) = TagVocabulary.fromAcoustic(mbid?.let(high::get)?.moods.orEmpty())
+            val bpm = rhythm?.bpm
+            dao.replaceTags(songId, FeatureSource.ACOUSTICBRAINZ, tags.map { AlgoSongTag(songId, it.first, it.second.toDouble(), FeatureSource.ACOUSTICBRAINZ) })
             dao.upsertFeature(
                 AlgoSongFeature(
-                    songId = song.song.id,
-                    energy = null,
-                    bpm = track?.bpm,
-                    loudness = track?.gain,
-                    mbid = null,
-                    sources = FeatureSource.DEEZER,
-                    status = if (track != null) FeatureStatus.FOUND else FeatureStatus.MISSING,
+                    songId = songId,
+                    energy = moodEnergy?.let { estimateEnergy(it, bpm?.toFloat(), null)?.toDouble() },
+                    bpm = bpm,
+                    loudness = rhythm?.loudness,
+                    mbid = mbid,
+                    sources = FeatureSource.ACOUSTICBRAINZ,
+                    status = if (bpm != null || tags.isNotEmpty() || moodEnergy != null) FeatureStatus.FOUND else FeatureStatus.MISSING,
                     fetchedAt = now,
                 ),
             )
-            engine.features.invalidate(song.song.id)
+            engine.features.invalidate(songId)
         }
     }
 

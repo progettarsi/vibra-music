@@ -188,35 +188,89 @@ internal fun firstObjects(text: String, limit: Int): List<String> {
     return out
 }
 
-// ── Deezer ─────────────────────────────────────────────────────────────────────────
+// ── MusicBrainz recordings ─────────────────────────────────────────────────────────
 
-internal data class DeezerTrack(val bpm: Double?, val gain: Double?)
-
-internal fun deezerSearchUrl(title: String, artist: String) =
-    "https://api.deezer.com/search?q=${encode("$artist ${plainTitle(title)}".trim())}&limit=3"
-
-internal fun deezerTrackUrl(id: Long) = "https://api.deezer.com/track/$id"
-
-/** Id of the first result whose artist and length agree with the song that was asked about. */
-internal fun parseDeezerSearch(text: String?, artist: String, durationSec: Int): Long? {
-    val data = (parse(text) as? JsonObject)?.get("data") as? JsonArray ?: return null
-    val wanted = artist.trim().lowercase()
-    return data.firstNotNullOfOrNull { element ->
-        val track = element as? JsonObject ?: return@firstNotNullOfOrNull null
-        val name = (track["artist"] as? JsonObject)?.text("name")?.lowercase().orEmpty()
-        val length = track["duration"]?.jsonPrimitive?.intOrNull ?: 0
-        val sameArtist = wanted.isEmpty() || name.contains(wanted) || wanted.contains(name)
-        val sameLength = durationSec <= 0 || length <= 0 || kotlin.math.abs(length - durationSec) <= 8
-        if (sameArtist && sameLength) track["id"]?.jsonPrimitive?.longOrNull else null
-    }
+internal fun musicBrainzRecordingUrl(title: String, artist: String): String {
+    fun quoted(value: String) = "\"" + value.replace("\"", "") + "\""
+    val query = "recording:" + quoted(plainTitle(title)) + if (artist.isBlank()) "" else " AND artist:" + quoted(artist)
+    return "https://musicbrainz.org/ws/2/recording?query=${encode(query)}&fmt=json&limit=1"
 }
 
-/** Deezer answers 0 when it has no tempo for a track; that is "unknown", not "zero". */
-internal fun parseDeezerTrack(text: String?): DeezerTrack? {
-    val track = parse(text) as? JsonObject ?: return null
-    if (track["id"] == null) return null
-    return DeezerTrack(
-        bpm = track["bpm"]?.jsonPrimitive?.doubleOrNull?.takeIf { it in 40.0..240.0 },
-        gain = track["gain"]?.jsonPrimitive?.doubleOrNull,
+private val recordingId = Regex("\"id\":\"([0-9a-f]{8}-[0-9a-f-]{27})\"")
+private val recordingScore = Regex("\"score\":(\\d+)")
+private val recordingLength = Regex("\"length\":(\\d+)")
+
+/**
+ * Id of the first recording of a search. The answer lists every release of the recording and can
+ * be hundreds of kilobytes long, so only its start is downloaded: the id, the match score and the
+ * length come first, and that is all this needs.
+ */
+internal fun parseMusicBrainzRecording(text: String?, durationSec: Int, minScore: Int = 90): String? {
+    val body = text ?: return null
+    val start = body.indexOf("\"recordings\":[")
+    if (start < 0) return null
+    val head = body.substring(start, minOf(body.length, start + 1_500))
+    val id = recordingId.find(head)?.groupValues?.get(1) ?: return null
+    val score = recordingScore.find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    if (score < minScore) return null
+    val length = recordingLength.find(head)?.groupValues?.get(1)?.toLongOrNull()
+    // The same title can be a live take or an edit; a different length means a different recording.
+    if (durationSec > 0 && length != null && kotlin.math.abs(length / 1000 - durationSec) > 8) return null
+    return id
+}
+
+// ── AcousticBrainz ─────────────────────────────────────────────────────────────────
+
+/** What AcousticBrainz measured in a recording's audio. Probabilities are 0..1. */
+internal data class Acoustic(
+    val bpm: Double? = null,
+    val loudness: Double? = null,
+    val moods: Map<String, Double> = emptyMap(),
+)
+
+internal fun acousticBrainzLowUrl(mbids: List<String>) =
+    "https://acousticbrainz.org/api/v1/low-level?recording_ids=${mbids.joinToString(";")}" +
+        "&features=rhythm.bpm;lowlevel.average_loudness"
+
+internal fun acousticBrainzHighUrl(mbids: List<String>) =
+    "https://acousticbrainz.org/api/v1/high-level?recording_ids=${mbids.joinToString(";")}"
+
+private fun JsonObject.first(mbid: String): JsonObject? = ((this[mbid] as? JsonObject)?.get("0")) as? JsonObject
+
+/** Tempo and loudness by recording id; a recording AcousticBrainz never analysed is simply absent. */
+internal fun parseAcousticLow(text: String?): Map<String, Acoustic> {
+    val root = parse(text) as? JsonObject ?: return emptyMap()
+    return root.keys.mapNotNull { mbid ->
+        val entry = root.first(mbid) ?: return@mapNotNull null
+        val bpm = (entry["rhythm"] as? JsonObject)?.get("bpm")?.jsonPrimitive?.doubleOrNull?.takeIf { it in 40.0..240.0 }
+        val loudness = (entry["lowlevel"] as? JsonObject)?.get("average_loudness")?.jsonPrimitive?.doubleOrNull
+        mbid to Acoustic(bpm = bpm, loudness = loudness)
+    }.toMap()
+}
+
+// Classifier name to the label whose probability is wanted.
+private val acousticMoods =
+    mapOf(
+        "mood_happy" to "happy",
+        "mood_sad" to "sad",
+        "mood_relaxed" to "relaxed",
+        "mood_aggressive" to "aggressive",
+        "mood_party" to "party",
+        "mood_acoustic" to "acoustic",
+        "mood_electronic" to "electronic",
+        "danceability" to "danceable",
     )
+
+/** Mood probabilities by recording id. */
+internal fun parseAcousticHigh(text: String?): Map<String, Acoustic> {
+    val root = parse(text) as? JsonObject ?: return emptyMap()
+    return root.keys.mapNotNull { mbid ->
+        val high = root.first(mbid)?.get("highlevel") as? JsonObject ?: return@mapNotNull null
+        val moods =
+            acousticMoods.mapNotNull { (classifier, label) ->
+                val all = (high[classifier] as? JsonObject)?.get("all") as? JsonObject
+                all?.get(label)?.jsonPrimitive?.doubleOrNull?.let { label to it.coerceIn(0.0, 1.0) }
+            }.toMap()
+        if (moods.isEmpty()) null else mbid to Acoustic(moods = moods)
+    }.toMap()
 }

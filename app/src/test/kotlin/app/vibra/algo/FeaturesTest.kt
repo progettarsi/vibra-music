@@ -5,17 +5,18 @@ import app.vibra.algo.features.TagVocabulary
 import app.vibra.algo.features.estimateEnergy
 import app.vibra.algo.features.mergeTags
 import app.vibra.algo.home.AlgoHomePlan
-import app.vibra.algo.net.deezerSearchUrl
+import app.vibra.algo.net.acousticBrainzLowUrl
 import app.vibra.algo.net.firstObjects
 import app.vibra.algo.net.musicBrainzArtistUrl
-import app.vibra.algo.net.parseDeezerSearch
-import app.vibra.algo.net.parseDeezerTrack
+import app.vibra.algo.net.musicBrainzRecordingUrl
+import app.vibra.algo.net.parseAcousticHigh
+import app.vibra.algo.net.parseAcousticLow
+import app.vibra.algo.net.parseMusicBrainzRecording
 import app.vibra.algo.net.parseMusicBrainzArtist
 import app.vibra.algo.net.parseSimilarArtists
 import app.vibra.algo.net.parseTopRecordings
 import app.vibra.algo.net.plainTitle
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,19 +94,48 @@ class FeaturesTest {
     }
 
     @Test
-    fun deezerMatchesOnArtistAndLengthAndTreatsZeroTempoAsUnknown() {
-        val search =
-            """{"data":[{"id":1,"duration":200,"artist":{"name":"Someone Else"}},""" +
-                """{"id":2,"duration":354,"artist":{"name":"Queen"}}],"total":2}"""
-        assertEquals(2L, parseDeezerSearch(search, "Queen", 355))
-        assertNull(parseDeezerSearch(search, "Queen", 120))
-        assertNull(parseDeezerSearch("""{"data":[],"total":0}""", "Queen", 355))
-        assertEquals(128.0, parseDeezerTrack("""{"id":3,"bpm":128.0,"gain":-9.5}""")!!.bpm!!, 1e-9)
-        val unknown = parseDeezerTrack("""{"id":3135556,"bpm":0,"gain":-12.4}""")
-        assertNotNull(unknown)
-        assertNull(unknown!!.bpm)
-        assertEquals(-12.4, unknown.gain!!, 1e-9)
-        assertNull(parseDeezerTrack("""{"error":{"code":800}}"""))
+    fun aRecordingIsIdentifiedFromTheStartOfAnAnswerCutShort() {
+        val id = "b1a9c0e9-d987-4042-ae91-78d6a3267d69"
+        val body =
+            """{"created":"x","count":234,"offset":0,"recordings":[{"id":"$id","score":100,""" +
+                """"artist-credit-id":"edbf1ee2-3861-3d95-b971-8f243cbc7e54","title":"Bohemian Rhapsody","length":355106,""" +
+                """"artist-credit":[{"name":"Queen","artist":{"id":"0383dadf-2a4e-4d10-a46a-e9e041da8eb3"}}],"releases":[{"id":"90d2"""
+        assertEquals(id, parseMusicBrainzRecording(body, 355))
+        assertEquals(id, parseMusicBrainzRecording(body, 0))
+        // Same title, another length: a live take or an edit, not this song.
+        assertNull(parseMusicBrainzRecording(body, 200))
+        assertNull(parseMusicBrainzRecording(body.replace("\"score\":100", "\"score\":70"), 355))
+        assertNull(parseMusicBrainzRecording("""{"created":"x","count":0,"recordings":[]}""", 355))
+        assertNull(parseMusicBrainzRecording(null, 355))
+        assertTrue(musicBrainzRecordingUrl("Song (Official Video)", "Artist").contains("recording%3A%22Song%22+AND+artist%3A%22Artist%22"))
+    }
+
+    @Test
+    fun acousticBrainzGivesTempoAndMoodAndSaysNothingAboutWhatItNeverHeard() {
+        val low = """{"m1":{"0":{"lowlevel":{"average_loudness":0.125},"rhythm":{"bpm":140.28}}},"m2":{"0":{"rhythm":{"bpm":0}}}}"""
+        val rhythm = parseAcousticLow(low)
+        assertEquals(140.28, rhythm.getValue("m1").bpm!!, 1e-9)
+        assertEquals(0.125, rhythm.getValue("m1").loudness!!, 1e-9)
+        assertNull(rhythm.getValue("m2").bpm)
+        assertTrue(parseAcousticLow("""{"mbid_mapping":{}}""").isEmpty())
+        assertTrue(parseAcousticLow("oops").isEmpty())
+
+        val high =
+            """{"m1":{"0":{"highlevel":{"mood_relaxed":{"all":{"not_relaxed":0.02,"relaxed":0.98},"value":"relaxed"},""" +
+                """"mood_party":{"all":{"not_party":0.52,"party":0.48}},"mood_aggressive":{"all":{"aggressive":0.12,"not_aggressive":0.88}},""" +
+                """"mood_sad":{"all":{"not_sad":0.38,"sad":0.62}}},"metadata":{}}},"mbid_mapping":{}}"""
+        val moods = parseAcousticHigh(high).getValue("m1").moods
+        assertEquals(0.98, moods.getValue("relaxed"), 1e-9)
+        assertEquals(0.48, moods.getValue("party"), 1e-9)
+        assertEquals(1, parseAcousticHigh(high).size)
+
+        val (tags, energy) = TagVocabulary.fromAcoustic(moods)
+        assertEquals(setOf("chill", "sad"), tags.map { it.first }.toSet())
+        assertTrue(energy!! < 0.25f)
+        val (none, unknown) = TagVocabulary.fromAcoustic(emptyMap())
+        assertTrue(none.isEmpty())
+        assertNull(unknown)
+        assertTrue(acousticBrainzLowUrl(listOf("a", "b")).contains("recording_ids=a;b&features=rhythm.bpm"))
     }
 
     @Test
@@ -116,7 +146,6 @@ class FeaturesTest {
         assertEquals("Song", plainTitle("Song - Remastered 2011"))
         assertEquals("Song (Part II)", plainTitle("Song (Part II)"))
         assertEquals("(Official Video)", plainTitle("(Official Video)"))
-        assertTrue(deezerSearchUrl("Song (Official Video)", "Artist").endsWith("q=Artist+Song&limit=3"))
     }
 
     @Test

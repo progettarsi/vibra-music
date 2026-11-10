@@ -75,7 +75,7 @@ internal object AlgoTuning {
     const val POOL_REQUESTS_PER_DAY = 40
     const val POOL_LOW_WATER = 40
     const val MUSICBRAINZ_PER_DAY = 30
-    const val DEEZER_PER_DAY = 60
+    const val ACOUSTICBRAINZ_PER_DAY = 20
     const val LISTENBRAINZ_PER_DAY = 12
     const val MOOD_CRAWL_EVERY_MS = 6 * 60 * MINUTE_MS
     const val MISS_RETRY_MS = 30 * DAY_MS
