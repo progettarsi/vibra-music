@@ -22,6 +22,8 @@ data class SongArtistRef(val songId: String, val artistId: String)
 
 data class LoudnessRow(val id: String, val loudnessDb: Double?)
 
+data class PlaylistCountRow(val songId: String, val playlists: Int)
+
 data class ArtistNameRow(val name: String)
 
 data class LikedSongRef(val id: String, val likedDate: Long?)
@@ -138,6 +140,40 @@ interface AlgoDao {
 
     @Query("SELECT id, likedDate FROM song WHERE liked = 1 AND isPodcast = 0")
     suspend fun likedSongs(): List<LikedSongRef>
+
+    // The library as the engine reads it: likes, saved songs, playlists, follows, saved albums.
+
+    @Query("SELECT id FROM song WHERE inLibrary IS NOT NULL AND isPodcast = 0")
+    suspend fun savedSongIds(): List<String>
+
+    @Query(
+        "SELECT map.songId AS songId, COUNT(DISTINCT map.playlistId) AS playlists FROM playlist_song_map map " +
+            "JOIN playlist ON playlist.id = map.playlistId WHERE playlist.isHidden = 0 GROUP BY map.songId",
+    )
+    suspend fun playlistSongCounts(): List<PlaylistCountRow>
+
+    @Query("SELECT id FROM artist WHERE bookmarkedAt IS NOT NULL AND blockedAt IS NULL")
+    suspend fun followedArtistIds(): List<String>
+
+    @Query(
+        "SELECT map.artistId FROM album_artist_map map JOIN album ON album.id = map.albumId " +
+            "WHERE album.bookmarkedAt IS NOT NULL OR album.inLibrary IS NOT NULL OR album.likedDate IS NOT NULL",
+    )
+    suspend fun savedAlbumArtistIds(): List<String>
+
+    @Query("SELECT DISTINCT localId FROM spotify_import WHERE kind = :kind")
+    suspend fun spotifyImported(kind: String): List<String>
+
+    @Query("DELETE FROM spotify_import WHERE kind = :kind")
+    suspend fun clearSpotifyImported(kind: String)
+
+    /** Changes whenever anything the library prior is computed from is added or removed. */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM song WHERE liked = 1) + 7 * (SELECT COUNT(*) FROM song WHERE inLibrary IS NOT NULL) " +
+            "+ 31 * (SELECT COUNT(*) FROM playlist_song_map) + 131 * (SELECT COUNT(*) FROM artist WHERE bookmarkedAt IS NOT NULL) " +
+            "+ 1031 * (SELECT COUNT(*) FROM album WHERE bookmarkedAt IS NOT NULL) + 7919 * (SELECT COUNT(*) FROM spotify_import)",
+    )
+    fun librarySignature(): kotlinx.coroutines.flow.Flow<Long>
 
     @Query("SELECT id, duration, liked, inLibrary, isLocal FROM song WHERE id IN (:ids)")
     suspend fun songFacts(ids: List<String>): List<SongFactRow>

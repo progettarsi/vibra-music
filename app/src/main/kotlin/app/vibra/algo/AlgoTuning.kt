@@ -30,6 +30,21 @@ internal object AlgoTuning {
     const val BUCKET_WEIGHT = 0.4
     const val KNOWN_POSITIVE = 0.9
 
+    // What the library says before any listening (likes, saved, playlists, follows, Spotify).
+    const val LIBRARY_WEIGHT = 0.35
+    const val LIBRARY_LIKED = 2.0
+    const val LIBRARY_SAVED = 0.8
+    const val LIBRARY_PLAYLIST = 1.0
+    const val LIBRARY_PLAYLIST_MORE = 0.5
+    const val LIBRARY_SPOTIFY_TOP = 2.5
+    const val LIBRARY_SONG_CAP = 4.0
+    const val LIBRARY_FOLLOWED = 2.0
+    const val LIBRARY_SAVED_ALBUM = 0.8
+    const val LIBRARY_ARTIST_FROM_SONG = 0.4
+    const val LIBRARY_ARTIST_FROM_SONGS_CAP = 2.0
+    const val LIBRARY_ARTIST_CAP = 4.0
+    const val LIBRARY_REFRESH_DELAY_MS = 3_000L
+
     // The last minutes.
     const val SESSION_ALPHA = 0.3f
     const val SESSION_HALF_LIFE_MS = 20 * MINUTE_MS

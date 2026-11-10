@@ -2,7 +2,6 @@
 package app.vibra.algo
 
 import app.vibra.algo.db.HistoryPlay
-import app.vibra.algo.db.LikedSongRef
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ExploreState
 import app.vibra.algo.profile.GLOBAL_BUCKET
@@ -183,7 +182,7 @@ class ProfileTest {
         val plays =
             List(10) { HistoryPlay("loved", stored(monday.minusDays(it.toLong())), 170_000, 180) } +
                 HistoryPlay("tried", stored(monday), 35_000, 240)
-        val result = backfill(plays, mapOf("loved" to listOf("artist")), listOf(LikedSongRef("liked", null)), now, zone)
+        val result = backfill(plays, mapOf("loved" to listOf("artist")), now, zone)
         fun score(kind: AffinityKind, ref: String, bucket: Int) =
             result.affinities.firstOrNull { it.kind == kind.code && it.ref == ref && it.bucket == bucket }?.score ?: 0.0
         assertTrue(score(AffinityKind.SONG, "loved", GLOBAL_BUCKET) > 5.0)
@@ -192,7 +191,6 @@ class ProfileTest {
         assertTrue(score(AffinityKind.SONG, "loved", 1) > 0.0)
         assertTrue(score(AffinityKind.SONG, "loved", 5) > 0.0)
         assertEquals(0.0, score(AffinityKind.SONG, "tried", GLOBAL_BUCKET), 1e-9)
-        assertEquals(3.0, score(AffinityKind.SONG, "liked", GLOBAL_BUCKET), 1e-9)
         // Eleven plays of two songs: a listener who repeats.
         assertTrue(result.explore.single().let { it.alpha / (it.alpha + it.beta) } < 0.1)
     }

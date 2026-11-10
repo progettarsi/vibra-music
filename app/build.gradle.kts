@@ -44,6 +44,9 @@ val apiBearerToken = System.getenv("API_BEARER_TOKEN")?.trim()
 val vibraUpdateUrl =
     System.getenv("VIBRA_UPDATE_URL")?.trim()?.takeIf { it.isNotEmpty() }
         ?: localProperties.getProperty("VIBRA_UPDATE_URL")?.trim()?.takeIf { it.isNotEmpty() }
+// Vibra (custom-algo, personal testing only): -PvibraBeta=true builds the optimized release as a separate
+// "vibra beta" app (own id, no self-update). Never published.
+val vibraBeta = providers.gradleProperty("vibraBeta").orNull == "true"
 val vibraReleaseUpdateUrl = "https://api.github.com/repos/progettarsi/vibra-music/releases/latest"
 
 // Vibra: signing material belongs to the user and never lives in versioned configuration.
@@ -69,8 +72,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = 27
-        versionName = "1.7.1"
+        versionCode = if (vibraBeta) 28 else 27
+        versionName = if (vibraBeta) "1.8.0-beta1" else "1.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -203,9 +206,12 @@ android {
         maybeCreate("benchmark").assets.srcDir("src/motionQa/assets")
     }
 
+    if (vibraBeta) sourceSets.getByName("release").res.srcDir("src/betaLabel/res")
+
     buildTypes {
         release {
-            buildConfigField("String", "VIBRA_UPDATE_URL", (vibraUpdateUrl ?: vibraReleaseUpdateUrl).asBuildConfigString())
+            if (vibraBeta) applicationIdSuffix = ".beta"
+            buildConfigField("String", "VIBRA_UPDATE_URL", (if (vibraBeta) "" else (vibraUpdateUrl ?: vibraReleaseUpdateUrl)).asBuildConfigString())
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true

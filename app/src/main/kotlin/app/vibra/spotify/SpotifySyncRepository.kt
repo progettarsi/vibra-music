@@ -63,7 +63,8 @@ class SpotifySyncRepository @Inject constructor(
                 job = null
                 lastAttempt = 0L
                 mutable.value = SpotifySyncState()
-                if (!it.isNullOrBlank()) sync()
+                // Signed out of Spotify: its listening data stops conditioning the recommendations.
+                if (it.isNullOrBlank()) database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG) else sync()
             }
         }
         scope.launch {
@@ -184,6 +185,30 @@ class SpotifySyncRepository @Inject constructor(
                         mutable.update { it.copy(imported = it.imported + 1) }
                     }
                 }
+                guard()
+                // What the account plays most on Spotify. Only the personalization engine reads it,
+                // so it stays out of the counts above: a failure here must not mark the import partial.
+                try {
+                    val top = listOf("short_term", "medium_term").flatMap { Spotify.topTracks(timeRange = it).getOrThrow().items }.distinctBy { it.id }
+                    val matched = coroutineScope {
+                        top.map { track -> async { gate.withPermit {
+                            guard()
+                            val cached = database.spotifyImport(account, "song", track.id)?.let { database.song(it.localId).first() }
+                            val metadata = if (cached != null) null else SpotifyPlaybackResolver.resolveToMetadata(track)
+                            val id = cached?.id ?: metadata?.id
+                            if (id != null && metadata != null) database.withTransaction {
+                                insert(metadata)
+                                saveSpotifyImport(SpotifyImportMap(account, "song", track.id, id))
+                            }
+                            id?.let { track.id to it }
+                        } } }.awaitAll().filterNotNull()
+                    }
+                    guard()
+                    if (matched.isNotEmpty()) database.withTransaction {
+                        database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG)
+                        matched.forEach { (source, id) -> saveSpotifyImport(SpotifyImportMap(account, app.vibra.algo.SPOTIFY_TOP_SONG, source, id)) }
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                 guard()
                 val now = System.currentTimeMillis()
                 if (mutable.value.errors == 0 && mutable.value.unmatched == 0) context.dataStore.edit { it[completedKey] = now }

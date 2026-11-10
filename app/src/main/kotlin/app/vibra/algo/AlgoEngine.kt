@@ -12,11 +12,13 @@ import app.vibra.algo.features.FeatureStore
 import app.vibra.algo.pool.CandidatePool
 import app.vibra.algo.steer.QueueSteering
 import app.vibra.algo.work.AlgoMaintenanceWorker
+import app.vibra.algo.profile.LibraryFacts
 import app.vibra.algo.profile.ProfileStore
 import app.vibra.algo.profile.backfill
 import app.vibra.algo.profile.bucketOf
 import app.vibra.algo.profile.deltasFor
 import app.vibra.algo.profile.exploreEvidence
+import app.vibra.algo.profile.libraryPrior
 import app.vibra.algo.profile.outcomeDelta
 import app.vibra.algo.session.SessionEvent
 import app.vibra.algo.session.SessionState
@@ -40,7 +42,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -49,6 +54,9 @@ import moe.rukamori.archivetune.utils.dataStore
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Kind under which the Spotify import records the account's most played songs. */
+const val SPOTIFY_TOP_SONG = "top_song"
 
 /** One line of the debug inspector: what the engine understood about a track. */
 data class InspectorRow(
@@ -68,7 +76,7 @@ data class InspectorRow(
  *
  * Everything that changes the profile runs on one worker, in order, off the main thread.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @Singleton
 class AlgoEngine @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -140,15 +148,44 @@ class AlgoEngine @Inject constructor(
             // would say "done" about a library that was never read.
             if (profile.size == 0 && dao.signalCount() == 0 && !profile.wasReset) {
                 val artists = dao.songArtists().groupBy({ it.songId }, { it.artistId })
-                val result = backfill(dao.historyPlays(), artists, dao.likedSongs(), now)
+                val result = backfill(dao.historyPlays(), artists, now)
                 profile.replace(result.affinities, result.explore)
             }
         } catch (error: Exception) {
             Timber.w("Algo warm-up failed: %s", error.javaClass.simpleName)
+        }
+        try {
+            refreshLibrary()
+        } catch (error: Exception) {
+            Timber.w("Algo library read failed: %s", error.javaClass.simpleName)
         } finally {
             ready.complete(Unit)
         }
         if (active) pool.requestRefill()
+        // The library is read again a moment after it changes: a like, a new playlist, a Spotify
+        // import that just finished. Nothing is stored; the prior is recomputed from the library.
+        dao.librarySignature().distinctUntilChanged().drop(1).debounce(AlgoTuning.LIBRARY_REFRESH_DELAY_MS).collect {
+            try {
+                refreshLibrary()
+            } catch (error: Exception) {
+                Timber.w("Algo library read failed: %s", error.javaClass.simpleName)
+            }
+        }
+    }
+
+    private suspend fun refreshLibrary() {
+        profile.library =
+            libraryPrior(
+                LibraryFacts(
+                    liked = dao.likedSongs().mapTo(HashSet()) { it.id },
+                    saved = dao.savedSongIds().toHashSet(),
+                    inPlaylists = dao.playlistSongCounts().associate { it.songId to it.playlists },
+                    followedArtists = dao.followedArtistIds().toHashSet(),
+                    savedAlbumArtists = dao.savedAlbumArtistIds(),
+                    spotifyTop = dao.spotifyImported(SPOTIFY_TOP_SONG).toHashSet(),
+                    songArtists = dao.songArtists().groupBy({ it.songId }, { it.artistId }),
+                ),
+            )
     }
 
     private fun submit(raw: RawSignal) {

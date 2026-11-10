@@ -56,6 +56,10 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
 
     val size get() = affinities.size
 
+    /** What the library says (likes, saved, playlists, follows); replaced whole when the library changes. */
+    @Volatile
+    var library = LibraryPrior.EMPTY
+
     /** The listener asked to start from zero: the history must not be read back in. */
     val wasReset get() = explore.containsKey(RESET_MARK)
 
@@ -85,11 +89,21 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
     override fun affinity(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double {
         val always = raw(kind, ref, GLOBAL_BUCKET, now)
         val moment = if (bucket == GLOBAL_BUCKET) 0.0 else raw(kind, ref, bucket, now)
-        return tanh(AlgoTuning.GLOBAL_WEIGHT * always + AlgoTuning.BUCKET_WEIGHT * moment)
+        val standing =
+            when (kind) {
+                AffinityKind.SONG -> library.songs[ref]
+                AffinityKind.ARTIST -> library.artists[ref]
+                AffinityKind.TAG -> null
+            } ?: 0.0
+        return tanh(
+            AlgoTuning.GLOBAL_WEIGHT * always + AlgoTuning.BUCKET_WEIGHT * moment + AlgoTuning.LIBRARY_WEIGHT * standing,
+        )
     }
 
+    /** Heard through before, or put in the library by the listener: either way, not a discovery. */
     override fun known(songId: String): Boolean =
-        (affinities[AffinityKey(AffinityKind.SONG.code, songId, GLOBAL_BUCKET)]?.pos ?: 0.0) >= AlgoTuning.KNOWN_POSITIVE
+        (affinities[AffinityKey(AffinityKind.SONG.code, songId, GLOBAL_BUCKET)]?.pos ?: 0.0) >= AlgoTuning.KNOWN_POSITIVE ||
+            songId in library.songs
 
     override fun fatigue(songId: String, now: Long): Double {
         var day = 0
@@ -150,18 +164,24 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
      * nearly everything, so rules about discoveries are relaxed until the profile has grown.
      */
     fun confidence(): Double {
-        val known = affinities.entries.count {
+        val heard = affinities.entries.count {
             it.key.kind == AffinityKind.SONG.code && it.key.bucket == GLOBAL_BUCKET && it.value.pos >= AlgoTuning.KNOWN_POSITIVE
         }
+        // A library says what the listener knows as surely as their plays do (overlap is not worth counting out).
+        val known = maxOf(heard, library.songs.size)
         return (known / AlgoTuning.CONFIDENT_KNOWN_SONGS).coerceIn(0.0, 1.0)
     }
 
     /** Strongest entries of a kind, for the Home planner and the inspector. */
     fun top(kind: AffinityKind, bucket: Int, limit: Int, now: Long): List<Pair<String, Double>> =
-        affinities.keys
-            .asSequence()
-            .filter { it.kind == kind.code && it.bucket == GLOBAL_BUCKET }
-            .map { it.ref to affinity(kind, it.ref, bucket, now) }
+        (affinities.keys.asSequence().filter { it.kind == kind.code && it.bucket == GLOBAL_BUCKET }.map { it.ref } +
+            when (kind) {
+                AffinityKind.SONG -> library.songs.keys.asSequence()
+                AffinityKind.ARTIST -> library.artists.keys.asSequence()
+                AffinityKind.TAG -> emptySequence()
+            })
+            .distinct()
+            .map { it to affinity(kind, it, bucket, now) }
             .filter { it.second > 0.0 }
             .sortedByDescending { it.second }
             .take(limit)

@@ -8,7 +8,6 @@ import app.vibra.algo.AlgoTuning
 import app.vibra.algo.db.AlgoAffinity
 import app.vibra.algo.db.AlgoExplore
 import app.vibra.algo.db.HistoryPlay
-import app.vibra.algo.db.LikedSongRef
 import app.vibra.algo.signal.Outcome
 import app.vibra.algo.signal.SignalSource
 import java.time.ZoneId
@@ -18,12 +17,12 @@ internal class BackfillResult(val affinities: List<AlgoAffinity>, val explore: L
 /**
  * Builds a first profile from the listening history the app already keeps, so an existing library
  * does not start from nothing. The history only holds plays that passed the history threshold, so
- * it carries no skips: it can say what was liked, not what was rejected.
+ * it carries no skips: it can say what was liked, not what was rejected. Likes, saved songs and
+ * playlists are not read here: they are a standing fact about the library (see [LibraryPrior]).
  */
 internal fun backfill(
     plays: List<HistoryPlay>,
     artists: Map<String, List<String>>,
-    liked: List<LikedSongRef>,
     now: Long,
     zone: ZoneId = ZoneId.systemDefault(),
 ): BackfillResult {
@@ -56,10 +55,6 @@ internal fun backfill(
             recentPlays++
             recentSongs += play.songId
         }
-    }
-    liked.forEach { song ->
-        val at = song.likedDate?.let { historyInstant(it, zone) }?.coerceAtMost(now) ?: now
-        addSong(song.id, GLOBAL_BUCKET, outcomeDelta(Outcome.LIKED, SignalSource.OTHER), at)
     }
 
     val prior = explorePrior(recentSongs.size, recentPlays)
