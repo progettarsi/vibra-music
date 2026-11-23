@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.playback
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -56,15 +57,18 @@ internal class ConnectionSession(
     private val listener: Player.Listener,
 ) {
     @Volatile
-    var isDisposed: Boolean = false
-        private set
+    private var disposed: Boolean = false
+    private val disposedState = mutableStateOf(false)
+
+    val isDisposed: Boolean
+        get() = disposedState.value || disposed
 
     private var attached = false
     private val jobs = mutableListOf<Job>()
 
     fun attach() {
         synchronized(this) {
-            if (isDisposed || attached) return
+            if (disposed || attached) return
             attached = true
             player.addListener(listener)
         }
@@ -73,7 +77,7 @@ internal class ConnectionSession(
     fun track(job: Job): Job {
         val shouldCancel =
             synchronized(this) {
-                if (isDisposed) {
+                if (disposed) {
                     true
                 } else {
                     jobs.add(job)
@@ -85,15 +89,16 @@ internal class ConnectionSession(
     }
 
     inline fun runIfActive(block: () -> Unit) {
-        if (!isDisposed) block()
+        if (!disposed) block()
     }
 
     fun dispose() {
         val toCancel: List<Job>
         val shouldDetach: Boolean
         synchronized(this) {
-            if (isDisposed) return
-            isDisposed = true
+            if (disposed) return
+            disposed = true
+            disposedState.value = true
             shouldDetach = attached
             attached = false
             toCancel = jobs.toList()

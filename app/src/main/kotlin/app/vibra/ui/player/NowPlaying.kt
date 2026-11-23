@@ -15,7 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import app.vibra.domain.playback.PlaybackFacade
@@ -170,24 +173,27 @@ fun rememberPlaybackPosition(
 ): PlaybackPositionState {
     val state = remember(player) { PlaybackPositionState(player) }
     val shown by rememberUpdatedState(active)
-    LaunchedEffect(state, isPlaying, mediaId) {
-        snapshotFlow { shown() }.collectLatest { activeNow ->
-            if (!activeNow) return@collectLatest
-            val listener = object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) state.resample()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, state, isPlaying, mediaId) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { shown() }.collectLatest { activeNow ->
+                if (!activeNow) return@collectLatest
+                val listener = object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) state.resample()
+                    }
                 }
-            }
-            player.addListener(listener)
-            try {
-                state.resample()
-                if (!isPlaying) awaitCancellation()
-                while (true) {
-                    delay(250)
+                player.addListener(listener)
+                try {
                     state.resample()
+                    if (!isPlaying) awaitCancellation()
+                    while (true) {
+                        delay(250)
+                        state.resample()
+                    }
+                } finally {
+                    player.removeListener(listener)
                 }
-            } finally {
-                player.removeListener(listener)
             }
         }
     }

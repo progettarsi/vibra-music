@@ -82,7 +82,7 @@ class VibraItemActions internal constructor(
             is SongItem -> playSong(item)
             is AlbumItem -> navController.navigateToAlbum(item.id)
             is ArtistItem -> navController.navigateToArtist(item.id)
-            is PlaylistItem -> navController.navigate("online_playlist/${item.id}")
+            is PlaylistItem -> navController.navigate("online_playlist/${Uri.encode(item.id)}")
             is PodcastItem -> navController.navigate("podcast/${Uri.encode(item.browseId)}")
             is EpisodeItem -> play(item)
         }
@@ -142,7 +142,7 @@ class VibraItemActions internal constructor(
             is Song -> playSongs(listOf(item), 0)
             is Album -> navController.navigateToAlbum(item.id)
             is Artist -> navController.navigateToArtist(item.id)
-            is Playlist -> navController.navigate("local_playlist/${item.id}")
+            is Playlist -> navController.navigate("local_playlist/${Uri.encode(item.id)}")
         }
     }
 

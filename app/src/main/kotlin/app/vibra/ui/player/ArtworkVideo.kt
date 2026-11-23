@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,9 +44,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.innertube.YouTube
@@ -129,18 +131,12 @@ internal class ArtworkVideoPlayback(
     private var seekLead = InitialSeekLeadMillis
     private var seeking = false
 
-    /** Builds the player the first time [active] holds, then keeps it following [master]. */
+    /** Builds the player while [prepareWhen] holds (releasing it after parking), then keeps it following [master] while [active] holds. */
     suspend fun follow(
         master: Player,
         active: () -> Boolean,
         prepareWhen: () -> Boolean = active,
     ) = coroutineScope {
-        snapshotFlow(prepareWhen).first { it }
-        // It starts where the audio will be once it is ready, so its first frame — the one
-        // the cover dissolves into — is already the right one (not the video's opening).
-        val video = build(startAt = master.currentPosition + if (master.isPlaying) seekLead else 0L)
-        seeking = master.isPlaying
-        player = video
         val listener =
             object : Player.Listener {
                 override fun onEvents(
@@ -158,17 +154,40 @@ internal class ArtworkVideoPlayback(
                     }
                 }
             }
-        master.addListener(listener)
-        // Lo stesso ciclo di sincronizzazione si sveglia anche sulla soglia di visibilità.
-        val activeChanges = launch { snapshotFlow(active).collect { nudge.trySend(Unit) } }
-        try {
-            while (!failed) {
-                val wait = align(video, master, active())
-                withTimeoutOrNull(wait) { nudge.receive() }
+        snapshotFlow(prepareWhen).collectLatest { wanted ->
+            if (!wanted) {
+                player?.playWhenReady = false
+                delay(ParkDelayMillis)
+                if (player != null) {
+                    hasFrame = false
+                    seeking = false
+                    release()
+                }
+                return@collectLatest
             }
-        } finally {
-            activeChanges.cancel()
-            master.removeListener(listener)
+            if (failed) return@collectLatest
+            // It starts where the audio will be once it is ready, so its first frame — the one
+            // the cover dissolves into — is already the right one (not the video's opening).
+            val video = player ?: build(startAt = master.currentPosition + if (master.isPlaying) seekLead else 0L).also {
+                seeking = master.isPlaying
+                player = it
+            }
+            snapshotFlow(active).collectLatest { activeNow ->
+                if (!activeNow || failed) {
+                    video.playWhenReady = false
+                    return@collectLatest
+                }
+                master.addListener(listener)
+                try {
+                    while (!failed) {
+                        val wait = align(video, master, true)
+                        withTimeoutOrNull(wait) { nudge.receive() }
+                    }
+                } finally {
+                    master.removeListener(listener)
+                    video.playWhenReady = false
+                }
+            }
         }
     }
 
@@ -303,18 +322,20 @@ internal fun ArtworkVideoSurface(
     }
     val video = playback.player ?: return
     val bandZoom = videoBandZoom(stream.aspectRatio, pictureAspect)
-    AndroidView(
-        factory = { viewContext -> TextureView(viewContext).also(video::setVideoTextureView) },
-        onRelease = video::clearVideoTextureView,
-        modifier =
-            modifier
-                .centreCrop(stream.aspectRatio)
-                .graphicsLayer {
-                    alpha = playback.reveal.value * visibility()
-                    scaleX = bandZoom
-                    scaleY = bandZoom
-                },
-    )
+    key(video) {
+        AndroidView(
+            factory = { viewContext -> TextureView(viewContext).also(video::setVideoTextureView) },
+            onRelease = video::clearVideoTextureView,
+            modifier =
+                modifier
+                    .centreCrop(stream.aspectRatio)
+                    .graphicsLayer {
+                        alpha = playback.reveal.value * visibility()
+                        scaleX = bandZoom
+                        scaleY = bandZoom
+                    },
+        )
+    }
 }
 
 /** Measures the content to cover the incoming box at [aspectRatio], centred (the box clips it). */
@@ -353,6 +374,9 @@ private object VideoHttp {
 
 /** How long the track's own resolution is given to bring the video before asking for it. */
 private const val RequestDelayMillis = 1_500L
+
+/** Time the closed/backgrounded video player stays warm before releasing its MediaCodec decoder. */
+private const val ParkDelayMillis = 2_000L
 
 /** How often the video is checked against the audio (events also trigger a check). */
 private const val SyncIntervalMillis = 500L

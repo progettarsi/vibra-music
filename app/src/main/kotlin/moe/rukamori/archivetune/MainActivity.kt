@@ -286,7 +286,9 @@ class MainActivity : ComponentActivity() {
             }
 
         if (shouldStopOnTaskClear) {
-            playerConnection?.service?.stopAndClearPlayback(clearPersistentState = true)
+            playerConnection
+                ?.takeUnless { it.isDisposed }
+                ?.let { conn -> runCatching { conn.service.stopAndClearPlayback(clearPersistentState = true) } }
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }
@@ -670,8 +672,12 @@ class MainActivity : ComponentActivity() {
     ) {
         if (intent == null) return
         intent.getStringExtra("navigate_to")?.takeIf { it.isNotBlank() }?.let { route ->
-            navController.navigate(route) {
-                launchSingleTop = true
+            if (isAllowedInternalNavigationRoute(route)) {
+                runCatching {
+                    navController.navigate(route) {
+                        launchSingleTop = true
+                    }
+                }.onFailure { reportException(it) }
             }
             intent.removeExtra("navigate_to")
             return
@@ -823,7 +829,7 @@ class MainActivity : ComponentActivity() {
                                 }.onFailure { reportException(it) }
                         }
                     } else {
-                        navController.navigate("online_playlist/$playlistId")
+                        navController.navigate("online_playlist/${Uri.encode(playlistId)}")
                     }
                 }
             }
@@ -904,7 +910,7 @@ class MainActivity : ComponentActivity() {
                                     pendingDeepLinkQueue = YouTubeQueue.playlist(it)
                                     startMusicServiceSafely()
                                     playPendingDeepLinkQueueIfReady()
-                                } ?: navController.navigate("online_playlist/$playlistId")
+                                } ?: navController.navigate("online_playlist/${Uri.encode(playlistId)}")
                             }.onFailure {
                                 reportException(it)
                             }
@@ -913,6 +919,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun isAllowedInternalNavigationRoute(route: String): Boolean =
+        route.startsWith("music_recognition/details/")
 
     private fun android.net.Uri.requestsShuffledPlayback(): Boolean {
         val value = getQueryParameter("shuffle")?.trim()?.lowercase(Locale.US) ?: return false

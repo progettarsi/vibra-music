@@ -135,6 +135,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
@@ -1802,18 +1803,21 @@ internal fun SleepTimerButton(
     val active = timer.isActive
     val endOfSong = stringResource(R.string.end_of_song)
     val latestShown by rememberUpdatedState(shown)
-    val label by produceState(initialValue = "", timer.triggerTime, timer.pauseWhenSongEnd) {
-        snapshotFlow { latestShown() }.collectLatest { visible ->
-            if (!visible) return@collectLatest
-            while (true) {
-                value =
-                    when {
-                        timer.triggerTime > 0 -> makeTimeString((timer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L))
-                        timer.pauseWhenSongEnd -> endOfSong
-                        else -> ""
-                    }
-                if (timer.triggerTime <= 0) break
-                delay(1_000)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val label by produceState(initialValue = "", lifecycleOwner, timer.triggerTime, timer.pauseWhenSongEnd) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { latestShown() }.collectLatest { visible ->
+                if (!visible) return@collectLatest
+                while (true) {
+                    value =
+                        when {
+                            timer.triggerTime > 0 -> makeTimeString((timer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L))
+                            timer.pauseWhenSongEnd -> endOfSong
+                            else -> ""
+                        }
+                    if (timer.triggerTime <= 0) break
+                    delay(1_000)
+                }
             }
         }
     }
