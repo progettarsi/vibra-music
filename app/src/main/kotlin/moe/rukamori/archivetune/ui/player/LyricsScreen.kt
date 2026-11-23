@@ -230,7 +230,7 @@ fun LyricsScreen(
     val isLoading = playbackState == STATE_BUFFERING || sliderPosition != null
     val orientation = LocalConfiguration.current.orientation
     val seekTo = { position: Long ->
-        player.seekTo(position)
+        playerConnection.seekTo(position)
         positionState.longValue = position
     }
     val controls: @Composable (Modifier) -> Unit = { controlsModifier ->
@@ -253,7 +253,7 @@ fun LyricsScreen(
                 hapticClick()
                 playerConnection.seekToPrevious()
             },
-            onPlayPauseClick = player::togglePlayPause,
+            onPlayPauseClick = playerConnection::togglePlayPause,
             onNextClick = {
                 hapticClick()
                 playerConnection.seekToNext()
@@ -485,13 +485,20 @@ private fun VibraLyricsControls(
     onNextClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val duration = durationProvider().takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val position = scrubFraction?.let { (it * duration).toLong() } ?: positionProvider()
+    val validDuration = { durationProvider().takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }
     Column(modifier = modifier) {
         VibraSeekBar(
-            fraction = if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
-            durationMs = duration,
+            fraction = {
+                val duration = validDuration()
+                val scrub = scrubFraction
+                when {
+                    scrub != null -> scrub
+                    duration > 0L -> (positionProvider().toFloat() / duration).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+            },
+            durationMs = validDuration,
             onScrub = {
                 scrubFraction = it
                 onScrub(it)
@@ -501,15 +508,11 @@ private fun VibraLyricsControls(
             fillColor = accent.color,
             wavy = isPlaying,
         )
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(text = makeTimeString(position), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.64f))
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = if (duration > 0L) "-" + makeTimeString((duration - position).coerceAtLeast(0L)) else "",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.64f),
-            )
-        }
+        VibraLyricsTimeRow(
+            positionProvider = positionProvider,
+            durationProvider = validDuration,
+            scrubFraction = { scrubFraction },
+        )
         Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -543,6 +546,26 @@ private fun VibraLyricsControls(
                 iconSize = 38.dp,
             )
         }
+    }
+}
+
+/** Isolated time labels so position ticks never recompose the lyrics transport buttons. */
+@Composable
+private fun VibraLyricsTimeRow(
+    positionProvider: () -> Long,
+    durationProvider: () -> Long,
+    scrubFraction: () -> Float?,
+) {
+    val duration = durationProvider()
+    val position = scrubFraction()?.let { (it * duration).toLong() } ?: positionProvider()
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(text = makeTimeString(position), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.64f))
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            text = if (duration > 0L) "-" + makeTimeString((duration - position).coerceAtLeast(0L)) else "",
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.64f),
+        )
     }
 }
 

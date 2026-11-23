@@ -214,6 +214,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 isMusicServiceBound = true
                 if (service is MusicBinder) {
+                    // Vibra: always dispose any previous connection before replacing it.
+                    playerConnection?.dispose()
                     playerConnection =
                         PlayerConnection(this@MainActivity, service, database, lifecycleScope)
                     playPendingDeepLinkQueueIfReady()
@@ -230,14 +232,14 @@ class MainActivity : ComponentActivity() {
 
     private fun playPendingDeepLinkQueueIfReady() {
         val pending = pendingDeepLinkQueue ?: return
-        val connection = playerConnection ?: return
+        val connection = playerConnection?.takeUnless { it.isDisposed } ?: return
         pendingDeepLinkQueue = null
         connection.playQueue(pending)
     }
 
     private fun playPendingVoiceSearchIfReady() {
         val query = pendingVoiceSearchQuery ?: return
-        val connection = playerConnection ?: return
+        val connection = playerConnection?.takeUnless { it.isDisposed } ?: return
         pendingVoiceSearchQuery = null
         connection.playFromVoiceSearch(query)
     }
@@ -284,6 +286,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Vibra: detach player listener and jobs on stop without nulling playerConnection so
+        // the UI keeps its state (no flash on return) while MusicService can still idle-stop.
+        playerConnection?.dispose()
         if (!isMusicServiceBound) {
             super.onStop()
             return
@@ -306,8 +311,10 @@ class MainActivity : ComponentActivity() {
             playerConnection?.service?.stopAndClearPlayback(clearPersistentState = true)
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
-            playerConnection = null
         }
+        playerConnection?.dispose()
+        safeUnbindMusicService()
+        playerConnection = null
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -400,10 +407,10 @@ class MainActivity : ComponentActivity() {
                     initialValue = null,
                 )
 
-            LaunchedEffect(Unit) {
-                while (playerConnection == null) {
-                    delay(100)
-                }
+            var checkedRestoreRedownload by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(playerConnection != null) {
+                if (checkedRestoreRedownload || playerConnection == null) return@LaunchedEffect
+                checkedRestoreRedownload = true
                 delay(500)
 
                 try {
@@ -759,6 +766,7 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         VibraAppShell(
                             navController = navController,
+                            currentRoute = currentRoute,
                             connection = playerConnection,
                             homeViewModel = homeViewModel,
                             controller = shellController,

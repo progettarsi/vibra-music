@@ -33,8 +33,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -127,20 +129,29 @@ class CoverHandoff {
     var fromSwipe = false
 }
 
+/** Frame-0 snapshot of a cover crossfade returned by [rememberCoverCrossfade]. */
+@Immutable
+data class CoverCrossfadeFrame(
+    val state: CoverCrossfade,
+    val fadingUrl: String?,
+)
+
 /** The previous cover while it dissolves after a track change, and its opacity. */
 @Stable
 class CoverCrossfade internal constructor(
-    internal var current: String?,
+    internal var currentUrl: String?,
 ) {
-    var fading by mutableStateOf<String?>(null)
-        internal set
-    internal val alpha = Animatable(1f)
+    internal var activeFadingUrl: String? = null
+    internal var activeFadeToken: Int = 0
+    internal var alphaOwnerToken: Int = 0
+    internal var settledFadeToken by mutableIntStateOf(0)
+    internal val alpha = Animatable(0f)
 
     /** The URL whose large cover is on screen (see [onCoverDrawn]). */
     internal var drawn by mutableStateOf<String?>(null)
 
-    /** 1 → 0 while [fading] dissolves (read in draw); 1 until the new cover is drawn. */
-    fun fadingAlpha(): Float = alpha.value
+    /** 1 → 0 while the outgoing cover dissolves (read in draw); 1 until [LaunchedEffect] owns the new fade. */
+    fun fadingAlpha(): Float = if (activeFadeToken != alphaOwnerToken) 1f else alpha.value
 
     /** The player's cover reports that [url]'s image is on screen. */
     fun onCoverDrawn(url: String?) {
@@ -160,27 +171,51 @@ class CoverCrossfade internal constructor(
 fun rememberCoverCrossfade(
     url: String?,
     handoff: CoverHandoff,
-): CoverCrossfade {
+): CoverCrossfadeFrame {
     val crossfade = remember { CoverCrossfade(url) }
-    // Decided in composition, in the same frame the URL changes: the old cover must already
-    // be on top when the new one is first composed (a frame later it would blink).
-    if (url != crossfade.current) {
-        val previous = crossfade.current
-        crossfade.current = url
-        crossfade.fading = if (handoff.fromSwipe || previous == null) null else crossfade.drawn ?: crossfade.fading ?: previous
-        handoff.fromSwipe = false
+    val urlChanged = url != crossfade.currentUrl
+    val currentEffectiveFading =
+        if (crossfade.settledFadeToken < crossfade.activeFadeToken) crossfade.activeFadingUrl else null
+    // Pure Frame-0 derivation: old cover is already composed on top in the same frame the URL changes,
+    // without mutating SnapshotState during composition.
+    val effectiveFading =
+        if (urlChanged) {
+            val previous = crossfade.currentUrl
+            if (url == null || handoff.fromSwipe || previous == null) {
+                null
+            } else {
+                crossfade.drawn ?: currentEffectiveFading ?: previous
+            }
+        } else {
+            currentEffectiveFading
+        }
+    val effectiveToken =
+        if (urlChanged && effectiveFading != null) {
+            crossfade.activeFadeToken + 1
+        } else {
+            crossfade.activeFadeToken
+        }
+
+    SideEffect {
+        if (urlChanged) {
+            crossfade.currentUrl = url
+            crossfade.activeFadingUrl = effectiveFading
+            crossfade.activeFadeToken = effectiveToken
+            handoff.fromSwipe = false
+        }
     }
+
     val spec = Liquid.effects<Float>(LiquidSpeed.Slow)
-    LaunchedEffect(url) {
-        if (crossfade.fading == null) return@LaunchedEffect
+    LaunchedEffect(url, effectiveToken) {
+        if (effectiveFading == null || crossfade.settledFadeToken >= effectiveToken) return@LaunchedEffect
         crossfade.alpha.snapTo(1f)
+        crossfade.alphaOwnerToken = effectiveToken
         // A timeout must not reveal an unanalysed or failed incoming image.
         snapshotFlow { crossfade.drawn }.first { it == url }
         crossfade.alpha.animateTo(0f, spec)
-        crossfade.fading = null
-        crossfade.alpha.snapTo(1f)
+        crossfade.settledFadeToken = effectiveToken
     }
-    return crossfade
+    return CoverCrossfadeFrame(state = crossfade, fadingUrl = effectiveFading)
 }
 
 /**

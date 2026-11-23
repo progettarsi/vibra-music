@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -104,9 +105,12 @@ import moe.rukamori.archivetune.ui.theme.PlayerColorExtractor
 fun rememberArtworkColors(url: String?, fallback: Color = MaterialTheme.colorScheme.primaryContainer): List<Color> {
     val extracted = rememberArtworkGradient(thumbnailUrl = url, fallbackColor = fallback)
     val pending = extracted.size == 2 && extracted[0] == fallback && extracted[1] == fallback.copy(alpha = 0.5f)
+    val nonPending = remember(extracted, pending) { if (!pending) extracted.map { it.copy(alpha = 1f) } else null }
     val held = remember { arrayOfNulls<List<Color>>(1) }
-    if (!pending) held[0] = extracted.map { it.copy(alpha = 1f) }
-    val base = held[0] ?: listOf(fallback)
+    SideEffect {
+        if (nonPending != null) held[0] = nonPending
+    }
+    val base = nonPending ?: held[0] ?: listOf(fallback)
     val spec = Liquid.effects<Color>(LiquidSpeed.Fast)
     val c0 by animateColorAsState(base.getOrElse(0) { fallback }, spec, label = "atmosphere0")
     val c1 by animateColorAsState(base.getOrElse(1) { c0 }, spec, label = "atmosphere1")

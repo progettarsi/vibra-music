@@ -282,7 +282,7 @@ internal fun ArtworkVideoSurface(
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
-    LaunchedEffect(playback) { playback.follow(master, { currentActive() }, { currentPrepare() }) }
+    LaunchedEffect(playback, master) { playback.follow(master, { currentActive() }, { currentPrepare() }) }
     val shown = playback.hasFrame && !playback.failed
     if (current != null) {
         DisposableEffect(current, playback, shown) {

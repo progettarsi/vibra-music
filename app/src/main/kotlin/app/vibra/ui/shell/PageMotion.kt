@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -478,7 +479,9 @@ internal fun AnimatedVisibilityScope.PageFrame(
     DisposableEffect(entry, motion) { motion?.watch(entry); onDispose { motion?.expansion?.takeIf { it.entry == entry.id }?.let { motion.finishExpansion(it) } } }
     val session = motion?.expansion?.takeIf { it.entry == entry.id }
     if (session != null) {
-        session.progress = { PagePose.progress(shown.value, motion.role(entry.id)?.predictive == true) }
+        SideEffect {
+            session.progress = { PagePose.progress(shown.value, motion.role(entry.id)?.predictive == true) }
+        }
         LaunchedEffect(session) {
             if (session.returning) {
                 withFrameNanos { }

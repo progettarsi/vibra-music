@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +97,7 @@ import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.liquidPress
-import app.vibra.ui.player.NowPlaying
+import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.theme.VibraDimens
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
@@ -105,6 +106,8 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
@@ -237,7 +240,7 @@ fun MiniPlayerTrackText(
 @Composable
 fun VibraDock(
     state: VibraDockState,
-    nowPlaying: NowPlaying,
+    nowPlaying: MiniNowPlaying,
     leading: DockLeading,
     playerSheet: LiquidSheetState,
     playerProgress: () -> Float,
@@ -422,14 +425,47 @@ private fun DockLeadingButton(
  */
 @Stable
 private class MiniPlayerSwipe {
-    val offset = Animatable(0f)
-    val offsetPx: Float get() = offset.value
+    var offsetPx by mutableFloatStateOf(0f)
+        private set
+
+    private val anim = Animatable(0f)
+    private var settleJob: Job? = null
 
     /** -1 = last skip went forward (content enters from the right), +1 = backward. */
     var lastDirection by mutableIntStateOf(-1)
 
     /** Raw finger travel accumulated during the current drag (gesture-only, not UI state). */
     var raw = 0f
+
+    fun startDrag() {
+        settleJob?.cancel()
+        settleJob = null
+    }
+
+    fun dragTo(value: Float) {
+        offsetPx = value
+    }
+
+    fun reset() {
+        settleJob?.cancel()
+        settleJob = null
+        offsetPx = 0f
+    }
+
+    fun settleToRest(
+        scope: CoroutineScope,
+        spec: FiniteAnimationSpec<Float>,
+        initialVelocity: Float,
+    ) {
+        settleJob?.cancel()
+        settleJob =
+            scope.launch {
+                anim.snapTo(offsetPx)
+                anim.animateTo(0f, spec, initialVelocity = initialVelocity) {
+                    offsetPx = value
+                }
+            }
+    }
 }
 
 /**
@@ -443,7 +479,7 @@ private class MiniPlayerSwipe {
  */
 @Composable
 private fun MiniPlayer(
-    nowPlaying: NowPlaying,
+    nowPlaying: MiniNowPlaying,
     compact: Boolean,
     swipe: MiniPlayerSwipe,
     playerSheet: LiquidSheetState,
@@ -459,6 +495,12 @@ private fun MiniPlayer(
     val density = LocalDensity.current
     val maxPullPx = with(density) { MaxPull.toPx() }
     val swipeSpring = Liquid.spatial<Float>(LiquidSpeed.Default)
+    val latestOnSkipNext by androidx.compose.runtime.rememberUpdatedState(onSkipNext)
+    val latestOnSkipPrevious by androidx.compose.runtime.rememberUpdatedState(onSkipPrevious)
+    // Reset any in-flight horizontal offset if the dock contracts into search mode mid-drag.
+    LaunchedEffect(compact) {
+        if (compact && swipe.offsetPx != 0f) swipe.reset()
+    }
     // Text dissolves while the pill contracts into the compact cookie.
     val detailsAlpha by animateFloatAsState(
         targetValue = if (compact) 0f else 1f,
@@ -496,6 +538,7 @@ private fun MiniPlayer(
                         val tracker = VelocityTracker()
                         var crossed = false
                         swipe.raw = 0f
+                        if (horizontal) swipe.startDrag()
                         drag(slop.id) { change ->
                             tracker.addPosition(change.uptimeMillis, change.position)
                             val delta = change.positionChange()
@@ -505,7 +548,7 @@ private fun MiniPlayer(
                                 // Rubber band: travel grows ever slower and asymptotically
                                 // approaches MaxPull, so the pill feels tethered to the dock.
                                 val pulled = sign(swipe.raw) * maxPullPx * (1f - exp(-abs(swipe.raw) / maxPullPx))
-                                scope.launch { swipe.offset.snapTo(pulled) }
+                                swipe.dragTo(pulled)
                                 val beyond = abs(pulled) > maxPullPx * CommitFraction
                                 if (beyond != crossed) {
                                     crossed = beyond
@@ -518,14 +561,14 @@ private fun MiniPlayer(
                         if (horizontal) {
                             val velocity = tracker.calculateVelocity().x
                             val committed =
-                                crossed || (abs(velocity) > SkipFlingVelocity && abs(swipe.offset.value) > maxPullPx * 0.25f)
+                                crossed || (abs(velocity) > SkipFlingVelocity && abs(swipe.offsetPx) > maxPullPx * 0.25f)
                             if (committed) {
                                 haptics.gestureEnd()
-                                val forward = swipe.offset.value < 0
+                                val forward = swipe.offsetPx < 0
                                 swipe.lastDirection = if (forward) -1 else 1
-                                if (forward) onSkipNext() else onSkipPrevious()
+                                if (forward) latestOnSkipNext() else latestOnSkipPrevious()
                             }
-                            scope.launch { swipe.offset.animateTo(0f, swipeSpring, initialVelocity = velocity * 0.2f) }
+                            swipe.settleToRest(scope, swipeSpring, initialVelocity = velocity * 0.2f)
                         } else {
                             playerSheet.settle(tracker.calculateVelocity().y)
                         }

@@ -210,7 +210,7 @@ private fun Fixture(geometry: Intent, command: Intent, serial: Int) {
           }
           .background(Color.Magenta)
       ) {
-        ArtworkFlightScene(slot, cookie, content, frame, container) {
+        ArtworkFlightScene(slot, { cookie }, content, frame, container) {
           CoverExtension(url, baker, { 1f })
           LiveCoverExtension(
             current,

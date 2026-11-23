@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 40
+private const val CURRENT_VERSION = 41
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -98,9 +98,15 @@ internal val PLAYLIST_OUTBOX_MIGRATION: Migration = object : Migration(39, 40) {
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX index_playlist_edit_account_playlistId ON playlist_edit (account, playlistId)")
-        // Room validates migrated tables against the entities, which do not declare this index.
-        // DatabaseCallback.onOpen creates it again right after validation.
+    }
+}
+
+// Vibra: declare playlist.browseId unique index in Room schema instead of creating it in onOpen.
+internal val PLAYLIST_BROWSE_ID_INDEX_MIGRATION: Migration = object : Migration(40, 41) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        cleanupDuplicatePlaylists(db)
         db.execSQL("DROP INDEX IF EXISTS index_playlist_browseId")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId)")
     }
 }
 
@@ -220,6 +226,10 @@ abstract class InternalDatabase : RoomDatabase() {
                     .map { from -> UniversalMigration(context, from, CURRENT_VERSION) }
                     .toTypedArray()
 
+            // Vibra: allocate executors once so build retries never leak thread pools.
+            val transactionExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val queryExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+
             fun build(): InternalDatabase =
                 Room
                     .databaseBuilder(context, InternalDatabase::class.java, DB_NAME)
@@ -227,18 +237,13 @@ abstract class InternalDatabase : RoomDatabase() {
                         MIGRATION_1_2,
                         LIBRARY_MUTATION_MIGRATION,
                         PLAYLIST_OUTBOX_MIGRATION,
+                        PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
-                    .fallbackToDestructiveMigration()
-                    .fallbackToDestructiveMigrationOnDowngrade()
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .setTransactionExecutor(
-                        java.util.concurrent.Executors
-                            .newFixedThreadPool(4),
-                    ).setQueryExecutor(
-                        java.util.concurrent.Executors
-                            .newFixedThreadPool(4),
-                    ).build()
+                    .setTransactionExecutor(transactionExecutor)
+                    .setQueryExecutor(queryExecutor)
+                    .build()
 
             // Vibra: a restored database proves itself here; if it cannot open, the previous one returns.
             val restore = RestoreTransaction.forApp(context, DB_NAME)
@@ -319,7 +324,13 @@ abstract class InternalDatabase : RoomDatabase() {
                 val candidate =
                     Room
                         .databaseBuilder(context, InternalDatabase::class.java, file.absolutePath)
-                        .addMigrations(MIGRATION_1_2, LIBRARY_MUTATION_MIGRATION, PLAYLIST_OUTBOX_MIGRATION, *universalMigrations)
+                        .addMigrations(
+                            MIGRATION_1_2,
+                            LIBRARY_MUTATION_MIGRATION,
+                            PLAYLIST_OUTBOX_MIGRATION,
+                            PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
+                            *universalMigrations,
+                        )
                         .build()
                 try {
                     candidate.openHelper.writableDatabase
@@ -350,81 +361,82 @@ abstract class InternalDatabase : RoomDatabase() {
 private class DatabaseCallback : RoomDatabase.Callback() {
     override fun onOpen(db: SupportSQLiteDatabase) {
         super.onOpen(db)
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute {
-            try {
-                db.query("PRAGMA busy_timeout = 60000").close()
-                db.query("PRAGMA cache_size = -16000").close()
-                db.query("PRAGMA wal_autocheckpoint = 1000").close()
-                db.query("PRAGMA synchronous = NORMAL").close()
-                db.query("PRAGMA temp_store = MEMORY").close()
-                db.query("PRAGMA mmap_size = 268435456").close()
-
-                cleanupDuplicatePlaylistsOnOpen(db)
-                ensurePlaylistBrowseIdIndex(db)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to set PRAGMA settings", e)
-            }
+        // Vibra: run PRAGMAs synchronously on the opening connection (moveToFirst ensures Android's
+        // lazy SQLiteCursor executes each PRAGMA immediately without leaking a background thread).
+        try {
+            db.query("PRAGMA busy_timeout = 60000").use { it.moveToFirst() }
+            db.query("PRAGMA cache_size = -16000").use { it.moveToFirst() }
+            db.query("PRAGMA wal_autocheckpoint = 1000").use { it.moveToFirst() }
+            db.query("PRAGMA synchronous = NORMAL").use { it.moveToFirst() }
+            db.query("PRAGMA temp_store = MEMORY").use { it.moveToFirst() }
+            db.query("PRAGMA mmap_size = 268435456").use { it.moveToFirst() }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to set PRAGMA settings", e)
         }
     }
+}
 
-    private fun cleanupDuplicatePlaylistsOnOpen(db: SupportSQLiteDatabase) {
-        try {
-            db.execSQL(
-                """
-                DELETE FROM playlist_song_map WHERE playlistId IN (
-                    SELECT p1.id FROM playlist p1
-                    WHERE p1.browseId IS NOT NULL
-                    AND EXISTS (
-                        SELECT 1 FROM playlist p2 
-                        WHERE p2.browseId = p1.browseId 
-                        AND p2.id != p1.id
-                        AND (
-                            (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) >
-                            (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
-                            OR (
-                                (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) =
-                                (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
-                                AND p2.rowid < p1.rowid
-                            )
-                        )
+/**
+ * Vibra: normalizes blank playlist browseIds to NULL and removes duplicate non-null browseId rows
+ * (keeping the copy with the most songs, tie-breaking by lowest rowid) together with orphaned rows
+ * in mapping/outbox tables. Schema-safe across legacy v1..v40 databases.
+ */
+internal fun cleanupDuplicatePlaylists(db: SupportSQLiteDatabase) {
+    if (!SchemaTools.tableExists(db, "playlist")) return
+    if (!SchemaTools.readColumns(db, "playlist").containsKey("browseId")) return
+
+    db.execSQL("UPDATE playlist SET browseId = NULL WHERE TRIM(IFNULL(browseId, '')) = ''")
+
+    val hasSongMap = SchemaTools.tableExists(db, "playlist_song_map")
+    val duplicateQuery =
+        if (hasSongMap) {
+            """
+            SELECT p1.id FROM playlist p1
+            WHERE p1.browseId IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM playlist p2
+                WHERE p2.browseId = p1.browseId
+                AND p2.id != p1.id
+                AND (
+                    (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) >
+                    (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
+                    OR (
+                        (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) =
+                        (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
+                        AND p2.rowid < p1.rowid
                     )
                 )
-            """,
             )
+            """.trimIndent()
+        } else {
+            """
+            SELECT p1.id FROM playlist p1
+            WHERE p1.browseId IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM playlist p2
+                WHERE p2.browseId = p1.browseId
+                AND p2.id != p1.id
+                AND p2.rowid < p1.rowid
+            )
+            """.trimIndent()
+        }
 
-            db.execSQL(
-                """
-                DELETE FROM playlist WHERE id IN (
-                    SELECT p1.id FROM playlist p1
-                    WHERE p1.browseId IS NOT NULL
-                    AND EXISTS (
-                        SELECT 1 FROM playlist p2 
-                        WHERE p2.browseId = p1.browseId 
-                        AND p2.id != p1.id
-                        AND (
-                            (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) >
-                            (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
-                            OR (
-                                (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p2.id) =
-                                (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = p1.id)
-                                AND p2.rowid < p1.rowid
-                            )
-                        )
-                    )
-                )
-            """,
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Duplicate playlist cleanup skipped", e)
+    val duplicateIds = mutableListOf<String>()
+    db.query(duplicateQuery).use { cursor ->
+        while (cursor.moveToNext()) {
+            duplicateIds.add(cursor.getString(0))
         }
     }
+    if (duplicateIds.isEmpty()) return
 
-    private fun ensurePlaylistBrowseIdIndex(db: SupportSQLiteDatabase) {
-        try {
-            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId) WHERE browseId IS NOT NULL")
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to create browseId index", e)
-        }
+    val hasTagMap = SchemaTools.tableExists(db, "playlist_tag_map")
+    val hasPlaylistEdit = SchemaTools.tableExists(db, "playlist_edit")
+    duplicateIds.forEach { id ->
+        val args = arrayOf<Any>(id)
+        if (hasSongMap) db.execSQL("DELETE FROM playlist_song_map WHERE playlistId = ?", args)
+        if (hasTagMap) db.execSQL("DELETE FROM playlist_tag_map WHERE playlistId = ?", args)
+        if (hasPlaylistEdit) db.execSQL("DELETE FROM playlist_edit WHERE playlistId = ?", args)
+        db.execSQL("DELETE FROM playlist WHERE id = ?", args)
     }
 }
 
@@ -521,6 +533,8 @@ private object SchemaTools {
 
         db.execSQL("PRAGMA foreign_keys=OFF")
         dropNonTableObjects(db)
+        // Vibra: deduplicate browseId before recreating the UNIQUE index declared on PlaylistEntity.
+        cleanupDuplicatePlaylists(db)
 
         expectedTables.forEach { table ->
             ensureTableSchema(db = db, expectedDb = expectedDb, table = table, expectedIndices = expectedIndices)
@@ -653,12 +667,12 @@ private object SchemaTools {
 
     private fun normalizeType(type: String?): String = (type ?: "").trim().uppercase().substringBefore(' ')
 
-    private fun tableExists(
+    internal fun tableExists(
         db: SupportSQLiteDatabase,
         name: String,
     ): Boolean = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(name)).use { it.moveToFirst() }
 
-    private fun readColumns(
+    internal fun readColumns(
         db: SupportSQLiteDatabase,
         table: String,
     ): Map<String, ColumnInfo> {
@@ -712,7 +726,7 @@ private object SchemaTools {
         val sql: String?,
     )
 
-    private data class ColumnInfo(
+    internal data class ColumnInfo(
         val cid: Int,
         val name: String,
         val type: String?,

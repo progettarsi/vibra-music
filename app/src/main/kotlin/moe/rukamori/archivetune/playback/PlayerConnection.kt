@@ -37,12 +37,72 @@ import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.currentMetadata
 import moe.rukamori.archivetune.extensions.getCurrentQueueIndex
 import moe.rukamori.archivetune.extensions.getQueueWindows
+import moe.rukamori.archivetune.extensions.togglePlayPause
+import moe.rukamori.archivetune.extensions.toggleRepeatMode
+import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.playback.MusicService.MusicBinder
 import moe.rukamori.archivetune.playback.queues.Queue
 import moe.rukamori.archivetune.playback.queues.isUserQueued
 import moe.rukamori.archivetune.playback.queues.userQueueRegionSize
 import moe.rukamori.archivetune.utils.isLocalMediaId
 
+
+/**
+ * Vibra: owns the attached [Player.Listener] and coroutine [Job]s for a [PlayerConnection],
+ * ensuring idempotent teardown on stop/reconnect and guarding commands once disposed.
+ */
+internal class ConnectionSession(
+    private val player: Player,
+    private val listener: Player.Listener,
+) {
+    @Volatile
+    var isDisposed: Boolean = false
+        private set
+
+    private var attached = false
+    private val jobs = mutableListOf<Job>()
+
+    fun attach() {
+        synchronized(this) {
+            if (isDisposed || attached) return
+            attached = true
+            player.addListener(listener)
+        }
+    }
+
+    fun track(job: Job): Job {
+        val shouldCancel =
+            synchronized(this) {
+                if (isDisposed) {
+                    true
+                } else {
+                    jobs.add(job)
+                    false
+                }
+            }
+        if (shouldCancel) job.cancel()
+        return job
+    }
+
+    inline fun runIfActive(block: () -> Unit) {
+        if (!isDisposed) block()
+    }
+
+    fun dispose() {
+        val toCancel: List<Job>
+        val shouldDetach: Boolean
+        synchronized(this) {
+            if (isDisposed) return
+            isDisposed = true
+            shouldDetach = attached
+            attached = false
+            toCancel = jobs.toList()
+            jobs.clear()
+        }
+        if (shouldDetach) player.removeListener(listener)
+        toCancel.forEach { it.cancel() }
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerConnection(
@@ -51,15 +111,24 @@ class PlayerConnection(
     val database: MusicDatabase,
     scope: CoroutineScope,
 ) : Player.Listener {
+    private val appContext = context.applicationContext
     val service = binder.service
     val player = service.player
     val localPlayer = service.localPlayer
 
+    private val session = ConnectionSession(player, this)
+    val isDisposed: Boolean get() = session.isDisposed
+
     val playbackState = MutableStateFlow(player.playbackState)
     private val _isPlaying = MutableStateFlow(player.isPlaying)
     val isPlaying = _isPlaying.asStateFlow()
+    private val _playWhenReady = MutableStateFlow(player.playWhenReady)
+    val playWhenReady = _playWhenReady.asStateFlow()
     val playbackParameters = MutableStateFlow(player.playbackParameters)
     val mediaMetadata = service.currentMediaMetadata
+    // Vibra: resolve music-video square covers once per connection instead of per-composable.
+    private val _resolvedMediaMetadata = MutableStateFlow(applyCachedSongCover(mediaMetadata.value))
+    val resolvedMediaMetadata = _resolvedMediaMetadata.asStateFlow()
     // Vibra: metadata and likes change without a track change; avoid reopening the Room queries.
     private val currentMediaId = mediaMetadata.map { it?.id }.distinctUntilChanged()
     val currentSong =
@@ -81,12 +150,14 @@ class PlayerConnection(
     val queueTitle = MutableStateFlow<String?>(null)
     val queueRows = MutableStateFlow<List<app.vibra.playback.QueueEntry>>(emptyList())
     fun seekToEntry(uid: Long) {
-        val logical = player as? app.vibra.playback.ProgressivePlayer ?: return
-        val index = logical.queue.indexOf(uid)
-        if (index >= 0) { player.seekToDefaultPosition(index); player.playWhenReady = true }
+        session.runIfActive {
+            val logical = player as? app.vibra.playback.ProgressivePlayer ?: return
+            val index = logical.queue.indexOf(uid)
+            if (index >= 0) { player.seekToDefaultPosition(index); player.playWhenReady = true }
+        }
     }
     internal fun removeQueueEntries(entries: List<app.vibra.playback.QueueEntry>): QueueRemoval? =
-        service.removeQueueEntries(entries)
+        if (isDisposed) null else service.removeQueueEntries(entries)
     val currentMediaItemIndex = MutableStateFlow(-1)
     val currentWindowIndex = MutableStateFlow(-1)
 
@@ -98,24 +169,24 @@ class PlayerConnection(
 
     val error = MutableStateFlow<PlaybackException?>(null)
     val playbackAttempt = service.playbackAttempts.state
-    private var playbackAttemptJob: Job? = null
     val waitingForNetworkConnection = service.waitingForNetworkConnection
     val queueRestoreCompleted = service.queueRestoreCompleted
 
-
-    private var metadataExtractionJob: Job? = null
-
     init {
-        player.addListener(this)
+        // Vibra: attach listener only after all StateFlow properties above are initialized.
+        session.attach()
         // Vibra: raw player errors are internal to the fallback chain.
-        playbackAttemptJob = scope.launch {
-            playbackAttempt.collectLatest { attempt ->
-                error.value = attempt.error?.let { it.exception ?: PlaybackException(it.message, null, it.code) }
-            }
-        }
+        session.track(
+            scope.launch {
+                playbackAttempt.collectLatest { attempt ->
+                    error.value = attempt.error?.let { it.exception ?: PlaybackException(it.message, null, it.code) }
+                }
+            },
+        )
 
         playbackState.value = player.playbackState
         _isPlaying.value = player.isPlaying
+        _playWhenReady.value = player.playWhenReady
         playbackParameters.value = player.playbackParameters
         queueTitle.value = service.queueTitle
         queueRows.value = (player as? app.vibra.playback.ProgressivePlayer)?.queue?.rows.orEmpty()
@@ -128,7 +199,22 @@ class PlayerConnection(
             service.currentMediaMetadata.value = player.currentMetadata
         }
 
-        metadataExtractionJob =
+        session.track(
+            scope.launch {
+                mediaMetadata.collectLatest { current ->
+                    val immediate = applyCachedSongCover(current)
+                    _resolvedMediaMetadata.value = immediate
+                    if (current != null && current.isMusicVideo && immediate?.thumbnailUrl == current.thumbnailUrl) {
+                        val cover = app.vibra.player.SongCovers.coverFor(current)
+                        if (cover != null && mediaMetadata.value?.id == current.id) {
+                            _resolvedMediaMetadata.value = current.copy(thumbnailUrl = cover)
+                        }
+                    }
+                }
+            },
+        )
+
+        session.track(
             scope.launch(Dispatchers.IO) {
                 mediaMetadata
                     .distinctUntilChangedBy { it?.id }
@@ -138,7 +224,7 @@ class PlayerConnection(
                             val storedFormat = database.format(mediaId).first()
                             if (storedFormat != null && storedFormat.bitrate == 0 && storedFormat.sampleRate == null) {
                                 val result =
-                                    extractLocalAudioProperties(context, mediaId)
+                                    extractLocalAudioProperties(appContext, mediaId)
                                         ?: return@collectLatest
                                 ensureActive()
                                 val finalBitrate =
@@ -151,7 +237,14 @@ class PlayerConnection(
                             }
                         }
                     }
-            }
+            },
+        )
+    }
+
+    private fun applyCachedSongCover(metadata: MediaMetadata?): MediaMetadata? {
+        if (metadata == null || !metadata.isMusicVideo) return metadata
+        val cached = app.vibra.player.SongCovers.cached(metadata.id) ?: return metadata
+        return metadata.copy(thumbnailUrl = cached)
     }
 
     private suspend fun extractLocalAudioProperties(
@@ -231,67 +324,79 @@ class PlayerConnection(
             }
         }
 
-    fun playQueue(queue: Queue) {
-        service.playQueue(queue)
-    }
+    fun playQueue(queue: Queue) = session.runIfActive { service.playQueue(queue) }
 
-    fun startRadioSeamlessly() {
-        service.startRadioSeamlessly()
-    }
+    fun startRadioSeamlessly() = session.runIfActive { service.startRadioSeamlessly() }
 
     fun playNext(item: MediaItem) = playNext(listOf(item))
 
-    fun playNext(items: List<MediaItem>) {
-        service.playNext(items)
-    }
+    fun playNext(items: List<MediaItem>) = session.runIfActive { service.playNext(items) }
 
-    fun moveQueueItemToNext(mediaItemIndex: Int) {
-        service.moveQueueItemToNext(mediaItemIndex)
-    }
+    fun moveQueueItemToNext(mediaItemIndex: Int) = session.runIfActive { service.moveQueueItemToNext(mediaItemIndex) }
 
     internal fun removeQueueItems(windows: List<Timeline.Window>): QueueRemoval? =
-        service.removeQueueItems(windows)
+        if (isDisposed) null else service.removeQueueItems(windows)
 
-    internal fun restoreQueueItems(removal: QueueRemoval): Boolean = service.restoreQueueItems(removal)
+    internal fun restoreQueueItems(removal: QueueRemoval): Boolean =
+        if (isDisposed) false else service.restoreQueueItems(removal)
 
-    internal fun discardQueueRemoval(removal: QueueRemoval) = service.discardQueueRemoval(removal)
+    internal fun discardQueueRemoval(removal: QueueRemoval) = session.runIfActive { service.discardQueueRemoval(removal) }
 
     fun addToQueue(item: MediaItem) = addToQueue(listOf(item))
 
-    fun addToQueue(items: List<MediaItem>) {
-        service.addToQueue(items)
-    }
+    fun addToQueue(items: List<MediaItem>) = session.runIfActive { service.addToQueue(items) }
 
-    fun playFromVoiceSearch(query: String) {
-        service.playFromVoiceSearch(query)
-    }
+    fun playFromVoiceSearch(query: String) = session.runIfActive { service.playFromVoiceSearch(query) }
 
-    fun toggleLike() {
-        service.toggleLike()
-    }
+    fun toggleLike() = session.runIfActive { service.toggleLike() }
 
+    // Vibra: guarded helpers so UI actions during brief background→foreground rebind never touch a released player.
+    fun togglePlayPause() = session.runIfActive { player.togglePlayPause() }
 
-    fun dismissPlaybackError() {
-        service.playbackAttempts.dismiss()
-        error.value = null
-    }
+    fun seekTo(positionMs: Long) = session.runIfActive { player.seekTo(positionMs) }
 
-    fun retryPlayback() {
-        error.value = null
-        service.retryPlayback()
-    }
+    fun skipBySwipe(forward: Boolean) =
+        session.runIfActive {
+            player.run {
+                if (forward) seekToNextMediaItem() else seekToPreviousMediaItem()
+                prepare()
+                playWhenReady = true
+            }
+        }
 
-    fun seekToNext() {
-        player.seekToNext()
-        player.prepare()
-        player.playWhenReady = true
-    }
+    fun toggleRepeatMode() = session.runIfActive { player.toggleRepeatMode() }
 
-    fun seekToPrevious() {
-        player.seekToPrevious()
-        player.prepare()
-        player.playWhenReady = true
-    }
+    fun setShuffleModeEnabled(enabled: Boolean) = session.runIfActive { player.shuffleModeEnabled = enabled }
+
+    fun hasNextMediaItem(): Boolean = !isDisposed && player.hasNextMediaItem()
+
+    fun startSleepTimer(minutes: Int) = session.runIfActive { service.sleepTimer.start(minutes) }
+
+    fun dismissPlaybackError() =
+        session.runIfActive {
+            service.playbackAttempts.dismiss()
+            error.value = null
+        }
+
+    fun retryPlayback() =
+        session.runIfActive {
+            error.value = null
+            service.retryPlayback()
+        }
+
+    fun seekToNext() =
+        session.runIfActive {
+            player.seekToNext()
+            player.prepare()
+            player.playWhenReady = true
+        }
+
+    fun seekToPrevious() =
+        session.runIfActive {
+            player.seekToPrevious()
+            player.prepare()
+            player.playWhenReady = true
+        }
 
     override fun onPlaybackStateChanged(state: Int) {
         playbackState.value = state
@@ -299,6 +404,13 @@ class PlayerConnection(
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         _isPlaying.value = isPlaying
+    }
+
+    override fun onPlayWhenReadyChanged(
+        playWhenReady: Boolean,
+        reason: Int,
+    ) {
+        _playWhenReady.value = playWhenReady
     }
 
     override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -366,10 +478,5 @@ class PlayerConnection(
         }
     }
 
-    fun dispose() {
-        player.removeListener(this)
-        playbackAttemptJob?.cancel()
-        metadataExtractionJob?.cancel()
-        metadataExtractionJob = null
-    }
+    fun dispose() = session.dispose()
 }

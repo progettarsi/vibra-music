@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
@@ -32,6 +34,27 @@ class PlaybackSpin {
 
 /** Provided by the app shell; components fall back to a private spin when absent. */
 val LocalPlaybackSpin = staticCompositionLocalOf<PlaybackSpin?> { null }
+
+/** Remembers a [PlaybackSpin] driven directly by [isPlayingFlow], avoiding root recompositions on play/pause. */
+@Composable
+fun rememberPlaybackSpin(isPlayingFlow: StateFlow<Boolean>?): PlaybackSpin {
+    val spin = remember { PlaybackSpin() }
+    val animationsDisabled = !ambientMotionAllowed
+    LaunchedEffect(isPlayingFlow, animationsDisabled) {
+        if (isPlayingFlow == null || animationsDisabled) return@LaunchedEffect
+        isPlayingFlow.collectLatest { playing ->
+            if (!playing) return@collectLatest
+            var last = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    spin.degrees = (spin.degrees + (now - last) / 1_000_000_000f * DegreesPerSecond) % 360f
+                    last = now
+                }
+            }
+        }
+    }
+    return spin
+}
 
 /** Remembers a [PlaybackSpin] that turns while [isPlaying] (and animations are enabled). */
 @Composable

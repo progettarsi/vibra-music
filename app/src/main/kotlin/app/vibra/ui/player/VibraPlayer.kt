@@ -14,6 +14,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -58,10 +59,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -171,14 +174,16 @@ import app.vibra.ui.theme.VibraTextStyles
 import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.extensions.togglePlayPause
-import moe.rukamori.archivetune.extensions.toggleRepeatMode
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.SleepTimer
@@ -246,23 +251,32 @@ import android.graphics.Shader as FrameworkShader
 @Composable
 fun VibraPlayerSheet(
     sheet: LiquidSheetState,
-    collapsedBounds: Rect?,
+    collapsedBounds: () -> Rect?,
     connection: PlayerConnection,
-    nowPlaying: NowPlaying,
     navController: NavController,
     miniTitleScroll: MarqueeScroll,
     modifier: Modifier = Modifier,
 ) {
-    val metadata = nowPlaying.metadata
+    // Always mounted ahead of the warm-up gate so an error on the very first track is surfaced.
+    PlaybackErrorHost(connection = connection, navController = navController, sheet = sheet)
+
+    // Observe only media presence above the gate, seeded from the live value so a PlayerConnection
+    // swap on foreground return never emits a false frame that would collapse an open player.
+    val hasMedia by
+        remember(connection) {
+            connection.mediaMetadata.map { it != null }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = connection.mediaMetadata.value != null)
     // Built a moment after there is something to play, out of the way of the first screen
     // (or right away if the player is opened before that).
     var warm by remember { mutableStateOf(false) }
-    LaunchedEffect(metadata != null) {
-        if (metadata == null) return@LaunchedEffect
+    LaunchedEffect(hasMedia) {
+        if (!hasMedia) return@LaunchedEffect
         delay(WarmUpDelayMillis)
         warm = true
     }
     if (!warm && !sheet.isOpenOrOpening) return
+    val nowPlaying = connection.collectNowPlaying()
+    val metadata = nowPlaying.metadata
     if (metadata == null) {
         // The queue was cleared while the player was open: fold back into the dock.
         if (sheet.isOpenOrOpening) LaunchedEffect(Unit) { sheet.collapse() }
@@ -318,14 +332,17 @@ fun VibraPlayerSheet(
             val density = LocalDensity.current
             val fullHeightPx = constraints.maxHeight.toFloat()
             val fullWidthPx = constraints.maxWidth.toFloat()
-            val origin = collapsedBounds ?: Rect(0f, fullHeightPx - 200f, fullWidthPx, fullHeightPx - 120f)
-            val cookieOrigin =
-                with(density) {
-                    MiniPlayerGeometry.cookieIn(origin, MiniPlayerGeometry.CookieInset.toPx(), MiniPlayerGeometry.CookieSize.toPx())
-                }
-            // A full drag from the pill to the top of the screen maps to progress 0 → 1.
-            sheet.dragRangePx = origin.top.coerceAtLeast(1f)
-            queueSheet.dragRangePx = fullHeightPx * 0.8f
+            val cookieInsetPx = with(density) { MiniPlayerGeometry.CookieInset.toPx() }
+            val cookieSizePx = with(density) { MiniPlayerGeometry.CookieSize.toPx() }
+            val textStartPx = with(density) { MiniPlayerGeometry.TextStart.toPx() }
+            val textEndPx = with(density) { MiniPlayerGeometry.TextEnd.toPx() }
+            val fallbackOrigin = Rect(0f, fullHeightPx - 200f, fullWidthPx, fullHeightPx - 120f)
+            val origin = { collapsedBounds() ?: fallbackOrigin }
+            val cookieOrigin = { MiniPlayerGeometry.cookieIn(origin(), cookieInsetPx, cookieSizePx) }
+            // sheet.dragRangePx is updated in VibraAppShell.onMiniPlayerBounds; queueSheet tracks fullHeightPx here.
+            SideEffect {
+                queueSheet.dragRangePx = fullHeightPx * 0.8f
+            }
             // Landscape phones get a two-pane player (artwork | controls).
             val landscape = maxWidth > maxHeight
             val pillCorner = VibraDimens.DockHeight / 2
@@ -336,7 +353,7 @@ fun VibraPlayerSheet(
                     Modifier
                         .layout { measurable, constraints ->
                             val p = sheet.progress.coerceIn(0f, 1f)
-                            val bounds = playerContainerRect(origin, Rect(0f, 0f, fullWidthPx, fullHeightPx), p)
+                            val bounds = playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), p)
                             val left = bounds.left
                             val top = bounds.top
                             val right = bounds.right
@@ -373,14 +390,16 @@ fun VibraPlayerSheet(
             // Where the cover lands, measured in the foreground's own space. The interface (which
             // holds the slots) is scaled while the queue is open, so it is measured only at rest.
             val geometry = remember { SlotGeometry() }
-            val coverSwipe = remember { Animatable(0f) }
+            val coverSwipe = remember { CoverSwipeState() }
             val coverHandoff = remember { CoverHandoff() }
-            val coverCrossfade = rememberCoverCrossfade(metadata.thumbnailUrl, coverHandoff)
+            val crossfadeFrame = rememberCoverCrossfade(metadata.thumbnailUrl, coverHandoff)
+            val coverCrossfade = crossfadeFrame.state
+            val fadingUrl = crossfadeFrame.fadingUrl
             val coverSwipeGesture = rememberCoverSwipeGesture(coverSwipe, nowPlaying, connection, coverHandoff, coverCrossfade)
             // The pages a swipe reveals: the previous and next tracks' covers, prefetched.
             val (previousCover, nextCover) =
-                remember(metadata.id, nowPlaying.canSkipNext, nowPlaying.canSkipPrevious, nowPlaying.shuffleEnabled) {
-                    connection.player.neighbourArtwork()
+                remember(connection, metadata.id, nowPlaying.canSkipNext, nowPlaying.canSkipPrevious, nowPlaying.shuffleEnabled) {
+                    if (connection.isDisposed) null to null else connection.player.neighbourArtwork()
                 }
             PrefetchCovers(listOf(previousCover, nextCover))
             // The backdrops are baked once per cover (blurring them every frame made the
@@ -410,13 +429,24 @@ fun VibraPlayerSheet(
             // The cover's content (image and video), drawn a second time, blurred, as the live
             // backdrop (see LiveCoverExtension).
             val coverContent = rememberGraphicsLayer()
-            val artworkLayers = remember { androidx.compose.runtime.mutableStateMapOf<String, GraphicsLayer>() }
+            // Hoisted before FlyingCover and UnifiedCoverField so both share the exact GraphicsLayer
+            // on Frame 0 without mutating a SnapshotStateMap during composition.
+            val activeUrls =
+                remember(metadata.thumbnailUrl, fadingUrl) {
+                    listOfNotNull(metadata.thumbnailUrl, fadingUrl?.takeIf { it != metadata.thumbnailUrl })
+                }
+            val artworkLayers =
+                LinkedHashMap<String, GraphicsLayer>(activeUrls.size).apply {
+                    activeUrls.forEach { layerUrl ->
+                        key(layerUrl) { put(layerUrl, rememberGraphicsLayer()) }
+                    }
+                }
             val artworkFlight = remember { PlayerArtworkFlight() }
             val unifiedFlight = !landscape && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             val flightFrame = {
                 artworkFlight.sample(sheet.progress, if (sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f)
             }
-            val cropTail by remember { derivedStateOf(structuralEqualityPolicy()) { flightFrame().tail } }
+            val cropTail = remember { derivedStateOf(structuralEqualityPolicy()) { flightFrame().tail } }
             val unifiedSurface = { unifiedFlight }
             val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
             val videoVisibility = { if (unifiedFlight) flightFrame().videoOpacity else ((sheet.progress - VideoFadeStart) / (1f - VideoFadeStart)).coerceIn(0f, 1f) }
@@ -430,12 +460,12 @@ fun VibraPlayerSheet(
             val videoActive = {
                 (if (unifiedFlight) videoVisibility() > 0.001f else sheet.progress >= 0.999f) && videoAllowed()
             }
-            val swipeSide by remember { derivedStateOf { kotlin.math.sign(coverSwipe.value) } }
+            val swipeSide by remember { derivedStateOf { kotlin.math.sign(coverSwipe.offsetPx) } }
             // Captured when the swipe starts: the neighbours change as soon as the swipe has
             // switched track, but the page on screen must stay the one that slid in.
             val revealed = remember(swipeSide) { if (swipeSide < 0f) nextCover else if (swipeSide > 0f) previousCover else null }
             // The full-bleed cover is as wide as the player.
-            val revealedOffset = { coverSwipe.value + if (coverSwipe.value < 0f) fullWidthPx else -fullWidthPx }
+            val revealedOffset = { coverSwipe.offsetPx + if (coverSwipe.offsetPx < 0f) fullWidthPx else -fullWidthPx }
             var coverSlot by remember { mutableStateOf<Rect?>(null) }
             var titleSlot by remember { mutableStateOf<Rect?>(null) }
             val measureSlot = measure@{
@@ -450,16 +480,17 @@ fun VibraPlayerSheet(
             LaunchedEffect(queueSheet) {
                 snapshotFlow { queueSheet.progress <= 0.001f }.collect { atRest -> if (atRest) measureSlot() }
             }
-            // Where the mini-player draws its track text (see MiniPlayer in VibraDock).
-            val miniText =
-                with(density) {
-                    Rect(
-                        left = cookieOrigin.right + MiniPlayerGeometry.TextStart.toPx(),
-                        top = origin.top,
-                        right = origin.right - MiniPlayerGeometry.CookieInset.toPx() - MiniPlayerGeometry.TextEnd.toPx(),
-                        bottom = origin.bottom,
-                    )
-                }
+            // Where the mini-player draws its track text (see MiniPlayer in VibraDock), read lazily.
+            val miniText = {
+                val o = origin()
+                val c = cookieOrigin()
+                Rect(
+                    left = c.right + textStartPx,
+                    top = o.top,
+                    right = o.right - cookieInsetPx - textEndPx,
+                    bottom = o.bottom,
+                )
+            }
             LaunchedEffect(coverSlot, titleSlot?.top, fullWidthPx, fullHeightPx, metadata.thumbnailUrl, previousCover, nextCover) {
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
@@ -503,7 +534,7 @@ fun VibraPlayerSheet(
                             if (clip) {
                                 shape =
                                     PlayerContainerShape(
-                                        bounds = playerContainerRect(origin, Rect(0f, 0f, fullWidthPx, fullHeightPx), p),
+                                        bounds = playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), p),
                                         corners = screenCornerPixels,
                                         from = pillCorner.toPx(),
                                         progress = p,
@@ -523,11 +554,11 @@ fun VibraPlayerSheet(
                         ),
             ) {
                 ArtworkFlightScene(
-                    slot = coverSlot ?: cookieOrigin,
+                    slot = coverSlot ?: cookieOrigin(),
                     cookie = cookieOrigin,
                     source = coverContent,
                     frame = { if (unifiedFlight) flightFrame() else ArtworkFlightFrame(sheet.progress, 0f, videoVisibility(), 0f) },
-                    container = { playerContainerRect(origin, Rect(0f, 0f, fullWidthPx, fullHeightPx), sheet.progress) },
+                    container = { playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), sheet.progress) },
                     enabled = unifiedFlight,
                 ) {
                     // The backdrop as the cover's own continuation (portrait, Android 12+); during
@@ -538,9 +569,9 @@ fun VibraPlayerSheet(
                             url = metadata.thumbnailUrl,
                             baker = backdropBaker,
                             visibility = backdropVisibility,
-                            offsetX = { coverSwipe.value },
+                            offsetX = { coverSwipe.offsetPx },
                             // After a completed swipe the new page is already on screen: no second fade.
-                            dissolve = { coverCrossfade.fading != null },
+                            dissolve = { fadingUrl != null },
                         )
                         LiveCoverExtension(
                             video = currentVideo,
@@ -550,7 +581,7 @@ fun VibraPlayerSheet(
                             titleY = titleSlot?.top,
                             visibility = backdropVisibility,
                             videoMix = { videoVisibility() * (currentVideo.playback?.reveal?.value ?: 0f) },
-                            offsetX = { coverSwipe.value },
+                            offsetX = { coverSwipe.offsetPx },
                         )
                         revealed?.let { url ->
                             CoverExtension(url = url, baker = backdropBaker, visibility = backdropVisibility, offsetX = revealedOffset)
@@ -559,7 +590,7 @@ fun VibraPlayerSheet(
                         // so the cover's place gets a music note instead of staying empty.
                         if (metadata.thumbnailUrl == null) {
                             coverSlot?.let { slot ->
-                                NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { coverSwipe.value })
+                                NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { coverSwipe.offsetPx })
                             }
                         }
                     }
@@ -568,17 +599,17 @@ fun VibraPlayerSheet(
                     FlyingCover(
                         url = metadata.thumbnailUrl,
                         from = cookieOrigin,
-                        to = coverSlot ?: cookieOrigin,
+                        to = coverSlot ?: cookieOrigin(),
                         progress = { sheet.progress.coerceIn(0f, 1f) },
                         // Parked, the spin is not read, so it does not redraw the hidden cover.
                         startRotation = { if (sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f },
                         fullBleed = !landscape,
                         unifiedSurface = unifiedSurface,
-                        cropProgress = { cropTail },
+                        cropProgress = { cropTail.value },
                         titleY = titleSlot?.top,
-                        swipeOffset = { coverSwipe.value },
+                        swipeOffset = { coverSwipe.offsetPx },
                         lyrics = lyrics,
-                        fadingUrl = coverCrossfade.fading,
+                        fadingUrl = fadingUrl,
                         fadingAlpha = coverCrossfade::fadingAlpha,
                         onCoverDrawn = coverCrossfade::onCoverDrawn,
                         video = artworkVideo,
@@ -614,7 +645,7 @@ fun VibraPlayerSheet(
                         val slot = coverSlot
                         if (slot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             // Each image keeps its own warp while the complete fields dissolve.
-                            listOfNotNull(metadata.thumbnailUrl, coverCrossfade.fading?.takeIf { it != metadata.thumbnailUrl }).forEach { layerUrl ->
+                            activeUrls.forEach { layerUrl ->
                                 key(layerUrl) {
                                     artworkLayers[layerUrl]?.let { layer ->
                                         UnifiedCoverField(
@@ -622,7 +653,7 @@ fun VibraPlayerSheet(
                                             titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
                                             crop = rememberCoverCrop(layerUrl),
                                             visibility = { (if (layerUrl == metadata.thumbnailUrl) 1f else coverCrossfade.fadingAlpha()) * (1f - lyrics()) },
-                                            offsetX = { coverSwipe.value },
+                                            offsetX = { coverSwipe.offsetPx },
                                             blurRadius = timerBlurRadius,
                                         )
                                     }
@@ -646,7 +677,7 @@ fun VibraPlayerSheet(
                                 // Like the cover page, it slides with a swipe.
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
-                                        translationX = coverSwipe.value
+                                        translationX = coverSwipe.offsetPx
                                         renderEffect = timerBlurEffect(timerBlurRadius())
                                     },
                             )
@@ -778,19 +809,17 @@ fun VibraPlayerSheet(
                 state = timerPanel,
                 seed = accent.color,
                 onConfirm = { minutes ->
-                    connection.service.sleepTimer.start(minutes)
+                    connection.startSleepTimer(minutes)
                     timerPanel.close()
                 },
                 onEndOfSong = {
-                    connection.service.sleepTimer.start(-1)
+                    connection.startSleepTimer(-1)
                     timerPanel.close()
                 },
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
-
-    PlaybackErrorHost(connection = connection, navController = navController, sheet = sheet)
 }
 
 /** Back: close lyrics → close queue → collapse player, each with predictive preview (the sleep
@@ -844,7 +873,7 @@ private class SlotGeometry {
  * their top-start corner; only their opacity differs, so the eye sees one moving text.
  */
 private class TitleFlight(
-    val miniText: Rect,
+    val miniText: () -> Rect,
     val slot: () -> Rect?,
     val progress: () -> Float,
     val scale: Float,
@@ -875,21 +904,23 @@ private fun FlyingMiniText(
         modifier =
             Modifier
                 .layout { measurable, _ ->
-                    val width = flight.miniText.width.toInt().coerceAtLeast(1)
+                    val mini = flight.miniText()
+                    val width = mini.width.toInt().coerceAtLeast(1)
                     val placeable = measurable.measure(Constraints(minWidth = width, maxWidth = width))
                     layout(placeable.width, placeable.height) {
                         placeable.place(
-                            flight.miniText.left.toInt(),
-                            (flight.miniText.center.y - placeable.height / 2f).toInt(),
+                            mini.left.toInt(),
+                            (mini.center.y - placeable.height / 2f).toInt(),
                         )
                     }
                 }.graphicsLayer {
                     transformOrigin = TransformOrigin(0f, 0f)
                     alpha = 1f - flight.crossfade()
                     val slot = flight.slot() ?: return@graphicsLayer
+                    val mini = flight.miniText()
                     val p = flight.progress()
-                    val top = flight.miniText.center.y - size.height / 2f
-                    translationX = (slot.left - flight.miniText.left) * p
+                    val top = mini.center.y - size.height / 2f
+                    translationX = (slot.left - mini.left) * p
                     translationY = (slot.top - top) * p
                     val scale = lerp(1f, flight.scale, p)
                     scaleX = scale
@@ -907,7 +938,7 @@ private fun FlyingMiniText(
 @Composable
 private fun FlyingCover(
     url: String?,
-    from: Rect,
+    from: () -> Rect,
     to: Rect,
     progress: () -> Float,
     startRotation: () -> Float,
@@ -924,26 +955,33 @@ private fun FlyingCover(
     canvas: CanvasArtwork?,
     canvasLayer: @Composable (canvas: CanvasArtwork, current: Boolean) -> Unit,
     contentLayer: GraphicsLayer,
-    artworkLayers: MutableMap<String, GraphicsLayer>,
+    artworkLayers: Map<String, GraphicsLayer>,
     videoLayer: @Composable (video: ArtworkVideoStream, current: Boolean, pictureAspect: Float?) -> Unit,
     contentDescription: String,
     // Read while recording: the cover layers are recorded again while it changes (see timerBlurRadius).
     rerecord: () -> Float = { 0f },
 ) {
     val density = LocalDensity.current
-    // The video each cover layer shows: the previous track's keeps its own and dissolves with it.
-    val layerVideos = remember { HashMap<String, ArtworkVideoStream>() }
-    if (url != null) {
-        if (video != null) layerVideos[url] = video else layerVideos.remove(url)
+    // Remember each layer's video/canvas in SideEffect (retaining both current and fading URLs)
+    // so the outgoing fading layer keeps its media through the entire crossfade without mutating
+    // maps during composition.
+    val savedVideos = remember { HashMap<String, ArtworkVideoStream>() }
+    val savedCanvases = remember { HashMap<String, CanvasArtwork>() }
+    SideEffect {
+        if (url != null) {
+            if (video != null) savedVideos[url] = video else savedVideos.remove(url)
+            if (canvas != null) savedCanvases[url] = canvas else savedCanvases.remove(url)
+        }
+        val active = setOfNotNull(url, fadingUrl)
+        savedVideos.keys.retainAll(active)
+        savedCanvases.keys.retainAll(active)
     }
-    layerVideos.keys.retainAll(setOfNotNull(url, fadingUrl))
-    // Same for a Canvas, but a cover URL is shared by a whole album: each Canvas is keyed below by
-    // the track it was found for, so one never outlives its track on a shared cover.
-    val layerCanvases = remember { HashMap<String, CanvasArtwork>() }
-    if (url != null) {
-        if (canvas != null) layerCanvases[url] = canvas else layerCanvases.remove(url)
+    val videoFor: (String) -> ArtworkVideoStream? = { layerUrl ->
+        if (layerUrl == url) video else savedVideos[layerUrl]
     }
-    layerCanvases.keys.retainAll(setOfNotNull(url, fadingUrl))
+    val canvasFor: (String) -> CanvasArtwork? = { layerUrl ->
+        if (layerUrl == url) canvas else savedCanvases[layerUrl]
+    }
     val coverCorner = app.vibra.ui.theme.adaptiveRadius(CoverCorner)
     val cornerPx = if (fullBleed) 0f else with(density) { coverCorner.toPx() }
     val morph =
@@ -961,7 +999,7 @@ private fun FlyingCover(
         modifier =
             Modifier
                 .layout { measurable, _ ->
-                    val rect = if (unifiedSurface()) to else lerp(from, to, progress())
+                    val rect = if (unifiedSurface()) to else lerp(from(), to, progress())
                     val placeable =
                         measurable.measure(
                             Constraints.fixed(rect.width.toInt().coerceAtLeast(1), rect.height.toInt().coerceAtLeast(1)),
@@ -1038,11 +1076,7 @@ private fun FlyingCover(
             if (url == null) app.vibra.ui.components.ArtworkPlaceholder(R.drawable.music_note)
             listOfNotNull(url, fadingUrl?.takeIf { it != url }).forEach { layerUrl ->
                 key(layerUrl) {
-                    val sourceLayer = rememberGraphicsLayer()
-                    artworkLayers[layerUrl] = sourceLayer
-                    androidx.compose.runtime.DisposableEffect(layerUrl) {
-                        onDispose { artworkLayers.remove(layerUrl) }
-                    }
+                    val sourceLayer = artworkLayers[layerUrl] ?: rememberGraphicsLayer()
                     val isFading = layerUrl != url
                     val layerCrop = rememberCoverCrop(layerUrl)
                     var imageLoaded by remember { mutableStateOf(false) }
@@ -1090,8 +1124,8 @@ private fun FlyingCover(
                                     translationY = zoom.shiftY * size.height * (1f - original)
                                 },
                         )
-                        layerCanvases[layerUrl]?.let { layerCanvas -> key(layerCanvas.mediaId) { canvasLayer(layerCanvas, !isFading) } }
-                        layerVideos[layerUrl]?.let { layerVideo -> videoLayer(layerVideo, !isFading, cachedCoverCrop(layerUrl)?.contentAspectRatio) }
+                        canvasFor(layerUrl)?.let { layerCanvas -> key(layerCanvas.mediaId) { canvasLayer(layerCanvas, !isFading) } }
+                        videoFor(layerUrl)?.let { layerVideo -> videoLayer(layerVideo, !isFading, cachedCoverCrop(layerUrl)?.contentAspectRatio) }
                         }
                     }
                 }
@@ -1205,8 +1239,9 @@ private fun PlayerContent(
                         // the mini-player text is, lands in place at full size.
                         alpha = titleFlight.crossfade() * (1f - lyrics())
                         val rest = 1f - titleFlight.progress()
-                        val miniTop = titleFlight.miniText.center.y - size.height / titleFlight.scale / 2f
-                        translationX = (titleFlight.miniText.left - slot.left) * rest
+                        val mini = titleFlight.miniText()
+                        val miniTop = mini.center.y - size.height / titleFlight.scale / 2f
+                        translationX = (mini.left - slot.left) * rest
                         translationY = (miniTop - slot.top) * rest - lyrics() * LyricsRise.toPx()
                         val scale = lerp(1f / titleFlight.scale, 1f, titleFlight.progress())
                         scaleX = scale
@@ -1305,13 +1340,82 @@ private fun PlayerContent(
 }
 
 /**
+ * Horizontal swipe state for the full-screen cover. Writes [offsetPx] synchronously during drag
+ * (zero coroutines per pointer event) and separates interruptible settle animations from the
+ * non-interruptible track-change handoff so the cover never gets stuck off-screen.
+ */
+@Stable
+private class CoverSwipeState {
+    var offsetPx by mutableFloatStateOf(0f)
+        private set
+
+    private val anim = Animatable(0f)
+    private var settleJob: Job? = null
+    private var commitJob: Job? = null
+
+    val isCommitting: Boolean get() = commitJob?.isActive == true
+
+    fun startDrag(): Boolean {
+        if (isCommitting) return false
+        settleJob?.cancel()
+        settleJob = null
+        return true
+    }
+
+    fun dragTo(value: Float) {
+        if (isCommitting) return
+        offsetPx = value
+    }
+
+    fun settleToRest(
+        scope: CoroutineScope,
+        spec: FiniteAnimationSpec<Float>,
+        initialVelocity: Float = 0f,
+    ) {
+        if (isCommitting) return
+        settleJob?.cancel()
+        settleJob =
+            scope.launch {
+                anim.snapTo(offsetPx)
+                anim.animateTo(0f, spec, initialVelocity = initialVelocity) {
+                    offsetPx = value
+                }
+            }
+    }
+
+    fun commitSwipe(
+        scope: CoroutineScope,
+        targetOffset: Float,
+        leaveSpec: FiniteAnimationSpec<Float>,
+        initialVelocity: Float,
+        onCommitted: suspend () -> Unit,
+    ) {
+        if (isCommitting) return
+        settleJob?.cancel()
+        settleJob = null
+        commitJob =
+            scope.launch {
+                try {
+                    anim.snapTo(offsetPx)
+                    anim.animateTo(targetOffset, leaveSpec, initialVelocity = initialVelocity) {
+                        offsetPx = value
+                    }
+                    onCommitted()
+                } finally {
+                    offsetPx = 0f
+                }
+            }
+    }
+}
+
+/**
  * Swipe the cover sideways to change track: it follows the finger, and past a third of
  * its width (or with a fling) it leaves on that side while the next one slides in from
  * the other. With nothing to skip to it only stretches a little and returns.
  */
 @Composable
 private fun rememberCoverSwipeGesture(
-    offset: Animatable<Float, AnimationVector1D>,
+    swipe: CoverSwipeState,
     nowPlaying: NowPlaying,
     connection: PlayerConnection,
     handoff: CoverHandoff,
@@ -1329,54 +1433,64 @@ private fun rememberCoverSwipeGesture(
     return Modifier.pointerInput(connection) {
         val tracker = VelocityTracker()
         var crossed = false
+        var activeDrag = false
         detectOwnedHorizontalDragGestures(
             onDragStart = {
-                tracker.resetTracking()
-                crossed = false
+                activeDrag = swipe.startDrag()
+                if (activeDrag) {
+                    tracker.resetTracking()
+                    crossed = false
+                }
             },
             onDragEnd = {
+                if (!activeDrag) return@detectOwnedHorizontalDragGestures
+                activeDrag = false
                 val width = size.width.toFloat()
                 val velocity = tracker.calculateVelocity().x
-                val forward = offset.value < 0f
+                val forward = swipe.offsetPx < 0f
                 val allowed = if (forward) canNext else canPrevious
-                val committed = allowed && (crossed || abs(velocity) > SwipeFlingVelocity && abs(offset.value) > width * 0.1f)
-                scope.launch {
-                    if (!committed) {
-                        offset.animateTo(0f, settle, initialVelocity = velocity)
-                        return@launch
-                    }
+                val committed = allowed && (crossed || abs(velocity) > SwipeFlingVelocity && abs(swipe.offsetPx) > width * 0.1f)
+                if (!committed) {
+                    swipe.settleToRest(scope, settle, initialVelocity = velocity)
+                } else {
                     haptics.gestureEnd()
                     // The neighbour's page slides fully in; then that track starts and the
                     // page simply stays (no second slide, no cross-fade).
-                    offset.animateTo(if (forward) -width else width, leave, initialVelocity = velocity)
-                    val leaving = trackId
-                    handoff.fromSwipe = true
-                    connection.player.run {
-                        // A swipe always means another track (seekToPrevious would restart this one).
-                        if (forward) seekToNextMediaItem() else seekToPreviousMediaItem()
-                        prepare()
-                        playWhenReady = true
+                    swipe.commitSwipe(
+                        scope = scope,
+                        targetOffset = if (forward) -width else width,
+                        leaveSpec = leave,
+                        initialVelocity = velocity,
+                    ) {
+                        if (connection.isDisposed) return@commitSwipe
+                        val leaving = trackId
+                        handoff.fromSwipe = true
+                        connection.skipBySwipe(forward)
+                        withTimeoutOrNull(TrackChangeWaitMillis) { snapshotFlow { trackId }.first { it != leaving } }
+                        // The incoming page stays in place until the new track's cover is drawn
+                        // underneath it, so taking it away never shows an empty frame.
+                        crossfade.awaitDrawn(nowPlayingCover())
                     }
-                    withTimeoutOrNull(TrackChangeWaitMillis) { snapshotFlow { trackId }.first { it != leaving } }
-                    // The incoming page stays in place until the new track's cover is drawn
-                    // underneath it, so taking it away never shows an empty frame.
-                    crossfade.awaitDrawn(nowPlayingCover())
-                    offset.snapTo(0f)
                 }
             },
-            onDragCancel = { scope.launch { offset.animateTo(0f, settle) } },
+            onDragCancel = {
+                if (!activeDrag) return@detectOwnedHorizontalDragGestures
+                activeDrag = false
+                swipe.settleToRest(scope, settle)
+            },
         ) { change, dragAmount ->
+            if (!activeDrag) return@detectOwnedHorizontalDragGestures
             change.consume()
             tracker.addPosition(change.uptimeMillis, change.position)
-            val forward = offset.value + dragAmount < 0f
+            val forward = swipe.offsetPx + dragAmount < 0f
             val resistance = if (if (forward) canNext else canPrevious) 1f else 0.25f
-            val next = offset.value + dragAmount * resistance
+            val next = swipe.offsetPx + dragAmount * resistance
             val beyond = abs(next) > size.width * SwipeCommitFraction && resistance == 1f
             if (beyond != crossed) {
                 crossed = beyond
                 if (beyond) haptics.threshold()
             }
-            scope.launch { offset.snapTo(next) }
+            swipe.dragTo(next)
         }
     }
 }
@@ -1473,6 +1587,61 @@ private fun PlayerArtists(
     )
 }
 
+/** Isolated progress bar + time labels so 250 ms position ticks never recompose [PlayerControls]. */
+@Composable
+private fun PlayerProgressSection(
+    connection: PlayerConnection,
+    isPlaying: Boolean,
+    mediaId: String?,
+    fillColor: Color,
+    shown: () -> Boolean,
+) {
+    val position = rememberPlaybackPosition(connection.player, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+
+    VibraSeekBar(
+        fraction = { scrubFraction ?: position.progress.fraction },
+        durationMs = { position.progress.durationMs },
+        onScrub = { scrubFraction = it },
+        onSeek = { fraction ->
+            val targetMs = (fraction * position.progress.durationMs).toLong()
+            position.updateOptimistic(targetMs)
+            connection.seekTo(targetMs)
+        },
+        trackColor = OnBackdrop.copy(alpha = 0.24f),
+        fillColor = fillColor,
+        wavy = isPlaying,
+        waveMoving = shown,
+    )
+    PlaybackTimeRow(
+        progress = { position.progress },
+        scrubFraction = { scrubFraction },
+    )
+}
+
+@Composable
+private fun PlaybackTimeRow(
+    progress: () -> PlaybackProgress,
+    scrubFraction: () -> Float?,
+) {
+    val current = progress()
+    val scrub = scrubFraction()
+    Row(modifier = Modifier.fillMaxWidth()) {
+        val shownMs = scrub?.let { (it * current.durationMs).toLong() } ?: current.positionMs
+        Text(
+            text = makeTimeString(shownMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = OnBackdropMuted,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = if (current.durationMs > 0) makeTimeString(current.durationMs) else "",
+            style = MaterialTheme.typography.labelMedium,
+            color = OnBackdropMuted,
+        )
+    }
+}
+
 /**
  * Progress, transport (lyrics · previous · PLAY · next · like, five equal slots) and the
  * secondary row (Start radio · sleep timer · add to playlist). Share, download and the
@@ -1490,9 +1659,6 @@ private fun PlayerControls(
 ) {
     val haptics = rememberVibraHaptics()
     val accent = LocalPlayerAccent.current
-    val player = connection.player
-    val position = rememberPlaybackPosition(player, nowPlaying.isPlaying, metadata.id, active = shown)
-    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val librarySong by connection.currentSong.collectAsStateWithLifecycle(initialValue = null)
     val liked = librarySong?.song?.liked ?: metadata.liked
     val showAddToPlaylist = rememberAddToPlaylistLauncher(metadata)
@@ -1500,34 +1666,13 @@ private fun PlayerControls(
     Spacer(Modifier.height(10.dp))
 
     // ── Progress ────────────────────────────────────────────────────────────────────
-    val progress = position.progress
-    VibraSeekBar(
-        fraction = scrubFraction ?: progress.fraction,
-        durationMs = progress.durationMs,
-        onScrub = { scrubFraction = it },
-        onSeek = { fraction ->
-            player.seekTo((fraction * progress.durationMs).toLong())
-            position.resample()
-        },
-        trackColor = OnBackdrop.copy(alpha = 0.24f),
+    PlayerProgressSection(
+        connection = connection,
+        isPlaying = nowPlaying.isPlaying,
+        mediaId = metadata.id,
         fillColor = accent.color,
-        wavy = nowPlaying.isPlaying,
-        waveMoving = shown,
+        shown = shown,
     )
-    Row(modifier = Modifier.fillMaxWidth()) {
-        val shownMs = scrubFraction?.let { (it * progress.durationMs).toLong() } ?: progress.positionMs
-        Text(
-            text = makeTimeString(shownMs),
-            style = MaterialTheme.typography.labelMedium,
-            color = OnBackdropMuted,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = if (progress.durationMs > 0) makeTimeString(progress.durationMs) else "",
-            style = MaterialTheme.typography.labelMedium,
-            color = OnBackdropMuted,
-        )
-    }
 
     Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
 
@@ -1559,7 +1704,7 @@ private fun PlayerControls(
         VibraPlayButton(
             isPlaying = nowPlaying.isPlaying,
             isBuffering = nowPlaying.isBuffering,
-            onClick = player::togglePlayPause,
+            onClick = connection::togglePlayPause,
             size = TransportPlayButton,
             containerColor = accent.color,
             contentColor = accent.on,
@@ -1600,7 +1745,7 @@ private fun PlayerControls(
             },
         )
         Spacer(Modifier.weight(1f))
-        SleepTimerButton(timer = connection.service.sleepTimer)
+        SleepTimerButton(timer = connection.service.sleepTimer, shown = shown)
         BackdropCircleButton(
             icon = R.drawable.add_box,
             contentDescription = stringResource(R.string.add_to_playlist),
@@ -1645,22 +1790,27 @@ private fun SkipButton(
 @Composable
 internal fun SleepTimerButton(
     timer: SleepTimer,
+    shown: () -> Boolean = { true },
 ) {
     val panel = LocalSleepTimerPanel.current ?: remember { SleepTimerPanelState() }
     val haptics = rememberVibraHaptics()
     val accent = LocalPlayerAccent.current
     val active = timer.isActive
     val endOfSong = stringResource(R.string.end_of_song)
+    val latestShown by rememberUpdatedState(shown)
     val label by produceState(initialValue = "", timer.triggerTime, timer.pauseWhenSongEnd) {
-        while (true) {
-            value =
-                when {
-                    timer.triggerTime > 0 -> makeTimeString((timer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L))
-                    timer.pauseWhenSongEnd -> endOfSong
-                    else -> ""
-                }
-            if (timer.triggerTime <= 0) break
-            delay(1_000)
+        snapshotFlow { latestShown() }.collectLatest { visible ->
+            if (!visible) return@collectLatest
+            while (true) {
+                value =
+                    when {
+                        timer.triggerTime > 0 -> makeTimeString((timer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L))
+                        timer.pauseWhenSongEnd -> endOfSong
+                        else -> ""
+                    }
+                if (timer.triggerTime <= 0) break
+                delay(1_000)
+            }
         }
     }
     val container by animateColorAsState(if (active) accent.color else BackdropContainer, Liquid.effects(), label = "sleepContainer")
@@ -1775,7 +1925,7 @@ private fun PlayerBottomRow(
             active = nowPlaying.repeatMode != REPEAT_MODE_OFF,
             onClick = {
                 haptics.tick()
-                connection.player.toggleRepeatMode()
+                connection.toggleRepeatMode()
             },
         )
         PlayerModeButton(
@@ -1786,7 +1936,7 @@ private fun PlayerBottomRow(
             onClick = {
                 val enable = !nowPlaying.shuffleEnabled
                 haptics.toggle(on = enable)
-                connection.player.shuffleModeEnabled = enable
+                connection.setShuffleModeEnabled(enable)
             },
         )
     }
@@ -1876,7 +2026,7 @@ private fun PlaybackErrorHost(
         error = activeError,
         showLoginAction = info.loginRecoveryUrl != null,
         onRetry = connection::retryPlayback,
-        onNext = if (connection.player.hasNextMediaItem()) connection::seekToNext else null,
+        onNext = if (connection.hasNextMediaItem()) connection::seekToNext else null,
         onClose = connection::dismissPlaybackError,
         onLogin = {
             connection.dismissPlaybackError()

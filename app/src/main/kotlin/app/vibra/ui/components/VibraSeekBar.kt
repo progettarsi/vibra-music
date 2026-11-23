@@ -5,6 +5,7 @@
 
 package app.vibra.ui.components
 
+import android.os.SystemClock
 import app.vibra.ui.motion.ambientMotionAllowed
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -52,10 +54,10 @@ import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.detectOwnedHorizontalDragGestures
 import app.vibra.ui.theme.VibraDimens
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.flow.collectLatest
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.utils.makeTimeString
 
@@ -76,10 +78,23 @@ import moe.rukamori.archivetune.utils.makeTimeString
  * @param scrubbing reports the in-progress fraction (null when idle) so callers can
  *        update the time labels live.
  */
+private data class PendingTap(
+    val target: Float,
+    val token: Int,
+    val atMs: Long,
+)
+
+private data class SeekTarget(
+    val dragging: Boolean,
+    val dragFraction: Float,
+    val fraction: Float,
+    val pendingTap: PendingTap?,
+)
+
 @Composable
 fun VibraSeekBar(
-    fraction: Float,
-    durationMs: Long,
+    fraction: () -> Float,
+    durationMs: () -> Long,
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onScrub: (Float?) -> Unit = {},
@@ -92,29 +107,70 @@ fun VibraSeekBar(
     val haptics = rememberVibraHaptics()
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var tapToken by remember { mutableIntStateOf(0) }
+    var pendingTap by remember { mutableStateOf<PendingTap?>(null) }
+    val latestFraction by rememberUpdatedState(fraction)
+    val latestDurationMs by rememberUpdatedState(durationMs)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnScrub by rememberUpdatedState(onScrub)
 
-    val shown = if (dragging) dragFraction else fraction
-    // Glide between 250 ms position samples so the fill moves continuously.
-    val animatedFraction by animateFloatAsState(
-        targetValue = shown,
-        animationSpec = if (dragging) Liquid.spatial(LiquidSpeed.Fast) else Liquid.effects(LiquidSpeed.Slow),
-        label = "seekFraction",
-    )
-    val trackHeight by animateDpAsState(
-        targetValue = if (dragging) thickness * 2 else thickness,
-        animationSpec = Liquid.spatial(LiquidSpeed.Fast),
-        label = "seekThickness",
-    )
+    val animatedFraction = remember { Animatable(fraction().coerceIn(0f, 1f)) }
+    val tapSpec = Liquid.spatial<Float>(LiquidSpeed.Fast)
+    val glideSpec = Liquid.effects<Float>(LiquidSpeed.Slow)
+    LaunchedEffect(animatedFraction) {
+        snapshotFlow {
+            val tap = pendingTap?.takeIf { SystemClock.uptimeMillis() - it.atMs < TapSeekWindowMillis }
+            SeekTarget(
+                dragging = dragging,
+                dragFraction = dragFraction,
+                // Freeze external sample changes while a tap-seek spring is in flight so 250 ms ticks
+                // do not cancel and restart the spring mid-animation.
+                fraction = tap?.target ?: latestFraction().coerceIn(0f, 1f),
+                pendingTap = tap,
+            )
+        }.collectLatest { state ->
+            when {
+                state.dragging -> {
+                    pendingTap = null
+                    animatedFraction.snapTo(state.dragFraction)
+                }
+
+                state.pendingTap != null -> {
+                    animatedFraction.animateTo(state.pendingTap.target, tapSpec)
+                    if (pendingTap?.token == state.pendingTap.token) pendingTap = null
+                }
+
+                else -> {
+                    if (pendingTap != null) pendingTap = null
+                    val target = state.fraction
+                    val current = animatedFraction.value
+                    val backwards = target < current - BackwardsSnapThreshold
+                    val largeJump = abs(target - current) > LargeJumpSnapThreshold
+                    if (backwards || largeJump) {
+                        animatedFraction.snapTo(target)
+                    } else {
+                        animatedFraction.animateTo(target, glideSpec)
+                    }
+                }
+            }
+        }
+    }
+    // Keep as State<T> without `by` delegation so values are read only in the Canvas draw pass.
+    val trackHeightState =
+        animateDpAsState(
+            targetValue = if (dragging) thickness * 2 else thickness,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "seekThickness",
+        )
     // The wave is ambient motion: flat in battery saver too.
     val animationsDisabled = !ambientMotionAllowed
     val waveOn = wavy && !dragging && !animationsDisabled
-    val amplitude by animateFloatAsState(
-        targetValue = if (waveOn) 1f else 0f,
-        animationSpec = Liquid.spatial(LiquidSpeed.Slow),
-        label = "seekWave",
-    )
+    val amplitudeState =
+        animateFloatAsState(
+            targetValue = if (waveOn) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Slow),
+            label = "seekWave",
+        )
     val phase = remember { Animatable(0f) }
     val moving by rememberUpdatedState(waveMoving)
     LaunchedEffect(waveOn) {
@@ -129,7 +185,6 @@ fun VibraSeekBar(
         }
     }
     val seekLabel = stringResource(R.string.vibra_seek)
-    val positionText = makeTimeString((shown * durationMs).toLong())
 
     Box(
         modifier =
@@ -137,22 +192,28 @@ fun VibraSeekBar(
                 .fillMaxWidth()
                 .height(36.dp)
                 .semantics {
+                    val shown = if (dragging) dragFraction else latestFraction().coerceIn(0f, 1f)
+                    val duration = latestDurationMs().coerceAtLeast(0L)
                     contentDescription = seekLabel
-                    stateDescription = positionText
+                    stateDescription = makeTimeString((shown * duration).toLong())
                     progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
                     setProgress { target ->
                         latestOnSeek(target.coerceIn(0f, 1f))
                         true
                     }
-                }.pointerInput(durationMs) {
+                }.pointerInput(Unit) {
                     detectTapGestures { offset ->
+                        val target = (offset.x / size.width).coerceIn(0f, 1f)
                         haptics.press()
-                        latestOnSeek((offset.x / size.width).coerceIn(0f, 1f))
+                        tapToken++
+                        pendingTap = PendingTap(target = target, token = tapToken, atMs = SystemClock.uptimeMillis())
+                        latestOnSeek(target)
                     }
-                }.pointerInput(durationMs) {
+                }.pointerInput(Unit) {
                     var lastDecile = -1
                     detectOwnedHorizontalDragGestures(
                         onDragStart = { offset ->
+                            pendingTap = null
                             dragging = true
                             dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
                             lastDecile = (dragFraction * 10).toInt()
@@ -185,9 +246,9 @@ fun VibraSeekBar(
     ) {
         val wavePath = remember { Path() }
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = trackHeight.toPx()
+            val stroke = trackHeightState.value.toPx()
             val cy = size.height / 2f
-            val thumbX = size.width * animatedFraction
+            val thumbX = size.width * animatedFraction.value
             val thumbWidth = ThumbWidth.toPx()
             val gap = ThumbGap.toPx()
             // Remaining track: thinner, after a gap from the thumb.
@@ -204,7 +265,7 @@ fun VibraSeekBar(
             // Played part: a line that ripples into a wave while playing.
             val playedEnd = thumbX - thumbWidth / 2f - gap
             if (playedEnd > stroke / 2f) {
-                val amp = WaveAmplitude.toPx() * amplitude
+                val amp = WaveAmplitude.toPx() * amplitudeState.value
                 val wavelength = WaveLength.toPx()
                 wavePath.reset()
                 wavePath.moveTo(stroke / 2f, cy)
@@ -237,3 +298,6 @@ private val ThumbGap = 4.dp
 private val WaveAmplitude = 3.dp
 private val WaveLength = 28.dp
 private const val WavePeriodMillis = 1_600
+private const val TapSeekWindowMillis = 500L
+private const val BackwardsSnapThreshold = 0.02f
+private const val LargeJumpSnapThreshold = 0.15f

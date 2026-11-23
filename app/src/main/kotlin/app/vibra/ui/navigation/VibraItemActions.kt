@@ -133,7 +133,7 @@ class VibraItemActions internal constructor(
     private fun playSong(item: SongItem) {
         val player = connection ?: return
         if (player.mediaMetadata.value?.id == item.id) {
-            player.player.togglePlayPause()
+            player.togglePlayPause()
         } else {
             player.playQueue(YouTubeQueue.radio(item.toMediaMetadata()))
         }
@@ -191,7 +191,7 @@ class VibraItemActions internal constructor(
         val player = connection ?: return
         val start = songs.getOrNull(startIndex) ?: return
         when {
-            player.mediaMetadata.value?.id == start.id -> player.player.togglePlayPause()
+            player.mediaMetadata.value?.id == start.id -> player.togglePlayPause()
             songs.size == 1 && !start.song.isLocal -> player.playQueue(YouTubeQueue.radio(start.toMediaMetadata()))
             else -> player.playQueue(ListQueue(title = title, items = songs.lazyMediaItems { metadataOf(it) }, startIndex = startIndex))
         }

@@ -69,7 +69,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.currentBackStackEntryAsState
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.dock.DockLeading
 import app.vibra.ui.dock.DockMode
@@ -81,9 +80,9 @@ import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.LocalPlaybackSpin
 import app.vibra.ui.motion.rememberLiquidSheetState
 import app.vibra.ui.motion.rememberPlaybackSpin
-import app.vibra.ui.player.NowPlaying
+import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.VibraPlayerSheet
-import app.vibra.ui.player.collectNowPlaying
+import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
 import app.vibra.ui.theme.VibraDimens
 import moe.rukamori.archivetune.LocalDatabase
@@ -91,7 +90,6 @@ import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
 import moe.rukamori.archivetune.db.entities.SearchHistory
-import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
 import moe.rukamori.archivetune.playback.PlayerConnection
@@ -134,9 +132,15 @@ class VibraShellController {
  *
  * The shell owns no playback state: everything flows from [connection].
  */
+/** Plain holder for bounds read only inside pointerInput (never invalidates composition). */
+private class BoundsHolder {
+    var rect: Rect? = null
+}
+
 @Composable
 fun VibraAppShell(
     navController: NavHostController,
+    currentRoute: String?,
     connection: PlayerConnection?,
     homeViewModel: HomeViewModel,
     controller: VibraShellController,
@@ -150,28 +154,30 @@ fun VibraAppShell(
     val liveSearch: moe.rukamori.archivetune.viewmodels.OnlineSearchSuggestionViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
     val dock = controller.dock
     val playerSheet = rememberLiquidSheetState()
-    var miniPlayerBounds by remember { mutableStateOf<Rect?>(null) }
+    // Kept as State holders without `by` delegation so updates in onPlaced never recompose the shell.
+    val miniPlayerBounds = remember { mutableStateOf<Rect?>(null) }
     val miniTitleScroll = remember { MarqueeScroll() }
     // Every page goes back the way it came: into the element it was opened from, or to
     // the right (see PageMotion). Taps on the player or the search overlay never count.
     val pageMotion = remember { PageMotion() }
     DisposableEffect(pageMotion) { onDispose { pageMotion.disposeExpansion() } }
     val view = LocalView.current
-    pageMotion.ownerView = view
-    pageMotion.window = LocalWindowInfo.current.containerSize
-    pageMotion.maxOriginCornerPx = with(LocalDensity.current) { MaxOriginCorner.toPx() }
-    pageMotion.semantics = { (view as? RootForTest)?.semanticsOwner }
-    var dockBounds by remember { mutableStateOf<Rect?>(null) }
+    val containerSize = LocalWindowInfo.current.containerSize
+    val maxOriginCornerPx = with(LocalDensity.current) { MaxOriginCorner.toPx() }
+    SideEffect {
+        pageMotion.ownerView = view
+        pageMotion.window = containerSize
+        pageMotion.maxOriginCornerPx = maxOriginCornerPx
+        pageMotion.semantics = { (view as? RootForTest)?.semanticsOwner }
+    }
+    val dockBounds = remember { BoundsHolder() }
     // The profile picture flies between the profile page and the dock button (AvatarFlight).
     val avatarFlight = remember { AvatarFlight() }
-    var shellOffset by remember { mutableStateOf(Offset.Zero) }
-    val nowPlaying = connection?.collectNowPlaying() ?: NoMedia
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val route = backStackEntry?.destination?.route
-    val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
+    val shellOffset = remember { mutableStateOf(Offset.Zero) }
+    val route = currentRoute
     val database = LocalDatabase.current
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
-    val spin = rememberPlaybackSpin(nowPlaying.isPlaying)
+    val spin = rememberPlaybackSpin(connection?.isPlaying)
 
     // Screens that own the whole display hide the dock (and its mini-player).
     val dockVisible = route == null || route !in FullScreenRoutes && !route.startsWith(LoginRoutePrefix)
@@ -208,16 +214,19 @@ fun VibraAppShell(
         modifier =
             modifier
                 .fillMaxSize()
-                .onPlaced { shellOffset = it.positionInWindow() }
+                .onPlaced {
+                    val pos = it.positionInWindow()
+                    if (shellOffset.value != pos) shellOffset.value = pos
+                }
                 .pointerInput(pageMotion, playerSheet, dock) {
                     // Watches (never consumes) where each tap lands, so a page opened by it
                     // can grow out of the element under the finger.
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val position = down.position + shellOffset
+                        val position = down.position + shellOffset.value
                         val onOverlay =
                             playerSheet.isOpenOrOpening ||
-                                dock.mode == DockMode.Search && dockBounds?.contains(position) != true
+                                dock.mode == DockMode.Search && dockBounds.rect?.contains(position) != true
                         pageMotion.onPress(position, excluded = onOverlay)
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -242,7 +251,7 @@ fun VibraAppShell(
         }
 
         // The flight belongs to the page and stays below search, the dock and the player.
-        app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset })
+        app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset.value })
 
         // ── Search overlay: rises from the dock while the search pill is open ──────────
         AnimatedVisibility(
@@ -291,53 +300,34 @@ fun VibraAppShell(
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                     .padding(horizontal = VibraDimens.Gutter)
                     .padding(bottom = VibraDimens.DockBottomMargin)
-                    .onPlaced { dockBounds = it.boundsInWindow() },
+                    .onPlaced { dockBounds.rect = it.boundsInWindow() },
         ) {
-            VibraDock(
-                state = dock,
-                nowPlaying = nowPlaying,
-                leading =
-                    if (route == VibraRoutes.Profile) {
-                        DockLeading.Settings
-                    } else {
-                        DockLeading.Profile(accountImageUrl)
-                    },
+            VibraDockHost(
+                dock = dock,
+                connection = connection,
+                homeViewModel = homeViewModel,
+                route = route,
                 playerSheet = playerSheet,
-                playerProgress = { playerSheet.progress },
-                onLeadingClick = {
-                    // Never stack profile → settings → profile → …: if the destination is
-                    // already in the back stack, go back to it instead of pushing a copy, so
-                    // back always reads settings → profile → home.
-                    val target = if (route == VibraRoutes.Profile) SettingsRoute else VibraRoutes.Profile
-                    if (!navController.popBackStack(target, inclusive = false)) {
-                        navController.navigate(target) { launchSingleTop = true }
-                    }
-                },
-                onPlayPause = { connection?.player?.togglePlayPause() },
-                onSkipNext = { connection?.seekToNext() },
-                onSkipPrevious = { connection?.seekToPrevious() },
+                navController = navController,
                 onSearch = submitSearch,
-                onMiniPlayerBounds = { miniPlayerBounds = it },
+                onMiniPlayerBounds = { rect ->
+                    if (miniPlayerBounds.value != rect) miniPlayerBounds.value = rect
+                    playerSheet.dragRangePx = rect.top.coerceAtLeast(1f)
+                },
                 miniTitleScroll = miniTitleScroll,
-                modifier =
-                    Modifier.graphicsLayer {
-                        // The other pills step back while the player grows out of its pill.
-                        alpha = 1f - (playerSheet.progress * 2f).coerceIn(0f, 1f)
-                    },
             )
         }
 
         // ── Profile picture in flight (above pages and dock, below the player) ───────────
-        AvatarFlightOverlay(flight = avatarFlight, shellOffset = { shellOffset })
+        AvatarFlightOverlay(flight = avatarFlight, shellOffset = { shellOffset.value })
 
         // ── Full player (on top of everything while open) ─────────────────────────────
         if (connection != null) {
             VibraPlayerSheet(
                 sheet = playerSheet,
-                collapsedBounds = miniPlayerBounds,
+                collapsedBounds = { miniPlayerBounds.value },
                 miniTitleScroll = miniTitleScroll,
                 connection = connection,
-                nowPlaying = nowPlaying,
                 navController = navController,
                 modifier = Modifier.zIndex(2f),
             )
@@ -347,6 +337,55 @@ fun VibraAppShell(
         VibraUpdatePrompt()
     }
     }
+}
+
+/** Isolates mini-player playback and avatar observation so changes only recompose the dock. */
+@Composable
+private fun VibraDockHost(
+    dock: VibraDockState,
+    connection: PlayerConnection?,
+    homeViewModel: HomeViewModel,
+    route: String?,
+    playerSheet: LiquidSheetState,
+    navController: NavHostController,
+    onSearch: (String) -> Unit,
+    onMiniPlayerBounds: (Rect) -> Unit,
+    miniTitleScroll: MarqueeScroll,
+) {
+    val nowPlaying = connection?.collectMiniNowPlaying() ?: MiniNowPlaying.Empty
+    val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
+    VibraDock(
+        state = dock,
+        nowPlaying = nowPlaying,
+        leading =
+            if (route == VibraRoutes.Profile) {
+                DockLeading.Settings
+            } else {
+                DockLeading.Profile(accountImageUrl)
+            },
+        playerSheet = playerSheet,
+        playerProgress = { playerSheet.progress },
+        onLeadingClick = {
+            // Never stack profile → settings → profile → …: if the destination is
+            // already in the back stack, go back to it instead of pushing a copy, so
+            // back always reads settings → profile → home.
+            val target = if (route == VibraRoutes.Profile) SettingsRoute else VibraRoutes.Profile
+            if (!navController.popBackStack(target, inclusive = false)) {
+                navController.navigate(target) { launchSingleTop = true }
+            }
+        },
+        onPlayPause = { connection?.togglePlayPause() },
+        onSkipNext = { connection?.seekToNext() },
+        onSkipPrevious = { connection?.seekToPrevious() },
+        onSearch = onSearch,
+        onMiniPlayerBounds = onMiniPlayerBounds,
+        miniTitleScroll = miniTitleScroll,
+        modifier =
+            Modifier.graphicsLayer {
+                // The other pills step back while the player grows out of its pill.
+                alpha = 1f - (playerSheet.progress * 2f).coerceIn(0f, 1f)
+            },
+    )
 }
 
 /**
@@ -474,15 +513,3 @@ private const val SettingsRoute = "settings"
 /** Routes where the dock would get in the way of a full-display experience. */
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
 private const val LoginRoutePrefix = LOGIN_ROUTE
-
-private val NoMedia =
-    NowPlaying(
-        metadata = null,
-        isPlaying = false,
-        isBuffering = false,
-        repeatMode = 0,
-        shuffleEnabled = false,
-        canSkipPrevious = false,
-        canSkipNext = false,
-        queueTitle = null,
-    )

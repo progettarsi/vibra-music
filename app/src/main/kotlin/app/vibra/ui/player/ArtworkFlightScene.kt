@@ -42,14 +42,14 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ArtworkFlightScene(
     slot: Rect,
-    cookie: Rect,
+    cookie: () -> Rect,
     source: GraphicsLayer,
     frame: () -> ArtworkFlightFrame,
     container: () -> Rect,
     enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val crop by remember(frame) { derivedStateOf(structuralEqualityPolicy()) { frame().tail } }
+    val cropState = remember(frame) { derivedStateOf(structuralEqualityPolicy()) { frame().tail } }
     val rectangle = remember { RoundedPolygon.rectangle(width = 1f, height = 1f, centerX = 0.5f, centerY = 0.5f) }
     val cookiePolygon = MaterialShapes.Cookie12Sided
     val morph = remember { Morph(cookiePolygon, rectangle) }
@@ -62,7 +62,7 @@ internal fun ArtworkFlightScene(
             compositingStrategy = if (enabled && f.progress < 0.9999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
             if (enabled) {
-                val pose = artworkFlightPose(slot, cookie, Rect(Offset.Zero, size), container(), f.progress)
+                val pose = artworkFlightPose(slot, cookie(), Rect(Offset.Zero, size), container(), f.progress)
                 scaleX = pose.scale
                 scaleY = pose.scale
                 translationX = pose.translation.x
@@ -78,7 +78,7 @@ internal fun ArtworkFlightScene(
         .drawWithContent {
             drawContent()
             if (enabled) {
-                val tail = crop
+                val tail = cropState.value
                 if (tail > 0f) {
                     // Il video è già invisibile da c=0,50: la sorgente contiene la copertina.
                     drawContext.canvas.saveLayer(slot, Paint().apply { alpha = tail })

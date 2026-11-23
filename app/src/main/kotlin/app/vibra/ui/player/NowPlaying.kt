@@ -47,35 +47,53 @@ data class NowPlaying(
     val hasMedia: Boolean get() = metadata != null
 }
 
-/** Collects the engine flows into a [NowPlaying] snapshot (lifecycle-aware). */
+/** Minimal playback snapshot needed by the dock/mini-player (ignores repeat/shuffle/queue title). */
+@Immutable
+data class MiniNowPlaying(
+    val metadata: MediaMetadata?,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+) {
+    val hasMedia: Boolean get() = metadata != null
+
+    companion object {
+        val Empty = MiniNowPlaying(metadata = null, isPlaying = false, isBuffering = false)
+    }
+}
+
+/** Collects only the flows the dock mini-player needs (lifecycle-aware). */
 @Composable
-fun PlayerConnection.collectNowPlaying(): NowPlaying {
-    val metadata by mediaMetadata.collectAsStateWithLifecycle()
+fun PlayerConnection.collectMiniNowPlaying(): MiniNowPlaying {
+    val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
     val playing by isPlaying.collectAsStateWithLifecycle()
     val state by playbackState.collectAsStateWithLifecycle()
     val attempt by playbackAttempt.collectAsStateWithLifecycle()
+    val wantPlay by playWhenReady.collectAsStateWithLifecycle()
+    return MiniNowPlaying(
+        metadata = metadata,
+        isPlaying = playing,
+        isBuffering = (state == Player.STATE_BUFFERING || attempt.isLoading) && wantPlay,
+    )
+}
+
+/** Collects the engine flows into a [NowPlaying] snapshot (lifecycle-aware). */
+@Composable
+fun PlayerConnection.collectNowPlaying(): NowPlaying {
+    val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
+    val playing by isPlaying.collectAsStateWithLifecycle()
+    val state by playbackState.collectAsStateWithLifecycle()
+    val attempt by playbackAttempt.collectAsStateWithLifecycle()
+    val wantPlay by playWhenReady.collectAsStateWithLifecycle()
     val repeat by repeatMode.collectAsStateWithLifecycle()
     val shuffle by shuffleModeEnabled.collectAsStateWithLifecycle()
     val canPrevious by canSkipPrevious.collectAsStateWithLifecycle()
     val canNext by canSkipNext.collectAsStateWithLifecycle()
     val title by queueTitle.collectAsStateWithLifecycle()
-    // A music video shows its song's own square cover wherever Vibra shows the track (mini-player,
-    // player, colours) once it is found; until then, or without a match, the video's picture.
-    val current = metadata
-    var songCover by remember(current?.id) { mutableStateOf(current?.id?.let(app.vibra.player.SongCovers::cached)) }
-    LaunchedEffect(current?.id, current?.isMusicVideo) {
-        if (current != null && current.isMusicVideo && songCover == null) songCover = app.vibra.player.SongCovers.coverFor(current)
-    }
-    val shown =
-        remember(current, songCover) {
-            val cover = songCover
-            if (current != null && current.isMusicVideo && cover != null) current.copy(thumbnailUrl = cover) else current
-        }
     return NowPlaying(
-        metadata = shown,
+        metadata = metadata,
         isPlaying = playing,
         // Buffering only matters to the user when they asked to play.
-        isBuffering = (state == Player.STATE_BUFFERING || attempt.isLoading) && player.playWhenReady,
+        isBuffering = (state == Player.STATE_BUFFERING || attempt.isLoading) && wantPlay,
         repeatMode = repeat,
         shuffleEnabled = shuffle,
         canSkipPrevious = canPrevious,
@@ -108,6 +126,13 @@ class PlaybackPositionState internal constructor(
 
     fun resample() {
         progress = sample()
+    }
+
+    /** Updates [progress] immediately on user seek to prevent a 1-frame snap-back before ExoPlayer reports the new position. */
+    fun updateOptimistic(positionMs: Long) {
+        val duration = progress.durationMs
+        val clamped = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+        progress = progress.copy(positionMs = clamped)
     }
 
     private fun sample() =
