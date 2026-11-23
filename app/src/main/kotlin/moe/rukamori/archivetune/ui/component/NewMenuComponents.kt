@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraFilledTonalIconButton as FilledTonalIconButton
 import app.vibra.ui.motion.clickable
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.theme.VibraShapes
 
 // Vibra: a quick action is a tonal circle with its label underneath (like the round icon
@@ -95,7 +94,6 @@ fun NewActionButton(
     Box(
       modifier =
         Modifier.size(ActionCircle)
-          .liquidPress(interactionSource, pressedScale = 0.86f)
           .clip(CircleShape)
           .background(containerColor)
           .indication(interactionSource, ripple()),

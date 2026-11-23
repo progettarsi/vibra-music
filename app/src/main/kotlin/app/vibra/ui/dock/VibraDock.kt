@@ -96,7 +96,6 @@ import app.vibra.ui.motion.LiquidScope
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.interactiveSurface
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.theme.VibraDimens
 import coil3.SingletonImageLoader
@@ -368,7 +367,6 @@ private fun DockLeadingButton(
         modifier =
             Modifier
                 .fillMaxSize()
-                .liquidPress(interactionSource)
                 .interactiveSurface(CircleShape, interactionSource = interactionSource) {
                     haptics.press()
                     onClick()
@@ -728,7 +726,6 @@ private fun DockIcon(
         modifier =
             modifier
                 .size(size)
-                .liquidPress(interactionSource, pressedScale = 0.85f)
                 .interactiveSurface(CircleShape, interactionSource = interactionSource) {
                     if (hapticOnClick) haptics.press()
                     onClick()

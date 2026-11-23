@@ -84,7 +84,6 @@ import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
 import app.vibra.ui.components.VibraSeekBar
 import app.vibra.ui.components.rememberArtworkAccent
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraShapes
 import dagger.hilt.android.EntryPointAccessors
@@ -409,7 +408,6 @@ private fun LyricsHeaderButton(
         modifier =
             Modifier
                 .size(44.dp)
-                .liquidPress(interactionSource, pressedScale = 0.88f)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
                 .clickable(interactionSource = interactionSource, indication = ripple(), role = Role.Button, onClick = onClick),

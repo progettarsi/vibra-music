@@ -28,18 +28,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.appicon.RestoreLauncherEntryUseCase
 import moe.rukamori.archivetune.constants.*
 import moe.rukamori.archivetune.downloads.DownloadedArtworkRepository
 import moe.rukamori.archivetune.extensions.*
-import moe.rukamori.archivetune.gatekeeper.GatekeeperResult
-import moe.rukamori.archivetune.gatekeeper.RunGatekeeperCheckUseCase
+import moe.rukamori.archivetune.innertube.NetworkGatekeeper
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.YouTubeLocale
 import moe.rukamori.archivetune.kugou.KuGou
@@ -66,7 +63,6 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.net.Proxy
 import java.util.*
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.system.exitProcess
 
@@ -74,9 +70,6 @@ import kotlin.system.exitProcess
 class App :
     Application(),
     SingletonImageLoader.Factory {
-    @Inject
-    lateinit var runGatekeeperCheckUseCase: RunGatekeeperCheckUseCase
-
     @Inject
     lateinit var downloadedArtworkRepository: DownloadedArtworkRepository
 
@@ -101,7 +94,6 @@ class App :
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @Volatile private var isInitialized = false
-    private val didRunImageCacheTrim = AtomicBoolean(false)
 
     private fun currentProcessName(): String? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -120,16 +112,18 @@ class App :
         super.onCreate()
         instance = this
         if (currentProcessName()?.endsWith(":crash") == true) {
-            Timber.plant(Timber.DebugTree())
+            if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
             return
         }
+        // Vibra: ensure OkHttp/InnerTube connections are never blocked by the legacy gatekeeper interceptor.
+        NetworkGatekeeper.setConnectionBlocked(false)
         app.vibra.startup.StartupOptions.configure(this)
         BotGuardTokenGenerator.initialize(this)
         PreferenceStore.start(this)
         spotifySync.start()
         libraryActions.start(this)
         LeakCanaryController.initialize(this)
-        Timber.plant(Timber.DebugTree())
+        if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         app.vibra.startup.StartupWork.mark("startup_${app.vibra.startup.StartupOptions.label}")
         try {
             Timber.plant(
@@ -139,7 +133,6 @@ class App :
         } catch (_: Exception) {
         }
 
-        initializeGatekeeper()
         initializeCriticalSync()
         initializeDeferredAsync()
         initializeLauncherEntry()
@@ -157,20 +150,6 @@ class App :
             } catch (error: Exception) {
                 Timber.e(error, "Unable to restore launcher entry")
                 reportException(error)
-            }
-        }
-    }
-
-    private fun initializeGatekeeper() {
-        applicationScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                val result = runGatekeeperCheckUseCase()
-                when (result) {
-                    GatekeeperResult.Allowed -> return@launch
-                    GatekeeperResult.Unavailable -> Unit
-                    is GatekeeperResult.Blocked -> if (!result.retryable) return@launch
-                }
-                delay(GATEKEEPER_RETRY_INTERVAL_MILLIS)
             }
         }
     }
@@ -361,7 +340,6 @@ class App :
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val smartTrimmer = dataStore[SmartTrimmerKey] ?: false
         val imageCacheConfig = resolveImageDiskCacheConfig(dataStore[MaxImageCacheSizeKey])
 
         val diskCache =
@@ -370,10 +348,6 @@ class App :
                 .directory(StorageLocationRepository.cacheDirectory(this, StorageFolderKind.IMAGE_CACHE))
                 .maxSizeBytes(imageCacheConfig.maxSizeBytes)
                 .build()
-
-        if (smartTrimmer && imageCacheConfig.policy == CachePolicy.ENABLED && didRunImageCacheTrim.compareAndSet(false, true)) {
-            applicationScope.launch(Dispatchers.IO) { trimImageDiskCache(diskCache) }
-        }
 
         return ImageLoader
             .Builder(this)
@@ -388,35 +362,7 @@ class App :
             .build()
     }
 
-    private fun trimImageDiskCache(diskCache: DiskCache) {
-        try {
-            val limitBytes = diskCache.maxSize
-            if (limitBytes <= 0L || limitBytes == Long.MAX_VALUE) return
-
-            val dir = java.io.File(diskCache.directory.toString())
-            if (!dir.exists()) return
-
-            val files =
-                dir
-                    .walkTopDown()
-                    .filter { it.isFile }
-                    .sortedBy { it.lastModified() }
-                    .toList()
-            var currentSize = files.sumOf { it.length() }
-            if (currentSize <= limitBytes) return
-
-            for (file in files) {
-                if (currentSize <= limitBytes) break
-                val size = file.length()
-                if (runCatching { file.delete() }.getOrDefault(false)) currentSize -= size
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     companion object {
-        private const val GATEKEEPER_RETRY_INTERVAL_MILLIS = 30_000L
-
         lateinit var instance: App
             private set
 
@@ -427,7 +373,8 @@ class App :
             if (clearWebAuthSession) {
                 clearPlaybackWebAuthSession(context)
             }
-            CoroutineScope(Dispatchers.IO).launch {
+            val scope = if (::instance.isInitialized) instance.applicationScope else CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope.launch(Dispatchers.IO) {
                 context.dataStore.edit { settings ->
                     settings.clearPlaybackAuthSession()
                 }

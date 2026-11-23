@@ -13,7 +13,8 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 object NetworkGatekeeper : Interceptor {
-    private val connectionBlocked = AtomicBoolean(true)
+    // Vibra: no hosted ArchiveTune Remote gatekeeper is used, so connections are allowed by default.
+    private val connectionBlocked = AtomicBoolean(false)
 
     val isConnectionBlocked: Boolean
         get() = connectionBlocked.get()

@@ -90,7 +90,6 @@ import app.vibra.ui.library.libraryBlocks
 import app.vibra.ui.library.rememberLibraryData
 import app.vibra.ui.library.rememberOpenLibraryList
 import app.vibra.ui.motion.LiquidSpeed
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.motion.rememberLiquidMorphShape
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
@@ -257,7 +256,6 @@ private fun ProfileIdentity(
                         .size(220.dp)
                         // Flies into the dock's avatar button when the profile closes.
                         .avatarFlightSource(url = avatarUrl, shape = shape.polygon)
-                        .liquidPress(interaction, pressedScale = 0.95f)
                         .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                             haptics.press()
                             onEdit()

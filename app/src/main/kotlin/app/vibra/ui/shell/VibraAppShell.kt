@@ -145,8 +145,6 @@ fun VibraAppShell(
     homeViewModel: HomeViewModel,
     controller: VibraShellController,
     startDestination: String,
-    latestVersionName: () -> String,
-    onClearUpdateBadge: () -> Unit,
     disableAnimations: Boolean,
     pureBlack: Boolean,
     modifier: Modifier = Modifier,
@@ -244,8 +242,6 @@ fun VibraAppShell(
                 navController = navController,
                 homeViewModel = homeViewModel,
                 startDestination = startDestination,
-                latestVersionName = latestVersionName,
-                onClearUpdateBadge = onClearUpdateBadge,
                 pageMotion = pageMotion.takeUnless { disableAnimations },
             )
         }
@@ -423,8 +419,6 @@ private fun VibraNavHost(
     navController: NavHostController,
     homeViewModel: HomeViewModel,
     startDestination: String,
-    latestVersionName: () -> String,
-    onClearUpdateBadge: () -> Unit,
     pageMotion: PageMotion?,
 ) {
     // The engine screens expect collapsing app-bar behaviours; Vibra keeps them so every
@@ -469,8 +463,6 @@ private fun VibraNavHost(
             navController = navController,
             scrollBehavior = topAppBarScrollBehavior,
             homeViewModel = homeViewModel,
-            latestVersionName = latestVersionName,
-            onClearUpdateBadge = onClearUpdateBadge,
             libraryScrollBehavior = libraryScrollBehavior,
         )
         composable(route = VibraRoutes.Profile) {

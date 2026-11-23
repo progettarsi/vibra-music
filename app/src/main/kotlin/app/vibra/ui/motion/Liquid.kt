@@ -66,7 +66,6 @@ import moe.rukamori.archivetune.LocalAnimationsDisabled
  *   • GooSurface (LiquidGoo.kt) – renders the background pills of tagged children as one
  *                                 metaball surface, so neighbours visibly melt together and
  *                                 pinch apart while they move.
- *   • liquidPress()             – elastic press feedback ("squish") for any clickable.
  *   • LiquidSheetState          – gesture + spring driven 0..1 progress used by the player.
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
@@ -172,23 +171,8 @@ fun LiquidScope(content: @Composable LiquidScope.() -> Unit) {
 }
 
 /**
- * Elastic press feedback: the element compresses while pressed and springs back with a
- * slight overshoot on release (M3 Expressive "squish"). Works for any clickable that
- * shares [interactionSource].
- */
-@Composable
-fun Modifier.liquidPress(
-    interactionSource: InteractionSource,
-    pressedScale: Float = 0.92f,
-): Modifier {
-    // Clickable/combinedClickable own feedback and know whether the action is enabled.
-    return this
-
-}
-
-/**
  * A one-shot elastic kick for feedback that a tap alone would not show (a quick tap can
- * release before [liquidPress] has visibly squished). [kick] pushes the value to 1 on a
+ * release before press feedback has visibly squished). [kick] pushes the value to 1 on a
  * fast spatial spring and lets it fall back to 0 on the default one, whose overshoot gives
  * the little rebound. Map it to any transform with [nudge].
  */

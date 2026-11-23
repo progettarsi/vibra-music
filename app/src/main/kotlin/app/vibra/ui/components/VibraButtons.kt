@@ -59,7 +59,6 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.LocalPlaybackSpin
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.motion.independentTapFeedback
 import app.vibra.ui.motion.nudge
 import app.vibra.ui.motion.rememberLiquidMorphShape

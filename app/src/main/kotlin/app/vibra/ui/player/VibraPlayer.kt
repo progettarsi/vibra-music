@@ -164,7 +164,6 @@ import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.detectOwnedHorizontalDragGestures
 import app.vibra.ui.motion.LocalPlaybackSpin
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.motion.nudge
 import app.vibra.ui.motion.rememberLiquidNudge
 import app.vibra.ui.motion.rememberLiquidSheetState
@@ -1840,7 +1839,6 @@ internal fun SleepTimerButton(
                 .graphicsLayer { alpha = if (panel.progress.value > 0f) 0f else 1f }
                 .height(44.dp)
                 .defaultMinSize(minWidth = 44.dp)
-                .liquidPress(interactionSource, pressedScale = 0.92f)
                 .interactiveSurface(CircleShape, container, interactionSource = interactionSource, onClick = onTimerPress)
                 .semantics { contentDescription = description }
                 .animateContentSize(Liquid.spatial())
@@ -1972,7 +1970,6 @@ private fun BackdropCircleButton(
             modifier
                 .size(size)
                 .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-                .liquidPress(interactionSource, pressedScale = 0.88f)
                 .interactiveSurface(
                     shape = CircleShape,
                     containerColor = containerColor,
@@ -1998,7 +1995,6 @@ private fun BackdropPill(
         modifier =
             Modifier
                 .height(44.dp)
-                .liquidPress(interactionSource, pressedScale = 0.94f)
                 .interactiveSurface(CircleShape, BackdropContainer, interactionSource = interactionSource, onClick = onClick)
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

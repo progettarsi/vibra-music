@@ -26,7 +26,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import app.vibra.ui.components.VibraCard
-import app.vibra.ui.motion.liquidPress
 import moe.rukamori.archivetune.constants.AppBarHeight
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -347,7 +346,6 @@ private fun ShortcutTile(
     Row(
         modifier =
             modifier
-                .liquidPress(interaction, pressedScale = 0.95f)
                 .clip(app.vibra.ui.theme.concentricRoundedCornerShape(32.dp, 10.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable(interactionSource = interaction, indication = ripple(), role = Role.Button, onClick = onClick)

@@ -111,7 +111,6 @@ import app.vibra.ui.components.VibraGlyphButton
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
-import app.vibra.ui.motion.liquidPress
 import app.vibra.ui.motion.rememberLiquidMorphShape
 import app.vibra.ui.profile.ProfileColors
 import app.vibra.ui.profile.ProfileShape
@@ -583,7 +582,6 @@ private fun Pill(
             Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .liquidPress(interaction, pressedScale = 0.96f)
                 .clip(CircleShape)
                 .background(container)
                 .clickable(interactionSource = interaction, indication = androidx.compose.material3.ripple(), enabled = enabled, role = Role.Button, onClick = onClick),
@@ -725,7 +723,6 @@ private fun ConnectionRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .liquidPress(interaction, pressedScale = 0.97f)
                 .clip(adaptiveRoundedCornerShape(28.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable(
@@ -837,7 +834,6 @@ private fun ArtistChoice(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier =
             Modifier
-                .liquidPress(interaction, pressedScale = 0.92f)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Checkbox) {
                     haptics.toggle(on = !selected)
                     onClick()
