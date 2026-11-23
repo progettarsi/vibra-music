@@ -18,15 +18,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import app.vibra.domain.playback.PlaybackFacade
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import moe.rukamori.archivetune.models.MediaMetadata
-import moe.rukamori.archivetune.playback.PlayerConnection
 
 /**
- * Immutable snapshot of what the player is doing, assembled from the engine's single
- * source of truth ([PlayerConnection], backed by the Media3 session in MusicService).
+ * Immutable snapshot of what the player is doing, assembled from the playback domain facade
+ * ([PlaybackFacade], backed by the Media3 session in MusicService).
  * The Vibra UI never keeps its own copy of playback state; it only renders this.
  *
  * Playback *position* is deliberately not part of this snapshot: it changes every frame
@@ -61,9 +61,27 @@ data class MiniNowPlaying(
     }
 }
 
+internal fun computeIsBuffering(
+    playbackState: Int,
+    attemptIsLoading: Boolean,
+    playWhenReady: Boolean,
+): Boolean = (playbackState == Player.STATE_BUFFERING || attemptIsLoading) && playWhenReady
+
+internal fun PlaybackFacade.snapshotMiniNowPlaying(): MiniNowPlaying =
+    MiniNowPlaying(
+        metadata = resolvedMediaMetadata.value,
+        isPlaying = isPlaying.value,
+        isBuffering =
+            computeIsBuffering(
+                playbackState = playbackState.value,
+                attemptIsLoading = playbackAttempt.value.isLoading,
+                playWhenReady = playWhenReady.value,
+            ),
+    )
+
 /** Collects only the flows the dock mini-player needs (lifecycle-aware). */
 @Composable
-fun PlayerConnection.collectMiniNowPlaying(): MiniNowPlaying {
+fun PlaybackFacade.collectMiniNowPlaying(): MiniNowPlaying {
     val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
     val playing by isPlaying.collectAsStateWithLifecycle()
     val state by playbackState.collectAsStateWithLifecycle()
@@ -72,13 +90,13 @@ fun PlayerConnection.collectMiniNowPlaying(): MiniNowPlaying {
     return MiniNowPlaying(
         metadata = metadata,
         isPlaying = playing,
-        isBuffering = (state == Player.STATE_BUFFERING || attempt.isLoading) && wantPlay,
+        isBuffering = computeIsBuffering(state, attempt.isLoading, wantPlay),
     )
 }
 
-/** Collects the engine flows into a [NowPlaying] snapshot (lifecycle-aware). */
+/** Collects the playback flows into a [NowPlaying] snapshot (lifecycle-aware). */
 @Composable
-fun PlayerConnection.collectNowPlaying(): NowPlaying {
+fun PlaybackFacade.collectNowPlaying(): NowPlaying {
     val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
     val playing by isPlaying.collectAsStateWithLifecycle()
     val state by playbackState.collectAsStateWithLifecycle()
@@ -93,7 +111,7 @@ fun PlayerConnection.collectNowPlaying(): NowPlaying {
         metadata = metadata,
         isPlaying = playing,
         // Buffering only matters to the user when they asked to play.
-        isBuffering = (state == Player.STATE_BUFFERING || attempt.isLoading) && wantPlay,
+        isBuffering = computeIsBuffering(state, attempt.isLoading, wantPlay),
         repeatMode = repeat,
         shuffleEnabled = shuffle,
         canSkipPrevious = canPrevious,

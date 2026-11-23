@@ -62,9 +62,9 @@ import kotlinx.coroutines.delay
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
+import app.vibra.domain.settings.rememberVibraSetting
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.models.MediaMetadata
-import moe.rukamori.archivetune.utils.rememberPreference
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
@@ -107,7 +107,7 @@ fun rememberCanvasLookup(
             metadata.toCanvasQuery()
         }
     // The Advanced-settings switch: off means no lookup and no request at all.
-    val allowed by rememberPreference(CanvasEnabledKey, defaultValue = true)
+    val allowed by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
     val identified = allowed && query != null
     var found by remember(metadata.id) { mutableStateOf(query?.let { repository.cached(it)?.artwork }) }
     var settled by remember(metadata.id) { mutableStateOf(query?.let { repository.cached(it) } != null) }

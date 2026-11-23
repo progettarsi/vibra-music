@@ -23,20 +23,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.stringPreferencesKey
+import app.vibra.domain.settings.SettingsRepository
+import app.vibra.domain.settings.currentSettingsRepository
 import app.vibra.ui.theme.VibraEmotionalShapes
 import app.vibra.ui.theme.VibraShapes
 import moe.rukamori.archivetune.R
-import android.content.Context
-import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.utils.PreferenceStore
-import moe.rukamori.archivetune.utils.dataStore
 
 /** Shape metadata stays in app settings; media files and remote playlists are unchanged. */
 enum class PlaylistCoverStyle(@StringRes val label: Int) {
@@ -86,28 +83,25 @@ private const val PlaylistCoverStylePrefix = "playlistCoverStyle:"
  */
 private object PlaylistCoverStyles {
   val byPlaylist = mutableStateMapOf<String, String>()
-  @Volatile private var started = false
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  @Volatile private var startedRepository: SettingsRepository? = null
+  private var collectionJob: Job? = null
 
-  fun start(context: Context) {
-    if (started) return
+  fun start(settings: SettingsRepository) {
+    if (startedRepository === settings) return
     synchronized(this) {
-      if (started) return
-      started = true
-    }
-    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-      context.applicationContext.dataStore.data
-        .map { preferences ->
-          preferences.asMap().entries.mapNotNull { (key, value) ->
-            if (key.name.startsWith(PlaylistCoverStylePrefix) && value is String)
-              key.name.removePrefix(PlaylistCoverStylePrefix) to value
-            else null
-          }.toMap()
-        }
-        .distinctUntilChanged()
-        .flowOn(Dispatchers.Default)
-        .collect { latest ->
-          byPlaylist.keys.retainAll(latest.keys)
-          byPlaylist.putAll(latest)
+      if (startedRepository === settings) return
+      startedRepository = settings
+      collectionJob?.cancel()
+      collectionJob =
+        scope.launch {
+          settings
+            .observeStringsByPrefix(PlaylistCoverStylePrefix)
+            .flowOn(Dispatchers.Default)
+            .collect { latest ->
+              byPlaylist.keys.retainAll(latest.keys)
+              byPlaylist.putAll(latest)
+            }
         }
     }
   }
@@ -115,13 +109,12 @@ private object PlaylistCoverStyles {
 
 @Composable
 fun rememberPlaylistCoverShape(id: String): Shape {
-  val context = LocalContext.current
-  SideEffect { PlaylistCoverStyles.start(context) }
+  val settings = currentSettingsRepository()
+  SideEffect { PlaylistCoverStyles.start(settings) }
   // Until the shared map's first emission, the in-memory preference cache avoids a default flash.
   val style =
     PlaylistCoverStyles.byPlaylist[id]
-      ?: PreferenceStore.get(playlistCoverStyleKey(id))
-      ?: PlaylistCoverStyle.Pentagon.name
+      ?: settings.currentOrDefault(playlistCoverStyleKey(id), PlaylistCoverStyle.Pentagon.name)
   return parsePlaylistCoverStyle(style).shape()
 }
 

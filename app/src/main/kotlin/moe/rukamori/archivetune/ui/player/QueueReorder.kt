@@ -30,10 +30,10 @@ internal val Timeline.Window.queueItemKey: Long
  * so it stays valid if the timeline changes while the finger is down.
  */
 @Immutable
-internal data class QueueDragInfo(val draggedItemUid: Any, val destination: QueueDragDestination)
+data class QueueDragInfo(val draggedItemUid: Any, val destination: QueueDragDestination)
 
 @Immutable
-internal sealed interface QueueDragDestination {
+sealed interface QueueDragDestination {
     data object Start : QueueDragDestination
 
     data class After(val itemUid: Any) : QueueDragDestination

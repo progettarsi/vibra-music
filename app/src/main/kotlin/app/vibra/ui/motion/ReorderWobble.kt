@@ -16,8 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import moe.rukamori.archivetune.LocalAnimationsDisabled
-import moe.rukamori.archivetune.utils.rememberPreference
+import app.vibra.domain.settings.rememberVibraSetting
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -38,7 +37,7 @@ fun Modifier.reorderWobble(
     active: Boolean,
     seed: Int,
 ): Modifier {
-    val enabled by rememberPreference(ReorderWobbleKey, defaultValue = true)
+    val enabled by rememberVibraSetting(ReorderWobbleKey, defaultValue = true)
     val animationsDisabled = !ambientMotionAllowed
     val strength by animateFloatAsState(
         targetValue = if (active && enabled && !animationsDisabled) 1f else 0f,

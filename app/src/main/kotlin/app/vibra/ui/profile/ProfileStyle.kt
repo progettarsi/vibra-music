@@ -17,11 +17,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.graphics.shapes.RoundedPolygon
+import app.vibra.domain.settings.rememberMutableVibraSetting
 import app.vibra.ui.theme.VibraEmotionalShapes
 import app.vibra.ui.theme.VibraPalette
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.CustomThemeColorKey
-import moe.rukamori.archivetune.utils.rememberPreference
 
 /*
  * The profile's personal style, chosen in the profile's edit mode:
@@ -85,8 +85,8 @@ class ProfileStyleState(
 
 @Composable
 fun rememberProfileStyle(): ProfileStyleState {
-    var shapeName by rememberPreference(ProfileShapeKey, defaultValue = ProfileShape.Flower.name)
-    var themeColor by rememberPreference(CustomThemeColorKey, defaultValue = "default")
+    var shapeName by rememberMutableVibraSetting(ProfileShapeKey, defaultValue = ProfileShape.Flower.name)
+    var themeColor by rememberMutableVibraSetting(CustomThemeColorKey, defaultValue = "default")
     val shape = ProfileShape.entries.firstOrNull { it.name == shapeName } ?: ProfileShape.Flower
     val color =
         themeColor

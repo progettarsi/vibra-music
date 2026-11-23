@@ -8,8 +8,10 @@ package app.vibra.ui.library
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.vibra.domain.library.LibraryFacade
 import app.vibra.ui.profile.StatsPeriod
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,7 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import moe.rukamori.archivetune.db.MusicDatabase
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import javax.inject.Inject
@@ -42,41 +43,50 @@ import javax.inject.Inject
 /** Library and this-week listening for the profile and library pages. */
 @HiltViewModel
 class VibraLibraryViewModel
-    @Inject
-    constructor(
-        database: MusicDatabase,
+    internal constructor(
+        library: LibraryFacade,
+        scope: CoroutineScope?,
     ) : ViewModel() {
+        @Inject
+        constructor(library: LibraryFacade) : this(library, null)
+
         private val weekAgo = daysAgoMillis(7)
 
-        val playlists = database.playlistsByUpdatedDateAsc().retainIn(this, emptyList())
-        val likedSongs = database.likedSongsPreview().retainIn(this, emptyList())
-        val likedCount = database.likedSongsCount().retainIn(this, 0)
-        val onRepeat = database.mostPlayedSongs(weekAgo, limit = 8).retainIn(this, emptyList())
-        val albums = database.albumsPreview().retainIn(this, emptyList())
-        val artists = database.artistsPreview().retainIn(this, emptyList())
+        val playlists = library.playlistsByUpdatedDateAsc().retainIn(this, scope, emptyList())
+        val likedSongs = library.likedSongsPreview().retainIn(this, scope, emptyList())
+        val likedCount = library.likedSongsCount().retainIn(this, scope, 0)
+        val onRepeat = library.mostPlayedSongs(weekAgo, limit = 8).retainIn(this, scope, emptyList())
+        val albums = library.albumsPreview().retainIn(this, scope, emptyList())
+        val artists = library.artistsPreview().retainIn(this, scope, emptyList())
 
         /** The week's most played artist (a list of at most one). */
-        val weekTopArtist = database.mostPlayedArtists(weekAgo, limit = 1).retainIn(this, emptyList())
-        val weekSongs = database.mostPlayedSongsStats(weekAgo, limit = 500).retainIn(this, emptyList())
+        val weekTopArtist = library.mostPlayedArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())
+        val weekSongs = library.mostPlayedSongsStats(weekAgo, limit = 500).retainIn(this, scope, emptyList())
     }
 
 /** Listening stats for the selected [StatsPeriod]. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class VibraStatsViewModel
-    @Inject
-    constructor(
-        database: MusicDatabase,
+    internal constructor(
+        library: LibraryFacade,
         private val savedState: SavedStateHandle,
+        scope: CoroutineScope?,
     ) : ViewModel() {
+        @Inject
+        constructor(
+            library: LibraryFacade,
+            savedState: SavedStateHandle,
+        ) : this(library, savedState, null)
+
         val period: StateFlow<StatsPeriod> = savedState.getStateFlow(PeriodKey, StatsPeriod.Week)
 
         private val from = period.map { it.days?.let(::daysAgoMillis) ?: 0L }
 
-        val artists = from.flatMapLatest { database.mostPlayedArtists(it, limit = 8) }.retainIn(this, emptyList())
-        val songs = from.flatMapLatest { database.mostPlayedSongs(it, limit = 10) }.retainIn(this, emptyList())
-        val songStats = from.flatMapLatest { database.mostPlayedSongsStats(it, limit = 1000) }.retainIn(this, emptyList())
-        val albums = from.flatMapLatest { database.mostPlayedAlbums(it, limit = 6) }.retainIn(this, emptyList())
+        val artists = from.flatMapLatest { library.mostPlayedArtists(it, limit = 8) }.retainIn(this, scope, emptyList())
+        val songs = from.flatMapLatest { library.mostPlayedSongs(it, limit = 10) }.retainIn(this, scope, emptyList())
+        val songStats = from.flatMapLatest { library.mostPlayedSongsStats(it, limit = 1000) }.retainIn(this, scope, emptyList())
+        val albums = from.flatMapLatest { library.mostPlayedAlbums(it, limit = 6) }.retainIn(this, scope, emptyList())
 
         fun select(period: StatsPeriod) {
             savedState[PeriodKey] = period
@@ -96,7 +106,8 @@ private fun daysAgoMillis(days: Long): Long = LocalDateTime.now().minusDays(days
  */
 private fun <T> Flow<T>.retainIn(
     owner: ViewModel,
+    scope: CoroutineScope?,
     initial: T,
-): StateFlow<T> = stateIn(owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
+): StateFlow<T> = stateIn(scope ?: owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
 
 private const val StopTimeoutMillis = 5_000L

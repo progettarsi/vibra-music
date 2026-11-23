@@ -11,7 +11,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
 import app.vibra.ui.components.VibraLoadingIndicator
-import moe.rukamori.archivetune.LocalPlayerConnection
+import app.vibra.domain.playback.LocalPlaybackFacade
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,7 +121,7 @@ fun VibraHomeScreen(
     viewModel: HomeViewModel,
 ) {
     val forYou: ForYouViewModel = hiltViewModel()
-    val connection = LocalPlayerConnection.current
+    val connection = LocalPlaybackFacade.current
     val context = LocalContext.current
     val downloaded by forYou.hasDownloads.collectAsStateWithLifecycle()
     val state by viewModel.screenState.collectAsStateWithLifecycle()

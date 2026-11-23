@@ -184,6 +184,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var syncUtils: SyncUtils
 
+    @Inject
+    lateinit var libraryFacade: app.vibra.domain.library.LibraryFacade
+
+    @Inject
+    lateinit var settingsRepository: app.vibra.domain.settings.SettingsRepository
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
     private var pendingDeepLinkQueue: Queue? = null
@@ -592,6 +598,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                val playbackFacade =
+                    remember(playerConnection) {
+                        playerConnection?.let { app.vibra.domain.playback.PlayerConnectionPlaybackFacade(it) }
+                    }
+
                 CompositionLocalProvider(
                     LocalHapticFeedback provides customHaptic,
                     LocalAnimationsDisabled provides disableAnimations,
@@ -599,6 +610,9 @@ class MainActivity : ComponentActivity() {
                     LocalDatabase provides database,
                     LocalContentColor provides if (pureBlack) Color.White else contentColorFor(MaterialTheme.colorScheme.surface),
                     LocalPlayerConnection provides playerConnection,
+                    app.vibra.domain.playback.LocalPlaybackFacade provides playbackFacade,
+                    app.vibra.domain.library.LocalLibraryFacade provides libraryFacade,
+                    app.vibra.domain.settings.LocalSettingsRepository provides settingsRepository,
                     LocalDownloadUtil provides downloadUtil,
                     LocalShimmerTheme provides ShimmerTheme,
                     LocalSyncUtils provides syncUtils,
@@ -609,7 +623,7 @@ class MainActivity : ComponentActivity() {
                         VibraAppShell(
                             navController = navController,
                             currentRoute = currentRoute,
-                            connection = playerConnection,
+                            connection = playbackFacade,
                             homeViewModel = homeViewModel,
                             controller = shellController,
                             startDestination = startDestination,

@@ -140,9 +140,10 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.navigation.NavController
 import app.vibra.canvas.CanvasArtwork
+import app.vibra.domain.playback.PlaybackFacade
+import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.motion.LocalAmbientMotion
 import moe.rukamori.archivetune.constants.HideVideoKey
-import moe.rukamori.archivetune.utils.rememberPreference
 import app.vibra.ui.motion.ambientMotionAllowed
 import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.ArtworkAtmosphere
@@ -184,7 +185,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
-import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.SleepTimer
 import moe.rukamori.archivetune.playback.stream.ArtworkVideoStream
 import moe.rukamori.archivetune.ui.component.LocalBottomSheetPageState
@@ -251,7 +251,7 @@ import android.graphics.Shader as FrameworkShader
 fun VibraPlayerSheet(
     sheet: LiquidSheetState,
     collapsedBounds: () -> Rect?,
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     navController: NavController,
     miniTitleScroll: MarqueeScroll,
     modifier: Modifier = Modifier,
@@ -413,12 +413,12 @@ fun VibraPlayerSheet(
             // A music video plays in place of the cover (see ArtworkVideo) when there is no Canvas:
             // only on the settled player, uncovered and in the foreground, and it gives way to the
             // cover as soon as the player starts closing. "Songs only" turns videos off entirely.
-            val songsOnly by rememberPreference(HideVideoKey, defaultValue = false)
+            val songsOnly by rememberVibraSetting(HideVideoKey, defaultValue = false)
             val artworkVideo =
                 rememberArtworkVideoStream(
                     metadata,
                     enabled = sheet.isOpenOrOpening && musicVideoAllowed(ambient, songsOnly, canvasLookup),
-                    request = connection.service::requestArtworkVideo,
+                    request = connection::requestArtworkVideo,
                 )
             val currentVideo = remember { CurrentArtworkVideo() }
             // A vertical Canvas runs full screen behind the controls (portrait); every other one
@@ -1147,7 +1147,7 @@ private fun FlyingCover(
 /** Top bar, cover slot, title, progress, transport and secondary actions. */
 @Composable
 private fun PlayerContent(
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     nowPlaying: NowPlaying,
     metadata: MediaMetadata,
     navController: NavController,
@@ -1164,7 +1164,7 @@ private fun PlayerContent(
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
     val density = LocalDensity.current
-    val sleepTimer = connection.service.sleepTimer
+    val sleepTimer = connection.sleepTimer
     val haptics = rememberVibraHaptics()
 
     // Content fades in over the second half of the growth; the controls also rise a
@@ -1421,7 +1421,7 @@ private class CoverSwipeState {
 private fun rememberCoverSwipeGesture(
     swipe: CoverSwipeState,
     nowPlaying: NowPlaying,
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     handoff: CoverHandoff,
     crossfade: CoverCrossfade,
 ): Modifier {
@@ -1594,7 +1594,7 @@ private fun PlayerArtists(
 /** Isolated progress bar + time labels so 250 ms position ticks never recompose [PlayerControls]. */
 @Composable
 private fun PlayerProgressSection(
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     isPlaying: Boolean,
     mediaId: String?,
     fillColor: Color,
@@ -1653,7 +1653,7 @@ private fun PlaybackTimeRow(
  */
 @Composable
 private fun PlayerControls(
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     nowPlaying: NowPlaying,
     metadata: MediaMetadata,
     onShowLyrics: () -> Unit,
@@ -1749,7 +1749,7 @@ private fun PlayerControls(
             },
         )
         Spacer(Modifier.weight(1f))
-        SleepTimerButton(timer = connection.service.sleepTimer, shown = shown)
+        SleepTimerButton(timer = connection.sleepTimer, shown = shown)
         BackdropCircleButton(
             icon = R.drawable.add_box,
             contentDescription = stringResource(R.string.add_to_playlist),
@@ -1867,7 +1867,7 @@ internal fun SleepTimerButton(
 @Composable
 private fun PlayerBottomRow(
     nowPlaying: NowPlaying,
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     queueSheet: LiquidSheetState,
     modifier: Modifier = Modifier,
 ) {
@@ -2013,7 +2013,7 @@ private fun BackdropPill(
 /** Shows the engine's playback-error dialog (retry / sign in) while the player is open. */
 @Composable
 private fun PlaybackErrorHost(
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     navController: NavController,
     sheet: LiquidSheetState,
 ) {

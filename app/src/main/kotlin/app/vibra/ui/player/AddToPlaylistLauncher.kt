@@ -13,8 +13,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import app.vibra.domain.library.currentLibraryFacade
 import app.vibra.ui.haptics.rememberVibraHaptics
-import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.menu.AddToPlaylistDialog
@@ -30,7 +30,7 @@ fun rememberAddToPlaylistLauncher(metadata: MediaMetadata?): () -> Unit {
   val context = LocalContext.current
   // Resources from LocalResources follow configuration changes (locale, density).
   val resources = LocalResources.current
-  val database = LocalDatabase.current
+  val library = currentLibraryFacade()
   val haptics = rememberVibraHaptics()
   var visible by remember { mutableStateOf(false) }
 
@@ -45,7 +45,7 @@ fun rememberAddToPlaylistLauncher(metadata: MediaMetadata?): () -> Unit {
       isVisible = visible,
       onGetSong = {
         // The playlist map references the song row, so make sure it exists.
-        database.withTransaction { insert(metadata) }
+        library.ensureSongInserted(metadata)
         listOf(metadata.id)
       },
       onDismiss = { visible = false },

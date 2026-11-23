@@ -1,0 +1,127 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+package app.vibra.domain.library
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.LocalDatabase
+import moe.rukamori.archivetune.db.MusicDatabase
+import moe.rukamori.archivetune.db.entities.Album
+import moe.rukamori.archivetune.db.entities.AlbumWithSongs
+import moe.rukamori.archivetune.db.entities.Artist
+import moe.rukamori.archivetune.db.entities.Playlist
+import moe.rukamori.archivetune.db.entities.SearchHistory
+import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.db.entities.SongWithStats
+import moe.rukamori.archivetune.models.MediaMetadata
+
+/**
+ * Domain contract that decouples the Vibra UI and ViewModels from direct [MusicDatabase] /
+ * [moe.rukamori.archivetune.db.DatabaseDao] calls.
+ */
+@Stable
+interface LibraryFacade {
+    fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>>
+    fun likedSongsPreview(): Flow<List<Song>>
+    fun likedSongsCount(): Flow<Int>
+    fun mostPlayedSongs(fromTimeStamp: Long, limit: Int): Flow<List<Song>>
+    fun mostPlayedSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>>
+    fun mostPlayedArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>>
+    fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>>
+    fun albumsPreview(): Flow<List<Album>>
+    fun artistsPreview(): Flow<List<Artist>>
+
+    suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs?
+    suspend fun getPlaylistSongs(playlistId: String): List<Song>
+    suspend fun getBlockedArtistIds(): Set<String>
+    suspend fun getDownloadedSongs(): List<Song>
+
+    suspend fun ensureSongInserted(metadata: MediaMetadata)
+    fun recordSearchQuery(query: String)
+}
+
+@Singleton
+@Stable
+class RoomLibraryFacade
+    @Inject
+    constructor(
+        private val database: MusicDatabase,
+    ) : LibraryFacade {
+        override fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>> =
+            database.playlistsByUpdatedDateAsc()
+
+        override fun likedSongsPreview(): Flow<List<Song>> =
+            database.likedSongsPreview()
+
+        override fun likedSongsCount(): Flow<Int> =
+            database.likedSongsCount()
+
+        override fun mostPlayedSongs(fromTimeStamp: Long, limit: Int): Flow<List<Song>> =
+            database.mostPlayedSongs(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>> =
+            database.mostPlayedSongsStats(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>> =
+            database.mostPlayedArtists(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> =
+            database.mostPlayedAlbums(fromTimeStamp, limit = limit)
+
+        override fun albumsPreview(): Flow<List<Album>> =
+            database.albumsPreview()
+
+        override fun artistsPreview(): Flow<List<Artist>> =
+            database.artistsPreview()
+
+        override suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs? =
+            withContext(Dispatchers.IO) {
+                database.albumWithSongs(albumId).first()
+            }
+
+        override suspend fun getPlaylistSongs(playlistId: String): List<Song> =
+            withContext(Dispatchers.IO) {
+                database.playlistSongs(playlistId).first().map { it.song }
+            }
+
+        override suspend fun getBlockedArtistIds(): Set<String> =
+            withContext(Dispatchers.IO) {
+                database.getBlockedArtistIds().toSet()
+            }
+
+        override suspend fun getDownloadedSongs(): List<Song> =
+            withContext(Dispatchers.IO) {
+                database.downloadedSongsList()
+            }
+
+        override suspend fun ensureSongInserted(metadata: MediaMetadata) {
+            database.withTransaction { insert(metadata) }
+        }
+
+        override fun recordSearchQuery(query: String) {
+            val trimmed = query.trim()
+            if (trimmed.isNotEmpty()) {
+                database.query { insert(SearchHistory(query = trimmed)) }
+            }
+        }
+    }
+
+val LocalLibraryFacade = staticCompositionLocalOf<LibraryFacade?> { null }
+
+@Composable
+fun currentLibraryFacade(): LibraryFacade =
+    LocalLibraryFacade.current ?: run {
+        val database = LocalDatabase.current
+        remember(database) { RoomLibraryFacade(database) }
+    }

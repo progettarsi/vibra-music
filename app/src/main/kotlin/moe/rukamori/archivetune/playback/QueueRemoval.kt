@@ -17,7 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import moe.rukamori.archivetune.extensions.buildRestoredShuffleOrderIndices
 
-internal class QueueRemoval private constructor(
+class QueueRemoval private constructor(
     private val source: Player,
     private val originalWindows: List<Timeline.Window>,
     private val originalShuffleUids: List<Any>,

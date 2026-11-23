@@ -14,23 +14,20 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.navigation.NavController
+import app.vibra.domain.library.LibraryFacade
+import app.vibra.domain.library.currentLibraryFacade
+import app.vibra.domain.playback.LocalPlaybackFacade
+import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.ui.haptics.VibraHaptics
 import app.vibra.ui.haptics.rememberVibraHaptics
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import moe.rukamori.archivetune.LocalDatabase
-import moe.rukamori.archivetune.LocalPlayerConnection
-import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.extensions.toMediaItem
-import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
@@ -39,7 +36,6 @@ import moe.rukamori.archivetune.innertube.models.PodcastItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.models.toMediaMetadata
-import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.playback.queues.LocalAlbumRadio
 import moe.rukamori.archivetune.playback.queues.YouTubeAlbumRadio
@@ -73,8 +69,8 @@ import moe.rukamori.archivetune.ui.utils.navigateToArtist
 @Stable
 class VibraItemActions internal constructor(
     private val navController: NavController,
-    private val connection: PlayerConnection?,
-    private val database: MusicDatabase,
+    private val connection: PlaybackFacade?,
+    private val library: LibraryFacade,
     private val menuState: MenuState,
     private val scope: CoroutineScope,
     private val haptics: VibraHaptics,
@@ -157,17 +153,14 @@ class VibraItemActions internal constructor(
             is Song -> playSongs(listOf(item), 0)
             is Album ->
                 scope.launch {
-                    val albumWithSongs = withContext(Dispatchers.IO) { database.albumWithSongs(item.id).first() }
+                    val albumWithSongs = library.getAlbumWithSongs(item.id)
                     albumWithSongs?.let { player.playQueue(LocalAlbumRadio(it)) }
                 }
 
             is Artist -> navController.navigateToArtist(item.id)
             is Playlist ->
                 scope.launch {
-                    val songs =
-                        withContext(Dispatchers.IO) {
-                            database.playlistSongs(item.id).first().map { it.song }
-                        }
+                    val songs = library.getPlaylistSongs(item.id)
                     if (songs.isEmpty()) {
                         haptics.reject()
                     } else {
@@ -227,11 +220,11 @@ fun rememberVibraItemActions(
     navController: NavController,
     scope: CoroutineScope = rememberCoroutineScope(),
 ): VibraItemActions {
-    val connection = LocalPlayerConnection.current
-    val database = LocalDatabase.current
+    val connection = LocalPlaybackFacade.current
+    val library = currentLibraryFacade()
     val menuState = LocalMenuState.current
     val haptics = rememberVibraHaptics()
-    return remember(navController, connection, database, menuState, scope, haptics) {
-        VibraItemActions(navController, connection, database, menuState, scope, haptics)
+    return remember(navController, connection, library, menuState, scope, haptics) {
+        VibraItemActions(navController, connection, library, menuState, scope, haptics)
     }
 }

@@ -69,6 +69,9 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
+import app.vibra.domain.library.currentLibraryFacade
+import app.vibra.domain.playback.PlaybackFacade
+import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.dock.DockLeading
 import app.vibra.ui.dock.DockMode
@@ -85,20 +88,16 @@ import app.vibra.ui.player.VibraPlayerSheet
 import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
 import app.vibra.ui.theme.VibraDimens
-import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
-import moe.rukamori.archivetune.db.entities.SearchHistory
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
-import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.ui.screens.LOGIN_ROUTE
 import moe.rukamori.archivetune.ui.screens.navigationBuilder
 import moe.rukamori.archivetune.ui.screens.search.OnlineSearchScreen
 import moe.rukamori.archivetune.ui.screens.search.onlineSearchResultRoute
 import moe.rukamori.archivetune.ui.utils.appBarScrollBehavior
-import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /** Routes added by Vibra on top of the engine's navigation graph. */
@@ -141,7 +140,7 @@ private class BoundsHolder {
 fun VibraAppShell(
     navController: NavHostController,
     currentRoute: String?,
-    connection: PlayerConnection?,
+    connection: PlaybackFacade?,
     homeViewModel: HomeViewModel,
     controller: VibraShellController,
     startDestination: String,
@@ -173,8 +172,8 @@ fun VibraAppShell(
     val avatarFlight = remember { AvatarFlight() }
     val shellOffset = remember { mutableStateOf(Offset.Zero) }
     val route = currentRoute
-    val database = LocalDatabase.current
-    val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
+    val library = currentLibraryFacade()
+    val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val spin = rememberPlaybackSpin(connection?.isPlaying)
 
     // Screens that own the whole display hide the dock (and its mini-player).
@@ -200,7 +199,7 @@ fun VibraAppShell(
         liveSearch.cancel()
         val query = raw.trim()
         if (query.isNotEmpty()) {
-            if (!pauseSearchHistory) database.query { insert(SearchHistory(query = query)) }
+            if (!pauseSearchHistory) library.recordSearchQuery(query)
             dock.closeSearch()
             playerSheet.collapse()
             navController.navigate(onlineSearchResultRoute(query))
@@ -339,7 +338,7 @@ fun VibraAppShell(
 @Composable
 private fun VibraDockHost(
     dock: VibraDockState,
-    connection: PlayerConnection?,
+    connection: PlaybackFacade?,
     homeViewModel: HomeViewModel,
     route: String?,
     playerSheet: LiquidSheetState,

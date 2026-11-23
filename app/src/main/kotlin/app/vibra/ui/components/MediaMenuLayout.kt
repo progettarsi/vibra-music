@@ -7,13 +7,13 @@ package app.vibra.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import moe.rukamori.archivetune.utils.rememberPreference
+import app.vibra.domain.settings.rememberVibraSetting
 
 val CompactMediaMenusKey = booleanPreferencesKey("compactMediaMenus")
 enum class MediaMenuLayout { Expanded, Compact }
 
 @Composable
 fun rememberMediaMenuLayout(): MediaMenuLayout {
-    val compact by rememberPreference(CompactMediaMenusKey, false)
+    val compact by rememberVibraSetting(CompactMediaMenusKey, false)
     return if (compact) MediaMenuLayout.Compact else MediaMenuLayout.Expanded
 }

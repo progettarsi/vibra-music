@@ -8,14 +8,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import app.vibra.domain.library.LibraryFacade
+import app.vibra.domain.playback.PlaybackFacade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.home.HomeUiState
 import moe.rukamori.archivetune.network.NetworkMonitor
 import moe.rukamori.archivetune.playback.DownloadUtil
-import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.toMediaMetadata
@@ -41,7 +41,7 @@ internal class ForYouBag {
 
 @HiltViewModel
 class ForYouViewModel @Inject constructor(
-    private val database: MusicDatabase,
+    private val library: LibraryFacade,
     private val downloads: DownloadUtil,
     network: NetworkMonitor,
 ) : ViewModel() {
@@ -51,24 +51,24 @@ class ForYouViewModel @Inject constructor(
     private val bag = ForYouBag()
     private var selecting = false
 
-    fun play(ui: HomeUiState?, player: PlayerConnection?, unavailable: () -> Unit) {
+    fun play(ui: HomeUiState?, player: PlaybackFacade?, unavailable: () -> Unit) {
         if (player == null || selecting) return
         selecting = true
         viewModelScope.launch(Dispatchers.Main) {
             try {
                 val offline = !online.value
                 val candidates = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val blocked = database.getBlockedArtistIds().toSet()
+                    val blocked = library.getBlockedArtistIds()
                     if (offline) {
                         val completed = downloads.downloads.value.filterValues { it.state == Download.STATE_COMPLETED }.keys
-                        database.downloadedSongsList().filter { it.id in completed && !it.song.isPodcast && it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
+                        library.getDownloadedSongs().filter { it.id in completed && !it.song.isPodcast && it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
                     } else {
                         val local = ui?.quickPicks.orEmpty().filter { !it.song.isPodcast && it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
                         val remote = (ui?.remoteQuickPicks?.items.orEmpty() + ui?.homePage?.sections.orEmpty().flatMap { it.items } + ui?.similarRecommendations.orEmpty().flatMap { it.items })
                             .filterIsInstance<SongItem>().filter { it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
                         (local + remote).distinctBy { it.id }.ifEmpty {
                             val completed = downloads.downloads.value.filterValues { it.state == Download.STATE_COMPLETED }.keys
-                            database.downloadedSongsList().filter { it.id in completed && !it.song.isPodcast && it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
+                            library.getDownloadedSongs().filter { it.id in completed && !it.song.isPodcast && it.artists.none { a -> a.id in blocked } }.map { it.toMediaMetadata() }
                         }
                     }
                 }

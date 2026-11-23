@@ -80,11 +80,10 @@ import app.vibra.ui.motion.reorderWobble
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraShapes
 import kotlinx.coroutines.launch
+import app.vibra.domain.playback.PlaybackFacade
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.extensions.metadata
-import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.ui.player.QueueDragInfo
-import moe.rukamori.archivetune.ui.player.commitLogicalDrag
 import moe.rukamori.archivetune.ui.player.logicalDragDestinationFor
 import moe.rukamori.archivetune.utils.makeTimeString
 import sh.calvin.reorderable.ReorderableItem
@@ -105,13 +104,13 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
  * <playlist>"). Each section starts with a small label, so the hand-made queue reads as its own
  * short list without boxing it in.
  *
- * Mutations go straight to the Media3 player through PlayerConnection, which also persists the
+ * Mutations go straight to the Media3 player through [PlaybackFacade], which also persists the
  * queue; the list is a projection of the logical queue.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VibraQueuePanel(
-    connection: PlayerConnection,
+    connection: PlaybackFacade,
     queueSheet: LiquidSheetState,
     modifier: Modifier = Modifier,
 ) {
