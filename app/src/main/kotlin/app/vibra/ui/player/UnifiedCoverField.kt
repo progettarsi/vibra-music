@@ -6,6 +6,7 @@ package app.vibra.ui.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -33,13 +34,12 @@ internal fun DrawScope.drawArtworkField(
     // Una fascia centrale non deformata; raccordi più fitti solo vicino ai bordi.
     val topRoll = 0.04f + 0.06f * ((topSpread - 0.1f) / 0.25f).coerceIn(0f, 1f)
     val bottomRoll = fieldBottomRoll(bottomSpread)
-    val ys = buildList {
-        val topEnd = slot.top + slot.height * topRoll
-        val bottomStart = slot.top + slot.height * bottomRoll
-        for (i in 0..24) add(topEnd * i / 24f)
-        add(bottomStart)
-        for (i in 1..32) add(bottomStart + (canvas.height - bottomStart) * i / 32f)
-    }
+    val ys = FloatArray(58)
+    val topEnd = slot.top + slot.height * topRoll
+    val bottomStart = slot.top + slot.height * bottomRoll
+    for (i in 0..24) ys[i] = topEnd * i / 24f
+    ys[25] = bottomStart
+    for (i in 1..32) ys[25 + i] = bottomStart + (canvas.height - bottomStart) * i / 32f
     for (i in 0 until ys.lastIndex) {
         val y0 = ys[i]
         val y1 = ys[i + 1]
@@ -51,6 +51,47 @@ internal fun DrawScope.drawArtworkField(
             else ((centre - slot.bottom) / slot.height).coerceAtLeast(0f)
         val x = extensionSource(outside, centre < slot.top, if (centre < slot.top) topSpread else bottomSpread)
         picture(Rect(slot.left, y0, slot.right, y1), Rect(x.left, sy0, x.right, sy1))
+    }
+}
+
+private class FocusMaskCache {
+    private var lastHeight = Float.NaN
+    private var lastSlot: Rect? = null
+    private var lastTitleY = Float.NaN
+    private var lastTopSpread = Float.NaN
+    private var lastBottomSpread = Float.NaN
+    private var brush: Brush? = null
+
+    fun brushFor(
+        height: Float,
+        slot: Rect,
+        titleY: Float,
+        bottomSpread: Float,
+        topSpread: Float,
+    ): Brush {
+        val cached = brush
+        if (cached != null &&
+            height == lastHeight &&
+            slot == lastSlot &&
+            titleY == lastTitleY &&
+            topSpread == lastTopSpread &&
+            bottomSpread == lastBottomSpread
+        ) {
+            return cached
+        }
+        val stops =
+            Array(65) { i ->
+                val y = height * i / 64f
+                i / 64f to Color.Black.copy(alpha = fieldFocus(y, slot, titleY, bottomSpread, topSpread))
+            }
+        return Brush.verticalGradient(colorStops = stops, endY = height).also {
+            lastHeight = height
+            lastSlot = slot
+            lastTitleY = titleY
+            lastTopSpread = topSpread
+            lastBottomSpread = bottomSpread
+            brush = it
+        }
     }
 }
 
@@ -66,25 +107,23 @@ internal fun UnifiedCoverField(
     blurRadius: () -> Float = { 0f },
 ) {
     val focused = rememberGraphicsLayer()
+    val maskCache = remember { FocusMaskCache() }
     Canvas(Modifier.fillMaxSize().graphicsLayer {
         alpha = visibility()
         translationX = offsetX()
     }) {
-        if (content.size.width <= 0 || content.size.height <= 0) return@Canvas
+        if (visibility() <= 0.001f || content.size.width <= 0 || content.size.height <= 0) return@Canvas
         val canvas = size
         val topSpread = crop?.topSpread ?: 0.2f
         val bottomSpread = crop?.bottomSpread ?: 0.2f
+        val maskBrush = maskCache.brushFor(canvas.height, slot, titleY, bottomSpread, topSpread)
         focused.compositingStrategy = CompositingStrategy.Offscreen
         focused.record(IntSize(canvas.width.roundToInt(), canvas.height.roundToInt())) {
             drawArtworkField(slot, canvas, topSpread, bottomSpread) { target, source ->
                 drawCoverContent(content, target, source, IntSize(slot.width.roundToInt(), slot.height.roundToInt()))
             }
             drawBackdropScrims(slot, canvas, crop?.topScrim ?: MinTopScrim, crop?.bottomScrim ?: MinBottomScrim, titleY)
-            val stops = Array(65) { i ->
-                val y = canvas.height * i / 64f
-                i/64f to Color.Black.copy(alpha = fieldFocus(y, slot, titleY, bottomSpread, topSpread))
-            }
-            drawRect(Brush.verticalGradient(colorStops = stops, endY = canvas.height), blendMode = BlendMode.DstIn)
+            drawRect(maskBrush, blendMode = BlendMode.DstIn)
         }
         // The blur goes on this layer itself: on a parent of the layers the cover is recorded
         // into, the cover and its field would not be drawn at all.

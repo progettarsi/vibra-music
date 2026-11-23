@@ -15,12 +15,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,7 +89,7 @@ fun rememberArtworkVideoStream(
     request: (mediaId: String) -> Unit,
 ): ArtworkVideoStream? {
     if (!metadata.isMusicVideo || !enabled) return null
-    val stream by remember(metadata.id) { ArtworkVideoStreams.stream(metadata.id) }.collectAsState(null)
+    val stream by remember(metadata.id) { ArtworkVideoStreams.stream(metadata.id) }.collectAsStateWithLifecycle(null)
     val current by rememberUpdatedState(stream)
     LaunchedEffect(metadata.id) {
         delay(RequestDelayMillis)

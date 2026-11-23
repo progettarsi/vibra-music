@@ -42,7 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -141,12 +141,12 @@ fun PlayerMenu(
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
   val librarySong by
     remember(database, mediaMetadata.id) { database.song(mediaMetadata.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
   val coroutineScope = rememberCoroutineScope()
 
   val download by
     remember(downloadUtil, mediaMetadata.id) { downloadUtil.getDownload(mediaMetadata.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
 
   val artists = remember(mediaMetadata.artists) { mediaMetadata.artists.filter { it.id != null } }
 
@@ -186,7 +186,7 @@ fun PlayerMenu(
 
   if (showSelectArtistDialog) {
     ListDialog(onDismiss = { showSelectArtistDialog = false }) {
-      items(splitArtists.distinctBy { it.name }) { splitArtist ->
+      items(items = splitArtists.distinctBy { it.name }, key = { it.name }) { splitArtist ->
         ListItem(
           headlineContent = {
             Text(text = splitArtist.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -449,7 +449,7 @@ fun PlayerMenu(
                 Icon(painter = painterResource(R.drawable.speed), contentDescription = null)
               },
               supportingContent = {
-                val playbackParameters by playerConnection.playbackParameters.collectAsState()
+                val playbackParameters by playerConnection.playbackParameters.collectAsStateWithLifecycle()
                 Text(
                   text =
                     "x${formatMultiplier(
@@ -633,7 +633,7 @@ fun TempoPitchDialog(onDismiss: () -> Unit) {
       )
   }
 
-  val metadata by playerConnection.mediaMetadata.collectAsState()
+  val metadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
   val setTempo: (Float) -> Unit = {
     tempo = it.coerceIn(TempoMin, TempoMax).quantize(0.01f)
     if (playerConnection.player.playbackParameters.speed != tempo)

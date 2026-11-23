@@ -231,8 +231,10 @@ fun Modifier.coverEdgeFade(
     edge: () -> Float,
     bottomScrim: () -> Float = { 0f },
     titleFraction: () -> Float = { 1.06f },
-): Modifier =
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+): Modifier {
+    var lastEdge = Float.NaN
+    var cachedEdgeBrush: Brush? = null
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
             val e = edge()
@@ -241,11 +243,21 @@ fun Modifier.coverEdgeFade(
                 val cover = Rect(Offset.Zero, size)
                 drawRect(Brush.verticalGradient(colorStops = scrimStops(cover, size.height, top = 0f, bottom = scrim, titleY = size.height * titleFraction())))
             }
+            val edgeBrush =
+                if (cachedEdgeBrush != null && e == lastEdge) {
+                    cachedEdgeBrush!!
+                } else {
+                    Brush.verticalGradient(colorStops = edgeRamp { a -> Color.Black.copy(alpha = e + (1f - e) * a) }).also {
+                        lastEdge = e
+                        cachedEdgeBrush = it
+                    }
+                }
             drawRect(
-                brush = Brush.verticalGradient(colorStops = edgeRamp { a -> Color.Black.copy(alpha = e + (1f - e) * a) }),
+                brush = edgeBrush,
                 blendMode = BlendMode.DstIn,
             )
         }
+}
 
 /**
  * Colour stops over the cover's height: [colour] of the cover's opacity a (0 at the edges,
@@ -706,7 +718,14 @@ private object CoverImages {
     ) {
         cache.put(url, cover)
     }
+
+    fun trim() {
+        cache.evictAll()
+    }
 }
+
+/** Releases cached software cover bitmaps under memory pressure (called from [App.onTrimMemory]). */
+internal fun trimCoverImages() = CoverImages.trim()
 
 /**
  * Loads [url]'s small cover and analyses it (letterbox, plain sides, brightness). The image is

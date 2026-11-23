@@ -158,6 +158,7 @@ class App :
         super.onTrimMemory(level)
         youtubeiStreamRepository.trimMemory(level)
         app.vibra.performance.ArtworkPalettes.trim()
+        app.vibra.ui.player.trimCoverImages()
     }
 
     private fun initializeCriticalSync() {

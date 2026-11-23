@@ -28,7 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,7 +110,7 @@ public fun PlaylistMenu(
   val syncUtils = LocalSyncUtils.current
   val dbPlaylist by
     remember(database, playlist.id) { database.playlist(playlist.id) }
-      .collectAsState(initial = playlist)
+      .collectAsStateWithLifecycle(initialValue = playlist)
 
   var songs by remember { mutableStateOf(emptyList<Song>()) }
 

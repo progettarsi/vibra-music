@@ -18,9 +18,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -45,7 +46,9 @@ fun YouTubeArtistMenu(artist: ArtistItem, onDismiss: () -> Unit) {
   val database = LocalDatabase.current
   val libraryActions = LocalSyncUtils.current.libraryActions
   val playerConnection = LocalPlayerConnection.current ?: return
-  val libraryArtist by database.artist(artist.id).collectAsState(initial = null)
+  val libraryArtist by
+    remember(database, artist.id) { database.artist(artist.id) }
+      .collectAsStateWithLifecycle(initialValue = null)
   val coroutineScope = rememberCoroutineScope()
 
   val configuration = LocalConfiguration.current

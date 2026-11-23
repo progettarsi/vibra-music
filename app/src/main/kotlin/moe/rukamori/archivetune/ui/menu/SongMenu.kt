@@ -29,7 +29,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,11 +112,11 @@ fun SongMenu(
   val playerConnection = LocalPlayerConnection.current ?: return
   val songState =
     remember(database, originalSong.id) { database.song(originalSong.id) }
-      .collectAsState(initial = originalSong)
+      .collectAsStateWithLifecycle(initialValue = originalSong)
   val song = songState.value ?: originalSong
   val download by
     remember(downloadUtil, originalSong.id) { downloadUtil.getDownload(originalSong.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
   val coroutineScope = rememberCoroutineScope()
   val syncUtils = LocalSyncUtils.current
   var refetchIconDegree by remember { mutableFloatStateOf(0f) }
@@ -264,7 +264,7 @@ fun SongMenu(
         )
       }
 
-      items(listOf(song)) { song -> SongListItem(song = song) }
+      items(items = listOf(song), key = { it.id }) { song -> SongListItem(song = song) }
     }
   }
 

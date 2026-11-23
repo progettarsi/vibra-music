@@ -15,7 +15,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,7 +50,6 @@ import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
@@ -159,16 +157,32 @@ data class ArtworkAccent(
  */
 @Composable
 fun rememberArtworkAccent(url: String?): ArtworkAccent {
-    val colors = rememberArtworkColors(url)
     val context = LocalContext.current
-    // The colour read from the current cover; null when it has none (or before the first).
-    var vivid by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(url) {
+    val fallback = MaterialTheme.colorScheme.primaryContainer
+    val fallbackAccent = remember(fallback) { artworkAccent(fallback) }
+    // Held across track changes so controls never flash back to the app theme while loading.
+    var resolved by remember { mutableStateOf<ArtworkAccent?>(null) }
+    LaunchedEffect(url, fallback) {
         if (url == null) return@LaunchedEffect
         val palette = app.vibra.performance.ArtworkPalettes.load(context, url) ?: return@LaunchedEffect
-        vivid = vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
+        val vivid = vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
+        resolved =
+            if (vivid != null) {
+                artworkAccent(vivid)
+            } else {
+                val extracted =
+                    PlayerColorExtractor.extractGradientColors(
+                        palette = palette,
+                        fallbackColor = fallback.toArgb(),
+                    )
+                if (extracted.isNotEmpty()) {
+                    artworkAccent(extracted.map { it.copy(alpha = 1f) })
+                } else {
+                    null
+                }
+            }
     }
-    val target = vivid?.let { artworkAccent(it) } ?: artworkAccent(colors)
+    val target = resolved ?: fallbackAccent
     val spec = Liquid.effects<Color>(LiquidSpeed.Fast)
     val color by animateColorAsState(target.color, spec, label = "accent")
     val on by animateColorAsState(target.on, spec, label = "accentOn")
@@ -235,9 +249,38 @@ fun ArtworkAtmosphere(
     val base = MaterialTheme.colorScheme.background
     Box(
         modifier =
-            modifier.drawBehind {
-                drawRect(lerp(colors[0], base, 0.55f))
-                drawAtmosphereBlobs(colors, drift.value)
+            modifier.drawWithCache {
+                val w = size.width
+                val h = size.height
+                val radius = max(w, h) * 0.75f
+                val baseFill = lerp(colors[0], base, 0.55f)
+                val b0 = if (radius > 0f) atmosphereBlobBrush(colors[0], radius) else null
+                val b1 = if (radius > 0f) atmosphereBlobBrush(colors[1 % colors.size], radius) else null
+                val b2 = if (radius > 0f) atmosphereBlobBrush(colors[2 % colors.size], radius) else null
+                onDrawBehind {
+                    drawRect(baseFill)
+                    if (b0 != null && b1 != null && b2 != null) {
+                        val turn = drift.value * 2f * PI.toFloat()
+                        translate(
+                            left = w * (0.25f + 0.12f * cos(turn)),
+                            top = h * (0.22f + 0.08f * sin(turn)),
+                        ) {
+                            drawCircle(brush = b0, radius = radius, center = Offset.Zero)
+                        }
+                        translate(
+                            left = w * (0.82f + 0.10f * sin(turn + 2.1f)),
+                            top = h * (0.45f + 0.10f * cos(turn + 2.1f)),
+                        ) {
+                            drawCircle(brush = b1, radius = radius, center = Offset.Zero)
+                        }
+                        translate(
+                            left = w * (0.35f + 0.14f * cos(turn + 4.2f)),
+                            top = h * (0.85f + 0.06f * sin(turn + 4.2f)),
+                        ) {
+                            drawCircle(brush = b2, radius = radius, center = Offset.Zero)
+                        }
+                    }
+                }
             },
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && url != null && textureAlpha > 0f) {
@@ -285,31 +328,31 @@ fun ArtworkGlow(
     }
     Box(
         modifier =
-            modifier.drawBehind {
-                val strength = alpha * reveal.value.coerceIn(0f, 1f) * visibility()
-                if (strength <= 0f) return@drawBehind
+            modifier.drawWithCache {
                 val reach = spread.toPx()
                 val radius = max(size.width, size.height) / 2f + reach
-                val centre = center
-                listOf(
-                    colors[0] to Offset(-size.width * 0.12f, -size.height * 0.08f),
-                    colors[1] to Offset(size.width * 0.14f, size.height * 0.1f),
-                    colors[2] to Offset(0f, size.height * 0.16f),
-                ).forEach { (color, shift) ->
-                    val opacity = strength * color.alpha
-                    if (opacity <= 0f) return@forEach
-                    drawCircle(
-                        brush =
-                            Brush.radialGradient(
-                                0f to color.copy(alpha = opacity),
-                                0.55f to color.copy(alpha = opacity * 0.45f),
-                                1f to Color.Transparent,
-                                center = centre + shift,
-                                radius = radius,
-                            ),
-                        radius = radius,
-                        center = centre + shift,
-                    )
+                if (radius <= 0f) {
+                    return@drawWithCache onDrawBehind {}
+                }
+                val centre = Offset(size.width / 2f, size.height / 2f)
+                val c0 = colors[0]
+                val c1 = colors[1]
+                val c2 = colors[2]
+                val p0 = centre + Offset(-size.width * 0.12f, -size.height * 0.08f)
+                val p1 = centre + Offset(size.width * 0.14f, size.height * 0.1f)
+                val p2 = centre + Offset(0f, size.height * 0.16f)
+                val b0 = glowBlobBrush(c0, p0, radius)
+                val b1 = glowBlobBrush(c1, p1, radius)
+                val b2 = glowBlobBrush(c2, p2, radius)
+                onDrawBehind {
+                    val strength = alpha * reveal.value.coerceIn(0f, 1f) * visibility()
+                    if (strength <= 0f) return@onDrawBehind
+                    val o0 = (strength * c0.alpha).coerceIn(0f, 1f)
+                    if (o0 > 0f) drawCircle(brush = b0, radius = radius, center = p0, alpha = o0)
+                    val o1 = (strength * c1.alpha).coerceIn(0f, 1f)
+                    if (o1 > 0f) drawCircle(brush = b1, radius = radius, center = p1, alpha = o1)
+                    val o2 = (strength * c2.alpha).coerceIn(0f, 1f)
+                    if (o2 > 0f) drawCircle(brush = b2, radius = radius, center = p2, alpha = o2)
                 }
             },
     )
@@ -419,19 +462,33 @@ fun ShapeWallpaper(
         }
     // (x, y, size) as fractions of the width — follows the Figma blob placement.
     val placements = remember { listOf(Triple(-0.12f, -0.1f, 0.42f), Triple(0.78f, 0.62f, 0.26f), Triple(0.8f, -0.04f, 0.3f), Triple(-0.06f, 0.62f, 0.34f)) }
-    Canvas(modifier = modifier) {
-        val angle = turn?.value ?: 0f
-        placements.forEachIndexed { index, (fx, fy, fs) ->
-            val side = size.width * fs
-            val matrix = Matrix().apply { scale(side, side) }
-            val scaled = androidx.compose.ui.graphics.Path().apply { addPath(path) }.also { it.transform(matrix) }
-            translate(left = size.width * fx, top = size.width * fy) {
-                rotate(degrees = if (index % 2 == 0) angle else -angle, pivot = Offset(side / 2f, side / 2f)) {
-                    drawPath(scaled, color = color, style = Stroke(width = 3.dp.toPx()))
+    Box(
+        modifier =
+            modifier.drawWithCache {
+                val stroke = Stroke(width = 3.dp.toPx())
+                val scaledPaths =
+                    Array(placements.size) { index ->
+                        val side = size.width * placements[index].third
+                        val matrix = Matrix().apply { scale(side, side) }
+                        androidx.compose.ui.graphics.Path().apply {
+                            addPath(path)
+                            transform(matrix)
+                        }
+                    }
+                onDrawBehind {
+                    val angle = turn?.value ?: 0f
+                    for (index in placements.indices) {
+                        val (fx, fy, fs) = placements[index]
+                        val side = size.width * fs
+                        translate(left = size.width * fx, top = size.width * fy) {
+                            rotate(degrees = if (index % 2 == 0) angle else -angle, pivot = Offset(side / 2f, side / 2f)) {
+                                drawPath(scaledPaths[index], color = color, style = stroke)
+                            }
+                        }
+                    }
                 }
-            }
-        }
-    }
+            },
+    )
 }
 
 private val MoodAtmosphereHeight = 600.dp
@@ -454,36 +511,29 @@ private fun rememberDrift(
     )
 }
 
-/** Three large blobs on out-of-phase orbits; together they read as a single moving wash. */
-private fun DrawScope.drawAtmosphereBlobs(
-    colors: List<Color>,
-    phase: Float,
-) {
-    val w = size.width
-    val h = size.height
-    val radius = max(w, h) * 0.75f
-    val turn = phase * 2f * PI.toFloat()
-    val anchors =
-        listOf(
-            Offset(w * (0.25f + 0.12f * cos(turn)), h * (0.22f + 0.08f * sin(turn))),
-            Offset(w * (0.82f + 0.10f * sin(turn + 2.1f)), h * (0.45f + 0.10f * cos(turn + 2.1f))),
-            Offset(w * (0.35f + 0.14f * cos(turn + 4.2f)), h * (0.85f + 0.06f * sin(turn + 4.2f))),
-        )
-    anchors.forEachIndexed { index, centre ->
-        val color = colors[index % colors.size]
-        drawCircle(
-            brush =
-                Brush.radialGradient(
-                    0f to color.copy(alpha = 0.85f),
-                    0.6f to color.copy(alpha = 0.3f),
-                    1f to Color.Transparent,
-                    center = centre,
-                    radius = radius,
-                ),
-            radius = radius,
-            center = centre,
-        )
-    }
-}
+private fun atmosphereBlobBrush(
+    color: Color,
+    radius: Float,
+): Brush =
+    Brush.radialGradient(
+        0f to color.copy(alpha = 0.85f),
+        0.6f to color.copy(alpha = 0.3f),
+        1f to Color.Transparent,
+        center = Offset.Zero,
+        radius = radius,
+    )
+
+private fun glowBlobBrush(
+    color: Color,
+    centre: Offset,
+    radius: Float,
+): Brush =
+    Brush.radialGradient(
+        0f to color.copy(alpha = 1f),
+        0.55f to color.copy(alpha = 0.45f),
+        1f to Color.Transparent,
+        center = centre,
+        radius = radius,
+    )
 
 private const val DriftPeriodMs = 26_000

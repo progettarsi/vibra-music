@@ -94,13 +94,19 @@ fun VibraArtwork(
             val model =
                 remember(context, url, sizePx, placeholderSizePx, ytimgResizePolicy, retainedPainter) {
                     val resized = url.resize(sizePx, sizePx, ytimgResizePolicy = ytimgResizePolicy)
-                    if (placeholderSizePx == null && retainedPainter == null) {
+                    val isServerResized =
+                        url.contains("googleusercontent.com") ||
+                            url.contains("ggpht.com") ||
+                            url.contains("i.ytimg.com")
+                    val needsDecodeBound = !isServerResized
+                    if (!needsDecodeBound && placeholderSizePx == null && retainedPainter == null) {
                         resized
                     } else {
                         ImageRequest
                             .Builder(context)
                             .data(resized)
                             .apply {
+                                if (needsDecodeBound) size(sizePx, sizePx)
                                 if (placeholderSizePx != null) {
                                     placeholderMemoryCacheKey(url.resize(placeholderSizePx, placeholderSizePx, ytimgResizePolicy = ytimgResizePolicy))
                                 }

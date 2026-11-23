@@ -27,7 +27,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,10 +87,10 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
   val downloadUtil = LocalDownloadUtil.current
   val playerConnection = LocalPlayerConnection.current ?: return
   val librarySong by
-    remember(database, song.id) { database.song(song.id) }.collectAsState(initial = null)
+    remember(database, song.id) { database.song(song.id) }.collectAsStateWithLifecycle(initialValue = null)
   val download by
     remember(downloadUtil, song.id) { downloadUtil.getDownload(song.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
   val coroutineScope = rememberCoroutineScope()
   val syncUtils = LocalSyncUtils.current
   val artists = remember {
@@ -148,7 +148,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
 
   if (showSelectArtistDialog) {
     ListDialog(onDismiss = { showSelectArtistDialog = false }) {
-      items(splitArtists.distinctBy { it.name }) { splitArtist ->
+      items(items = splitArtists.distinctBy { it.name }, key = { it.name }) { splitArtist ->
         Row(
           verticalAlignment = Alignment.CenterVertically,
           modifier =

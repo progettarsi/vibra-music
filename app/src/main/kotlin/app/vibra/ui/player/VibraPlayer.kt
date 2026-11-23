@@ -741,15 +741,16 @@ fun VibraPlayerSheet(
             }
 
             // ── Queue: a sheet over the receding player ─────────────────────────────────────
-            VibraQueuePanel(
-                connection = connection,
-                nowPlaying = nowPlaying,
-                queueSheet = queueSheet,
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { translationY = (1f - queueSheet.progress) * fullHeightPx },
-            )
+            if (queueSheet.isOpenOrOpening) {
+                VibraQueuePanel(
+                    connection = connection,
+                    queueSheet = queueSheet,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationY = (1f - queueSheet.progress) * fullHeightPx },
+                )
+            }
 
             // Persistent bottom row (present in both Figma frames), above the queue sheet.
             if (!landscape) {
@@ -1046,6 +1047,7 @@ private fun FlyingCover(
         // is drawn), then dissolves with a light blur. Keys keep each layer's state when the
         // order changes. They are recorded into [contentLayer], which the live backdrop draws
         // again.
+        val fadePaint = remember { Paint() }
         Box(
             Modifier
                 .fillMaxSize()
@@ -1062,7 +1064,10 @@ private fun FlyingCover(
                     }
                     val unified = if (unifiedSurface()) 1f else if (fullBleed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) smoothstep((progress() - 0.85f) / 0.15f) else 0f
                     if (unified < 1f) {
-                        if (unified > 0f) drawContext.canvas.saveLayer(Rect(Offset.Zero, drawnSize), Paint().apply { alpha = 1f - unified })
+                        if (unified > 0f) {
+                            fadePaint.alpha = 1f - unified
+                            drawContext.canvas.saveLayer(Rect(Offset.Zero, drawnSize), fadePaint)
+                        }
                         scale(drawnSize.width / canonical.width, drawnSize.height / canonical.height, Offset.Zero) {
                             drawLayer(contentLayer)
                         }
@@ -2103,13 +2108,20 @@ private const val TitleCrossfadeEnd = 0.55f
 /** Sheet progress below which a music video has given way to the cover again (closing). */
 private const val VideoFadeStart = 0.85f
 
+/** Quantized cache of timer blur RenderEffects (0.5 px step) to avoid per-frame allocations. */
+private val TimerBlurCache = android.util.LruCache<Int, androidx.compose.ui.graphics.RenderEffect>(32)
+
 /** The light blur behind the open sleep timer; none below half a pixel or before Android 12. */
-internal fun timerBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && radiusPx > 0.5f) {
-        FrameworkRenderEffect.createBlurEffect(radiusPx, radiusPx, FrameworkShader.TileMode.CLAMP).asComposeRenderEffect()
-    } else {
-        null
-    }
+internal fun timerBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !radiusPx.isFinite() || radiusPx <= 0.5f) return null
+    val key = (radiusPx * 2f).roundToInt()
+    TimerBlurCache.get(key)?.let { return it }
+    val quantized = key / 2f
+    return FrameworkRenderEffect
+        .createBlurEffect(quantized, quantized, FrameworkShader.TileMode.CLAMP)
+        .asComposeRenderEffect()
+        .also { TimerBlurCache.put(key, it) }
+}
 
 /** Blur of the player behind the open sleep timer: enough to set the panel apart, the cover still reads. */
 private val TimerBlur = 8.dp

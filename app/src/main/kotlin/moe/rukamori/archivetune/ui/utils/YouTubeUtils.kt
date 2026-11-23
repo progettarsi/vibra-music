@@ -42,7 +42,7 @@ private fun getBucketSize(
     size: Int,
     buckets: List<Int>,
 ): Int {
-    val sortedBuckets = buckets.sorted()
+    val sortedBuckets = if (buckets === DEFAULT_SIZE_BUCKETS) buckets else buckets.sorted()
     for (bucket in sortedBuckets) {
         if (size <= bucket) return bucket
     }

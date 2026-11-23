@@ -68,7 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -369,9 +369,10 @@ fun SongListItem(
             Icon.Library()
         }
         if (showDownloadIcon) {
-            val download by LocalDownloadUtil.current
-                .getDownload(song.id)
-                .collectAsState(initial = null)
+            val downloadUtil = LocalDownloadUtil.current
+            val download by
+                remember(downloadUtil, song.id) { downloadUtil.getDownload(song.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
             Icon.Download(download?.state, percent = download?.percentDownloaded ?: -1f)
         }
     },
@@ -445,7 +446,10 @@ fun SongGridItem(
             Icon.Library()
         }
         if (showDownloadIcon) {
-            val download by LocalDownloadUtil.current.getDownload(song.id).collectAsState(initial = null)
+            val downloadUtil = LocalDownloadUtil.current
+            val download by
+                remember(downloadUtil, song.id) { downloadUtil.getDownload(song.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
             Icon.Download(download?.state, percent = download?.percentDownloaded ?: -1f)
         }
     },
@@ -1355,22 +1359,26 @@ fun YouTubeListItem(
             SongSourceIcon(isLocal = false)
         }
         val database = LocalDatabase.current
-        val song by database.song(item.id).collectAsState(initial = null)
-        val album by database.album(item.id).collectAsState(initial = null)
-
-        if ((item is SongItem && song?.song?.liked == true) ||
-            (item is AlbumItem && album?.album?.bookmarkedAt != null)
-        ) {
-            Icon.Favorite()
-        }
-        if (item.explicit) Icon.Explicit()
-        if (item is SongItem && song?.song?.inLibrary != null) {
-            Icon.Library()
-        }
         if (item is SongItem) {
-            val downloads by LocalDownloadUtil.current.downloads.collectAsState()
-            val download = downloads[item.id]
+            val song by
+                remember(database, item.id) { database.song(item.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
+            if (song?.song?.liked == true) Icon.Favorite()
+            if (item.explicit) Icon.Explicit()
+            if (song?.song?.inLibrary != null) Icon.Library()
+            val downloadUtil = LocalDownloadUtil.current
+            val download by
+                remember(downloadUtil, item.id) { downloadUtil.getDownload(item.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
             Icon.Download(download?.state, percent = download?.percentDownloaded ?: -1f)
+        } else {
+            if (item is AlbumItem) {
+                val album by
+                    remember(database, item.id) { database.album(item.id) }
+                        .collectAsStateWithLifecycle(initialValue = null)
+                if (album?.album?.bookmarkedAt != null) Icon.Favorite()
+            }
+            if (item.explicit) Icon.Explicit()
         }
     },
 ) {
@@ -1456,20 +1464,26 @@ fun YouTubeGridItem(
     coroutineScope: CoroutineScope? = null,
     badges: @Composable RowScope.() -> Unit = {
         val database = LocalDatabase.current
-        val song by database.song(item.id).collectAsState(initial = null)
-        val album by database.album(item.id).collectAsState(initial = null)
-
-        if (item is SongItem && song?.song?.liked == true ||
-            item is AlbumItem && album?.album?.bookmarkedAt != null
-        ) {
-            Icon.Favorite()
-        }
-        if (item.explicit) Icon.Explicit()
-        if (item is SongItem && song?.song?.inLibrary != null) Icon.Library()
         if (item is SongItem) {
-            val downloads by LocalDownloadUtil.current.downloads.collectAsState()
-            val download = downloads[item.id]
+            val song by
+                remember(database, item.id) { database.song(item.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
+            if (song?.song?.liked == true) Icon.Favorite()
+            if (item.explicit) Icon.Explicit()
+            if (song?.song?.inLibrary != null) Icon.Library()
+            val downloadUtil = LocalDownloadUtil.current
+            val download by
+                remember(downloadUtil, item.id) { downloadUtil.getDownload(item.id) }
+                    .collectAsStateWithLifecycle(initialValue = null)
             Icon.Download(download?.state, percent = download?.percentDownloaded ?: -1f)
+        } else {
+            if (item is AlbumItem) {
+                val album by
+                    remember(database, item.id) { database.album(item.id) }
+                        .collectAsStateWithLifecycle(initialValue = null)
+                if (album?.album?.bookmarkedAt != null) Icon.Favorite()
+            }
+            if (item.explicit) Icon.Explicit()
         }
     },
     thumbnailRatio: Float? = null,

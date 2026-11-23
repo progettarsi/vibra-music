@@ -265,7 +265,7 @@ class DownloadUtil
                             if (cause is YTPlayerUtils.LoginRequiredForPlaybackException) restricted = true
                             cause = cause.cause
                         }
-                        if (restricted || !kotlinx.coroutines.runBlocking { networkMonitor.isOnline.first() }) false else plan.advance().also { advanced ->
+                        if (restricted || !networkMonitor.isCurrentlyOnline()) false else plan.advance().also { advanced ->
                             if (advanced) {
                                 invalidateResolvedStream(request.id)
                                 Timber.tag(TAG).i("Download recovery for %s: %s", request.id, plan.stage.name)

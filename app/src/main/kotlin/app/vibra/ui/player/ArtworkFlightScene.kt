@@ -55,6 +55,7 @@ internal fun ArtworkFlightScene(
     val morph = remember { Morph(cookiePolygon, rectangle) }
     val rectangleBounds = remember { rectangle.calculateBounds() }
     val cookieBounds = remember { cookiePolygon.calculateBounds() }
+    val tailPaint = remember { Paint() }
     Box(Modifier.fillMaxSize()
         .graphicsLayer {
             val f = frame()
@@ -81,7 +82,8 @@ internal fun ArtworkFlightScene(
                 val tail = cropState.value
                 if (tail > 0f) {
                     // Il video è già invisibile da c=0,50: la sorgente contiene la copertina.
-                    drawContext.canvas.saveLayer(slot, Paint().apply { alpha = tail })
+                    tailPaint.alpha = tail
+                    drawContext.canvas.saveLayer(slot, tailPaint)
                     drawCoverContent(source, slot, Rect(0f, 0f, 1f, 1f), IntSize(slot.width.roundToInt(), slot.height.roundToInt()))
                     drawRect(Color.Black.copy(alpha = 0.32f * tail), slot.topLeft, slot.size)
                     drawContext.canvas.restore()

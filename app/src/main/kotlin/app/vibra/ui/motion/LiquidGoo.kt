@@ -142,15 +142,34 @@ fun GooSurface(
     val bleedPx = with(density) { (gooRadius * 2 + shadowRadius + shadowOffsetY).roundToPx() }
     val shadowRadiusPx = with(density) { shadowRadius.toPx() }
     val shadowOffsetPx = with(density) { shadowOffsetY.toPx() }
+    val gooRenderEffect =
+        remember(gooRadiusPx) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && gooRadiusPx > 0f) {
+                gooEffect(gooRadiusPx).asComposeRenderEffect()
+            } else {
+                null
+            }
+        }
+    val shadowPaint =
+        remember(shadowColor, shadowRadiusPx) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && shadowColor.alpha > 0f) {
+                android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    setColor(shadowColor.toArgb())
+                    maskFilter = BlurMaskFilter(shadowRadiusPx.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                }
+            } else {
+                null
+            }
+        }
 
     Box(modifier = modifier.onPlaced { state.hostCoordinates = it }) {
         // 1) Diffuse drop shadow under the whole surface.
-        if (shadowColor.alpha > 0f) {
+        if (shadowPaint != null) {
             Canvas(modifier = Modifier.matchParentSize().bleed(bleedPx)) {
                 drawBlobShadows(
                     state = state,
-                    shadowColor = shadowColor,
-                    radius = shadowRadiusPx,
+                    paint = shadowPaint,
                     offsetY = shadowOffsetPx,
                     origin = Offset(bleedPx.toFloat(), bleedPx.toFloat()),
                 )
@@ -163,8 +182,8 @@ fun GooSurface(
                     .matchParentSize()
                     .bleed(bleedPx)
                     .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && gooRadiusPx > 0f) {
-                            Modifier.graphicsLayer { renderEffect = gooEffect(gooRadiusPx).asComposeRenderEffect() }
+                        if (gooRenderEffect != null) {
+                            Modifier.graphicsLayer { renderEffect = gooRenderEffect }
                         } else {
                             Modifier
                         },
@@ -228,7 +247,10 @@ private data class GooBlobElement(
     }
 
     override fun update(node: GooBlobNode) {
-        if (node.key != key) node.state.blobs.remove(node.key)
+        if (node.key != key || node.state !== state) {
+            node.state.blobs.remove(node.key)
+            node.resetBoundsCache()
+        }
         node.state = state
         node.key = key
         node.cornerRadius = cornerRadius
@@ -242,12 +264,37 @@ private class GooBlobNode(
 ) : Modifier.Node(),
     LayoutAwareModifierNode {
     private var frame = 0L
+    private var lastBounds: Rect? = null
+    private var lastCornerRadius: Dp = Dp.Unspecified
+
+    fun resetBoundsCache() {
+        lastBounds = null
+        lastCornerRadius = Dp.Unspecified
+    }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
+        val host = state.hostCoordinates
+        val bounds =
+            if (host != null && host.isAttached && coordinates.isAttached) {
+                host.localBoundingBoxOf(coordinates, clipBounds = false)
+            } else {
+                null
+            }
+        if (
+            bounds != null &&
+            bounds == lastBounds &&
+            cornerRadius == lastCornerRadius &&
+            state.blobs[key]?.coordinates === coordinates
+        ) {
+            return
+        }
+        lastBounds = bounds
+        lastCornerRadius = cornerRadius
         state.blobs[key] = GooBlob(coordinates, cornerRadius, frame++)
     }
 
     override fun onDetach() {
+        resetBoundsCache()
         state.blobs.remove(key)
     }
 }
@@ -259,19 +306,12 @@ private class GooBlobNode(
  */
 private fun DrawScope.drawBlobShadows(
     state: GooState,
-    shadowColor: Color,
-    radius: Float,
+    paint: android.graphics.Paint,
     offsetY: Float,
     origin: Offset,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
     drawIntoCanvas { canvas ->
-        val paint =
-            android.graphics.Paint().apply {
-                isAntiAlias = true
-                color = shadowColor.toArgb()
-                maskFilter = BlurMaskFilter(radius.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
-            }
         state.blobs.values.forEach { blob ->
             val bounds = blob.boundsIn(state.hostCoordinates) ?: return@forEach
             val r = bounds.translate(origin.x, origin.y + offsetY)

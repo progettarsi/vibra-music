@@ -123,7 +123,6 @@ fun VibraHomeScreen(
     val forYou: ForYouViewModel = hiltViewModel()
     val connection = LocalPlayerConnection.current
     val context = LocalContext.current
-    val online by forYou.online.collectAsStateWithLifecycle()
     val downloaded by forYou.hasDownloads.collectAsStateWithLifecycle()
     val state by viewModel.screenState.collectAsStateWithLifecycle()
     val showingCache by viewModel.showingCachedHome.collectAsStateWithLifecycle()
@@ -151,9 +150,17 @@ fun VibraHomeScreen(
     // them again for a while.
     LaunchedEffect(listState) {
         val reported = mutableSetOf<String>()
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
+        snapshotFlow {
+            val info = listState.layoutInfo.visibleItemsInfo
+            var hash = info.size
+            for (i in info.indices) {
+                hash = 31 * hash + info[i].key.hashCode()
+            }
+            hash
+        }
             .debounce(SeenAfterMillis)
-            .collect { visibleKeys ->
+            .collect {
+                val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key.toString() }
                 val seen =
                     feedSections
                         .filter { section ->

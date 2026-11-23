@@ -37,7 +37,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,7 +110,7 @@ fun YouTubePlaylistMenu(
   val syncUtils = LocalSyncUtils.current
   val dbPlaylist by
     remember(database, playlist.id) { database.playlistByBrowseId(playlist.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
 
   var showChoosePlaylistDialog by rememberSaveable { mutableStateOf(false) }
   var showImportPlaylistDialog by rememberSaveable { mutableStateOf(false) }
@@ -253,7 +253,8 @@ fun YouTubePlaylistMenu(
         )
       }
 
-      items(notAddedList) { song ->
+      items(count = notAddedList.size, key = { index -> "${notAddedList[index].id}:$index" }) { index ->
+        val song = notAddedList[index]
         ListItem(
           headlineContent = { Text(text = song.title) },
           leadingContent = {

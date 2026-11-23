@@ -238,7 +238,9 @@ fun AlbumMenu(originalAlbum: Album, navController: NavController, onDismiss: () 
         )
       }
 
-      items(notAddedList) { song -> SongListItem(song = song) }
+      items(count = notAddedList.size, key = { index -> "${notAddedList[index].id}:$index" }) { index ->
+        SongListItem(song = notAddedList[index])
+      }
     }
   }
 

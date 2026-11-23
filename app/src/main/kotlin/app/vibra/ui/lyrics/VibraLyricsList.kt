@@ -6,6 +6,7 @@
 package app.vibra.ui.lyrics
 
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -252,7 +253,6 @@ private fun LyricLine(
     // What is not lit: the depth dimming, evened out while the reader browses.
     val base = { if (selected) 1f else lerp(dim.value, BrowseDim, follow.focus.value) }
     val glow = { lerp(base(), 1f, lit.value) }
-    val softness = remember { LineSoftness() }
 
     val endAligned = (line as? KaraokeLine)?.alignment == KaraokeAlignment.End
     val align = if (endAligned) TextAlign.End else TextAlign.Start
@@ -261,15 +261,15 @@ private fun LyricLine(
             Modifier
                 .fillMaxWidth()
                 .then(revealModifier)
-                // Two layers: the offset changes every frame of a glide, the look only when
-                // the line's distance or the browsing focus changes.
-                .graphicsLayer { translationY = follow.offset(index) }
+                // Single RenderNode per row: translation applies after pivot scaling, and
+                // lyricBlurEffect returns the same cached RenderEffect instance while resting.
                 .graphicsLayer {
+                    translationY = follow.offset(index)
                     scaleX = scale.value
                     scaleY = scale.value
                     transformOrigin = TransformOrigin(if (endAligned) 1f else 0f, 0.5f)
                     renderEffect =
-                        if (selected) null else softness.effect((blur.value * (1f - follow.focus.value)).dp.toPx())
+                        if (selected) null else lyricBlurEffect((blur.value * (1f - follow.focus.value)).dp.toPx())
                 }.background(
                     if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
                     RoundedCornerShape(16.dp),
@@ -370,10 +370,12 @@ private class SungWords(
     var layout: TextLayoutResult? = null
         private set
     private var rows: List<List<WordSpan>> = emptyList()
+    private var rowCaches: Array<RowBrushCache?> = emptyArray()
 
     fun onLayout(result: TextLayoutResult) {
         layout = result
         rows = wordRows(result)
+        rowCaches = arrayOfNulls(rows.size)
     }
 
     fun draw(
@@ -397,13 +399,14 @@ private class SungWords(
             val top = if (row == 0) -size.height else layout.getLineTop(row)
             val bottom = if (row == lastRow) size.height * 2f else layout.getLineBottom(row)
             clipRect(left = -width, top = top, right = width * 2f, bottom = bottom) {
-                drawText(layout, brush = rowBrush(spans, color, base, lit, now, width))
+                drawText(layout, brush = rowBrush(row, spans, color, base, lit, now, width))
             }
         }
     }
 
     /** Each word's brightness between its left and right edge (one colour when the row is even). */
     private fun rowBrush(
+        row: Int,
         spans: List<WordSpan>,
         color: Color,
         base: Float,
@@ -412,28 +415,57 @@ private class SungWords(
         width: Float,
     ): Brush {
         if (spans.isEmpty()) return SolidColor(color.copy(alpha = color.alpha * base))
-        val alphas =
-            FloatArray(spans.size) { i ->
-                val word = syllables[spans[i].syllable]
-                lerp(base, 1f, wordFill(word.start, word.end, position) * lit)
+        val cache =
+            rowCaches.getOrNull(row)
+                ?: RowBrushCache(spans.size).also { if (row in rowCaches.indices) rowCaches[row] = it }
+        val alphas = cache.scratch
+        var changed = cache.brush == null || cache.color != color || cache.width != width
+        var uniform = true
+        for (i in spans.indices) {
+            val word = syllables[spans[i].syllable]
+            val a = lerp(base, 1f, wordFill(word.start, word.end, position) * lit)
+            if (a != alphas[i]) {
+                alphas[i] = a
+                changed = true
             }
-        if (alphas.all { it == alphas[0] }) return SolidColor(color.copy(alpha = color.alpha * alphas[0]))
-        val stops = ArrayList<Pair<Float, Color>>(spans.size * 2 + 2)
-        var last = 0f
-        fun stop(
-            x: Float,
-            alpha: Float,
-        ) {
-            last = (x / width).coerceIn(last, 1f)
-            stops += last to color.copy(alpha = color.alpha * alpha)
+            if (i > 0 && a != alphas[0]) uniform = false
         }
-        stop(0f, alphas.first())
-        spans.forEachIndexed { i, span ->
-            stop(span.left, alphas[i])
-            stop(span.right, alphas[i])
-        }
-        stop(width, alphas.last())
-        return Brush.horizontalGradient(*stops.toTypedArray(), startX = 0f, endX = width)
+        if (!changed) return cache.brush!!
+        val brush =
+            if (uniform) {
+                SolidColor(color.copy(alpha = color.alpha * alphas[0]))
+            } else {
+                val stops = cache.stops
+                stops.clear()
+                var last = 0f
+                fun stop(
+                    x: Float,
+                    alpha: Float,
+                ) {
+                    last = (x / width).coerceIn(last, 1f)
+                    stops += last to color.copy(alpha = color.alpha * alpha)
+                }
+                stop(0f, alphas[0])
+                for (i in spans.indices) {
+                    val span = spans[i]
+                    stop(span.left, alphas[i])
+                    stop(span.right, alphas[i])
+                }
+                stop(width, alphas[spans.lastIndex])
+                Brush.horizontalGradient(*stops.toTypedArray(), startX = 0f, endX = width)
+            }
+        cache.color = color
+        cache.width = width
+        cache.brush = brush
+        return brush
+    }
+
+    private class RowBrushCache(spanCount: Int) {
+        val scratch = FloatArray(spanCount) { Float.NaN }
+        val stops = ArrayList<Pair<Float, Color>>(spanCount * 2 + 2)
+        var color: Color = Color.Unspecified
+        var width: Float = Float.NaN
+        var brush: Brush? = null
     }
 
     private fun wordRows(result: TextLayoutResult): List<List<WordSpan>> {
@@ -468,21 +500,19 @@ private class WordSpan(
     val right: Float,
 )
 
-/** Keeps one blur effect per radius, so a resting line does not rebuild it on every layer update. */
-private class LineSoftness {
-    private var radius = 0f
-    private var effect: RenderEffect? = null
+/**
+ * Shared quantized blur cache across all lyric rows, so inactive lines at the same distance
+ * reuse the same [RenderEffect] instance without per-row allocations.
+ */
+private val LyricBlurCache = LruCache<Int, RenderEffect>(32)
 
-    fun effect(px: Float): RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        val rounded = (px * 4f).roundToInt() / 4f
-        if (rounded < MinBlurPx) return null
-        if (rounded != radius || effect == null) {
-            radius = rounded
-            effect = BlurEffect(rounded, rounded, TileMode.Decal)
-        }
-        return effect
-    }
+private fun lyricBlurEffect(px: Float): RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !px.isFinite()) return null
+    val key = (px * 4f).roundToInt()
+    val rounded = key / 4f
+    if (rounded < MinBlurPx) return null
+    return LyricBlurCache.get(key)
+        ?: BlurEffect(rounded, rounded, TileMode.Decal).also { LyricBlurCache.put(key, it) }
 }
 
 private fun ISyncedLine.plainText(): String =

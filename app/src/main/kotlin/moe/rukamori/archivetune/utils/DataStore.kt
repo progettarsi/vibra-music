@@ -11,9 +11,9 @@ import android.content.Context
 import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -167,17 +167,17 @@ fun <T> rememberPreference(
     val context = LocalContext.current
 
     val state =
-        remember {
+        remember(context, key, defaultValue) {
             context.dataStore.data
                 .map { it[key] ?: defaultValue }
                 .distinctUntilChanged()
-        }.collectAsState(
+        }.collectAsStateWithLifecycle(
             // Seed from the in-memory cache so a re-entered screen (e.g. back from Settings)
             // starts on the saved value instead of flashing the default for a frame.
-            remember { PreferenceStore.get(key) ?: defaultValue },
+            initialValue = remember(key, defaultValue) { PreferenceStore.get(key) ?: defaultValue },
         )
 
-    return remember {
+    return remember(context, key, state) {
         object : MutableState<T> {
             override var value: T
                 get() = state.value
@@ -202,13 +202,15 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
     val context = LocalContext.current
 
     val state =
-        remember {
+        remember(context, key, defaultValue) {
             context.dataStore.data
                 .map { it[key].toEnum(defaultValue = defaultValue) }
                 .distinctUntilChanged()
-        }.collectAsState(remember { PreferenceStore.get(key).toEnum(defaultValue = defaultValue) })
+        }.collectAsStateWithLifecycle(
+            initialValue = remember(key, defaultValue) { PreferenceStore.get(key).toEnum(defaultValue = defaultValue) },
+        )
 
-    return remember {
+    return remember(context, key, state) {
         object : MutableState<T> {
             override var value: T
                 get() = state.value

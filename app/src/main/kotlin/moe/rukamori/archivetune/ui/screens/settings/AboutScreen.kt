@@ -212,7 +212,13 @@ fun ThirdPartyLicensesScreen(navController: NavController, viewModel: AboutViewM
                 TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.retry)) }
             }
             else -> LazyColumn(Modifier.fillMaxSize()) {
-                items(state.licenses.size) { index ->
+                items(
+                    count = state.licenses.size,
+                    key = { index ->
+                        val license = state.licenses[index]
+                        "${license.name}:${license.version.orEmpty()}:$index"
+                    },
+                ) { index ->
                     val license = state.licenses[index]
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Text(license.name, style = MaterialTheme.typography.titleMedium)

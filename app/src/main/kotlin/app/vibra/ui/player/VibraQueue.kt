@@ -44,7 +44,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,7 +112,6 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @Composable
 fun VibraQueuePanel(
     connection: PlayerConnection,
-    nowPlaying: NowPlaying,
     queueSheet: LiquidSheetState,
     modifier: Modifier = Modifier,
 ) {
@@ -124,11 +122,15 @@ fun VibraQueuePanel(
     val queueWindows by connection.queueRows.collectAsStateWithLifecycle()
     val currentIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
     val queueTitle by connection.queueTitle.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
+    val listState =
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = (currentIndex - 1).coerceAtLeast(0),
+        )
     val pullToClose = remember(queueSheet) { PullToCloseConnection(queueSheet) }
 
     // Local mirror so a drag can reorder instantly; the player is updated on drop.
-    var visibleWindows by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
+    // Seeded with the live queue so the first frame when opening needs no empty-list pass.
+    var visibleWindows by remember { mutableStateOf(queueWindows) }
     var drag by remember { mutableStateOf<QueueDragInfo?>(null) }
 
     val reorderState =
@@ -157,18 +159,17 @@ fun VibraQueuePanel(
         visibleWindows = queueWindows
     }
 
-    // The current track is brought into view while the queue is closed (on every track change and
-    // once it has slid away), so opening it never lays the list out again on its first frame.
-    LaunchedEffect(queueSheet, listState) {
-        snapshotFlow { currentIndex to queueSheet.isOpenOrOpening }
-            .collect { (index, open) ->
-                if (!open && index >= 0) listState.scrollToItem((index - 1).coerceAtLeast(0))
-            }
-    }
-
     // The queue is a sheet laid *over* the player (which recedes behind it), starting just
     // below the status bar so the receding player stays visible at the top edge.
     val sheetColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val bottomFadeBrush =
+        remember(sheetColor) {
+            Brush.verticalGradient(
+                0f to Color.Transparent,
+                0.55f to sheetColor.copy(alpha = 0.92f),
+                1f to sheetColor,
+            )
+        }
     Box(
         modifier =
             modifier
@@ -253,22 +254,28 @@ fun VibraQueuePanel(
                                                 ?: return@QueueRow
                                         haptics.confirm()
                                         scope.launch {
-                                            val title = window.metadata.title
-                                            val result =
-                                                snackbarHostState.showSnackbar(
-                                                    message =
-                                                        resources.getString(
-                                                            R.string.vibra_removed_from_queue,
-                                                            title,
-                                                        ),
-                                                    actionLabel =
-                                                        resources.getString(R.string.undo),
-                                                    duration = SnackbarDuration.Short,
-                                                )
-                                            if (result == SnackbarResult.ActionPerformed) {
-                                                connection.restoreQueueItems(removal)
-                                            } else {
-                                                connection.discardQueueRemoval(removal)
+                                            var restored = false
+                                            try {
+                                                val title = window.metadata.title
+                                                val result =
+                                                    snackbarHostState.showSnackbar(
+                                                        message =
+                                                            resources.getString(
+                                                                R.string.vibra_removed_from_queue,
+                                                                title,
+                                                            ),
+                                                        actionLabel =
+                                                            resources.getString(R.string.undo),
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                if (result == SnackbarResult.ActionPerformed) {
+                                                    restored = true
+                                                    connection.restoreQueueItems(removal)
+                                                }
+                                            } finally {
+                                                if (!restored) {
+                                                    connection.discardQueueRemoval(removal)
+                                                }
                                             }
                                         }
                                     },
@@ -291,13 +298,7 @@ fun VibraQueuePanel(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(VibraDimens.DockHeight + 72.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.55f to sheetColor.copy(alpha = 0.92f),
-                            1f to sheetColor,
-                        )
-                    )
+                    .background(bottomFadeBrush)
         )
         // The gradient stops at the navigation bar; fill the bar area itself.
         Box(

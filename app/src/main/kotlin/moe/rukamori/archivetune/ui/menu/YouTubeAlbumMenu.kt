@@ -33,7 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +90,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
   val playerConnection = LocalPlayerConnection.current ?: return
   val album by
     remember(database, albumItem.id) { database.albumWithSongs(albumItem.id) }
-      .collectAsState(initial = null)
+      .collectAsStateWithLifecycle(initialValue = null)
   val coroutineScope = rememberCoroutineScope()
 
   LaunchedEffect(Unit) {
@@ -218,7 +218,9 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
         )
       }
 
-      items(notAddedList) { song -> SongListItem(song = song) }
+      items(count = notAddedList.size, key = { index -> "${notAddedList[index].id}:$index" }) { index ->
+        SongListItem(song = notAddedList[index])
+      }
     }
   }
 

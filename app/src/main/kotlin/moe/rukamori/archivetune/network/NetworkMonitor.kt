@@ -134,6 +134,8 @@ class NetworkMonitor
                 }
             }
 
+        fun isCurrentlyOnline(): Boolean = currentValidatedNetworks().isNotEmpty()
+
         private fun currentValidatedNetworks(): Set<Network> {
             val activeNetwork = connectivityManager.activeNetwork ?: return emptySet()
             val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
