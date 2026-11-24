@@ -1236,8 +1236,8 @@ class MusicService :
             )
         }.distinctUntilChanged()
             .collectLatest(scope) { config ->
-                crossfadeEnabled = config.enabled
                 autoDjEnabled = config.autoDj
+                crossfadeEnabled = config.enabled && !config.autoDj
                 updateAudioOffload(!transitionsEnabled)
                 if (!transitionsEnabled) {
                     crossfadeSuppressedMediaId = null
@@ -2012,7 +2012,7 @@ class MusicService :
         val maxDuration = duration - CROSSFADE_END_GUARD_MS
         if (maxDuration < MIN_CROSSFADE_DURATION_MS) return null
         val desiredMs =
-            if (autoDjEnabled && (!crossfadeEnabled || crossfadeDurationMs <= 0L)) {
+            if (autoDjEnabled) {
                 app.vibra.dj.DjTransitionPlanner.DEFAULT_DJ_DURATION_MS
             } else {
                 crossfadeDurationMs

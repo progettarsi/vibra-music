@@ -333,7 +333,12 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                         description = stringResource(R.string.vibra_auto_dj_description),
                         icon = { Icon(painterResource(R.drawable.equalizer), null) },
                         checked = autoDjEnabled,
-                        onCheckedChange = onAutoDjEnabledChange,
+                        onCheckedChange = { enabled ->
+                            onAutoDjEnabledChange(enabled)
+                            if (enabled && crossfadeEnabled) {
+                                onCrossfadeEnabledChange(false)
+                            }
+                        },
                     )
                 }
 
@@ -345,6 +350,9 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                         checked = crossfadeEnabled,
                         onCheckedChange = { enabled ->
                             onCrossfadeEnabledChange(enabled)
+                            if (enabled && autoDjEnabled) {
+                                onAutoDjEnabledChange(false)
+                            }
                         },
                     )
                 }
@@ -353,7 +361,7 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                     CrossfadeSliderPreference(
                         valueSeconds = crossfadeDurationSeconds,
                         onValueChange = onCrossfadeDurationSecondsChange,
-                        isEnabled = crossfadeEnabled,
+                        isEnabled = crossfadeEnabled && !autoDjEnabled,
                     )
                 }
 
@@ -364,7 +372,7 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                         icon = { Icon(painterResource(R.drawable.fast_forward), null) },
                         checked = crossfadeGapless,
                         onCheckedChange = onCrossfadeGaplessChange,
-                        isEnabled = crossfadeEnabled,
+                        isEnabled = crossfadeEnabled || autoDjEnabled,
                     )
                 }
 
