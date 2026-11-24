@@ -161,6 +161,30 @@ class MusicDatabaseMigration40To41Test {
     }
 
     @Test
+    fun migration41To42_preservesExistingBeta2AlgoDataAndAddsUniquePlaylistIndex() {
+        withInMemorySqlite { conn, db ->
+            db.execSQL("CREATE TABLE playlist (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, browseId TEXT)")
+            db.execSQL("INSERT INTO playlist (id, name, browseId) VALUES ('p1', 'Mix', 'VL100')")
+            db.execSQL("INSERT INTO playlist (id, name, browseId) VALUES ('p2', 'Local', NULL)")
+            // Simulate an existing beta1/beta2 v41 DB that already has algo_* tables populated
+            app.vibra.algo.db.ALGO_SCHEMA.forEach(db::execSQL)
+            db.execSQL(
+                "INSERT INTO algo_signal (songId, artistId, at, playedMs, durationMs, outcome, source, discovery, bucket, sessionId, prevSongId) " +
+                    "VALUES ('s1', 'a1', 1000, 180000, 200000, 1, 0, 0, 1, 1, NULL)",
+            )
+            db.execSQL("INSERT INTO algo_explore (bucket, alpha, beta, updatedAt) VALUES (101, 2.5, 4.0, 1000)")
+
+            ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42.migrate(db)
+
+            // All learned algo_* rows must survive the v41 -> v42 upgrade untouched
+            assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM algo_signal WHERE songId = 's1'"))
+            assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM algo_explore WHERE bucket = 101"))
+            val indexSql = queryString(conn, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'index_playlist_browseId'")
+            assertTrue("Expected UNIQUE index on playlist(browseId), got: $indexSql", indexSql.contains("UNIQUE INDEX", ignoreCase = true))
+        }
+    }
+
+    @Test
     fun cleanupDuplicatePlaylists_worksWithoutMappingTables() {
         withInMemorySqlite { conn, db ->
             db.execSQL("CREATE TABLE playlist (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, browseId TEXT)")

@@ -87,6 +87,8 @@ class App :
     lateinit var powerSaveController: app.vibra.power.PowerSaveController
 
     @Inject lateinit var libraryActions: app.vibra.library.LibraryActions
+    // Vibra: created at start so it hears likes and has its profile loaded before the first track ends.
+    @Inject lateinit var algo: app.vibra.algo.AlgoEngine
     @Inject lateinit var spotifySync: app.vibra.spotify.SpotifySyncRepository
 
     @Inject lateinit var resolveAudioStream: moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase
@@ -122,6 +124,7 @@ class App :
         PreferenceStore.start(this)
         spotifySync.start()
         libraryActions.start(this)
+        algo.warm()
         LeakCanaryController.initialize(this)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         app.vibra.startup.StartupWork.mark("startup_${app.vibra.startup.StartupOptions.label}")

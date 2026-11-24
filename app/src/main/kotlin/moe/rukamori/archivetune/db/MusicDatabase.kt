@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 41
+private const val CURRENT_VERSION = 42
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -101,9 +101,20 @@ internal val PLAYLIST_OUTBOX_MIGRATION: Migration = object : Migration(39, 40) {
     }
 }
 
-// Vibra: declare playlist.browseId unique index in Room schema instead of creating it in onOpen.
+// Vibra: idempotent upgrade covering both v40 (1.7.1) and v41 (beta1/beta2 custom-algo or v2-cleanup)
+// so upgrading in-place preserves all library and algo_* tables while enforcing the playlist.browseId unique index.
 internal val PLAYLIST_BROWSE_ID_INDEX_MIGRATION: Migration = object : Migration(40, 41) {
     override fun migrate(db: SupportSQLiteDatabase) {
+        app.vibra.algo.db.ALGO_SCHEMA.forEach(db::execSQL)
+        cleanupDuplicatePlaylists(db)
+        db.execSQL("DROP INDEX IF EXISTS index_playlist_browseId")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId)")
+    }
+}
+
+internal val ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42: Migration = object : Migration(41, 42) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        app.vibra.algo.db.ALGO_SCHEMA.forEach(db::execSQL)
         cleanupDuplicatePlaylists(db)
         db.execSQL("DROP INDEX IF EXISTS index_playlist_browseId")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId)")
@@ -115,6 +126,10 @@ class MusicDatabase(
 ) : DatabaseDao by delegate.dao {
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper
+
+    // Vibra: the personalization engine keeps its tables behind its own DAO.
+    val algo: app.vibra.algo.db.AlgoDao
+        get() = delegate.algoDao
 
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
@@ -160,6 +175,12 @@ class MusicDatabase(
         app.vibra.spotify.SpotifyImportMap::class,
         app.vibra.library.LibraryMutation::class,
         app.vibra.library.PlaylistEdit::class,
+        app.vibra.algo.db.AlgoSignal::class,
+        app.vibra.algo.db.AlgoAffinity::class,
+        app.vibra.algo.db.AlgoExplore::class,
+        app.vibra.algo.db.AlgoSongFeature::class,
+        app.vibra.algo.db.AlgoSongTag::class,
+        app.vibra.algo.db.AlgoCandidate::class,
         SongEntity::class,
         ArtistEntity::class,
         AlbumEntity::class,
@@ -216,6 +237,7 @@ class MusicDatabase(
 @TypeConverters(Converters::class)
 abstract class InternalDatabase : RoomDatabase() {
     abstract val dao: DatabaseDao
+    abstract val algoDao: app.vibra.algo.db.AlgoDao
 
     companion object {
         const val DB_NAME = "song.db"
@@ -238,6 +260,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         LIBRARY_MUTATION_MIGRATION,
                         PLAYLIST_OUTBOX_MIGRATION,
                         PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
+                        ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -329,6 +352,7 @@ abstract class InternalDatabase : RoomDatabase() {
                             LIBRARY_MUTATION_MIGRATION,
                             PLAYLIST_OUTBOX_MIGRATION,
                             PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
+                            ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
                             *universalMigrations,
                         )
                         .build()

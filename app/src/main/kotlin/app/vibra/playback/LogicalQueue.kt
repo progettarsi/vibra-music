@@ -161,6 +161,23 @@ class LogicalQueue {
         publish(content.copy(revision = content.revision + 1, canonical = canonical, order = order))
     }
 
+    /**
+     * Re-orders [uids] among the slots they already occupy, all of them after [after]; every other
+     * entry keeps its place. Entries the listener queued by hand are never moved.
+     */
+    fun permute(uids: List<Long>, after: Int): Boolean {
+        if (uids.size < 2 || uids.toHashSet().size != uids.size) return false
+        val slots = uids.map { indices[it] ?: return false }.sorted()
+        if (slots.first() <= after) return false
+        if (uids.any { byId.getValue(it).metadata.userQueued }) return false
+        val order = content.order.toMutableList()
+        slots.forEachIndexed { position, slot -> order[slot] = uids[position] }
+        if (order == content.order) return false
+        val canonical = if (content.shuffled) content.canonical else order.map { byId.getValue(it) }
+        publish(content.copy(revision = content.revision + 1, canonical = canonical, order = order))
+        return true
+    }
+
     fun insert(metadata: List<MediaMetadata>, at: Int, userQueued: Boolean = false) {
         if (metadata.isEmpty()) return
         val added =

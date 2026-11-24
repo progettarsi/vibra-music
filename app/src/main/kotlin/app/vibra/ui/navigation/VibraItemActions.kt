@@ -5,6 +5,8 @@
 
 package app.vibra.ui.navigation
 
+import moe.rukamori.archivetune.utils.isLocalMediaId
+
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
 
@@ -169,6 +171,16 @@ class VibraItemActions internal constructor(
                         )
                     }
                 }
+        }
+    }
+
+    /** Plays a song the personalization engine picked; like any single song, it goes on as a radio. */
+    fun playPick(song: moe.rukamori.archivetune.models.MediaMetadata) {
+        val player = connection ?: return
+        when {
+            player.mediaMetadata.value?.id == song.id -> player.togglePlayPause()
+            song.id.isLocalMediaId() -> player.playQueue(ListQueue(title = null, items = listOf(song).lazyMediaItems { metadataOf(it) }))
+            else -> player.playQueue(YouTubeQueue.radio(song))
         }
     }
 

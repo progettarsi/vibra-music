@@ -143,6 +143,7 @@ import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.constants.AutoLoadMoreKey
 import moe.rukamori.archivetune.constants.AutoStartOnBluetoothKey
+import moe.rukamori.archivetune.constants.AutoDjEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
@@ -475,6 +476,8 @@ class MusicService :
     private var lastLoginRecoveryPrompt: Pair<String, Long>? = null
     // Vibra: only this coordinator publishes errors to the presentation layer.
     @Inject lateinit var playbackAttempts: PlaybackAttemptController
+    // Vibra: personalization engine; every use is behind algo.active.
+    @Inject lateinit var algo: app.vibra.algo.AlgoEngine
     private var playbackErrorRecoveryJob: Job? = null
     private var nextHistorySessionToken = 0L
     private var currentHistorySessionToken = 0L
@@ -512,6 +515,12 @@ class MusicService :
     private val audioFocusVolumeFactor = MutableStateFlow(1f)
     private var effectiveVolumeRampJob: Job? = null
     private var crossfadeEnabled = false
+    private var autoDjEnabled = false
+    private val transitionsEnabled: Boolean
+        get() = crossfadeEnabled || autoDjEnabled
+    private val primaryBassSwapProcessor = app.vibra.dj.BassSwapAudioProcessor()
+    private val secondaryBassSwapProcessor = app.vibra.dj.BassSwapAudioProcessor()
+    private var djWindowDecoder: app.vibra.dj.AudioWindowDecoder? = null
     private var crossfadeDurationMs = 0L
     private var crossfadeGapless = false
     private var crossfadeTriggerJob: Job? = null
@@ -538,6 +547,7 @@ class MusicService :
 
     private data class CrossfadeConfig(
         val enabled: Boolean,
+        val autoDj: Boolean,
         val durationSeconds: Float,
         val gapless: Boolean,
     )
@@ -909,11 +919,13 @@ class MusicService :
             reportException(e)
         }
 
+        djWindowDecoder = app.vibra.dj.AudioWindowDecoder(this, downloadCache, playerCache)
+
         localPlayer =
             ExoPlayer
                 .Builder(this)
                 .setMediaSourceFactory(createMediaSourceFactory())
-                .setRenderersFactory(createRenderersFactory())
+                .setRenderersFactory(createRenderersFactory(primaryBassSwapProcessor))
                 .setLoadControl(createPrimaryLoadControl())
                 .setTrackSelector(DefaultTrackSelector(this, SafeTrackSelectionFactory()).apply {
                     parameters = parameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
@@ -1001,7 +1013,12 @@ class MusicService :
         lastAudioOutputDeviceSignature = currentAudioOutputDeviceSignature()
         audioOutputResolver.refresh()
 
-        player = ProgressivePlayer(player, castPlaybackRepository::playbackWindow)
+        player = ProgressivePlayer(player, castPlaybackRepository::playbackWindow).also { logical ->
+            // Vibra: a transport "next" is the only reliable sign of a skip.
+            logical.onTransport = { next ->
+                if (algo.active) algo.signals.noteAdvance(if (next) app.vibra.algo.signal.AdvanceCause.USER_NEXT else app.vibra.algo.signal.AdvanceCause.USER_PREV)
+            }
+        }
         player.addListener(this@MusicService)
         player.addListener(sleepTimer)
         mediaLibrarySessionCallback.apply {
@@ -1098,10 +1115,11 @@ class MusicService :
             val repeatMode = prefs[RepeatModeKey] ?: REPEAT_MODE_OFF
             val volume = (prefs[PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f)
             val crossfadePrefEnabled = prefs[CrossfadeEnabledKey] ?: false
+            val autoDjPrefEnabled = prefs[AutoDjEnabledKey] ?: false
             withContext(Dispatchers.Main) {
                 player.repeatMode = repeatMode
                 playerVolume.value = volume
-                updateAudioOffload(!crossfadePrefEnabled)
+                updateAudioOffload(!(crossfadePrefEnabled || autoDjPrefEnabled))
             }
         }
 
@@ -1207,18 +1225,21 @@ class MusicService :
 
         dataStore.data.map { prefs ->
             val enabled = prefs[CrossfadeEnabledKey] ?: false
+            val autoDj = prefs[AutoDjEnabledKey] ?: false
             val durationSeconds = prefs[CrossfadeDurationKey] ?: 5f
             val gapless = prefs[CrossfadeGaplessKey] ?: true
             CrossfadeConfig(
                 enabled = enabled,
+                autoDj = autoDj,
                 durationSeconds = durationSeconds,
                 gapless = gapless,
             )
         }.distinctUntilChanged()
             .collectLatest(scope) { config ->
                 crossfadeEnabled = config.enabled
-                updateAudioOffload(!config.enabled)
-                if (!config.enabled) {
+                autoDjEnabled = config.autoDj
+                updateAudioOffload(!transitionsEnabled)
+                if (!transitionsEnabled) {
                     crossfadeSuppressedMediaId = null
                 }
                 crossfadeDurationMs =
@@ -1226,7 +1247,7 @@ class MusicService :
                         .roundToLong()
                         .coerceAtLeast(0L)
                 crossfadeGapless = config.gapless
-                if (crossfadeEnabled && crossfadeDurationMs > 0L) {
+                if (autoDjEnabled || (crossfadeEnabled && crossfadeDurationMs > 0L)) {
                     scheduleCrossfade()
                 } else {
                     cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
@@ -1849,48 +1870,120 @@ class MusicService :
         }
 
         val currentIndex = player.currentMediaItemIndex
-        val triggerAt = duration - effectiveDuration - CROSSFADE_END_GUARD_MS
+        val defaultTriggerAt = duration - effectiveDuration - CROSSFADE_END_GUARD_MS
+        val djMode = autoDjEnabled
+        val prepareAheadMs = if (djMode) maxOf(CROSSFADE_PREPARE_AHEAD_MS, 16_000L) else CROSSFADE_PREPARE_AHEAD_MS
 
         crossfadeTriggerJob =
             scope.launch {
                 var hasPreparedSecondaryPlayer = false
-                while (isActive) {
-                    if (!crossfadeEnabled || isCrossfading) return@launch
-                    if (player.currentMediaItem?.mediaId != currentMediaId || player.currentMediaItemIndex != currentIndex) {
-                        return@launch
-                    }
-                    if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
-                        return@launch
-                    }
-
-                    val remainingToTrigger = triggerAt - player.currentPosition
-                    if (!hasPreparedSecondaryPlayer && remainingToTrigger <= CROSSFADE_PREPARE_AHEAD_MS) {
-                        prepareSecondaryCrossfadePlayer(target)
-                        hasPreparedSecondaryPlayer = true
-                    }
-                    if (remainingToTrigger <= 0L) {
-                        val adjustedDuration =
-                            (duration - player.currentPosition - CROSSFADE_END_GUARD_MS)
-                                .coerceAtMost(effectiveDuration)
-                        if (adjustedDuration >= MIN_CROSSFADE_DURATION_MS) {
-                            startCrossfade(target, adjustedDuration)
+                var djAnalysisStarted = false
+                var djPlan: app.vibra.dj.DjTransitionPlan? = null
+                var djAnalysisJob: kotlinx.coroutines.Deferred<app.vibra.dj.DjTransitionPlan?>? = null
+                try {
+                    while (isActive) {
+                        if (!transitionsEnabled || isCrossfading) return@launch
+                        if (player.currentMediaItem?.mediaId != currentMediaId || player.currentMediaItemIndex != currentIndex) {
+                            return@launch
                         }
-                        return@launch
-                    }
+                        if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+                            return@launch
+                        }
 
-                    val sleepMs =
-                        when {
-                            remainingToTrigger > 5_000L -> 1_000L
-                            remainingToTrigger > 1_000L -> 250L
-                            else -> 50L
-                        }.coerceAtMost(remainingToTrigger).coerceAtLeast(1L)
-                    delay(sleepMs)
+                        if (djAnalysisJob != null && djAnalysisJob.isCompleted) {
+                            djPlan = runCatching { djAnalysisJob.getCompleted() }.getOrNull()
+                            djAnalysisJob = null
+                            val cueMs = djPlan?.inStartMs ?: 0L
+                            if (cueMs > 0L) {
+                                secondaryCrossfadePlayer?.let { sec ->
+                                    if (sec.currentPosition < cueMs - 100L) {
+                                        sec.seekTo(cueMs)
+                                    }
+                                }
+                            }
+                            if (djPlan != null) {
+                                Timber.tag(TAG).d(
+                                    "Auto DJ plan ready: beatMatched=%s outStart=%d inStart=%d mix=%d speed=%.4f outBpm=%s inBpm=%s",
+                                    djPlan.beatMatched,
+                                    djPlan.outStartMs,
+                                    djPlan.inStartMs,
+                                    djPlan.mixDurationMs,
+                                    djPlan.initialIncomingSpeed,
+                                    djPlan.outgoingBpm?.toString() ?: "-",
+                                    djPlan.incomingBpm?.toString() ?: "-",
+                                )
+                            }
+                        }
+
+                        val activeTriggerAt = djPlan?.outStartMs ?: defaultTriggerAt
+                        val activeDuration = djPlan?.mixDurationMs ?: effectiveDuration
+                        val remainingToTrigger = activeTriggerAt - player.currentPosition
+                        if (!hasPreparedSecondaryPlayer && remainingToTrigger <= prepareAheadMs) {
+                            prepareSecondaryCrossfadePlayer(target)
+                            hasPreparedSecondaryPlayer = true
+                        }
+                        if (djMode && !djAnalysisStarted && remainingToTrigger <= prepareAheadMs) {
+                            djAnalysisStarted = true
+                            val decoder = djWindowDecoder
+                            if (decoder != null) {
+                                val outUri = player.currentMediaItem?.localConfiguration?.uri
+                                val inItem = runCatching { player.getMediaItemAt(target.index) }.getOrNull()
+                                val inUri = inItem?.localConfiguration?.uri
+                                val inDur = inItem?.metadata?.duration?.takeIf { it > 0 }?.times(1_000L)
+                                val requestedMs = effectiveDuration
+                                djAnalysisJob =
+                                    async(Dispatchers.Default) {
+                                        val outJob = async { decoder.analyzeTail(currentMediaId, outUri, duration) }
+                                        val inJob = async { decoder.analyzeHead(target.mediaId, inUri) }
+                                        app.vibra.dj.DjTransitionPlanner.plan(
+                                            outgoingDurationMs = duration,
+                                            incomingDurationMs = inDur,
+                                            requestedDurationMs = requestedMs,
+                                            outgoing = outJob.await(),
+                                            incoming = inJob.await(),
+                                        )
+                                    }
+                            }
+                        }
+                        if (remainingToTrigger <= 0L) {
+                            val finalPlan =
+                                djPlan
+                                    ?: if (djMode) {
+                                        app.vibra.dj.DjTransitionPlanner.plan(
+                                            outgoingDurationMs = duration,
+                                            incomingDurationMs = null,
+                                            requestedDurationMs = effectiveDuration,
+                                            outgoing = null,
+                                            incoming = null,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                            val adjustedDuration =
+                                (duration - player.currentPosition - CROSSFADE_END_GUARD_MS)
+                                    .coerceAtMost(finalPlan?.mixDurationMs ?: activeDuration)
+                            if (adjustedDuration >= MIN_CROSSFADE_DURATION_MS) {
+                                startCrossfade(target, adjustedDuration, finalPlan)
+                            }
+                            return@launch
+                        }
+
+                        val sleepMs =
+                            when {
+                                remainingToTrigger > 5_000L -> 1_000L
+                                remainingToTrigger > 1_000L -> 250L
+                                else -> 50L
+                            }.coerceAtMost(remainingToTrigger).coerceAtLeast(1L)
+                        delay(sleepMs)
+                    }
+                } finally {
+                    djAnalysisJob?.cancel()
                 }
             }
     }
 
     private fun resolveCrossfadeTarget(): CrossfadeTarget? {
-        if (!crossfadeEnabled || crossfadeDurationMs <= 0L) return null
+        if (!transitionsEnabled || (!autoDjEnabled && crossfadeDurationMs <= 0L)) return null
         if (player.mediaItemCount == 0 || player.currentTimeline.isEmpty) return null
         if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) return null
 
@@ -1918,7 +2011,13 @@ class MusicService :
         if (duration == C.TIME_UNSET || duration <= 0L) return null
         val maxDuration = duration - CROSSFADE_END_GUARD_MS
         if (maxDuration < MIN_CROSSFADE_DURATION_MS) return null
-        return crossfadeDurationMs
+        val desiredMs =
+            if (autoDjEnabled && (!crossfadeEnabled || crossfadeDurationMs <= 0L)) {
+                app.vibra.dj.DjTransitionPlanner.DEFAULT_DJ_DURATION_MS
+            } else {
+                crossfadeDurationMs
+            }
+        return desiredMs
             .coerceAtLeast(MIN_CROSSFADE_DURATION_MS)
             .coerceAtMost(maxDuration)
     }
@@ -1987,7 +2086,7 @@ class MusicService :
         ExoPlayer
             .Builder(this)
             .setMediaSourceFactory(createMediaSourceFactory())
-            .setRenderersFactory(createRenderersFactory())
+            .setRenderersFactory(createRenderersFactory(secondaryBassSwapProcessor))
             .setLoadControl(createCrossfadeLoadControl())
             .setTrackSelector(DefaultTrackSelector(this, SafeTrackSelectionFactory()).apply {
                     parameters = parameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
@@ -2007,8 +2106,9 @@ class MusicService :
     private fun startCrossfade(
         target: CrossfadeTarget,
         durationMs: Long,
+        djPlan: app.vibra.dj.DjTransitionPlan? = null,
     ) {
-        if (isCrossfading || !crossfadeEnabled) return
+        if (isCrossfading || !transitionsEnabled) return
 
         val incomingPlayer = prepareSecondaryCrossfadePlayer(target) ?: return
         val outgoingMediaId = player.currentMediaItem?.mediaId ?: return
@@ -2062,7 +2162,30 @@ class MusicService :
 
                     localPlayer.pauseAtEndOfMediaItems = true
 
-                    incomingPlayer.playbackParameters = player.playbackParameters
+                    val basePlaybackParams = player.playbackParameters
+                    val useBassSwap = djPlan?.useBassSwap == true
+                    val beatMatched = djPlan?.beatMatched == true
+                    val initialDjSpeed = djPlan?.initialIncomingSpeed ?: 1f
+                    val inCueMs = djPlan?.inStartMs ?: 0L
+
+                    primaryBassSwapProcessor.resetToUnity()
+                    secondaryBassSwapProcessor.resetToUnity()
+                    if (useBassSwap) {
+                        val (outBass, inBass) = app.vibra.dj.DjTransitionPlanner.bassSwapGains(0f)
+                        primaryBassSwapProcessor.bassGain = outBass
+                        secondaryBassSwapProcessor.bassGain = inBass
+                    }
+                    if (inCueMs > 0L && incomingPlayer.currentPosition < inCueMs - 100L) {
+                        incomingPlayer.seekTo(inCueMs)
+                    }
+
+                    var lastAppliedSpeed =
+                        if (beatMatched) {
+                            (basePlaybackParams.speed * initialDjSpeed).coerceIn(0.5f, 2.0f)
+                        } else {
+                            basePlaybackParams.speed
+                        }
+                    incomingPlayer.playbackParameters = basePlaybackParams.withSpeed(lastAppliedSpeed)
                     incomingPlayer.playWhenReady = crossfadePlaybackRequested
                     if (crossfadePlaybackRequested) {
                         incomingPlayer.play()
@@ -2090,6 +2213,27 @@ class MusicService :
                                 localPlayer,
                                 incomingPlayer,
                             )
+                            if (useBassSwap) {
+                                val (outBass, inBass) = app.vibra.dj.DjTransitionPlanner.bassSwapGains(crossfadeProgress)
+                                primaryBassSwapProcessor.bassGain = outBass
+                                secondaryBassSwapProcessor.bassGain = inBass
+                            }
+                            if (beatMatched) {
+                                var targetDjRatio =
+                                    app.vibra.dj.DjTransitionPlanner.speedAtProgress(initialDjSpeed, crossfadeProgress)
+                                if (crossfadeProgress < 0.55f && elapsedMs > 400L) {
+                                    val expectedInPos = inCueMs + (elapsedMs * initialDjSpeed).toDouble()
+                                    val actualInPos = incomingPlayer.currentPosition.coerceAtLeast(0L).toDouble()
+                                    val phaseErr = expectedInPos - actualInPos
+                                    targetDjRatio =
+                                        app.vibra.dj.DjTransitionPlanner.phaseNudgeSpeed(targetDjRatio, phaseErr)
+                                }
+                                val targetSpeed = (basePlaybackParams.speed * targetDjRatio).coerceIn(0.5f, 2.0f)
+                                if (kotlin.math.abs(targetSpeed - lastAppliedSpeed) >= 0.002f) {
+                                    incomingPlayer.playbackParameters = basePlaybackParams.withSpeed(targetSpeed)
+                                    lastAppliedSpeed = targetSpeed
+                                }
+                            }
                         } else {
                             incomingPlayer.pause()
                         }
@@ -2097,6 +2241,11 @@ class MusicService :
                         delay(CROSSFADE_FRAME_MS)
                     }
 
+                    if (beatMatched && kotlin.math.abs(lastAppliedSpeed - basePlaybackParams.speed) >= 0.001f) {
+                        incomingPlayer.playbackParameters = basePlaybackParams
+                    }
+                    primaryBassSwapProcessor.resetToUnity()
+                    secondaryBassSwapProcessor.resetToUnity()
                     finishCrossfade(target, incomingPlayer)
                 } catch (error: CancellationException) {
                     throw error
@@ -2154,6 +2303,7 @@ class MusicService :
             crossfadeHandoffProgress = 0f
             localPlayer.pauseAtEndOfMediaItems = false
             player.volume = 0f
+            if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.CROSSFADE) // Vibra
             player.seekTo(targetIndex, incomingPosition)
             player.playWhenReady = shouldContinuePlayback
             if (shouldContinuePlayback) {
@@ -2375,6 +2525,8 @@ class MusicService :
         crossfadeProgress = 0f
         crossfadeIncomingBaseVolume = 1f
         crossfadePlaybackRequested = false
+        primaryBassSwapProcessor.resetToUnity()
+        secondaryBassSwapProcessor.resetToUnity()
         if (::player.isInitialized && resetPauseAtEnd) {
             localPlayer.pauseAtEndOfMediaItems = false
         }
@@ -2402,6 +2554,7 @@ class MusicService :
         if (!shouldResumePlayback || player.currentMediaItem == null) return
 
         if (primaryAtEnd && targetIndex != C.INDEX_UNSET) {
+            if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.CROSSFADE) // Vibra
             player.seekTo(targetIndex, 0L)
         }
         player.play()
@@ -2830,6 +2983,7 @@ class MusicService :
                     .firstOrNull { index -> player.getMediaItemAt(index).mediaId == snapshot.mediaId }
                     ?: return false
             }
+        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.RECOVERY) // Vibra
         player.seekTo(targetIndex, snapshot.positionMs)
         player.prepare()
         player.playWhenReady = snapshot.playWhenReady
@@ -3020,6 +3174,7 @@ class MusicService :
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = false
         currentQueue = queue
+        if (algo.active) algo.signals.onQueueStarted(app.vibra.algo.steer.queueKindOf(queue)) // Vibra
         queueTitle = null
         player.shuffleModeEnabled = false
 
@@ -3049,6 +3204,11 @@ class MusicService :
                 }
             // A provider can answer after a newer queue has already started.
             if (generation != queueLoadGeneration) return@launch
+            // Vibra: a radio is curated before it is queued; albums, playlists and lists pass untouched.
+            if (algo.active && app.vibra.algo.steer.queueKindOf(queue) == app.vibra.algo.signal.QueueKind.RADIO) {
+                initialStatus = algo.steering.curateInitial(initialStatus).filterPlaybackContent(hideExplicit, hideVideo)
+                if (generation != queueLoadGeneration) return@launch
+            }
             if (!autoLoadMoreEnabled && queue.shouldExpandToFullQueueWhenAutoLoadMoreDisabled() && queue.hasNextPage()) {
                 val expandedItems = initialStatus.items.toMutableList()
                 var pagesLoaded = 0
@@ -3151,10 +3311,16 @@ class MusicService :
                 queueTitle = initialStatus.title
             }
 
-            val radioItems =
+            var radioItems =
                 initialStatus.items.filter { item ->
                     item.mediaId != currentMediaId
                 }
+            if (algo.active) { // Vibra
+                radioItems =
+                    algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
+                        .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                if (generation != queueLoadGeneration) return@launch
+            }
 
             if (radioItems.isNotEmpty()) {
                 val itemCount = player.mediaItemCount
@@ -3167,6 +3333,7 @@ class MusicService :
             }
 
             currentQueue = radioQueue
+            if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
         }
     }
 
@@ -3234,6 +3401,12 @@ class MusicService :
                         newItems += page.filter { knownIds.add(it.mediaId) }
                     }
 
+                    if (algo.active && newItems.isNotEmpty()) { // Vibra
+                        val curated =
+                            algo.steering.curatePage(newItems, knownIds, currentMeta).filterPlaybackContent(hideExplicit, hideVideo)
+                        newItems.clear()
+                        newItems += curated
+                    }
                     if (generation != infiniteQueueGeneration) return@launch
 
                     if (newItems.isNotEmpty()) {
@@ -3242,11 +3415,14 @@ class MusicService :
                     }
 
                     currentQueue = radioQueue
+                    if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
 
                     if (player.playbackState == Player.STATE_ENDED ||
                         player.mediaItemCount == player.currentMediaItemIndex + 1
                     ) {
                         player.seekToNext()
+                        // Vibra: the queue ran out and moved on by itself; this is not a skip.
+                        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.AUTO)
                         player.play()
                     }
                 } catch (e: CancellationException) {
@@ -3279,6 +3455,7 @@ class MusicService :
         clearAutomix()
         cancelQueueLoad()
         currentQueue = EmptyQueue
+        algo.signals.onStopped() // Vibra
         queueTitle = null
         waitingForNetworkConnection.value = false
         currentMediaMetadata.value = null
@@ -3320,6 +3497,7 @@ class MusicService :
     internal fun removeQueueEntries(entries: List<app.vibra.playback.QueueEntry>): QueueRemoval? {
         val logical = player as? ProgressivePlayer ?: return null
         return logical.removeOccurrences(entries.mapTo(mutableSetOf()) { it.uid })?.let {
+            if (algo.active) algo.signals.onRemoved(entries) // Vibra: taking a row out says "not this".
             QueueRemoval.logical(logical, it).also { removal -> pendingQueueRemoval = removal }
         }
     }
@@ -3331,6 +3509,7 @@ class MusicService :
     internal fun restoreQueueItems(removal: QueueRemoval): Boolean {
         if (pendingQueueRemoval !== removal) return false
         pendingQueueRemoval = null
+        algo.signals.onRestored() // Vibra: the undo takes the signal back.
         return removal.restore(queueEditPlayer())
     }
 
@@ -3339,6 +3518,65 @@ class MusicService :
     }
 
     private fun queueEditPlayer(): Player = player
+
+    // Vibra: ids of everything queued, so the engine never adds a song twice.
+    private fun queuedSongIds(): Set<String> =
+        (player as? ProgressivePlayer)?.queue?.rows?.mapTo(HashSet()) { it.metadata.id } ?: emptySet()
+
+    private fun isCastConnected(): Boolean =
+        (castPlaybackRepository.screenState.value as? moe.rukamori.archivetune.cast.CastScreenState.Success)
+            ?.uiState?.isConnected == true
+
+    private fun canSteerQueue(logical: ProgressivePlayer): Boolean =
+        algo.active && !logical.shuffleModeEnabled && !logical.isPreparingSource && !isCastConnected() &&
+            !isRestoringPersistentState && !isHydratingRestoredQueue && player.repeatMode == REPEAT_MODE_OFF
+
+    // Vibra: once a track has ended the engine may re-order what is queued, or restart a radio
+    // the listener keeps skipping. Shuffle, Cast, repeat and a queue being restored are left alone.
+    private fun steerAfterTransition() {
+        val logical = player as? ProgressivePlayer ?: return
+        if (!canSteerQueue(logical)) return
+        algo.steering.afterTransition(logical, scope, { canSteerQueue(logical) }, ::restartSkippedRadio)
+    }
+
+    private fun restartSkippedRadio(seedId: String?) {
+        val logical = player as? ProgressivePlayer ?: return
+        if (queueLoadJob?.isActive == true || infiniteQueueJob?.isActive == true || nextPageJob?.isActive == true) return
+        val managed = currentQueue as? app.vibra.algo.steer.AlgoManaged
+        val seed = seedId ?: player.currentMetadata?.id ?: return
+        if (managed == null && seed.isLocalMediaId()) return
+        val generation = queueLoadGeneration
+        nextPageJob = scope.launch(SilentHandler) {
+            val hideExplicit = dataStore.get(HideExplicitKey, false)
+            val hideVideo = dataStore.get(HideVideoKey, false)
+            val radioQueue =
+                if (managed != null) currentQueue else YouTubeQueue(WatchEndpoint(videoId = seed), followAutomixPreview = true)
+            val known = queuedSongIds()
+            val fresh =
+                withContext(Dispatchers.IO) {
+                    if (managed != null) radioQueue.nextPage().filterPlaybackContent(hideExplicit, hideVideo)
+                    else radioQueue.getInitialStatus().filterPlaybackContent(hideExplicit, hideVideo).items
+                }.filter { it.mediaId !in known }
+            if (generation != queueLoadGeneration) return@launch
+            val items =
+                if (managed != null) fresh
+                else algo.steering.curatePage(fresh, known).filterPlaybackContent(hideExplicit, hideVideo)
+            if (items.isEmpty() || generation != queueLoadGeneration || !canSteerQueue(logical)) return@launch
+            // Only what the radio itself queued goes away; anything the listener added stays.
+            val stale =
+                logical.queue.rows.drop(logical.currentMediaItemIndex + 1)
+                    .filter { it.metadata.algoOrigin != 0 && !it.metadata.userQueued }
+                    .mapTo(HashSet()) { it.uid }
+            if (stale.isNotEmpty()) logical.removeOccurrences(stale)
+            player.addMediaItems(items)
+            currentQueue = radioQueue
+        }
+    }
+
+    // Vibra: called by the queue UI just before it jumps to a row.
+    internal fun noteQueueJump() {
+        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.USER_JUMP)
+    }
 
     fun moveQueueItemToNext(mediaItemIndex: Int) {
         (player as? ProgressivePlayer)?.let { logical ->
@@ -4089,6 +4327,16 @@ class MusicService :
         previousId?.let { resolveAudioStream.invalidate(it, StreamPurpose.PLAYBACK) }
         playbackAttempts.begin(mediaItem?.mediaId)
 
+        // Vibra: the play-time counter still belongs to the track that is leaving.
+        if (algo.active) {
+            algo.signals.onTransition(
+                currentHistoryPlayedMs(),
+                app.vibra.algo.signal.fallbackCause(reason),
+                mediaItem?.metadata,
+            )
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) steerAfterTransition()
+        }
+
         if (sleepTimer.pauseWhenSongEnd) {
             pauseFromSleepTimer()
             return
@@ -4140,8 +4388,16 @@ class MusicService :
                             hideVideo = dataStore.get(HideVideoKey, false),
                         )
                 if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
+                // Vibra: the engine's own queue has no item to skip; a radio page is curated first.
+                var page = if (pagingQueue is app.vibra.algo.steer.AlgoManaged) mediaItems else mediaItems.drop(1)
+                if (algo.active && app.vibra.algo.steer.queueKindOf(pagingQueue) == app.vibra.algo.signal.QueueKind.RADIO) {
+                    page =
+                        algo.steering.curatePage(page, queuedSongIds())
+                            .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                    if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
+                }
                 if (player.playbackState != STATE_IDLE) {
-                    player.addMediaItems(mediaItems.drop(1))
+                    player.addMediaItems(page)
                 } else {
 
                 }
@@ -5194,7 +5450,9 @@ class MusicService :
             ).setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-    private fun createRenderersFactory() =
+    private fun createRenderersFactory(
+        bassSwapProcessor: app.vibra.dj.BassSwapAudioProcessor = primaryBassSwapProcessor,
+    ) =
         object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -5214,6 +5472,7 @@ class MusicService :
                             150.toShort(),
                         ),
                         SonicAudioProcessor(),
+                        bassSwapProcessor,
                     ),
                 ).build()
         }
@@ -5542,6 +5801,8 @@ class MusicService :
         effectiveVolumeRampJob?.cancel()
         effectiveVolumeRampJob = null
         cancelCrossfade(resetVolume = false, resetPauseAtEnd = true)
+        djWindowDecoder?.clear()
+        djWindowDecoder = null
         audioRouteRecoveryJob?.cancel()
         if (audioDeviceCallbackRegistered) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)

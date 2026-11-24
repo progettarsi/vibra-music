@@ -257,4 +257,20 @@
     <string name="vibra_lyrics_share_failed">Couldn’t open sharing. Try again.</string>
     <string name="vibra_lyrics_story_format">Story 9:16</string>
     <string name="vibra_lyrics_square_format">Square 1:1</string>
+    <string name="vibra_algo_moment">For this moment</string>
+    <string name="vibra_algo_discoveries">Discoveries for you</string>
+    <string name="vibra_algo_rotation">Back in rotation</string>
+    <string name="vibra_algo_title">Personalization</string>
+    <string name="vibra_algo_enabled">Smart recommendations</string>
+    <string name="vibra_algo_enabled_summary">Learns from what you play, skip and like to shape the queue, For You and Home. Everything stays on this device.</string>
+    <string name="vibra_algo_external">Online music data</string>
+    <string name="vibra_algo_external_summary">Looks up genres, mood and tempo on MusicBrainz, AcousticBrainz and ListenBrainz. Song titles and artist names are sent to MusicBrainz.</string>
+    <string name="vibra_algo_reset">Reset personalization</string>
+    <string name="vibra_algo_reset_summary">Forgets what was learned about your taste and starts again</string>
+    <string name="vibra_algo_reset_confirm">Everything learned from your listening will be erased. Your library and history are not touched.</string>
+    <string name="vibra_algo_reset_done">Personalization reset</string>
+    <string name="vibra_algo_inspector">What the engine understood</string>
+    <string name="vibra_algo_inspector_empty">Play something: every track that ends shows up here.</string>
+    <string name="vibra_auto_dj_title">Auto DJ</string>
+    <string name="vibra_auto_dj_description">Beat-matched transitions with smart cue points and 240 Hz bass swap. Falls back to smooth mixing when tempos differ.</string>
 </resources>

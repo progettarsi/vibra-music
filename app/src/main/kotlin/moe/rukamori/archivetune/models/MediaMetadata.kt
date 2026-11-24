@@ -42,6 +42,9 @@ data class MediaMetadata(
     val year: Int? = null,
     // Vibra: serialised with an unchanged UID; queues saved before 1.3 read false.
     val userQueued: Boolean = false,
+    // Vibra: who placed this entry (app.vibra.algo AlgoOrigin). Java serialisation reads a missing
+    // field as 0, so it must stay an Int whose "nothing" value is 0.
+    val algoOrigin: Int = 0,
 ) : Serializable {
     companion object {
         private const val serialVersionUID = 1L

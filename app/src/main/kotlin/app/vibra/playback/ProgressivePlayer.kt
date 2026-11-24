@@ -460,6 +460,19 @@ class ProgressivePlayer(
         cache.evictAll()
     }
 
+    /**
+     * Gives upcoming entries a new order among themselves. Refused when the queue changed since
+     * [revision] was read, while a source is being prepared, or in shuffle; the current entry and
+     * the one right after it are never part of it.
+     */
+    fun reorderUpcoming(revision: Long, ordered: List<Long>): Boolean {
+        if (released || isPreparingSource || queue.content.shuffled || queue.content.revision != revision) return false
+        if (!queue.permute(ordered, after = queue.index + 1)) return false
+        source = null
+        publish()
+        return true
+    }
+
     fun removeOccurrences(uids: Set<Long>): LogicalQueue.Removal? =
         queue.remove(uids)?.also {
             source = null
@@ -631,12 +644,21 @@ class ProgressivePlayer(
         scheduleBackendUpdate(positionMs.takeUnless { it == C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L)
     }
 
+    /** Told just before a "next" or "previous" moves to another item (true = next). */
+    var onTransport: ((next: Boolean) -> Unit)? = null
+
     override fun seekToNextMediaItem() {
-        if (hasNextMediaItem()) seekToDefaultPosition(nextMediaItemIndex)
+        if (hasNextMediaItem()) {
+            onTransport?.invoke(true)
+            seekToDefaultPosition(nextMediaItemIndex)
+        }
     }
 
     override fun seekToPreviousMediaItem() {
-        if (hasPreviousMediaItem()) seekToDefaultPosition(previousMediaItemIndex)
+        if (hasPreviousMediaItem()) {
+            onTransport?.invoke(false)
+            seekToDefaultPosition(previousMediaItemIndex)
+        }
     }
 
     override fun seekToNext() = seekToNextMediaItem()

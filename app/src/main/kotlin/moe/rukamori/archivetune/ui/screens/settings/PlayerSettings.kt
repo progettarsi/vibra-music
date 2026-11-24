@@ -44,6 +44,7 @@ import moe.rukamori.archivetune.constants.AudioNormalizationKey
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.constants.AutoStartOnBluetoothKey
+import moe.rukamori.archivetune.constants.AutoDjEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
@@ -207,6 +208,11 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
             CrossfadeGaplessKey,
             defaultValue = true,
         )
+    val (autoDjEnabled, onAutoDjEnabledChange) =
+        rememberPreference(
+            AutoDjEnabledKey,
+            defaultValue = false,
+        )
 
     SponsorBlockApiUrlDialog(
         state = sponsorBlockSettingsState,
@@ -318,6 +324,16 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                         icon = { Icon(painterResource(R.drawable.history), null) },
                         value = historyDuration,
                         onValueChange = onHistoryDurationChange,
+                    )
+                }
+
+                item(visible = !advanced) {
+                    SwitchPreference(
+                        title = { Text(stringResource(R.string.vibra_auto_dj_title)) },
+                        description = stringResource(R.string.vibra_auto_dj_description),
+                        icon = { Icon(painterResource(R.drawable.equalizer), null) },
+                        checked = autoDjEnabled,
+                        onCheckedChange = onAutoDjEnabledChange,
                     )
                 }
 
