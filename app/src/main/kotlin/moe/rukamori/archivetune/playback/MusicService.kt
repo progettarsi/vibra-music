@@ -1926,8 +1926,9 @@ class MusicService :
         val outDsp = deckDspProcessors[activeOutgoingDeckIndex]
         val inDsp = deckDspProcessors[activeIncomingDeckIndex]
         val clampedProgress = progress.coerceIn(0f, 1f)
-        // Smooth edge window: 0 at p=0 and p=1 (zero swell/drop), 1 at midpoint p=0.5.
-        djTransitionBus.compensationStrength = kotlin.math.sin(kotlin.math.PI * clampedProgress).toFloat()
+        // Smooth edge window: 0 at p=0 and p>=0.92 (zero swell/drop when compensation disables at p=1), 1 at midpoint.
+        val compPhase = (clampedProgress / 0.92f).coerceIn(0f, 1f)
+        djTransitionBus.compensationStrength = kotlin.math.sin(kotlin.math.PI * compPhase).toFloat()
         if (!useAutoDjDsp || djPlan == null) {
             val (outgoingGain, incomingGain) = app.vibra.dj.DjTransitionPlanner.equalPowerGains(clampedProgress)
             outDsp.setParams(
@@ -2011,6 +2012,7 @@ class MusicService :
         crossfadeTriggerJob =
             scope.launch {
                 var hasPreWarmed = false
+                var preWarmStartedAtMs = 0L
                 var hasPreparedStandby = false
                 var djAnalysisAttempts = 0
                 var djNeedsUpgrade = false
@@ -2074,18 +2076,28 @@ class MusicService :
                         // Stage 1 (Auto DJ @ -85 s): pre-warm upcoming track head into playerCache.
                         if (djMode && !hasPreWarmed && !hasPreparedStandby && remainingToEnd <= 85_000L) {
                             hasPreWarmed = true
+                            preWarmStartedAtMs = android.os.SystemClock.elapsedRealtime()
                             djCachePreWarmer?.preWarmHead(target.mediaId, inUri)
                         }
 
-                        // Stage 2 (Auto DJ @ -65 s when cached/local, forced by -54 s; 1 upgrade retry before -22 s):
+                        // Stage 2 (Auto DJ): wait briefly for head pre-warm (even when scrubbing near end!)
+                        // and allow upgrade retries whenever cached bytes arrive (> 2.5 s before trigger).
                         val headReadyForAnalysis =
                             isLocalIncoming || (djCachePreWarmer?.hasCachedHead(target.mediaId) == true)
+                        val preWarmElapsedMs =
+                            if (preWarmStartedAtMs > 0L) {
+                                android.os.SystemClock.elapsedRealtime() - preWarmStartedAtMs
+                            } else {
+                                Long.MAX_VALUE
+                            }
+                        val preWarmGraceExpired = preWarmElapsedMs >= 4_000L || remainingToTrigger <= 8_000L
                         val shouldStartInitialAnalysis =
                             djMode && djAnalysisAttempts == 0 && djAnalysisJob == null &&
-                                ((remainingToEnd <= 65_000L && headReadyForAnalysis) || remainingToEnd <= 54_000L)
+                                ((remainingToEnd <= 65_000L && headReadyForAnalysis) ||
+                                    (remainingToEnd <= 54_000L && preWarmGraceExpired))
                         val shouldRetryUpgrade =
-                            djMode && djNeedsUpgrade && djAnalysisAttempts == 1 && djAnalysisJob == null &&
-                                remainingToEnd <= 32_000L && remainingToTrigger > 22_000L && headReadyForAnalysis
+                            djMode && djNeedsUpgrade && djAnalysisAttempts < 3 && djAnalysisJob == null &&
+                                remainingToTrigger > 2_500L && headReadyForAnalysis
                         if (shouldStartInitialAnalysis || shouldRetryUpgrade) {
                             djAnalysisAttempts++
                             djNeedsUpgrade = false
@@ -2120,6 +2132,17 @@ class MusicService :
                             hasPreparedStandby = true
                         }
                         if (remainingToTrigger <= 0L) {
+                            if (djPlan == null && djAnalysisJob != null) {
+                                val inFlight = djAnalysisJob
+                                val finished =
+                                    kotlinx.coroutines.withTimeoutOrNull(250L) {
+                                        runCatching { inFlight.await() }.getOrNull()
+                                    }
+                                if (finished?.first != null) {
+                                    djPlan = finished.first
+                                    djAnalysisJob = null
+                                }
+                            }
                             val finalPlan =
                                 djPlan
                                     ?: if (djMode) {
@@ -2598,6 +2621,7 @@ class MusicService :
                     crossfadeOutgoingMediaId = null
                     crossfadeIncomingBaseVolume = 1f
                     crossfadePlaybackRequested = false
+                    reconcileAudioEffectSession()
                     activeTransitionTarget = null
                     applyEffectiveVolumeImmediately()
                     updateAudiblePlaybackRecovery()
@@ -4125,6 +4149,12 @@ class MusicService :
             return
         }
         if (oldSessionId == newSessionId) {
+            ensureAudioEffects(newSessionId)
+            return
+        }
+        // Defer system AudioEffect control-session broadcasts until the dual-deck transition
+        // finishes so OEM audio HALs (e.g. Samsung SoundAlive/Dolby) never duck/glitch mid-switch.
+        if (isCrossfading) {
             ensureAudioEffects(newSessionId)
             return
         }

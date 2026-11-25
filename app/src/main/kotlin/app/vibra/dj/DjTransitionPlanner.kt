@@ -128,15 +128,24 @@ object DjTransitionPlanner {
         val outGrid = outgoing?.beatGrid
         val inGrid = incoming?.beatGrid
 
-        // Effective audible end of outgoing track (avoid mixing over dead silence).
-        val effectiveOutEndMs =
+        // Effective audible end of outgoing track: avoid mixing over dead silence or dying fade-out tail.
+        val activeEnergyEndMs =
+            outgoing?.let { findActiveEnergyEndMs(it, outgoingDurationMs) }
+        val quietEndMs =
             outgoing?.tailQuietStartMs
                 ?.takeIf { it in (outgoingDurationMs - 30_000L).coerceAtLeast(MIN_DJ_DURATION_MS)..(outgoingDurationMs - END_GUARD_MS) }
-                ?: (outgoingDurationMs - END_GUARD_MS)
+        val effectiveOutEndMs =
+            minOf(
+                activeEnergyEndMs ?: (outgoingDurationMs - END_GUARD_MS),
+                quietEndMs ?: (outgoingDurationMs - END_GUARD_MS),
+            ).coerceIn(MIN_DJ_DURATION_MS + END_GUARD_MS, outgoingDurationMs - END_GUARD_MS)
 
-        // Effective audible start of incoming track (skip leading dead silence up to 15 s).
+        // Effective audible start of incoming track: skip dead silence AND near-silent whisper intros (up to 12 s).
         val maxInCueMs = incomingDurationMs?.let { (it / 4L).coerceAtMost(15_000L) } ?: 15_000L
-        val safeInCueMs = (incoming?.firstAudibleMs ?: 0L).coerceIn(0L, maxInCueMs)
+        val activeIntroCueMs = incoming?.let { findActiveIntroStartMs(it, maxInCueMs) }
+        val safeInCueMs =
+            max(incoming?.firstAudibleMs ?: 0L, activeIntroCueMs ?: 0L)
+                .coerceIn(0L, maxInCueMs)
 
         // Harmonic compatibility via Camelot Wheel + 12-bin Chroma.
         val harmonicScore =
@@ -321,14 +330,18 @@ object DjTransitionPlanner {
 
         if (mixMs < MIN_DJ_DURATION_MS) return null
 
-        // Enforce strict vocal-overlap avoidance on VOCAL_HANDOFF_POCKET & FILTER_DROP_SLAM:
-        // if B's vocal would enter before A's vocal ends, adjust mixMs / outStartMs to eliminate overlap.
+        // Enforce vocal-overlap avoidance WITHOUT ever crushing the mix into a tiny 2 s dying-tail fade!
+        val minMixAfterVocalShift =
+            when (archetype) {
+                TransitionArchetype.FILTER_DROP_SLAM -> 3_500L
+                else -> 6_000L
+            }.coerceAtMost(mixMs)
         val inVocalRelMs = inFirstVocalMs?.let { (it - inStartMs).coerceAtLeast(0L) }
         val outVocalEndRelMs = outLastVocalEndMs?.let { (it - outStartMs).coerceIn(0L, mixMs) }
         if (outVocalEndRelMs != null && inVocalRelMs != null && inVocalRelMs < outVocalEndRelMs + VOCAL_SAFETY_GAP_MS) {
-            // Shift outStartMs later so B's vocal enters strictly after A's vocal ends, if track length permits.
+            // Shift outStartMs later so B's vocal enters after A's vocal ends, while preserving >= minMixAfterVocalShift.
             val shiftNeededMs = (outVocalEndRelMs + VOCAL_SAFETY_GAP_MS) - inVocalRelMs
-            val maxOutStart = (outgoingDurationMs - END_GUARD_MS - MIN_DJ_DURATION_MS).coerceAtLeast(0L)
+            val maxOutStart = (effectiveOutEndMs - minMixAfterVocalShift).coerceAtLeast(0L)
             val shiftedOut = (outStartMs + shiftNeededMs).coerceAtMost(maxOutStart)
             if (shiftedOut > outStartMs) {
                 val snappedShifted =
@@ -384,7 +397,7 @@ object DjTransitionPlanner {
         val useEchoOut =
             archetype == TransitionArchetype.FILTER_DROP_SLAM ||
                 (archetype == TransitionArchetype.LONG_CLUB_BLEND && !isNaturalFade) ||
-                (archetype == TransitionArchetype.VOCAL_HANDOFF_POCKET && vocalOverlapMs > 0L && !isNaturalFade)
+                (archetype == TransitionArchetype.VOCAL_HANDOFF_POCKET && !isNaturalFade)
 
         return DjTransitionPlan(
             outStartMs = outStartMs,
@@ -451,9 +464,9 @@ object DjTransitionPlanner {
         // Stage 2 (0.28..0.58): Bar-aligned Bass Swap (A low 1->0, B low 0->1); complementary mids keep constant energy.
         // Stage 3 (0.58..0.78): B owns full groove (1/1/1); A pulls mids back & floats via soft HPF (40->280 Hz).
         // Stage 4 (0.78..1.00): A glides out cleanly with airy HPF (280->720 Hz) + subtle dub echo shimmer.
-        val inEntry = smoothstep(0.00f, 0.24f, p)
-        val bassSwap = smoothstep(0.32f, 0.56f, p)
-        val outExit = smoothstep(0.72f, 1.00f, p)
+        val inEntry = smoothstep(0.00f, 0.20f, p)
+        val bassSwap = smoothstep(0.42f, 0.54f, p)
+        val outExit = smoothstep(0.68f, 1.00f, p)
 
         val outLow = 1f - bassSwap
         val inLow = bassSwap
@@ -587,17 +600,17 @@ object DjTransitionPlanner {
         //   so B's melody/pad frames A's voice without fighting it.
         // - At `vocalSwapProgress`, A's voice finishes -> A's Mid pocket carves (-5.0 dB) & fades out cleanly
         //   while B's Mid pocket opens completely to 0.0 dB BEFORE B's voice begins!
-        val swap = plan.vocalSwapProgress.coerceIn(0.28f, 0.72f)
-        val bassSwap = smoothstep((swap - 0.12f).coerceAtLeast(0.10f), (swap + 0.12f).coerceAtMost(0.85f), p)
+        val swap = plan.vocalSwapProgress.coerceIn(0.32f, 0.68f)
+        // Tight, punchy 1-bar DJ bass swap right on the musical handoff beat (never mushy dual-kick).
+        val bassSwap = smoothstep((swap - 0.06f).coerceAtLeast(0.15f), (swap + 0.06f).coerceAtMost(0.85f), p)
 
-        // Keep outgoing dryFader strong while A's vocal is singing, then glide smoothly out after swap!
+        // Constant-energy overlap: A stays strong through swap while B reaches full 1.0x BEFORE A fades out!
         val outDryFader =
             if (p <= swap) {
-                lerp(1.0f, 0.90f, smoothstep(0f, swap, p))
+                lerp(1.0f, 0.94f, smoothstep(0f, swap, p))
             } else {
-                0.90f * cos(((p - swap) / (1f - swap)).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
+                0.94f * cos(((p - swap) / (1f - swap)).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
             }
-        // Incoming enters steadily underneath, reaching full 1.0x right at swap so B's vocal enters at 0 dB!
         val inDryFader =
             if (p <= swap) {
                 sin((p / swap).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
@@ -607,28 +620,41 @@ object DjTransitionPlanner {
 
         val inPocketDb =
             if (plan.outgoingHasEarlyVocals) {
-                -4.5f * (1f - smoothstep((swap - 0.15f).coerceAtLeast(0f), swap, p))
+                -5.0f * (1f - smoothstep((swap - 0.14f).coerceAtLeast(0f), swap, p))
             } else {
                 0f
             }
         val outPocketDb =
             if (plan.incomingHasLateVocals) {
-                -5.0f * smoothstep(swap, (swap + 0.20f).coerceAtMost(1f), p)
+                -5.5f * smoothstep(swap, (swap + 0.18f).coerceAtMost(1f), p)
             } else {
-                -2.5f * smoothstep(swap, 1f, p)
+                -3.0f * smoothstep(swap, 1f, p)
             }
 
-        // Optional clean tail echo on A ONLY if tight vocal-to-vocal margin needed breathing room,
-        // faded to -∞ dB by p = 1.00 before finishExitingTail() stops the deck.
+        // Musical DJ filter exit on A after swap (warm LPF glide 16 kHz -> 900 Hz) + light HPF wash-in on B entry.
+        val outLpfHz =
+            if (!plan.isFadeAware && p > swap) {
+                expLerp(16_000f, 900f, smoothstep(swap, 0.96f, p))
+            } else {
+                20_000f
+            }
+        val inHpfHz =
+            if (!plan.isFadeAware && p < swap * 0.65f) {
+                expLerp(240f, 22f, smoothstep(0f, swap * 0.65f, p))
+            } else {
+                20f
+            }
+
+        // Subtle beat-synced echo shimmer on A's exit bar, cleanly faded to -∞ dB by p = 1.00.
         val echoSend =
-            if (plan.useEchoOut && p >= swap - 0.08f) {
-                0.30f * smoothstep(swap - 0.08f, swap + 0.06f, p) * (1f - smoothstep(0.80f, 0.88f, p))
+            if (plan.useEchoOut && p >= swap - 0.04f) {
+                0.24f * smoothstep(swap - 0.04f, swap + 0.08f, p) * (1f - smoothstep(0.76f, 0.86f, p))
             } else {
                 0f
             }
         val echoWet =
-            if (plan.useEchoOut && p >= swap - 0.08f) {
-                0.32f * (1f - smoothstep(0.88f, 1.00f, p))
+            if (plan.useEchoOut && p >= swap - 0.04f) {
+                0.26f * (1f - smoothstep(0.86f, 1.00f, p))
             } else {
                 0f
             }
@@ -639,13 +665,15 @@ object DjTransitionPlanner {
                 normalizationGain = outNorm,
                 dryFader = outDryFader,
                 lowGain = 1f - bassSwap,
-                midGain = if (p <= swap) 1.0f else lerp(1.0f, 0.55f, smoothstep(swap, 1.0f, p)),
-                highGain = lerp(1.0f, 0.70f, smoothstep(swap, 1.0f, p)),
+                midGain = if (p <= swap) 1.0f else lerp(1.0f, 0.50f, smoothstep(swap, 1.0f, p)),
+                highGain = lerp(1.0f, 0.65f, smoothstep(swap, 1.0f, p)),
                 midVocalPocketDb = outPocketDb,
                 yieldsToPartnerVocal = p >= swap,
-                svfMode = DjDeckDspProcessor.Params.SVF_BYPASS,
+                svfMode = if (outLpfHz < 15_500f) DjDeckDspProcessor.Params.SVF_LOW_PASS else DjDeckDspProcessor.Params.SVF_BYPASS,
+                svfCutoffHz = outLpfHz,
+                svfQ = 0.80f,
                 echoSendGain = echoSend,
-                echoFeedback = 0.35f,
+                echoFeedback = 0.36f,
                 echoWetReturnGain = echoWet,
                 echoDelayMs = plan.echoDelayMs,
             )
@@ -659,7 +687,9 @@ object DjTransitionPlanner {
                 highGain = 1.0f,
                 midVocalPocketDb = inPocketDb,
                 yieldsToPartnerVocal = p < swap,
-                svfMode = DjDeckDspProcessor.Params.SVF_BYPASS,
+                svfMode = if (inHpfHz > 30f) DjDeckDspProcessor.Params.SVF_HIGH_PASS else DjDeckDspProcessor.Params.SVF_BYPASS,
+                svfCutoffHz = inHpfHz,
+                svfQ = 0.72f,
             )
         return outParams to inParams
     }
@@ -724,8 +754,8 @@ object DjTransitionPlanner {
         val lpfT = smoothstep(0.00f, slam, p)
         val outLpfHz = expLerp(16_000f, 650f, lpfT)
 
-        val outDryFader = 1f - smoothstep((slam - 0.06f).coerceAtLeast(0f), (slam + 0.08f).coerceAtMost(1f), p)
-        val inDryFader = smoothstep((slam - 0.04f).coerceAtLeast(0f), (slam + 0.08f).coerceAtMost(1f), p)
+        val outDryFader = 1f - smoothstep((slam - 0.02f).coerceAtLeast(0f), (slam + 0.10f).coerceAtMost(1f), p)
+        val inDryFader = smoothstep((slam - 0.08f).coerceAtLeast(0f), (slam + 0.02f).coerceAtMost(1f), p)
 
         // Feed Echo-Out right before the dry cut; hold wet open after the cut so dub tail decays cleanly over B.
         val echoSend =
@@ -879,8 +909,8 @@ object DjTransitionPlanner {
         //    use clean VOCAL_HANDOFF_POCKET so duration tracks requestedDurationMs cleanly.
         if (!hasRichContext) return TransitionArchetype.VOCAL_HANDOFF_POCKET
 
-        val longInstrumentalSpace = outInstOutroMs >= 16_000L && inInstIntroMs >= 14_000L
-        val veryLongSpace = outInstOutroMs >= 14_000L && inInstIntroMs >= 10_000L
+        val longInstrumentalSpace = outInstOutroMs >= 11_000L && inInstIntroMs >= 9_000L
+        val veryLongSpace = outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L
 
         // 3. Long beat-matched instrumental outro + intro with good percussion -> LONG_CLUB_BLEND (16–50 s)!
         if (tempoRegime != TempoRegime.FREE_TEMPO && longInstrumentalSpace && combinedPerc >= 0.34f && harmonicScore >= 0.42f) {
@@ -946,11 +976,11 @@ object DjTransitionPlanner {
                 val safeSpan = max(outInstOutroMs, inInstIntroMs)
                 val ideal =
                     when {
-                        safeSpan >= 10_000L -> 10_000L
-                        safeSpan >= 6_000L -> safeSpan
-                        else -> 5_500L
+                        safeSpan >= 10_000L -> 12_000L
+                        safeSpan >= 6_000L -> max(safeSpan, 9_000L)
+                        else -> 8_000L
                     }
-                ideal.coerceIn(4_000L, min(12_000L, maxByTrackLengths))
+                ideal.coerceIn(6_000L, min(14_000L, maxByTrackLengths))
             }
 
             TransitionArchetype.FILTER_DROP_SLAM -> {
@@ -979,15 +1009,71 @@ object DjTransitionPlanner {
             }
         }
 
-        // For vocal handoff: if incoming has vocals at inVocalRel, ensure outStartMs + inVocalRel >= outLastVocalEndMs + 400 ms!
+        // For vocal handoff: if incoming has vocals at inVocalRel, ensure outStartMs + inVocalRel >= outLastVocalEndMs + 400 ms,
+        // WITHOUT ever crushing the mix below 6 s into the track's dying tail!
         if (inFirstVocalMs != null) {
             val inVocalRel = (inFirstVocalMs - inStartMs).coerceAtLeast(0L)
             val minOutStartForNoOverlap = (outLastVocalEndMs + VOCAL_SAFETY_GAP_MS - inVocalRel).coerceAtLeast(0L)
-            if (minOutStartForNoOverlap > defaultStart && minOutStartForNoOverlap <= effectiveOutEndMs - MIN_DJ_DURATION_MS) {
-                return minOutStartForNoOverlap
+            val maxAllowedStart = (effectiveOutEndMs - min(mixMs, 6_000L)).coerceAtLeast(0L)
+            val boundedStart = minOutStartForNoOverlap.coerceAtMost(maxAllowedStart)
+            if (boundedStart > defaultStart) {
+                return boundedStart
             }
         }
         return defaultStart
+    }
+
+    /**
+     * Finds the last timestamp in the outgoing tail that still carries active musical energy
+     * (at least 18% of the tail's 75th-percentile energy), trimming dead fade-out tails of >= 2.0 s
+     * so transitions never happen inside a near-silent ending.
+     */
+    private fun findActiveEnergyEndMs(
+        outgoing: TrackWindowAnalysis,
+        outgoingDurationMs: Long,
+    ): Long? {
+        val curve = outgoing.energyCurve
+        if (curve.size < 8) return null
+        val sorted = IntArray(curve.size) { curve[it].toInt() and 0xFF }.apply { sort() }
+        val p75 = sorted[(sorted.size * 3) / 4]
+        if (p75 < 30) return null
+        val threshold = (p75 * 0.20f).roundToInt().coerceAtLeast(12)
+        var lastActiveIdx = curve.lastIndex
+        while (lastActiveIdx > 0 && (curve[lastActiveIdx].toInt() and 0xFF) < threshold) {
+            lastActiveIdx--
+        }
+        val silentTailFrames = curve.lastIndex - lastActiveIdx
+        // Only trim if there is at least 2.0 s (4 frames @ 500 ms) of dying tail.
+        if (silentTailFrames < 4) return null
+        val activeEndMs = outgoing.curveStartMs + (lastActiveIdx + 2L) * outgoing.curveStepMs
+        return activeEndMs.coerceIn(
+            (outgoingDurationMs - 25_000L).coerceAtLeast(MIN_DJ_DURATION_MS + END_GUARD_MS),
+            outgoingDurationMs - END_GUARD_MS,
+        )
+    }
+
+    /**
+     * Finds the first timestamp in the incoming intro that carries real musical energy
+     * (at least 16% of the intro's 75th-percentile energy), skipping near-silent/whisper openings
+     * so Track B never enters with a volume hole.
+     */
+    private fun findActiveIntroStartMs(
+        incoming: TrackWindowAnalysis,
+        maxInCueMs: Long,
+    ): Long? {
+        val curve = incoming.energyCurve
+        if (curve.size < 6) return null
+        val sorted = IntArray(curve.size) { curve[it].toInt() and 0xFF }.apply { sort() }
+        val p75 = sorted[(sorted.size * 3) / 4]
+        if (p75 < 30) return null
+        val threshold = (p75 * 0.16f).roundToInt().coerceAtLeast(10)
+        var firstActiveIdx = 0
+        while (firstActiveIdx < curve.size && (curve[firstActiveIdx].toInt() and 0xFF) < threshold) {
+            firstActiveIdx++
+        }
+        if (firstActiveIdx <= 0) return null
+        val cueMs = incoming.curveStartMs + firstActiveIdx * incoming.curveStepMs
+        return cueMs.coerceIn(0L, maxInCueMs)
     }
 
     private fun meanCurve(curve: ByteArray?, defaultVal: Float): Float {
