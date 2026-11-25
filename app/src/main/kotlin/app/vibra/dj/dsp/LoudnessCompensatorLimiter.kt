@@ -1,0 +1,143 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.dj.dsp
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Final-stage "Zero-Dip" bus loudness compensator + transparent soft-knee peak limiter (`-0.3 dBFS`).
+ *
+ * Positioned downstream of all EQ/SVF/Echo-Out stages so neither makeup boost nor echo feedback
+ * tails can ever clip above `-0.2 dBFS`.
+ *
+ * Zero allocations during [processStereoFrame].
+ */
+internal class LoudnessCompensatorLimiter {
+    private var sampleRate = 48_000.0
+    private var attackCoeff = 0.04
+    private var releaseCoeff = 0.00046
+    private var makeupSmoothCoeff = 0.00026
+    private var rmsEmaAlpha = 0.00026
+
+    private var envelope = 0.0
+    private var currentMakeupGain = 1.0
+    private var targetMakeupGain = 1.0
+    private var rmsSqEma = 0.0
+
+    var outL = 0.0
+        private set
+    var outR = 0.0
+        private set
+
+    val measuredRmsLinear: Float
+        get() = sqrt(rmsSqEma.coerceAtLeast(0.0)).toFloat()
+
+    fun configure(sr: Int) {
+        sampleRate = sr.coerceAtLeast(8_000).toDouble()
+        // Fast attack (0.5 ms), musical release (45 ms), smooth makeup ramp (80 ms)
+        attackCoeff = 1.0 - exp(-1.0 / (0.0005 * sampleRate))
+        releaseCoeff = 1.0 - exp(-1.0 / (0.045 * sampleRate))
+        makeupSmoothCoeff = 1.0 - exp(-1.0 / (0.080 * sampleRate))
+        rmsEmaAlpha = 1.0 - exp(-1.0 / (0.120 * sampleRate))
+        resetState()
+    }
+
+    fun resetState() {
+        envelope = 0.0
+        currentMakeupGain = 1.0
+        targetMakeupGain = 1.0
+        rmsSqEma = 0.0
+    }
+
+    /**
+     * Updates target makeup gain (linear, clamped `1.0 .. MAX_MAKEUP_LINEAR` = `+4.5 dB`) based on
+     * combined bus RMS vs desired target RMS.
+     */
+    fun updateBusMakeup(
+        compensationActive: Boolean,
+        compensationStrength: Double,
+        myRms: Double,
+        partnerRms: Double,
+        targetBusRms: Double,
+    ) {
+        val strength = compensationStrength.coerceIn(0.0, 1.0)
+        if (!compensationActive || strength <= 1e-4 || targetBusRms <= 1e-4) {
+            targetMakeupGain = 1.0
+            return
+        }
+        val combinedRms = sqrt(myRms * myRms + partnerRms * partnerRms)
+        if (combinedRms <= 1e-4) {
+            targetMakeupGain = 1.0
+            return
+        }
+        val maxAllowed = 1.0 + (MAX_MAKEUP_LINEAR - 1.0) * strength
+        targetMakeupGain = (targetBusRms / combinedRms).coerceIn(1.0, maxAllowed)
+    }
+
+    fun processStereoFrame(inL: Double, inR: Double, externalGain: Double) {
+        val preL = inL * externalGain
+        val preR = inR * externalGain
+
+        // Track pre-makeup RMS so bus compensation measures true deck contribution without feedback loops
+        val instSq = 0.5 * (preL * preL + preR * preR)
+        rmsSqEma += (instSq - rmsSqEma) * rmsEmaAlpha
+
+        currentMakeupGain += (targetMakeupGain - currentMakeupGain) * makeupSmoothCoeff
+        val gL = preL * currentMakeupGain
+        val gR = preR * currentMakeupGain
+
+        // Stereo-linked envelope follower + soft-knee peak limiter at -0.3 dBFS (ceiling <= -0.2 dBFS)
+        val peak = max(abs(gL), abs(gR))
+        val coeff = if (peak > envelope) attackCoeff else releaseCoeff
+        envelope += (peak - envelope) * coeff
+
+        val limiterGain =
+            if (envelope > KNEE_START) {
+                val compressed = KNEE_START + (CEILING_LINEAR - KNEE_START) * tanh((envelope - KNEE_START) / (CEILING_LINEAR - KNEE_START))
+                compressed / envelope
+            } else {
+                1.0
+            }
+
+        var yL = gL * limiterGain
+        var yR = gR * limiterGain
+
+        // Final instantaneous soft-clip guard for sub-millisecond impulse spikes
+        if (abs(yL) > HARD_GUARD_START) {
+            yL = softClipSample(yL)
+        }
+        if (abs(yR) > HARD_GUARD_START) {
+            yR = softClipSample(yR)
+        }
+
+        outL = yL
+        outR = yR
+    }
+
+    private fun softClipSample(x: Double): Double {
+        val sign = if (x >= 0.0) 1.0 else -1.0
+        val mag = abs(x)
+        val range = CEILING_LINEAR - HARD_GUARD_START
+        return sign * (HARD_GUARD_START + range * tanh((mag - HARD_GUARD_START) / range))
+    }
+
+    companion object {
+        /** +4.5 dB maximum zero-dip bus compensation makeup. */
+        const val MAX_MAKEUP_LINEAR = 1.6788
+
+        /** Soft-knee onset at -1.2 dBFS (0.871 linear). */
+        private const val KNEE_START = 0.871
+
+        /** Instantaneous safety onset at -0.6 dBFS (0.933 linear). */
+        private const val HARD_GUARD_START = 0.933
+
+        /** Hard ceiling at -0.25 dBFS (0.9716 linear, strictly below -0.2 dBFS SLA). */
+        const val CEILING_LINEAR = 0.9716
+    }
+}

@@ -28,18 +28,23 @@ data class BeatGrid(
     val periodSec: Double get() = 60.0 / bpm
 
     /**
-     * Whether this grid is trustworthy enough to beat-match on. Measured on 213 labelled clips of 15 s or more:
-     * every grid passing this rule had the right tempo within 0.5 % (or an exact half/double of it). Anything
-     * else falls back to a plain crossfade.
+     * Whether this grid is trustworthy enough to beat-match on.
+     * Supports both standard windows (>= 24 beats) and slow tempos (65–85 BPM) with >= 14 beats
+     * when beat confidence is higher and grid jitter is tighter.
      */
     val isBeatMatchable: Boolean
-        get() = confidence >= MATCHABLE_CONFIDENCE && gridJitterMs < MATCHABLE_JITTER_MS &&
-            beatsSec.size >= MATCHABLE_BEATS
+        get() =
+            (confidence >= MATCHABLE_CONFIDENCE && gridJitterMs < MATCHABLE_JITTER_MS && beatsSec.size >= MATCHABLE_BEATS) ||
+                (confidence >= ADAPTIVE_CONFIDENCE && gridJitterMs < ADAPTIVE_JITTER_MS && beatsSec.size >= ADAPTIVE_MIN_BEATS)
 
     companion object {
         const val MATCHABLE_CONFIDENCE = 0.3
         const val MATCHABLE_JITTER_MS = 15.0
         const val MATCHABLE_BEATS = 24
+
+        const val ADAPTIVE_CONFIDENCE = 0.35
+        const val ADAPTIVE_JITTER_MS = 12.0
+        const val ADAPTIVE_MIN_BEATS = 14
     }
 
     /** The grid beat nearest to [timeSec]. */
@@ -70,10 +75,16 @@ object BeatAnalyzer {
     private val METER_RATIOS = doubleArrayOf(0.75, 4.0 / 3.0, 2.0 / 3.0)
     private const val METER_SWITCH_MARGIN = 1.15
 
-    fun analyze(mono: FloatArray, sampleRate: Int): BeatGrid? =
-        analyze(OnsetEnvelope.compute(mono, sampleRate))
+    fun analyze(
+        mono: FloatArray,
+        sampleRate: Int,
+        vocalEntrySec: Double? = null,
+    ): BeatGrid? = analyze(OnsetEnvelope.compute(mono, sampleRate), vocalEntrySec = vocalEntrySec)
 
-    internal fun analyze(envelope: OnsetEnvelope): BeatGrid? {
+    internal fun analyze(
+        envelope: OnsetEnvelope,
+        vocalEntrySec: Double? = null,
+    ): BeatGrid? {
         val onset = envelope.values
         if (onset.size < envelope.frameRate * 3) return null // under ~3 s there is no tempo to speak of
 
@@ -117,7 +128,15 @@ object BeatAnalyzer {
             beatsSec = beatsSec,
             gridJitterMs = jitterMs,
             confidence = confidence,
-            downbeat = guessDownbeat(envelope.low, beats),
+            downbeat =
+                guessDownbeat(
+                    low = envelope.low,
+                    midPerc = envelope.midPerc,
+                    barNovelty = envelope.barNovelty,
+                    beats = beats,
+                    beatsSec = beatsSec,
+                    vocalEntrySec = vocalEntrySec,
+                ),
         )
     }
 
@@ -297,21 +316,87 @@ object BeatAnalyzer {
         return beats.subList(first, last + 1).toIntArray()
     }
 
-    /** The beat position (mod 4) where the kick hits hardest is taken as the bar start; -1 if nothing stands out. */
-    internal fun guessDownbeat(low: DoubleArray, beats: IntArray): Int {
+    /** Legacy kick-only downbeat guess kept for direct unit testing. */
+    internal fun guessDownbeat(low: DoubleArray, beats: IntArray): Int =
+        guessDownbeat(
+            low = low,
+            midPerc = DoubleArray(low.size),
+            barNovelty = DoubleArray(low.size),
+            beats = beats,
+            beatsSec = DoubleArray(0),
+            vocalEntrySec = null,
+        )
+
+    /**
+     * Multi-cue 4/4 bar-start (Beat 1) estimator:
+     * 1. Kick accent (`low`, 30–150 Hz) — strong on Beat 1 in Pop/Rock/Hip-Hop.
+     * 2. Snare/clap backbeat contrast (`midPerc`, 200–2500 Hz) — resolves Beat 1/3 vs Beat 2/4
+     *    in four-on-the-floor House/Techno/EDM where the kick hits every beat equally.
+     * 3. 4-beat bar novelty (`barNovelty`, 150–4000 Hz) — chords, pads, and crashes shift on Beat 1.
+     * 4. Optional [vocalEntrySec] hint — lead vocal entries strongly favor Beat 1.
+     */
+    internal fun guessDownbeat(
+        low: DoubleArray,
+        midPerc: DoubleArray,
+        barNovelty: DoubleArray,
+        beats: IntArray,
+        beatsSec: DoubleArray,
+        vocalEntrySec: Double?,
+    ): Int {
         if (beats.size < 8) return -1
-        val sums = DoubleArray(4)
+        val lowSums = DoubleArray(4)
+        val midSums = DoubleArray(4)
+        val novSums = DoubleArray(4)
         val counts = IntArray(4)
         for (i in beats.indices) {
-            // Peak of the kick band within a frame or two of the beat: the tracker can land a hair early.
-            var peak = Double.NEGATIVE_INFINITY
-            for (f in max(0, beats[i] - 2)..min(low.size - 1, beats[i] + 2)) peak = max(peak, low[f])
-            sums[i % 4] += peak
-            counts[i % 4]++
+            val phase = i % 4
+            var lowPeak = Double.NEGATIVE_INFINITY
+            var midPeak = Double.NEGATIVE_INFINITY
+            var novPeak = Double.NEGATIVE_INFINITY
+            val lo = max(0, beats[i] - 2)
+            val hi = min(low.size - 1, beats[i] + 2)
+            for (f in lo..hi) {
+                lowPeak = max(lowPeak, low[f])
+                if (f < midPerc.size) midPeak = max(midPeak, midPerc[f])
+                if (f < barNovelty.size) novPeak = max(novPeak, barNovelty[f])
+            }
+            lowSums[phase] += if (lowPeak.isFinite()) lowPeak else 0.0
+            midSums[phase] += if (midPeak.isFinite()) midPeak else 0.0
+            novSums[phase] += if (novPeak.isFinite()) novPeak else 0.0
+            counts[phase]++
         }
-        val means = DoubleArray(4) { sums[it] / max(1, counts[it]) }
-        val best = means.indices.maxByOrNull { means[it] } ?: return -1
-        val others = means.indices.filter { it != best }.map { means[it] }.average()
-        return if (means[best] - others > 0.25) best else -1
+        val lowMean = DoubleArray(4) { lowSums[it] / max(1, counts[it]) }
+        val midMean = DoubleArray(4) { midSums[it] / max(1, counts[it]) }
+        val novMean = DoubleArray(4) { novSums[it] / max(1, counts[it]) }
+
+        // Optional vocal-entry hint: mild bonus to the beat phase nearest vocal entry (within ±150 ms).
+        val vocalBonus = DoubleArray(4)
+        if (vocalEntrySec != null && beatsSec.size == beats.size) {
+            var nearestIdx = -1
+            var nearestDist = Double.MAX_VALUE
+            for (i in beatsSec.indices) {
+                val d = abs(beatsSec[i] - vocalEntrySec)
+                if (d < nearestDist) {
+                    nearestDist = d
+                    nearestIdx = i
+                }
+            }
+            if (nearestIdx >= 0 && nearestDist <= 0.15) {
+                vocalBonus[nearestIdx % 4] = 0.35
+            }
+        }
+
+        val scores = DoubleArray(4) { p ->
+            val backbeatContrast =
+                0.5 * ((midMean[(p + 1) % 4] + midMean[(p + 3) % 4]) - (midMean[p] + midMean[(p + 2) % 4]))
+            val kickAccent = lowMean[p]
+            val chordChange = novMean[p]
+            // Kick accent leads when present; backbeat contrast separates 1/3 vs 2/4; novelty + vocal separate 1 vs 3.
+            1.0 * kickAccent + 0.55 * backbeatContrast + 0.65 * chordChange + vocalBonus[p]
+        }
+
+        val best = scores.indices.maxByOrNull { scores[it] } ?: return -1
+        val others = scores.indices.filter { it != best }.map { scores[it] }.average()
+        return if (scores[best] - others > 0.25) best else -1
     }
 }

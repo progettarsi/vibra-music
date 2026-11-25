@@ -272,5 +272,11 @@
     <string name="vibra_algo_inspector">What the engine understood</string>
     <string name="vibra_algo_inspector_empty">Play something: every track that ends shows up here.</string>
     <string name="vibra_auto_dj_title">Auto DJ</string>
-    <string name="vibra_auto_dj_description">Beat-matched transitions with smart cue points and 240 Hz bass swap. Falls back to smooth mixing when tempos differ.</string>
+    <string name="vibra_auto_dj_description">Context-aware mixing with dynamic length (2–50 s), vocal protection, harmonic matching, and beat-locked transitions.</string>
+    <string name="vibra_transition_sections_title">Active transition sections</string>
+    <string name="vibra_transition_sections_description">Choose where Auto DJ and Crossfade apply (off in albums by default).</string>
+    <string name="vibra_transition_section_albums">Albums</string>
+    <string name="vibra_transition_section_playlists">Playlists</string>
+    <string name="vibra_transition_section_radio">Radio &amp; For You</string>
+    <string name="vibra_transition_section_queue">Queue &amp; singles</string>
 </resources>

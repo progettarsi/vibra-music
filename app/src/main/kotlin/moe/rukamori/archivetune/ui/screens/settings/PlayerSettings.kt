@@ -48,6 +48,7 @@ import moe.rukamori.archivetune.constants.AutoDjEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
+import moe.rukamori.archivetune.constants.TransitionSectionsKey
 import moe.rukamori.archivetune.constants.DeviceMutePlaybackRecoveryVolumeKey
 import moe.rukamori.archivetune.constants.HISTORY_DURATION_DEFAULT
 import moe.rukamori.archivetune.constants.HistoryDuration
@@ -213,6 +214,15 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
             AutoDjEnabledKey,
             defaultValue = false,
         )
+    val (transitionSectionKeys, onTransitionSectionKeysChange) =
+        rememberPreference(
+            TransitionSectionsKey,
+            defaultValue = app.vibra.dj.TransitionSectionPolicy.DEFAULT_ENABLED_KEYS,
+        )
+    var showTransitionSectionsSheet by rememberSaveable { mutableStateOf(false) }
+    var draftTransitionSections by remember(transitionSectionKeys) {
+        mutableStateOf(app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(transitionSectionKeys))
+    }
 
     SponsorBlockApiUrlDialog(
         state = sponsorBlockSettingsState,
@@ -362,6 +372,63 @@ fun PlayerSettings(navController: NavController, advanced: Boolean = false) {
                         valueSeconds = crossfadeDurationSeconds,
                         onValueChange = onCrossfadeDurationSecondsChange,
                         isEnabled = crossfadeEnabled && !autoDjEnabled,
+                    )
+                }
+
+                item(visible = !advanced) {
+                    val selectedSections =
+                        remember(transitionSectionKeys) {
+                            app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(transitionSectionKeys)
+                        }
+                    val allSections =
+                        remember {
+                            ImmutableList.copyOf(app.vibra.dj.TransitionSection.entries)
+                        }
+                    val draftList =
+                        remember(draftTransitionSections) {
+                            ImmutableList.copyOf(draftTransitionSections)
+                        }
+                    MultiSelectListPreference(
+                        title = { Text(stringResource(R.string.vibra_transition_sections_title)) },
+                        description = stringResource(R.string.vibra_transition_sections_description),
+                        icon = { Icon(painterResource(R.drawable.queue_music), null) },
+                        values = allSections,
+                        checkedValues = draftList,
+                        selectionText =
+                            androidx.compose.ui.res.pluralStringResource(
+                                R.plurals.n_selected,
+                                selectedSections.size,
+                                selectedSections.size,
+                            ),
+                        valueText = { section ->
+                            when (section) {
+                                app.vibra.dj.TransitionSection.ALBUMS ->
+                                    stringResource(R.string.vibra_transition_section_albums)
+                                app.vibra.dj.TransitionSection.PLAYLISTS ->
+                                    stringResource(R.string.vibra_transition_section_playlists)
+                                app.vibra.dj.TransitionSection.RADIO_AND_FOR_YOU ->
+                                    stringResource(R.string.vibra_transition_section_radio)
+                                app.vibra.dj.TransitionSection.QUEUE_AND_SINGLES ->
+                                    stringResource(R.string.vibra_transition_section_queue)
+                            }
+                        },
+                        isBottomSheetVisible = showTransitionSectionsSheet,
+                        onOpen = {
+                            draftTransitionSections = selectedSections
+                            showTransitionSectionsSheet = true
+                        },
+                        onDismiss = { showTransitionSectionsSheet = false },
+                        onValueCheckedChange = { section, checked ->
+                            draftTransitionSections =
+                                if (checked) draftTransitionSections + section else draftTransitionSections - section
+                        },
+                        onConfirm = {
+                            onTransitionSectionKeysChange(
+                                app.vibra.dj.TransitionSectionPolicy.toPreferenceKeys(draftTransitionSections),
+                            )
+                            showTransitionSectionsSheet = false
+                        },
+                        isEnabled = crossfadeEnabled || autoDjEnabled,
                     )
                 }
 

@@ -273,5 +273,11 @@
     <string name="vibra_algo_inspector">Cosa ha capito il motore</string>
     <string name="vibra_algo_inspector_empty">Riproduci qualcosa: ogni brano che finisce compare qui.</string>
     <string name="vibra_auto_dj_title">Auto DJ</string>
-    <string name="vibra_auto_dj_description">Transizioni a tempo con punti di ingresso intelligenti e scambio dei bassi a 240 Hz. Torna a un mix morbido se i BPM sono distanti.</string>
+    <string name="vibra_auto_dj_description">Mixaggio intelligente a durata variabile (2–50 s) con protezione delle voci, armonia e transizioni a tempo.</string>
+    <string name="vibra_transition_sections_title">Sezioni con transizioni attive</string>
+    <string name="vibra_transition_sections_description">Scegli dove attivare Auto DJ e Crossfade (disattivati negli album per default).</string>
+    <string name="vibra_transition_section_albums">Album</string>
+    <string name="vibra_transition_section_playlists">Playlist</string>
+    <string name="vibra_transition_section_radio">Radio e Per te</string>
+    <string name="vibra_transition_section_queue">Coda e brani singoli</string>
 </resources>

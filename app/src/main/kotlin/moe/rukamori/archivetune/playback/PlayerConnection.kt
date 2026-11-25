@@ -119,7 +119,7 @@ class PlayerConnection(
     private val appContext = context.applicationContext
     val service = binder.service
     val player = service.player
-    val localPlayer = service.localPlayer
+    val localPlayer get() = service.localPlayer
 
     private val session = ConnectionSession(player, this)
     val isDisposed: Boolean get() = session.isDisposed

@@ -49,6 +49,13 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
     private var rerankJob: Job? = null
 
     /**
+     * Optional lightweight Auto DJ F3 tie-breaker (`0.00..0.10`) using cached Room `dj_track_profile`
+     * BPM + Camelot/Chroma compatibility against the next-up anchor track (`rows[index + 1]`).
+     */
+    @Volatile
+    var djCompatibilityLookup: (suspend (anchorMediaId: String, candidateIds: List<String>) -> Map<String, Double>)? = null
+
+    /**
      * Curates the songs YouTube proposes for a radio. [queued] are the ids already in the queue, so
      * the engine's own additions never duplicate them. Returns [items] untouched when the engine
      * cannot answer in time: a late queue is worse than an uncurated one.
@@ -156,6 +163,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 .filter { it.metadata.algoOrigin != AlgoOrigin.NONE && !it.metadata.userQueued }
         if (eligible.size < 3) return
         val before = rows.getOrNull(from - 1)?.metadata?.artists?.mapNotNull { it.id }.orEmpty()
+        val anchorId = rows.getOrNull(from - 1)?.metadata?.id
 
         val order =
             withContext(Dispatchers.Default) {
@@ -164,7 +172,22 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 val features = engine.features.loadFor(songs)
                 val bucket = bucketOf(now)
                 val context = ScoreContext(bucket, now, engine.profile.repeatAppetite(bucket))
-                val scored = scoreAll(songs, features, engine.profile, session, context)
+                val djBonuses =
+                    if (anchorId != null) {
+                        runCatching { djCompatibilityLookup?.invoke(anchorId, songs.map { it.id }) }.getOrNull().orEmpty()
+                    } else {
+                        emptyMap()
+                    }
+                val rawScored = scoreAll(songs, features, engine.profile, session, context)
+                val scored =
+                    if (djBonuses.isEmpty()) {
+                        rawScored
+                    } else {
+                        rawScored.map { item ->
+                            val bonus = djBonuses[item.id]?.coerceIn(0.0, 0.10) ?: 0.0
+                            if (bonus > 0.0) item.copy(score = item.score + bonus) else item
+                        }
+                    }
                 val uidOf = IdentityHashMap<Scored, Long>()
                 scored.forEachIndexed { index, item -> uidOf[item] = eligible[index].uid }
                 rerank(scored, before).map { uidOf.getValue(it) }

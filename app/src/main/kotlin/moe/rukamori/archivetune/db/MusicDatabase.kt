@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 42
+private const val CURRENT_VERSION = 43
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -131,6 +131,10 @@ class MusicDatabase(
     val algo: app.vibra.algo.db.AlgoDao
         get() = delegate.algoDao
 
+    // Vibra: persistent Auto DJ musical profile cache (v43).
+    val dj: app.vibra.dj.db.DjTrackProfileDao
+        get() = delegate.djDao
+
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
             queryExecutor.execute {
@@ -181,6 +185,7 @@ class MusicDatabase(
         app.vibra.algo.db.AlgoSongFeature::class,
         app.vibra.algo.db.AlgoSongTag::class,
         app.vibra.algo.db.AlgoCandidate::class,
+        app.vibra.dj.db.DjTrackProfileEntity::class,
         SongEntity::class,
         ArtistEntity::class,
         AlbumEntity::class,
@@ -238,6 +243,7 @@ class MusicDatabase(
 abstract class InternalDatabase : RoomDatabase() {
     abstract val dao: DatabaseDao
     abstract val algoDao: app.vibra.algo.db.AlgoDao
+    abstract val djDao: app.vibra.dj.db.DjTrackProfileDao
 
     companion object {
         const val DB_NAME = "song.db"
@@ -261,6 +267,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         PLAYLIST_OUTBOX_MIGRATION,
                         PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
                         ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
+                        app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -353,6 +360,7 @@ abstract class InternalDatabase : RoomDatabase() {
                             PLAYLIST_OUTBOX_MIGRATION,
                             PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
                             ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
+                            app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
                             *universalMigrations,
                         )
                         .build()
