@@ -9,56 +9,52 @@ package moe.rukamori.archivetune.spotify
 
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylist
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
+import java.text.Normalizer
+import java.util.Locale
 
 /**
- * Utility object for creating search queries from Spotify track data.
- * The actual mapping to Metrolist MediaMetadata is done in the app module
- * where MediaMetadata class is available.
+ * Utility object for creating search queries and computing Unicode/Kana-safe
+ * similarity scores across Spotify and YouTube Music metadata.
  */
 object SpotifyMapper {
-    // Pre-compiled regex patterns for title normalization (avoids re-creation on each call)
-    private val FEAT_PATTERN = Regex("\\(feat\\..*?\\)")
-    private val FT_PATTERN = Regex("\\(ft\\..*?\\)")
+    private val FEAT_PATTERN = Regex("\\((?:feat\\.|ft\\.|featuring).*?\\)", RegexOption.IGNORE_CASE)
     private val BRACKET_PATTERN = Regex("\\[.*?]")
     private val REMASTER_PATTERN = Regex("\\(.*?remaster.*?\\)", RegexOption.IGNORE_CASE)
     private val REMIX_PATTERN = Regex("\\(.*?remix.*?\\)", RegexOption.IGNORE_CASE)
-    private val NON_ALNUM_PATTERN = Regex("[^a-z0-9\\s]")
+    private val NOISE_PAREN_PATTERN =
+        Regex(
+            "\\((?:official\\s*(?:music\\s*)?video|official\\s*audio|lyric\\s*video|audio|explicit|clean|radio\\s*edit|single\\s*version|album\\s*version)\\)",
+            RegexOption.IGNORE_CASE,
+        )
+    private val TOPIC_SUFFIX_PATTERN = Regex("\\s*-\\s*topic$", RegexOption.IGNORE_CASE)
+    private val EDITION_PAREN_PATTERN =
+        Regex(
+            "\\((?:deluxe|expanded|special|collector'?s|anniversary|bonus\\s*track|super\\s*deluxe|platinum|complete|remaster(?:ed)?|explicit|clean)[^)]*\\)",
+            RegexOption.IGNORE_CASE,
+        )
+    // Vibra: preserve all Unicode letters & digits (CJK, Kana, Hangul, Cyrillic, Arabic, Greek, Latin).
+    private val NON_ALNUM_UNICODE_PATTERN = Regex("[^\\p{L}\\p{N}\\s]")
     private val MULTI_SPACE_PATTERN = Regex("\\s+")
 
-    private const val NORM_CACHE_MAX_SIZE = 256
+    private const val NORM_CACHE_MAX_SIZE = 512
     private const val EARLY_EXIT_THRESHOLD = 0.95
 
-    /**
-     * LRU cache for normalized strings. Avoids re-running 7 regex replacements
-     * on the same Spotify title/artist across multiple candidate comparisons.
-     * Bounded to [NORM_CACHE_MAX_SIZE] entries to limit memory usage.
-     */
+    private val cacheLock = Any()
+
+    /** Bounded, thread-safe LRU cache for normalized strings. */
     private val normalizeCache =
-        object : LinkedHashMap<String, String>(
-            NORM_CACHE_MAX_SIZE,
-            0.75f,
-            true,
-        ) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > NORM_CACHE_MAX_SIZE
+        object : LinkedHashMap<String, String>(NORM_CACHE_MAX_SIZE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > NORM_CACHE_MAX_SIZE
         }
 
-    /**
-     * LRU cache for pre-computed bigram sets. Avoids re-creating Set<String>
-     * on every stringSimilarity call for the same normalized string.
-     */
+    /** Bounded, thread-safe LRU cache for pre-computed bigram sets. */
     private val bigramCache =
-        object : LinkedHashMap<String, Set<String>>(
-            NORM_CACHE_MAX_SIZE,
-            0.75f,
-            true,
-        ) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?): Boolean = size > NORM_CACHE_MAX_SIZE
+        object : LinkedHashMap<String, Set<String>>(NORM_CACHE_MAX_SIZE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?): Boolean =
+                size > NORM_CACHE_MAX_SIZE
         }
 
-    /**
-     * Pre-computed data for one side of a match comparison.
-     * Created once per Spotify track and reused across all candidates.
-     */
     data class PrecomputedTrack(
         val normalizedTitle: String,
         val titleBigrams: Set<String>,
@@ -67,43 +63,30 @@ object SpotifyMapper {
         val durationMs: Int,
     )
 
-    /**
-     * Builds a YouTube search query from a Spotify track.
-     * The query is optimized for finding the matching song on YouTube Music.
-     */
     fun buildSearchQuery(track: SpotifyTrack): String {
-        val artist =
-            track.artists
-                .firstOrNull()
-                ?.name
-                .orEmpty()
+        val artist = track.artists.firstOrNull()?.name.orEmpty()
         val title = track.name
         return if (artist.isEmpty()) title else "$artist $title"
     }
 
-    /**
-     * Returns the best thumbnail URL from a Spotify playlist, preferring medium resolution.
-     */
+    fun buildCleanSearchQuery(track: SpotifyTrack): String {
+        val artist = normalizeArtist(track.artists.firstOrNull()?.name.orEmpty())
+        val title = normalizeTitle(track.name)
+        return listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ")
+    }
+
     fun getPlaylistThumbnail(playlist: SpotifyPlaylist): String? =
         playlist.images.let { images ->
-            // Prefer 300x300 or similar medium size, fallback to first
             images.firstOrNull { it.width in 200..400 }?.url
                 ?: images.firstOrNull()?.url
         }
 
-    /**
-     * Returns the best thumbnail URL from a Spotify track's album art.
-     */
     fun getTrackThumbnail(track: SpotifyTrack): String? =
         track.album?.images?.let { images ->
             images.firstOrNull { it.width in 200..400 }?.url
                 ?: images.firstOrNull()?.url
         }
 
-    /**
-     * Pre-computes normalized title/artist and their bigrams for a Spotify track.
-     * Call once before scoring against multiple candidates to avoid redundant work.
-     */
     fun precompute(
         title: String,
         artist: String,
@@ -120,10 +103,6 @@ object SpotifyMapper {
         )
     }
 
-    /**
-     * Computes a match confidence score (0.0 - 1.0) between a Spotify track and
-     * a candidate result based on title, artist, and duration similarity.
-     */
     fun matchScore(
         spotifyTitle: String,
         spotifyArtist: String,
@@ -131,36 +110,14 @@ object SpotifyMapper {
         candidateTitle: String,
         candidateArtist: String,
         candidateDurationSec: Int?,
-    ): Double {
-        val normSpotifyTitle = cachedNormalize(spotifyTitle)
-        val normCandidateTitle = cachedNormalize(candidateTitle)
-        val normSpotifyArtist = cachedNormalize(spotifyArtist)
-        val normCandidateArtist = cachedNormalize(candidateArtist)
+    ): Double =
+        matchScorePrecomputed(
+            precomputed = precompute(spotifyTitle, spotifyArtist, spotifyDurationMs),
+            candidateTitle = candidateTitle,
+            candidateArtist = candidateArtist,
+            candidateDurationSec = candidateDurationSec,
+        )
 
-        val titleScore =
-            bigramSimilarity(
-                normSpotifyTitle,
-                cachedBigrams(normSpotifyTitle),
-                normCandidateTitle,
-                cachedBigrams(normCandidateTitle),
-            )
-        val artistScore =
-            bigramSimilarity(
-                normSpotifyArtist,
-                cachedBigrams(normSpotifyArtist),
-                normCandidateArtist,
-                cachedBigrams(normCandidateArtist),
-            )
-
-        val durationScore = durationScore(spotifyDurationMs, candidateDurationSec)
-        return titleScore * 0.45 + artistScore * 0.35 + durationScore * 0.20
-    }
-
-    /**
-     * Scores a candidate against pre-computed Spotify track data.
-     * This is the fast path: normalization and bigrams for the Spotify side
-     * are computed once and reused across all candidates.
-     */
     fun matchScorePrecomputed(
         precomputed: PrecomputedTrack,
         candidateTitle: String,
@@ -171,14 +128,14 @@ object SpotifyMapper {
         val normCandidateArtist = cachedNormalize(candidateArtist)
 
         val titleScore =
-            bigramSimilarity(
+            stringSimilarity(
                 precomputed.normalizedTitle,
                 precomputed.titleBigrams,
                 normCandidateTitle,
                 cachedBigrams(normCandidateTitle),
             )
         val artistScore =
-            bigramSimilarity(
+            stringSimilarity(
                 precomputed.normalizedArtist,
                 precomputed.artistBigrams,
                 normCandidateArtist,
@@ -189,14 +146,72 @@ object SpotifyMapper {
         return titleScore * 0.45 + artistScore * 0.35 + durationScore * 0.20
     }
 
-    /** Threshold above which we consider a match good enough to skip remaining candidates. */
+    /** Scores two artist names with Kana-safe Unicode normalization. */
+    fun artistMatchScore(
+        firstName: String,
+        secondName: String,
+    ): Double {
+        val a = normalizeArtist(firstName)
+        val b = normalizeArtist(secondName)
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        return stringSimilarity(a, cachedBigrams(a), b, cachedBigrams(b))
+    }
+
+    /** Scores two albums by title (with edition suffix stripping), primary artist, and optional year. */
+    fun albumMatchScore(
+        titleA: String,
+        artistA: String,
+        yearA: Int?,
+        titleB: String,
+        artistB: String,
+        yearB: Int?,
+    ): Double {
+        val normTitleA = normalizeAlbumTitle(titleA)
+        val normTitleB = normalizeAlbumTitle(titleB)
+        if (normTitleA.isEmpty() || normTitleB.isEmpty()) return 0.0
+        val titleScore = stringSimilarity(normTitleA, cachedBigrams(normTitleA), normTitleB, cachedBigrams(normTitleB))
+
+        val normArtistA = normalizeArtist(artistA)
+        val normArtistB = normalizeArtist(artistB)
+        val artistScore =
+            if (normArtistA.isEmpty() || normArtistB.isEmpty()) {
+                0.5
+            } else {
+                stringSimilarity(normArtistA, cachedBigrams(normArtistA), normArtistB, cachedBigrams(normArtistB))
+            }
+
+        val yearScore =
+            when {
+                yearA == null || yearB == null -> 0.7
+                yearA == yearB -> 1.0
+                kotlin.math.abs(yearA - yearB) == 1 -> 0.85
+                else -> 0.0
+            }
+        return titleScore * 0.55 + artistScore * 0.35 + yearScore * 0.10
+    }
+
+    /** Normalized key for artist fusion and local lookup. */
+    fun normalizeArtist(name: String): String =
+        normalizeUnicodeText(name.replace(TOPIC_SUFFIX_PATTERN, ""))
+
+    /** Normalized key for album fusion (strips edition/remaster tags). */
+    fun normalizeAlbumTitle(title: String): String =
+        normalizeUnicodeText(
+            title
+                .replace(EDITION_PAREN_PATTERN, "")
+                .replace(BRACKET_PATTERN, ""),
+        )
+
+    /** Normalized key for playlist name comparison during smart fusion. */
+    fun normalizePlaylistName(name: String): String = normalizeUnicodeText(name)
+
     fun earlyExitThreshold(): Double = EARLY_EXIT_THRESHOLD
 
     private fun durationScore(
         spotifyDurationMs: Int,
         candidateDurationSec: Int?,
     ): Double {
-        if (candidateDurationSec == null || spotifyDurationMs <= 0) return 0.5
+        if (candidateDurationSec == null || candidateDurationSec <= 0 || spotifyDurationMs <= 0) return 0.5
         val diff = kotlin.math.abs(spotifyDurationMs / 1000 - candidateDurationSec)
         return when {
             diff <= 2 -> 1.0
@@ -207,47 +222,74 @@ object SpotifyMapper {
         }
     }
 
-    /**
-     * Normalizes a title for comparison, with LRU caching.
-     */
     private fun cachedNormalize(title: String): String {
-        normalizeCache[title]?.let { return it }
+        synchronized(cacheLock) {
+            normalizeCache[title]?.let { return it }
+        }
         val normalized = normalizeTitle(title)
-        normalizeCache[title] = normalized
+        synchronized(cacheLock) {
+            normalizeCache[title] = normalized
+        }
         return normalized
     }
 
-    /**
-     * Returns cached bigrams for a normalized string.
-     */
     private fun cachedBigrams(normalized: String): Set<String> {
-        bigramCache[normalized]?.let { return it }
+        synchronized(cacheLock) {
+            bigramCache[normalized]?.let { return it }
+        }
         val bigrams = if (normalized.length < 2) emptySet() else normalized.windowed(2).toSet()
-        bigramCache[normalized] = bigrams
+        synchronized(cacheLock) {
+            bigramCache[normalized] = bigrams
+        }
         return bigrams
     }
 
-    private fun normalizeTitle(title: String): String =
-        title
-            .lowercase()
-            .replace(FEAT_PATTERN, "")
-            .replace(FT_PATTERN, "")
-            .replace(BRACKET_PATTERN, "")
-            .replace(REMASTER_PATTERN, "")
-            .replace(REMIX_PATTERN, "")
-            .replace(NON_ALNUM_PATTERN, "")
+    /**
+     * Kana-safe Unicode normalization:
+     * 1. Full NFKC normalizes fullwidth ASCII, ligatures, AND halfwidth katakana (e.g. `ｶﾞ` -> `ガ`).
+     * 2. NFKD decomposes diacritics on Latin/European scripts.
+     * 3. Strips `Mn` combining marks EXCEPT Japanese kana dakuten/handakuten (`\u3099`, `\u309A`)
+     *    so voiced kana stay distinct (`が` != `か`, `ば` != `ぱ` != `は`).
+     * 4. Recomposes to NFC so kana & Hangul stay canonical.
+     */
+    fun normalizeUnicodeText(input: String): String {
+        val nfkc = Normalizer.normalize(input, Normalizer.Form.NFKC)
+        val nfkd = Normalizer.normalize(nfkc, Normalizer.Form.NFKD)
+        val filtered =
+            buildString(nfkd.length) {
+                for (ch in nfkd) {
+                    val keepKanaVoice = ch == '\u3099' || ch == '\u309A'
+                    if (keepKanaVoice || Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+                        append(ch)
+                    }
+                }
+            }
+        return Normalizer
+            .normalize(filtered, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+            .replace(NON_ALNUM_UNICODE_PATTERN, " ")
             .replace(MULTI_SPACE_PATTERN, " ")
             .trim()
+    }
 
-    /**
-     * Dice coefficient using pre-computed bigram sets.
-     */
-    private fun bigramSimilarity(
+    internal fun normalizeTitle(title: String): String =
+        normalizeUnicodeText(
+            title
+                .replace(FEAT_PATTERN, "")
+                .replace(BRACKET_PATTERN, "")
+                .replace(NOISE_PAREN_PATTERN, "")
+                .replace(REMASTER_PATTERN, "")
+                .replace(REMIX_PATTERN, "")
+                .replace(TOPIC_SUFFIX_PATTERN, ""),
+        )
+
+    private fun stringSimilarity(
         a: String,
         bigramsA: Set<String>,
         b: String,
         bigramsB: Set<String>,
     ): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
         if (a == b) return 1.0
         if (bigramsA.isEmpty() || bigramsB.isEmpty()) return 0.0
         val intersection = bigramsA.count { it in bigramsB }

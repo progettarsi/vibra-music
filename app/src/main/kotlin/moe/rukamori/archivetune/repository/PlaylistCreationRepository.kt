@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
+import moe.rukamori.archivetune.constants.SpotifyBilateralSyncKey
+import moe.rukamori.archivetune.constants.SpotifySpDcKey
 import moe.rukamori.archivetune.constants.YtmSyncKey
 import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
 import moe.rukamori.archivetune.utils.dataStore
@@ -36,12 +38,13 @@ class PlaylistCreationRepository
         suspend fun getAvailability(): PlaylistCreationAvailability =
             withContext(Dispatchers.IO) {
                 val preferences = context.dataStore.data.first()
-                val isSignedIn = hasYouTubeLoginCookie(preferences[InnerTubeCookieKey].orEmpty())
+                val ytmSignedIn = hasYouTubeLoginCookie(preferences[InnerTubeCookieKey].orEmpty())
+                val spotifySignedIn = !preferences[SpotifySpDcKey].isNullOrBlank()
+                val ytmSync = ytmSignedIn && (preferences[YtmSyncKey] ?: true)
+                val spotifySync = spotifySignedIn && (preferences[SpotifyBilateralSyncKey] != false)
                 PlaylistCreationAvailability(
-                    isSignedIn = isSignedIn,
-                    isSyncEnabled =
-                        isSignedIn &&
-                            (preferences[YtmSyncKey] ?: true),
+                    isSignedIn = ytmSignedIn || spotifySignedIn,
+                    isSyncEnabled = ytmSync || spotifySync,
                 )
             }
 

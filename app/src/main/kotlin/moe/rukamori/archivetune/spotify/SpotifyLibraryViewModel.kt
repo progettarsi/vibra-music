@@ -23,9 +23,13 @@ class SpotifyLibraryViewModel
     @Inject
     constructor(
         private val repository: SpotifyLibraryRepository,
+        spotifySync: app.vibra.spotify.SpotifySyncRepository,
     ) : ViewModel() {
         val playlists: StateFlow<List<SpotifyPlaylist>> =
             repository.playlists.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+        val linkedPlaylistIds: StateFlow<Set<String>> =
+            spotifySync.observeLinkedSpotifyPlaylistIds().stateIn(viewModelScope, SharingStarted.Lazily, emptySet())
 
         val isRefreshing: StateFlow<Boolean> =
             repository.isRefreshing.stateIn(viewModelScope, SharingStarted.Lazily, false)

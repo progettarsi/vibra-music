@@ -26,6 +26,8 @@ object SpotifyHashProvider {
         val hash: String,
         val previousHash: String? = null,
         val source: HashSource = HashSource.HARDCODED,
+        // Vibra: write ops with unverified placeholder hashes stay disabled until refreshed/verified.
+        val verified: Boolean = true,
     )
 
     private val hashes = ConcurrentHashMap<String, GqlHashEntry>()
@@ -45,40 +47,54 @@ object SpotifyHashProvider {
                 "queryArtistOverview" to "5b9e64f43843fa3a9b6a98543600299b0a2cbbbccfdcdcef2402eb9c1017ca4c",
                 "getAlbum" to "b9bfabef66ed756e5e13f68a942deb60bd4125ec1f1be8cc42769dc0259b4b10",
                 "queryWhatsNewFeed" to "3b53dede3c6054e8b7c962dd280eb6761c5d1c82b06b039f4110d76a62b4966b",
-                "addToPlaylist" to "47b2a1234b17748d332dd0431534f22450e9ecbb3d5ddcdacbd83368636a0990",
-                "removeFromPlaylist" to "47b2a1234b17748d332dd0431534f22450e9ecbb3d5ddcdacbd83368636a0990",
-                "moveItemsInPlaylist" to "47b2a1234b17748d332dd0431534f22450e9ecbb3d5ddcdacbd83368636a0990",
                 "editPlaylistAttributes" to "35a1a9ce3a2f4f8c32ee0e24c63c2069c6613c0a0b7e56d0e40dabe69a0b4f80",
-                "addToLibrary" to "7c5a69420e2bfae3da5cc4e14cbc8bb3f6090f80afc00ffc179177f19be3f33d",
-                "removeFromLibrary" to "7c5a69420e2bfae3da5cc4e14cbc8bb3f6090f80afc00ffc179177f19be3f33d",
                 "home" to "23e37f2e58d82d567f27080101d36609009d8c3676457b1086cb0acc55b72a5d",
             )
         defaults.forEach { (op, hash) ->
-            hashes[op] = GqlHashEntry(hash = hash, source = HashSource.HARDCODED)
+            hashes[op] = GqlHashEntry(hash = hash, source = HashSource.HARDCODED, verified = true)
         }
+        // Vibra: legacy upstream placeholder hashes duplicated across distinct mutations are kept
+        // unverified until populated by runtime hash refresh (updateHashes).
+        listOf(
+            "addToPlaylist",
+            "removeFromPlaylist",
+            "moveItemsInPlaylist",
+            "addToLibrary",
+            "removeFromLibrary",
+            "createPlaylist",
+        ).forEach { op ->
+            hashes[op] = GqlHashEntry(hash = "", source = HashSource.HARDCODED, verified = false)
+        }
+    }
+
+    fun hasVerifiedHash(operationName: String): Boolean {
+        val entry = hashes[operationName] ?: return false
+        return entry.verified && entry.hash.isNotBlank()
     }
 
     /**
      * Returns the best available hash for [operationName].
-     * Throws [IllegalStateException] if the operation is unknown
-     * (should never happen — all operations have hardcoded defaults).
+     * Throws [IllegalStateException] if the operation is unknown or unverified.
      */
-    fun getHash(operationName: String): String =
-        hashes[operationName]?.hash
-            ?: error("No hash registered for GQL operation: $operationName")
+    fun getHash(operationName: String): String {
+        val entry = hashes[operationName]
+        if (entry == null || !entry.verified || entry.hash.isBlank()) {
+            error("No verified hash registered for GQL operation: $operationName")
+        }
+        return entry.hash
+    }
 
     /**
      * Returns the previous hash for [operationName], if one was recorded
      * during a hash rotation. Used as a fallback when the current hash
      * returns a PersistedQueryNotFound error.
      */
-    fun getPreviousHash(operationName: String): String? = hashes[operationName]?.previousHash
+    fun getPreviousHash(operationName: String): String? =
+        hashes[operationName]?.previousHash?.takeIf { it.isNotBlank() }
 
     /**
      * Bulk-update hashes from a remote or cached source.
-     * Only overwrites entries whose remote hash differs from the
-     * current hardcoded default, preserving the hardcoded value
-     * as an implicit fallback (always reachable via [loadHardcodedDefaults]).
+     * Supports both existing and newly introduced operations (such as createPlaylist).
      */
     fun updateHashes(
         remoteHashes: Map<String, RemoteHashEntry>,
@@ -87,17 +103,17 @@ object SpotifyHashProvider {
         var updated = 0
         var unchanged = 0
         remoteHashes.forEach { (op, remote) ->
+            if (remote.hash.isBlank()) return@forEach
             val current = hashes[op]
-            if (current != null) {
-                val hashChanged = current.hash != remote.hash
-                if (hashChanged) updated++ else unchanged++
-                hashes[op] =
-                    GqlHashEntry(
-                        hash = remote.hash,
-                        previousHash = remote.previousHash,
-                        source = source,
-                    )
-            }
+            val hashChanged = current == null || !current.verified || current.hash != remote.hash
+            if (hashChanged) updated++ else unchanged++
+            hashes[op] =
+                GqlHashEntry(
+                    hash = remote.hash,
+                    previousHash = remote.previousHash ?: current?.hash?.takeIf { it.isNotBlank() && it != remote.hash },
+                    source = source,
+                    verified = true,
+                )
         }
         return UpdateResult(updated = updated, unchanged = unchanged)
     }

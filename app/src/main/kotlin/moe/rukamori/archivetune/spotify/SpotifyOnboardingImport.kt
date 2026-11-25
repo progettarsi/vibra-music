@@ -59,14 +59,16 @@ fun SpotifyOnboardingLogin(
 class SpotifyOnboardingImport @Inject constructor(
     private val spotifyLibrary: SpotifyLibraryRepository,
     private val database: MusicDatabase,
+    private val libraryActions: app.vibra.library.LibraryActions,
     @ApplicationContext private val context: Context,
 ) {
-    /** One search per distinct name; artists without an exact match are left out. */
+    /** One search per distinct name; individual search errors never abort the entire artist list. */
     suspend fun importFollowedArtists(): Result<List<ImportedArtist>> = withContext(Dispatchers.IO) {
         try {
             val artists = spotifyLibrary.followedArtists().distinctBy { normalizedArtistName(it.name) }
             val imported = artists.filter { it.name.isNotBlank() }.mapNotNull { artist ->
-                val results = YouTube.search(artist.name, YouTube.SearchFilter.FILTER_ARTIST).getOrThrow()
+                val results = runCatching { YouTube.search(artist.name, YouTube.SearchFilter.FILTER_ARTIST).getOrThrow() }.getOrNull()
+                    ?: return@mapNotNull null
                 bestExactArtist(artist.name, results.items.filterIsInstance<ArtistItem>())?.let {
                     ImportedArtist(it.id, it.title, it.thumbnail, artist.id)
                 }
@@ -79,26 +81,24 @@ class SpotifyOnboardingImport @Inject constructor(
         }
     }
 
-    /** Idempotent bookmark, like Follow; when signed in it also subscribes on YouTube Music. */
+    /** Idempotent bookmark routed through LibraryActions so YTM + Spotify stay consistent. */
     suspend fun followArtists(ids: List<String>) = withContext(Dispatchers.IO) {
         val loggedIn = hasYouTubeLoginCookie(context.dataStore.data.first()[InnerTubeCookieKey].orEmpty())
-        ids.distinct().forEach { id ->
-            val existing = database.artist(id).first()?.artist
-            val remote = if (existing == null || (loggedIn && existing.channelId == null)) YouTube.artist(id).getOrThrow().artist else null
-            val artist = existing ?: ArtistEntity(id = id, name = requireNotNull(remote).title,
-                thumbnailUrl = remote.thumbnail, channelId = remote.channelId)
-            database.withTransaction {
-                val stored = database.artist(id).first()?.artist
-                val current = stored ?: artist
-                if (current.bookmarkedAt == null) {
-                    val followed = current.copy(bookmarkedAt = LocalDateTime.now())
-                    if (stored == null) insert(followed) else update(followed)
+        val entities =
+            ids.distinct().mapNotNull { id ->
+                val existing = database.artist(id).first()?.artist
+                val remote =
+                    if (existing == null || (loggedIn && existing.channelId == null)) {
+                        YouTube.artist(id).getOrNull()?.artist
+                    } else {
+                        null
+                    }
+                existing ?: remote?.let {
+                    ArtistEntity(id = id, name = it.title, thumbnailUrl = it.thumbnail, channelId = it.channelId)
                 }
             }
-            if (loggedIn) {
-                val channelId = artist.channelId ?: remote?.channelId ?: YouTube.getChannelId(id)
-                YouTube.subscribeChannel(channelId, true).getOrThrow()
-            }
+        if (entities.isNotEmpty()) {
+            libraryActions.followArtists(entities).getOrThrow()
         }
     }
 }

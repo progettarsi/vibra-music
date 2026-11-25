@@ -213,15 +213,21 @@ class BackupArchiveRepository
             const val SETTINGS_XML_FILENAME = "settings.xml"
             private const val BUFFER_SIZE = 64 * 1024
 
-            /** Vibra: per-account keys carry the account id in their name, so they cannot be listed. */
-            private const val ACCOUNT_PREFERENCE_PREFIX = "spotify_sync_completed_"
+            /** Vibra: per-account and runtime Spotify keys carry dynamic suffixes and must never leak into non-account backups. */
+            private val ACCOUNT_PREFERENCE_PREFIXES: Set<String> =
+                setOf(
+                    "spotify_sync_",
+                    "spotify_cooldown_",
+                    "spotify_hash_",
+                    "spotify_session_",
+                )
 
             fun isExcludedPreference(
                 name: String,
                 excludedKeyNames: Set<String>,
             ): Boolean =
                 name in excludedKeyNames ||
-                    (excludedKeyNames.isNotEmpty() && name.startsWith(ACCOUNT_PREFERENCE_PREFIX))
+                    (excludedKeyNames.isNotEmpty() && ACCOUNT_PREFERENCE_PREFIXES.any { name.startsWith(it) })
 
             val ACCOUNT_PREFERENCE_KEYS: Set<String> =
                 setOf(
@@ -260,6 +266,10 @@ class BackupArchiveRepository
                     "spotify_account_name",
                     "spotify_account_avatar_url",
                     "spotify_library_playlists_cache",
+                    "spotify_session_account_id",
+                    "spotify_session_expired",
+                    "spotify_hash_cache",
+                    "spotify_sync_restore_epoch",
                 )
         }
     }

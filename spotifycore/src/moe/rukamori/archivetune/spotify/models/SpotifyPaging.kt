@@ -18,4 +18,6 @@ data class SpotifyPaging<T>(
     val next: String? = null,
     val previous: String? = null,
     val href: String? = null,
+    // Vibra: raw count returned by Spotify before client-side filtering (prevents early paging cutoff).
+    val rawCount: Int = items.size,
 )

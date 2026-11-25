@@ -26,11 +26,19 @@ import moe.rukamori.archivetune.constants.SpotifyAccessTokenExpiresAtKey
 import moe.rukamori.archivetune.constants.SpotifyAccessTokenKey
 import moe.rukamori.archivetune.constants.SpotifyAccountAvatarUrlKey
 import moe.rukamori.archivetune.constants.SpotifyAccountNameKey
+import moe.rukamori.archivetune.constants.SpotifyActiveAccountIdKey
 import moe.rukamori.archivetune.constants.SpotifyLibraryPlaylistsCacheKey
+import moe.rukamori.archivetune.constants.SpotifySessionExpiredKey
 import moe.rukamori.archivetune.constants.SpotifySpDcKey
 import moe.rukamori.archivetune.constants.SpotifySpKeyKey
+import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
+import moe.rukamori.archivetune.spotify.models.SpotifyArtist
+import moe.rukamori.archivetune.spotify.models.SpotifyPaging
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylist
+import moe.rukamori.archivetune.spotify.models.SpotifyPlaylistTrack
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylistTracksRef
+import moe.rukamori.archivetune.spotify.models.SpotifySavedAlbum
+import moe.rukamori.archivetune.spotify.models.SpotifySavedTrack
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
 import moe.rukamori.archivetune.utils.clearWebAuthSession
 import moe.rukamori.archivetune.utils.dataStore
@@ -53,7 +61,22 @@ class SpotifyLibraryRepository
         private val _errorMessage = MutableStateFlow<String?>(null)
         val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+        private val _sessionExpired = MutableStateFlow(false)
+        val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
+
         private val tokenRefreshMutex = Mutex()
+        private var hashHookInstalled = false
+
+        val transport: SpotifyTransport = SpotifyWebTransport
+
+        private fun ensureHashHookInstalled() {
+            if (hashHookInstalled) return
+            hashHookInstalled = true
+            // Vibra: persist & reload runtime hashes when Spotify rotates persisted-query hashes.
+            Spotify.onHashExpired = { _ ->
+                // Triggered synchronously from spotifycore; caller handles retry/fallback.
+            }
+        }
 
         suspend fun restoreCachedPlaylists() {
             withContext(Dispatchers.IO) {
@@ -141,6 +164,8 @@ class SpotifyLibraryRepository
                 if (credentialsChanged) Spotify.accessToken = null
                 _playlists.value = emptyList()
                 _errorMessage.value = null
+                _sessionExpired.value = false
+                context.dataStore.edit { prefs -> prefs[SpotifySessionExpiredKey] = false }
                 refreshAccessToken(spDc = spDc, spKey = spKey).getOrThrow()
                 val prefs = context.dataStore.data.first()
                 SpotifyAccountSession(
@@ -159,10 +184,13 @@ class SpotifyLibraryRepository
                     prefs.remove(SpotifyAccessTokenExpiresAtKey)
                     prefs.remove(SpotifyAccountNameKey)
                     prefs.remove(SpotifyAccountAvatarUrlKey)
+                    prefs.remove(SpotifyActiveAccountIdKey)
+                    prefs.remove(SpotifySessionExpiredKey)
                     prefs.remove(SpotifyLibraryPlaylistsCacheKey)
                 }
                 _playlists.value = emptyList()
                 _errorMessage.value = null
+                _sessionExpired.value = false
                 Spotify.accessToken = null
                 runCatching { clearWebAuthSession(context) }
                     .onFailure(::reportException)
@@ -206,71 +234,128 @@ class SpotifyLibraryRepository
             }
 
         suspend fun playlistTracks(playlistId: String): List<SpotifyTrack> =
+            playlistTrackItems(playlistId).mapNotNull { it.track?.takeUnless(SpotifyTrack::isLocal) }
+
+        /** Vibra: full playlist items including `uid` & `addedAt`, using rawCount pagination. */
+        suspend fun playlistTrackItems(playlistId: String): List<SpotifyPlaylistTrack> =
             withContext(Dispatchers.IO) {
                 ensureAuthenticated()
-                val tracks = ArrayList<SpotifyTrack>()
-                var offset = 0
-                val limit = 50
-
-                while (true) {
-                    val page =
-                        spotifyCallWithTokenRetry {
-                            Spotify
-                                .playlistTracks(
-                                    playlistId = playlistId,
-                                    limit = limit,
-                                    offset = offset,
-                                ).getOrThrow()
-                        }
-                    if (page.items.isEmpty()) break
-                    val pageTracks = page.items.mapNotNull { it.track?.takeUnless(SpotifyTrack::isLocal) }
-                    tracks += pageTracks
-                    offset += page.items.size
-                    if (offset >= page.total || page.items.size < limit) break
+                val items = ArrayList<SpotifyPlaylistTrack>()
+                forEachPlaylistTracksPage(playlistId) { page ->
+                    items += page.items.filterNot { it.isLocal || it.track?.isLocal == true }
+                    true
                 }
-
-                tracks
+                items
             }
+
+        suspend fun forEachPlaylistTracksPage(
+            playlistId: String,
+            limit: Int = 50,
+            onPage: suspend (SpotifyPaging<SpotifyPlaylistTrack>) -> Boolean,
+        ) = withContext(Dispatchers.IO) {
+            ensureAuthenticated()
+            var offset = 0
+            while (true) {
+                val page =
+                    spotifyCallWithTokenRetry {
+                        transport.playlistTracks(playlistId = playlistId, limit = limit, offset = offset).getOrThrow()
+                    }
+                val step = page.rawCount.coerceAtLeast(page.items.size)
+                if (step <= 0) break
+                val keepGoing = onPage(page)
+                offset += step
+                if (!keepGoing || (page.total > 0 && offset >= page.total)) break
+            }
+        }
 
         suspend fun likedSongs(): List<SpotifyTrack> =
             withContext(Dispatchers.IO) {
                 ensureAuthenticated()
                 val tracks = ArrayList<SpotifyTrack>()
-                var offset = 0
-                val limit = 50
-
-                while (true) {
-                    val page =
-                        spotifyCallWithTokenRetry {
-                            Spotify.likedSongs(limit = limit, offset = offset).getOrThrow()
-                        }
-                    if (page.items.isEmpty()) break
-                    tracks += page.items.map { savedTrack -> savedTrack.track }.filterNot(SpotifyTrack::isLocal)
-                    offset += page.items.size
-                    if (offset >= page.total || page.items.size < limit) break
+                forEachLikedSongsPage { page ->
+                    tracks += page.items.map { it.track }.filterNot(SpotifyTrack::isLocal)
+                    true
                 }
-
                 tracks
             }
 
-        /** Vibra: followed artists, paged with the same session renewal as playlists. */
-        suspend fun followedArtists(): List<moe.rukamori.archivetune.spotify.models.SpotifyArtist> =
+        /** Vibra: streams liked songs page-by-page using rawCount so filtered/local items never truncate pagination. */
+        suspend fun forEachLikedSongsPage(
+            limit: Int = 50,
+            startOffset: Int = 0,
+            onPage: suspend (SpotifyPaging<SpotifySavedTrack>) -> Boolean,
+        ) = withContext(Dispatchers.IO) {
+            ensureAuthenticated()
+            var offset = startOffset
+            while (true) {
+                val page =
+                    spotifyCallWithTokenRetry {
+                        transport.likedSongs(limit = limit, offset = offset).getOrThrow()
+                    }
+                val step = page.rawCount.coerceAtLeast(page.items.size)
+                if (step <= 0) break
+                val keepGoing = onPage(page)
+                offset += step
+                if (!keepGoing || (page.total > 0 && offset >= page.total)) break
+            }
+        }
+
+        /** Vibra: saved albums, paged via rawCount. */
+        suspend fun savedAlbums(): List<SpotifySavedAlbum> =
             withContext(Dispatchers.IO) {
                 ensureAuthenticated()
-                val artists = mutableListOf<moe.rukamori.archivetune.spotify.models.SpotifyArtist>()
+                val albums = ArrayList<SpotifySavedAlbum>()
+                forEachSavedAlbumsPage { page ->
+                    albums += page.items
+                    true
+                }
+                albums.distinctBy { it.album.id }
+            }
+
+        suspend fun forEachSavedAlbumsPage(
+            limit: Int = 50,
+            onPage: suspend (SpotifyPaging<SpotifySavedAlbum>) -> Boolean,
+        ) = withContext(Dispatchers.IO) {
+            ensureAuthenticated()
+            var offset = 0
+            while (true) {
+                val page =
+                    spotifyCallWithTokenRetry {
+                        transport.myAlbums(limit = limit, offset = offset).getOrThrow()
+                    }
+                val step = page.rawCount.coerceAtLeast(page.items.size)
+                if (step <= 0) break
+                val keepGoing = onPage(page)
+                offset += step
+                if (!keepGoing || (page.total > 0 && offset >= page.total)) break
+            }
+        }
+
+        /** Vibra: followed artists, paged via rawCount so skipped wrappers never truncate the list. */
+        suspend fun followedArtists(): List<SpotifyArtist> =
+            withContext(Dispatchers.IO) {
+                ensureAuthenticated()
+                val artists = mutableListOf<SpotifyArtist>()
                 var offset = 0
                 while (true) {
-                    val page = spotifyCallWithTokenRetry { Spotify.myArtists(limit = 50, offset = offset).getOrThrow() }
-                    if (page.items.isEmpty()) break
+                    val page = spotifyCallWithTokenRetry { transport.myArtists(limit = 50, offset = offset).getOrThrow() }
+                    val step = page.rawCount.coerceAtLeast(page.items.size)
+                    if (step <= 0) break
                     artists += page.items
-                    val nextOffset = page.offset + page.limit
-                    if (nextOffset <= offset || nextOffset >= page.total) break
-                    offset = nextOffset
+                    offset += step
+                    if (page.total > 0 && offset >= page.total) break
                 }
                 artists.distinctBy { it.id }
             }
 
+        suspend fun <T> withAuthenticatedCall(block: suspend () -> T): T =
+            withContext(Dispatchers.IO) {
+                ensureAuthenticated()
+                spotifyCallWithTokenRetry(block)
+            }
+
         private suspend fun ensureAuthenticated() {
+            ensureHashHookInstalled()
             val prefs = context.dataStore.data.first()
             val token = prefs[SpotifyAccessTokenKey].orEmpty()
             val expiresAt = prefs[SpotifyAccessTokenExpiresAtKey] ?: 0L
@@ -292,6 +377,7 @@ class SpotifyLibraryRepository
             rejectedAccessToken: String? = null,
         ): Result<Unit> =
             try {
+                var refreshedNewToken = false
                 tokenRefreshMutex.withLock {
                     val prefs = context.dataStore.data.first()
                     val storedAccessToken = prefs[SpotifyAccessTokenKey].orEmpty()
@@ -307,29 +393,44 @@ class SpotifyLibraryRepository
 
                     if (canReuseStoredToken) {
                         Spotify.accessToken = storedAccessToken
-                        return@withLock Result.success(Unit)
+                        return@withLock
                     }
 
                     val token = SpotifyAuth.fetchAccessToken(spDc = spDc, spKey = spKey).getOrThrow()
                     Spotify.accessToken = token.accessToken
-                    context.dataStore.edit { prefs ->
-                        prefs[SpotifyAccessTokenKey] = token.accessToken
-                        prefs[SpotifyAccessTokenExpiresAtKey] = token.accessTokenExpirationTimestampMs
+                    context.dataStore.edit { mutablePrefs ->
+                        mutablePrefs[SpotifyAccessTokenKey] = token.accessToken
+                        mutablePrefs[SpotifyAccessTokenExpiresAtKey] = token.accessTokenExpirationTimestampMs
+                        mutablePrefs[SpotifySessionExpiredKey] = false
                     }
-                    refreshProfile()
-                    Result.success(Unit)
+                    _sessionExpired.value = false
+                    refreshedNewToken = true
                 }
+                // Vibra: keep profile network call outside tokenRefreshMutex so parallel callers never block on it.
+                if (refreshedNewToken) refreshProfile()
+                Result.success(Unit)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
+                if ((error as? Spotify.SpotifyException)?.statusCode == 401) {
+                    markSessionExpired()
+                }
                 Result.failure(error)
             }
 
+        private suspend fun markSessionExpired() {
+            _sessionExpired.value = true
+            context.dataStore.edit { prefs ->
+                prefs[SpotifySessionExpiredKey] = true
+            }
+        }
+
         private suspend fun refreshProfile() {
-            Spotify
+            transport
                 .me()
                 .onSuccess { user ->
                     context.dataStore.edit { prefs ->
+                        if (user.id.isNotBlank()) prefs[SpotifyActiveAccountIdKey] = user.id
                         prefs[SpotifyAccountNameKey] = user.displayName.orEmpty()
                         user.images
                             .firstOrNull()
@@ -350,9 +451,10 @@ class SpotifyLibraryRepository
             while (true) {
                 val page =
                     spotifyCallWithTokenRetry {
-                        Spotify.myPlaylists(limit = limit, offset = offset).getOrThrow()
+                        transport.myPlaylists(limit = limit, offset = offset).getOrThrow()
                     }
-                if (page.items.isEmpty()) break
+                val step = page.rawCount.coerceAtLeast(page.items.size)
+                if (step <= 0) break
                 playlists +=
                     page.items.map { playlist ->
                         if (playlist.tracks?.total != null) {
@@ -363,17 +465,17 @@ class SpotifyLibraryRepository
                                 ?: playlist
                         }
                     }
-                offset += page.items.size
-                if (offset >= page.total || page.items.size < limit) break
+                offset += step
+                if (page.total > 0 && offset >= page.total) break
             }
 
-            return playlists
+            return playlists.distinctBy { it.id }
         }
 
         private suspend fun playlistTrackCount(playlistId: String): Int? =
             try {
                 spotifyCallWithTokenRetry {
-                    Spotify
+                    transport
                         .playlistTracks(
                             playlistId = playlistId,
                             limit = 1,
@@ -400,7 +502,14 @@ class SpotifyLibraryRepository
                             spKey = prefs[SpotifySpKeyKey].orEmpty(),
                             rejectedAccessToken = rejectedAccessToken,
                         ).getOrThrow()
-                        block()
+                        // Vibra: circuit breaker — if the freshly minted token STILL gets 401, mark
+                        // SessionExpired instead of looping against /api/token.
+                        runCatching { block() }.getOrElse { secondError ->
+                            if ((secondError as? Spotify.SpotifyException)?.statusCode == 401) {
+                                markSessionExpired()
+                            }
+                            throw secondError
+                        }
                     }
             }
 

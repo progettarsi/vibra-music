@@ -572,6 +572,13 @@ val SpotifyAccountNameKey = stringPreferencesKey("spotify_account_name")
 val SpotifyAccountAvatarUrlKey = stringPreferencesKey("spotify_account_avatar_url")
 val ShowSpotifyPlaylistsKey = booleanPreferencesKey("show_spotify_playlists")
 val SpotifyLibraryPlaylistsCacheKey = stringPreferencesKey("spotify_library_playlists_cache")
+// Vibra: bilateral Spotify sync settings & account-scoped runtime metadata.
+val SpotifyBilateralSyncKey = booleanPreferencesKey("vibra_spotify_bilateral_sync")
+val SpotifyMirrorRemovalsKey = booleanPreferencesKey("vibra_spotify_mirror_removals")
+val SpotifyActiveAccountIdKey = stringPreferencesKey("spotify_session_account_id")
+val SpotifySessionExpiredKey = booleanPreferencesKey("spotify_session_expired")
+val SpotifyHashCacheKey = stringPreferencesKey("spotify_hash_cache")
+val SpotifyRestoreEpochKey = longPreferencesKey("spotify_sync_restore_epoch")
 
 val WebClientPoTokenEnabledKey = booleanPreferencesKey("webClientPoTokenEnabled")
 val PoTokenGvsKey = stringPreferencesKey("poTokenGvs")

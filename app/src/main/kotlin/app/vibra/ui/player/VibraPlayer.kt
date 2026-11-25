@@ -90,6 +90,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Paint
@@ -315,6 +316,31 @@ fun VibraPlayerSheet(
     val screenCornerPixels = screenCorners.pixels(LocalDensity.current)
     val spin = LocalPlaybackSpin.current
     val accent = rememberArtworkAccent(metadata.thumbnailUrl)
+    val autoDjTransition by connection.autoDjTransition.collectAsStateWithLifecycle()
+    val autoDjOutgoingAccent =
+        rememberArtworkAccent(
+            if (autoDjTransition.active) autoDjTransition.outgoingThumbnailUrl else metadata.thumbnailUrl,
+        )
+    val autoDjIncomingAccent =
+        rememberArtworkAccent(
+            if (autoDjTransition.active) autoDjTransition.incomingThumbnailUrl else metadata.thumbnailUrl,
+        )
+    val autoDjAccentBrush =
+        if (autoDjTransition.active) {
+            val frame =
+                AutoDjTransitionKinematics.sample(
+                    progress = autoDjTransition.progress,
+                    durationMs = autoDjTransition.durationMs,
+                    floatAmpFraction = 0f,
+                )
+            AutoDjTransitionKinematics.blendedAccentBrush(
+                outgoing = autoDjOutgoingAccent.color,
+                incoming = autoDjIncomingAccent.color,
+                accentBlend = frame.accentBlend,
+            )
+        } else {
+            null
+        }
 
     CompositionLocalProvider(LocalPlayerAccent provides accent, LocalSleepTimerPanel provides timerPanel) {
         BoxWithConstraints(
@@ -684,6 +710,17 @@ fun VibraPlayerSheet(
                         }
                     }
                 }
+                if (autoDjTransition.active && !landscape) {
+                    coverSlot?.let { slot ->
+                        AutoDjTransitionOverlay(
+                            transition = autoDjTransition,
+                            coverSlot = slot,
+                            outgoingAccent = autoDjOutgoingAccent,
+                            incomingAccent = autoDjIncomingAccent,
+                            visibility = { ((sheet.progress - 0.5f) / 0.5f).coerceIn(0f, 1f) * (1f - lyrics()) },
+                        )
+                    }
+                }
                 if (!landscape) {
                     // Lyrics read on a darker backdrop: the darkening the whole cover needs for white
                     // text (the backdrop itself is darkened only behind the controls), and a little more.
@@ -715,6 +752,7 @@ fun VibraPlayerSheet(
                             renderEffect = timerBlurEffect(timerBlurRadius())
                         }.onPlaced { timerPanel.buttonLayer = it },
                 ) {
+                    val autoDjMaxTitleBlurPx = with(density) { 9.dp.toPx() }
                     PlayerContent(
                         connection = connection,
                         nowPlaying = nowPlaying,
@@ -735,6 +773,19 @@ fun VibraPlayerSheet(
                         titleFlight = titleFlight,
                         coverGesture = coverSwipeGesture,
                         lyrics = lyrics,
+                        autoDjTitleBlurPx = {
+                            if (!autoDjTransition.active) {
+                                0f
+                            } else {
+                                AutoDjTransitionKinematics
+                                    .sample(
+                                        progress = autoDjTransition.progress,
+                                        durationMs = autoDjTransition.durationMs,
+                                        floatAmpFraction = 0f,
+                                    ).metadataBlurFraction * autoDjMaxTitleBlurPx
+                            }
+                        },
+                        autoDjAccentBrush = autoDjAccentBrush,
                     )
 
                     FlyingMiniText(metadata = metadata, flight = titleFlight, sheet = sheet, scroll = miniTitleScroll)
@@ -1161,6 +1212,8 @@ private fun PlayerContent(
     titleFlight: TitleFlight,
     coverGesture: Modifier,
     lyrics: () -> Float,
+    autoDjTitleBlurPx: () -> Float = { 0f },
+    autoDjAccentBrush: Brush? = null,
 ) {
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
@@ -1242,7 +1295,10 @@ private fun PlayerContent(
                         }
                         // The mirror of FlyingMiniText: starts where (and as small as)
                         // the mini-player text is, lands in place at full size.
-                        alpha = titleFlight.crossfade() * (1f - lyrics())
+                        val djBlur = autoDjTitleBlurPx()
+                        val djBlurNorm = (djBlur / 24f).coerceIn(0f, 1f)
+                        alpha = titleFlight.crossfade() * (1f - lyrics()) * (1f - djBlurNorm * 0.25f)
+                        renderEffect = timerBlurEffect(djBlur)
                         val rest = 1f - titleFlight.progress()
                         val mini = titleFlight.miniText()
                         val miniTop = mini.center.y - size.height / titleFlight.scale / 2f
@@ -1263,6 +1319,7 @@ private fun PlayerContent(
             compact = landscape,
             lyrics = lyrics,
             shown = { sheet.isOpenOrOpening },
+            autoDjAccentBrush = autoDjAccentBrush,
         )
     }
 
@@ -1599,6 +1656,7 @@ private fun PlayerProgressSection(
     isPlaying: Boolean,
     mediaId: String?,
     fillColor: Color,
+    fillBrush: Brush? = null,
     shown: () -> Boolean,
 ) {
     val position = rememberPlaybackPosition(connection.player, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
@@ -1615,6 +1673,7 @@ private fun PlayerProgressSection(
         },
         trackColor = OnBackdrop.copy(alpha = 0.24f),
         fillColor = fillColor,
+        fillBrush = fillBrush,
         wavy = isPlaying,
         waveMoving = shown,
     )
@@ -1661,6 +1720,7 @@ private fun PlayerControls(
     compact: Boolean,
     lyrics: () -> Float,
     shown: () -> Boolean,
+    autoDjAccentBrush: Brush? = null,
 ) {
     val haptics = rememberVibraHaptics()
     val accent = LocalPlayerAccent.current
@@ -1676,6 +1736,7 @@ private fun PlayerControls(
         isPlaying = nowPlaying.isPlaying,
         mediaId = metadata.id,
         fillColor = accent.color,
+        fillBrush = autoDjAccentBrush,
         shown = shown,
     )
 
@@ -1712,6 +1773,7 @@ private fun PlayerControls(
             onClick = connection::togglePlayPause,
             size = TransportPlayButton,
             containerColor = accent.color,
+            containerBrush = autoDjAccentBrush,
             contentColor = accent.on,
         )
         SkipButton(

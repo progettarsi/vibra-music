@@ -541,6 +541,8 @@ class MusicService :
     private var activeOutgoingDeckIndex = 0
     private var activeIncomingDeckIndex = 1
     private var instantSmartCommitJob: Job? = null
+    private var autoDjVisualSeq = 0L
+    val autoDjTransition = MutableStateFlow(app.vibra.domain.playback.AutoDjVisualTransition())
 
     private data class CrossfadeConfig(
         val enabled: Boolean,
@@ -2514,6 +2516,27 @@ class MusicService :
                     var lastTickMs = android.os.SystemClock.elapsedRealtime()
                     var lastOutSpeed = 1.0f
                     var lastOutSpeedUpdateMs = -1L
+                    val emitAutoDjVisual = autoDjEnabled || useAutoDjDsp
+                    val visualTransitionId = if (emitAutoDjVisual) ++autoDjVisualSeq else 0L
+                    val outgoingThumbUrl =
+                        currentMediaMetadata.value?.thumbnailUrl
+                            ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.artworkUri?.toString()
+                    val incomingThumbUrl =
+                        (targetItem.localConfiguration?.tag as? MediaMetadata)?.thumbnailUrl
+                            ?: targetItem.mediaMetadata.artworkUri?.toString()
+                    if (emitAutoDjVisual) {
+                        autoDjTransition.value =
+                            app.vibra.domain.playback.AutoDjVisualTransition(
+                                active = true,
+                                transitionId = visualTransitionId,
+                                outgoingMediaId = outgoingMediaId,
+                                outgoingThumbnailUrl = outgoingThumbUrl,
+                                incomingMediaId = target.mediaId,
+                                incomingThumbnailUrl = incomingThumbUrl,
+                                progress = 0f,
+                                durationMs = remainingDurationMs,
+                            )
+                    }
                     while (isActive && elapsedMs < remainingDurationMs) {
                         if (isCastConnected()) {
                             cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
@@ -2530,6 +2553,10 @@ class MusicService :
                             elapsedMs = (elapsedMs + (nowMs - lastTickMs)).coerceAtMost(remainingDurationMs)
                             crossfadeProgress =
                                 (elapsedMs.toFloat() / remainingDurationMs.toFloat()).coerceIn(0f, 1f)
+                            if (emitAutoDjVisual) {
+                                autoDjTransition.value =
+                                    autoDjTransition.value.copy(progress = crossfadeProgress)
+                            }
                             applyDualDeckMixDsp(
                                 progress = crossfadeProgress,
                                 outgoingNorm = outNorm,
@@ -2618,6 +2645,9 @@ class MusicService :
                     inDsp.requestDryBypass(normalizationGain = inNorm)
                     isCrossfading = false
                     crossfadeProgress = 0f
+                    if (emitAutoDjVisual) {
+                        autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+                    }
                     crossfadeOutgoingMediaId = null
                     crossfadeIncomingBaseVolume = 1f
                     crossfadePlaybackRequested = false
@@ -2821,6 +2851,7 @@ class MusicService :
         instantSmartCommitJob = null
         isCrossfading = false
         crossfadeProgress = 0f
+        autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
         crossfadeOutgoingMediaId = null
         crossfadeIncomingBaseVolume = 1f
         crossfadePlaybackRequested = false
@@ -3931,10 +3962,9 @@ class MusicService :
 
 
     private fun toggleLibrary() {
-        database.query {
-            currentSong.value?.let {
-                update(it.song.toggleLibrary())
-            }
+        // Vibra: route through LibraryActions so removing a liked song updates YTM & Spotify atomically.
+        currentSong.value?.let {
+            syncUtils.libraryActions.toggleSongLibrary(it.id)
         }
     }
 

@@ -224,6 +224,26 @@ class LibraryActionsTest {
     }
 
     @Test
+    fun addPlaylistSongsPrependsLocallyAndRemotely() = roomTest { db, actions ->
+        val playlist = PlaylistEntity(name = "Playlist", browseId = "playlist")
+        db.insert(playlist)
+        listOf("old1", "old2", "new1", "new2", "new3").forEach { db.insert(SongEntity(id = it, title = it, duration = 20)) }
+        db.insertPlaylistEntry(PlaylistSongMap(playlistId = playlist.id, songId = "old1", position = 0, setVideoId = "s1"))
+        db.insertPlaylistEntry(PlaylistSongMap(playlistId = playlist.id, songId = "old2", position = 1, setVideoId = "s2"))
+        val remote = FakePlaylistRemote().apply {
+            seed("playlist", "Playlist", listOf(RemotePlaylistEntry("old1", "s1"), RemotePlaylistEntry("old2", "s2")))
+        }
+
+        actions.addPlaylistSongs(playlist.id, listOf("new1", "new2")).getOrThrow()
+        actions.addPlaylistSongs(playlist.id, listOf("new3")).getOrThrow()
+
+        assertEquals(listOf("new3", "new1", "new2", "old1", "old2"), db.playlistEntries(playlist.id).map { it.songId })
+        assertEquals(listOf(0, 1, 2, 3, 4), db.playlistEntries(playlist.id).map { it.position })
+        assertTrue(actions.drain(remote))
+        assertEquals(listOf("new3", "new1", "new2", "old1", "old2"), remote.read("playlist").entries.map { it.videoId })
+    }
+
+    @Test
     fun replayPreservesRemoteAdditionsAndTargetsExactDuplicate() = roomTest { db, actions ->
         val playlist = PlaylistEntity(name = "Playlist", browseId = "playlist")
         db.insert(playlist)
@@ -240,7 +260,7 @@ class LibraryActionsTest {
         }
         val refresh = actions.refreshSnapshot()
         actions.addPlaylistSongs(playlist.id, listOf("added")).getOrThrow()
-        val added = db.playlistEntries(playlist.id).last().id
+        val added = db.playlistEntries(playlist.id).first().id
         actions.movePlaylistSong(playlist.id, added, second, anchor, false).getOrThrow()
         actions.removePlaylistSongs(playlist.id, entryIds = setOf(first)).getOrThrow()
         assertEquals(listOf("same", "added", "anchor"), db.playlistEntries(playlist.id).map { it.songId })

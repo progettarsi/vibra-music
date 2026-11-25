@@ -147,6 +147,7 @@ fun LibraryMixScreen(
     val mostPlayedAlbumUiState by viewModel.mostPlayedAlbumUiState.collectAsStateWithLifecycle()
     val topMixesUiState by viewModel.topMixesUiState.collectAsStateWithLifecycle()
     val spotifyPlaylists by spotifyLibraryViewModel.playlists.collectAsStateWithLifecycle()
+    val linkedSpotifyPlaylistIds by spotifyLibraryViewModel.linkedPlaylistIds.collectAsStateWithLifecycle()
     val (showSpotifyPlaylists) = rememberPreference(ShowSpotifyPlaylistsKey, false)
 
     val filteredPlaylistIds by
@@ -166,9 +167,10 @@ fun LibraryMixScreen(
             }
         }
     val visibleSpotifyPlaylists =
-        remember(showSpotifyPlaylists, spotifyPlaylists) {
+        remember(showSpotifyPlaylists, spotifyPlaylists, linkedSpotifyPlaylistIds) {
             if (showSpotifyPlaylists) {
-                spotifyPlaylists
+                // Vibra: hide raw Spotify playlists already fused/synced into the unified Room library.
+                spotifyPlaylists.filterNot { it.id in linkedSpotifyPlaylistIds }
             } else {
                 emptyList()
             }
@@ -502,10 +504,12 @@ fun LibraryMixScreen(
                                                     interactionSource = interactionSource,
                                                     indication = null,
                                                     onClick = {
+                                                        val browseId = playlist.playlist.browseId
                                                         if (!playlist.playlist.isEditable && playlist.songCount == 0 &&
-                                                            playlist.playlist.remoteSongCount != 0
+                                                            playlist.playlist.remoteSongCount != 0 &&
+                                                            !browseId.isNullOrBlank()
                                                         ) {
-                                                            navController.navigate("online_playlist/${playlist.playlist.browseId}")
+                                                            navController.navigate("online_playlist/$browseId")
                                                         } else {
                                                             navController.navigate("local_playlist/${playlist.id}")
                                                         }

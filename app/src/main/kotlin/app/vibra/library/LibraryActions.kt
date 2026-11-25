@@ -119,6 +119,10 @@ class LibraryActions internal constructor(
     @Volatile
     var onLikeChanged: ((songId: String, liked: Boolean) -> Unit)? = null
 
+    /** Atomic in-transaction bilateral Spotify outbox hook (registered by SpotifySyncRepository). */
+    @Volatile
+    var spotifyHook: app.vibra.spotify.SpotifyMutationHook? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainMutex = Mutex()
     private val playlistOutbox = PlaylistOutbox(
@@ -152,7 +156,11 @@ class LibraryActions internal constructor(
         }
     }
 
-    fun toggleAlbum(album: AlbumEntity, insertIfMissing: Boolean = false): Job = submit {
+    fun toggleAlbum(
+        album: AlbumEntity,
+        insertIfMissing: Boolean = false,
+        suppressSpotifyHook: Boolean = false,
+    ): Job = submit {
         mutate {
             val stored = libraryAlbumEntity(album.id)
             val current = stored ?: album.takeIf { insertIfMissing } ?: return@mutate
@@ -162,6 +170,9 @@ class LibraryActions internal constructor(
                 enqueue(PLAYLIST, current.playlistId, current.id, next.bookmarkedAt != null)
                 if (current.songCount == 0 && next.bookmarkedAt != null) {
                     enqueue(ALBUM_CONTENTS, current.id, current.id, true, account = LOCAL_CONTENTS)
+                }
+                if (!suppressSpotifyHook) {
+                    spotifyQueued = spotifyQueued || (spotifyHook?.onAlbumSavedChangedInTx(database, current.id, next.bookmarkedAt != null) == true)
                 }
             }
         }
@@ -181,13 +192,44 @@ class LibraryActions internal constructor(
         insertIfMissing = true,
     )
 
-    fun toggleArtist(artist: ArtistEntity): Job = submit {
+    fun toggleArtist(
+        artist: ArtistEntity,
+        suppressSpotifyHook: Boolean = false,
+    ): Job = submit {
         mutate {
             val stored = getArtistById(artist.id)
             val current = stored ?: artist
             val next = current.localToggleLike()
             if (stored == null) insert(next) else update(next)
-            if (!current.isLocal) enqueue(CHANNEL, current.channelId ?: current.id, current.id, next.bookmarkedAt != null)
+            if (!current.isLocal) {
+                enqueue(CHANNEL, current.channelId ?: current.id, current.id, next.bookmarkedAt != null)
+                if (!suppressSpotifyHook) {
+                    spotifyQueued = spotifyQueued || (spotifyHook?.onArtistFollowedChangedInTx(database, current.id, next.bookmarkedAt != null) == true)
+                }
+            }
+        }
+    }
+
+    /** Idempotent follow for onboarding/imports: routes DB + YTM + Spotify through LibraryActions. */
+    suspend fun followArtists(
+        artists: List<ArtistEntity>,
+        suppressSpotifyHook: Boolean = false,
+    ): Result<Unit> = localResult {
+        mutate {
+            artists.distinctBy { it.id }.forEach { incoming ->
+                val stored = getArtistById(incoming.id)
+                val current = stored ?: incoming
+                if (current.bookmarkedAt == null) {
+                    val followed = current.copy(bookmarkedAt = LocalDateTime.now())
+                    if (stored == null) insert(followed) else update(followed)
+                    if (!followed.isLocal) {
+                        enqueue(CHANNEL, followed.channelId ?: followed.id, followed.id, true)
+                        if (!suppressSpotifyHook) {
+                            spotifyQueued = spotifyQueued || (spotifyHook?.onArtistFollowedChangedInTx(database, followed.id, true) == true)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -212,6 +254,7 @@ class LibraryActions internal constructor(
                         }
                     }
                 }
+                spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistRemovedInTx(database, current.id) == true)
                 delete(current)
             }
         }
@@ -221,7 +264,10 @@ class LibraryActions internal constructor(
         mutate {
             val entity = PlaylistEntity(name = name, bookmarkedAt = LocalDateTime.now())
             insert(entity)
-            if (publish) queuePublication(entity)
+            if (publish) {
+                if (account != null && syncEnabled) queuePublication(entity)
+                spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistCreatedInTx(database, entity.id, name, publish = true) == true)
+            }
             entity.id
         }
     }
@@ -229,7 +275,10 @@ class LibraryActions internal constructor(
     suspend fun publishPlaylist(id: String): Result<Unit> = localResult {
         mutate {
             val current = requireNotNull(getPlaylistById(id)).playlist
-            if (current.browseId == null && playlistEdits(id).none { it.kind == CREATE }) queuePublication(current)
+            if (account != null && syncEnabled && current.browseId == null && playlistEdits(id).none { it.kind == CREATE }) {
+                queuePublication(current)
+            }
+            spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistCreatedInTx(database, current.id, current.name, publish = true) == true)
         }
     }
 
@@ -247,6 +296,7 @@ class LibraryActions internal constructor(
                         queued = true
                     }
                 }
+                spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistRenamedInTx(database, playlist.id, name) == true)
                 update(playlist.copy(name = name, lastUpdateTime = LocalDateTime.now()))
             }
         }
@@ -257,31 +307,64 @@ class LibraryActions internal constructor(
         songIds: List<String>,
         metadata: List<MediaMetadata> = emptyList(),
         allowDuplicates: Boolean = false,
+        suppressSpotifyHook: Boolean = false,
+        prependToTop: Boolean = true,
     ): Result<List<String>> = localResult {
         mutate {
             val playlist = requireNotNull(getPlaylistById(id)).playlist
             check(playlist.isEditable)
             val edit = playlistEditFor(playlist, ADD)
-            val present = playlistEntries(id).mapTo(mutableSetOf()) { it.songId }
+            val existing = playlistEntries(id)
+            val present = existing.mapTo(mutableSetOf()) { it.songId }
             val songs = if (allowDuplicates) songIds else songIds.filter { present.add(it) }
+            if (songs.isEmpty()) return@mutate emptyList()
             val metadataById = metadata.associateBy { it.id }
-            var position = (maxPlaylistSongPosition(id) ?: -1) + 1
-            songs.forEach { songId ->
-                if (getSongById(songId) == null) insert(requireNotNull(metadataById[songId]))
-                if (edit != null) check(getSongById(songId)?.song?.isLocal == false)
-                val map = PlaylistSongMap(playlistId = id, songId = songId, position = position++)
-                val entryId = insertPlaylistEntry(map).toInt()
-                edit?.let { enqueueEdit(it.forEntry(map.copy(id = entryId)).copy(value = "duplicate".takeIf { allowDuplicates })) }
+            val firstExisting = existing.firstOrNull()
+            val moveEdit = if (prependToTop && edit != null && firstExisting != null) playlistEditFor(playlist, MOVE) else null
+            if (prependToTop) {
+                existing.forEachIndexed { index, entry ->
+                    val shifted = index + songs.size
+                    if (entry.position != shifted) update(entry.copy(position = shifted))
+                }
             }
-            if (songs.isNotEmpty()) update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
+            var appendPosition = (existing.maxOfOrNull { it.position } ?: -1) + 1
+            songs.forEachIndexed { index, songId ->
+                if (getSongById(songId) == null) insert(requireNotNull(metadataById[songId]))
+                val isLocalSong = getSongById(songId)?.song?.isLocal == true
+                val position = if (prependToTop) index else appendPosition++
+                val map = PlaylistSongMap(playlistId = id, songId = songId, position = position)
+                val entryId = insertPlaylistEntry(map).toInt()
+                val entry = map.copy(id = entryId)
+                // Vibra: never crash when adding a device-local song to a fused playlist; only enqueue YTM for remote tracks.
+                if (edit != null && !isLocalSong) {
+                    enqueueEdit(itEditFor(edit, entry, allowDuplicates))
+                    moveEdit?.let { move ->
+                        enqueueEdit(
+                            move.forEntry(entry).copy(
+                                afterId = firstExisting!!.id,
+                                afterSetId = firstExisting.setVideoId,
+                                toEnd = false,
+                            ),
+                        )
+                    }
+                }
+            }
+            update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
+            if (!suppressSpotifyHook) {
+                spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistSongsAddedInTx(database, playlist.id, songs) == true)
+            }
             songs
         }
     }
+
+    private fun itEditFor(edit: PlaylistEdit, map: PlaylistSongMap, allowDuplicates: Boolean): PlaylistEdit =
+        edit.forEntry(map).copy(value = "duplicate".takeIf { allowDuplicates })
 
     suspend fun removePlaylistSongs(
         id: String,
         songIds: Set<String> = emptySet(),
         entryIds: Set<Int> = emptySet(),
+        suppressSpotifyHook: Boolean = false,
     ): Result<Unit> = localResult {
         mutate {
             val playlist = requireNotNull(getPlaylistById(id)).playlist
@@ -294,7 +377,12 @@ class LibraryActions internal constructor(
                 delete(entry)
             }
             kept.forEachIndexed { index, entry -> if (entry.position != index) update(entry.copy(position = index)) }
-            if (removed.isNotEmpty()) update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
+            if (removed.isNotEmpty()) {
+                update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
+                if (!suppressSpotifyHook) {
+                    spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistSongsRemovedInTx(database, playlist.id, removed.map { it.songId }) == true)
+                }
+            }
         }
     }
 
@@ -322,6 +410,19 @@ class LibraryActions internal constructor(
                         afterId = after?.id, afterSetId = after?.setVideoId, toEnd = toEnd,
                     ))
                 }
+                spotifyQueued = spotifyQueued || (
+                    spotifyHook?.onPlaylistSongMovedInTx(
+                        database = database,
+                        playlistId = playlist.id,
+                        songId = entry.songId,
+                        entryId = entry.id,
+                        beforeEntryId = before?.id,
+                        afterEntryId = after?.id,
+                        beforeSongId = before?.songId,
+                        afterSongId = after?.songId,
+                        toEnd = toEnd,
+                    ) == true
+                )
                 update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
             }
         }
@@ -340,8 +441,8 @@ class LibraryActions internal constructor(
             mutate {
                 val playlist = requireNotNull(getPlaylistById(id)).playlist
                 check(playlist.isEditable)
-                val edit = requireNotNull(playlistEditFor(playlist, COVER))
-                enqueueEdit(edit.copy(value = name))
+                // Vibra: allow local & Spotify-only playlists to keep custom covers when YTM is signed out.
+                playlistEditFor(playlist, COVER)?.let { edit -> enqueueEdit(edit.copy(value = name)) }
                 update(playlist.copy(thumbnailUrl = file?.let { Uri.fromFile(it).toString() }, lastUpdateTime = LocalDateTime.now()))
             }
         } catch (error: Exception) {
@@ -460,12 +561,14 @@ class LibraryActions internal constructor(
             if (pending != null && pending.completedAt == null) {
                 enqueue(CONTENTS, current.browseId, current.id, next.bookmarkedAt != null, account = LOCAL_CONTENTS)
             }
+            spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistBookmarkToggledInTx(database, current.id, next.bookmarkedAt != null) == true)
         }
     }
 
     suspend fun changeSong(
         id: String,
         metadata: MediaMetadata? = null,
+        suppressSpotifyHook: Boolean = false,
         transform: (SongEntity) -> SongEntity,
     ): Result<SongEntity> = localResult {
         mutate {
@@ -477,9 +580,35 @@ class LibraryActions internal constructor(
             if (current != next) {
                 update(next)
                 if (!current.isLocal) enqueue(VIDEO, id, id, next.liked)
-                if (current.liked != next.liked) onLikeChanged?.invoke(id, next.liked)
+                if (current.liked != next.liked) {
+                    onLikeChanged?.invoke(id, next.liked)
+                    if (!current.isLocal && !suppressSpotifyHook) {
+                        spotifyQueued = spotifyQueued || (spotifyHook?.onSongLikeChangedInTx(database, id, next.liked) == true)
+                    }
+                }
             }
             next
+        }
+    }
+
+    /**
+     * Routes `SongEntity.toggleLibrary()` through LibraryActions so removing a liked song from
+     * library also notifies YTM, AlgoEngine, and Spotify outbox atomically (closes direct DB bypasses).
+     */
+    fun toggleSongLibrary(id: String): Job = submit {
+        mutate {
+            val current = getSongById(id)?.song ?: return@mutate
+            val next = current.toggleLibrary()
+            if (current != next) {
+                update(next)
+                if (current.liked != next.liked) {
+                    if (!current.isLocal) {
+                        enqueue(VIDEO, id, id, next.liked)
+                        spotifyQueued = spotifyQueued || (spotifyHook?.onSongLikeChangedInTx(database, id, next.liked) == true)
+                    }
+                    onLikeChanged?.invoke(id, next.liked)
+                }
+            }
         }
     }
 
@@ -539,12 +668,13 @@ class LibraryActions internal constructor(
         val syncEnabled: Boolean = true,
     ) : moe.rukamori.archivetune.db.DatabaseDao by database {
         var queued = false
+        var spotifyQueued = false
 
         suspend fun playlistEditFor(playlist: PlaylistEntity, kind: String): PlaylistEdit? {
             val pending = playlistEdits(playlist.id).firstOrNull()
             val remoteId = playlist.browseId?.removePrefix("VL")
             if (remoteId == null && pending?.kind != CREATE) return null
-            val owner = requireNotNull(pending?.account ?: playlistEditAccount(playlist.id) ?: account)
+            val owner = pending?.account ?: playlistEditAccount(playlist.id) ?: account ?: return null
             check(account == null || account == owner)
             return PlaylistEdit(account = owner, playlistId = playlist.id, kind = kind, remoteId = remoteId)
         }
@@ -555,13 +685,15 @@ class LibraryActions internal constructor(
         }
 
         suspend fun queuePublication(playlist: PlaylistEntity) {
-            check(syncEnabled && playlist.isEditable)
-            val edit = PlaylistEdit(account = requireNotNull(account), playlistId = playlist.id, kind = CREATE)
+            val currentAccount = account ?: return
+            if (!syncEnabled || !playlist.isEditable) return
+            val edit = PlaylistEdit(account = currentAccount, playlistId = playlist.id, kind = CREATE)
             enqueueEdit(edit.copy(value = playlistCreationMarker()))
             enqueueEdit(edit.copy(kind = RENAME, value = playlist.name))
             playlistEntries(playlist.id).forEach { entry ->
-                check(getSongById(entry.songId)?.song?.isLocal == false)
-                enqueueEdit(edit.copy(kind = ADD, value = "duplicate").forEntry(entry))
+                if (getSongById(entry.songId)?.song?.isLocal == false) {
+                    enqueueEdit(edit.copy(kind = ADD, value = "duplicate").forEntry(entry))
+                }
             }
         }
 
@@ -601,7 +733,12 @@ class LibraryActions internal constructor(
         val mutation = Mutation(prefs.accountIdentity(), syncEnabled = prefs[YtmSyncKey] != false)
         return database.withTransaction { mutation.action() }.also {
             if (mutation.queued) schedule()
+            if (mutation.spotifyQueued) spotifyHook?.notifyOutboundQueued()
         }
+    }
+
+    internal fun requestSync() {
+        schedule()
     }
 
     private fun schedule() {

@@ -20,7 +20,8 @@ import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
 
 object SpotifyPlaybackResolver {
-    private const val MIN_MATCH_THRESHOLD = 0.35
+    const val MIN_MATCH_THRESHOLD = 0.35
+    const val SYNC_MATCH_THRESHOLD = 0.60
     private const val CACHE_MAX_SIZE = 512
 
     private val mutex = Mutex()
@@ -31,63 +32,87 @@ object SpotifyPlaybackResolver {
 
     suspend fun resolveToMediaItem(track: SpotifyTrack): MediaItem? = resolveToMetadata(track)?.toMediaItem()
 
-    suspend fun resolveToMetadata(track: SpotifyTrack): MediaMetadata? =
+    suspend fun resolveToMetadata(
+        track: SpotifyTrack,
+        minScore: Double = MIN_MATCH_THRESHOLD,
+    ): MediaMetadata? =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                cache[track.id]?.let { return@withContext it }
+            if (track.id.isNotBlank()) {
+                mutex.withLock {
+                    cache[track.id]?.let { return@withContext it }
+                }
             }
 
-            val searchResult =
-                YouTube
-                    .search(
-                        query = SpotifyMapper.buildSearchQuery(track),
-                        filter = YouTube.SearchFilter.FILTER_SONG,
-                    ).getOrNull() ?: return@withContext null
-
-            val candidates =
-                searchResult.items
-                    .filterIsInstance<SongItem>()
-                    .distinctBy { it.id }
-            if (candidates.isEmpty()) return@withContext null
-
             val precomputed =
-                mutex.withLock {
-                    SpotifyMapper.precompute(
-                        title = track.name,
-                        artist = track.artists.joinToString(" ") { it.name },
-                        durationMs = track.durationMs,
-                    )
+                SpotifyMapper.precompute(
+                    title = track.name,
+                    artist = track.artists.joinToString(" ") { it.name },
+                    durationMs = track.durationMs,
+                )
+
+            val primaryQuery = SpotifyMapper.buildSearchQuery(track)
+            val cleanQuery = SpotifyMapper.buildCleanSearchQuery(track)
+            val queries =
+                buildList {
+                    if (primaryQuery.isNotBlank()) add(primaryQuery)
+                    if (cleanQuery.isNotBlank() && cleanQuery != primaryQuery) add(cleanQuery)
                 }
 
-            val (best, score) =
-                mutex.withLock {
+            var bestCandidate: SongItem? = null
+            var bestScore = -1.0
+
+            for (query in queries) {
+                val searchResult =
+                    YouTube
+                        .search(
+                            query = query,
+                            filter = YouTube.SearchFilter.FILTER_SONG,
+                        ).getOrNull() ?: continue
+
+                val candidates =
+                    searchResult.items
+                        .filterIsInstance<SongItem>()
+                        .distinctBy { it.id }
+                if (candidates.isEmpty()) continue
+
+                val (candidate, score) =
                     candidates
-                        .map { candidate ->
-                            candidate to
+                        .map { item ->
+                            item to
                                 SpotifyMapper.matchScorePrecomputed(
                                     precomputed = precomputed,
-                                    candidateTitle = candidate.title,
-                                    candidateArtist = candidate.artists.joinToString(" ") { it.name },
-                                    candidateDurationSec = candidate.duration,
+                                    candidateTitle = item.title,
+                                    candidateArtist = item.artists.joinToString(" ") { it.name },
+                                    candidateDurationSec = item.duration,
                                 )
-                        }.maxByOrNull { it.second }
-                } ?: return@withContext null
-            if (score < MIN_MATCH_THRESHOLD) return@withContext null
+                        }.maxByOrNull { it.second } ?: continue
+
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCandidate = candidate
+                }
+                if (bestScore >= minScore) break
+            }
+
+            val best = bestCandidate ?: return@withContext null
+            if (bestScore < minScore) return@withContext null
 
             val bestMetadata = best.toMediaMetadata()
+            // Vibra: preserve bestMetadata.album (YouTube MPREb_... browseId) instead of overwriting
+            // with raw Spotify album IDs, which previously broke "Go to album" navigation.
             val metadata =
                 bestMetadata.copy(
                     thumbnailUrl = SpotifyMapper.getTrackThumbnail(track) ?: best.thumbnail,
                     duration = if (track.durationMs > 0) track.durationMs / 1000 else best.duration ?: -1,
                     explicit = track.explicit || best.explicit,
-                    album =
-                        track.album?.let { MediaMetadata.Album(id = it.id, title = it.name) }
-                            ?: bestMetadata.album,
+                    album = bestMetadata.album,
                     spotifyTrackId = track.id.takeIf(String::isNotBlank),
                 )
 
-            mutex.withLock {
-                cache[track.id] = metadata
+            if (track.id.isNotBlank()) {
+                mutex.withLock {
+                    cache[track.id] = metadata
+                }
             }
             metadata
         }

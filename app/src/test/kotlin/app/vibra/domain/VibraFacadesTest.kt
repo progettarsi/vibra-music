@@ -249,6 +249,7 @@ class VibraFacadesTest {
         override val currentWindowIndex = MutableStateFlow(-1)
         override val currentSong = MutableStateFlow<Song?>(null)
         override val error = MutableStateFlow<PlaybackException?>(null)
+        override val autoDjTransition = MutableStateFlow(app.vibra.domain.playback.AutoDjVisualTransition())
 
         override fun playQueue(queue: Queue) = Unit
         override fun togglePlayPause() = Unit

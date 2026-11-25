@@ -273,31 +273,7 @@ fun LibraryPlaylistsScreen(
                     .fillMaxSize()
                     .padding(top = LibraryHeaderContentPadding),
         ) {
-            librarySync?.let { state ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(when (state) {
-                            app.vibra.library.LibrarySyncState.Pending -> R.string.vibra_playlist_sync_pending
-                            app.vibra.library.LibrarySyncState.NeedsAttention -> R.string.vibra_playlist_sync_attention
-                            app.vibra.library.LibrarySyncState.RemovalNeedsAttention -> R.string.vibra_playlist_sync_removed_attention
-                        }),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (state == app.vibra.library.LibrarySyncState.RemovalNeedsAttention) {
-                        androidx.compose.material3.TextButton(onClick = {
-                            coroutineScope.launch {
-                                libraryActions.retryRemovedPlaylists().onFailure {
-                                    android.widget.Toast.makeText(context, R.string.error_unknown, android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }) { Text(stringResource(R.string.retry)) }
-                    }
-                }
-            }
+            // Vibra: keep playlist sync status silent in the library list; retry/recovery runs in background.
             // Control row (Sort dropdown, grid/list layout toggle, + add button); while selecting,
             // the selection's own bar takes its place.
             val selected = selection
@@ -696,8 +672,10 @@ private fun openPlaylist(
     navController: NavController,
     playlist: Playlist,
 ) {
-    if (!playlist.playlist.isEditable && playlist.songCount == 0 && playlist.playlist.remoteSongCount != 0) {
-        navController.navigate("online_playlist/${playlist.playlist.browseId}")
+    // Vibra: guard browseId non-blank so non-editable Spotify-only playlists never navigate to "online_playlist/null".
+    val browseId = playlist.playlist.browseId
+    if (!playlist.playlist.isEditable && playlist.songCount == 0 && playlist.playlist.remoteSongCount != 0 && !browseId.isNullOrBlank()) {
+        navController.navigate("online_playlist/$browseId")
     } else {
         navController.navigate("local_playlist/${playlist.id}")
     }
@@ -709,43 +687,42 @@ private fun triggerPlaylistMenu(
     coroutineScope: kotlinx.coroutines.CoroutineScope,
     menuState: moe.rukamori.archivetune.ui.component.MenuState,
 ) {
-    if (playlist.playlist.isEditable || playlist.songCount != 0) {
+    if (playlist.playlist.isEditable || playlist.songCount != 0 || playlist.playlist.browseId.isNullOrBlank()) {
         PlaylistMenu(
             playlist = playlist,
             coroutineScope = coroutineScope,
             onDismiss = menuState::dismiss,
         )
     } else {
-        playlist.playlist.browseId?.let { browseId ->
-            YouTubePlaylistMenu(
-                playlist =
-                    PlaylistItem(
-                        id = browseId,
-                        title = playlist.playlist.name,
-                        author = null,
-                        songCountText = null,
-                        thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
-                        playEndpoint =
-                            WatchEndpoint(
-                                playlistId = browseId,
-                                params = playlist.playlist.playEndpointParams,
-                            ),
-                        shuffleEndpoint =
-                            WatchEndpoint(
-                                playlistId = browseId,
-                                params = playlist.playlist.shuffleEndpointParams,
-                            ),
-                        radioEndpoint =
-                            WatchEndpoint(
-                                playlistId = "RDAMPL$browseId",
-                                params = playlist.playlist.radioEndpointParams,
-                            ),
-                        isEditable = false,
-                    ),
-                coroutineScope = coroutineScope,
-                onDismiss = menuState::dismiss,
-            )
-        }
+        val browseId = playlist.playlist.browseId
+        YouTubePlaylistMenu(
+            playlist =
+                PlaylistItem(
+                    id = browseId,
+                    title = playlist.playlist.name,
+                    author = null,
+                    songCountText = null,
+                    thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
+                    playEndpoint =
+                        WatchEndpoint(
+                            playlistId = browseId,
+                            params = playlist.playlist.playEndpointParams,
+                        ),
+                    shuffleEndpoint =
+                        WatchEndpoint(
+                            playlistId = browseId,
+                            params = playlist.playlist.shuffleEndpointParams,
+                        ),
+                    radioEndpoint =
+                        WatchEndpoint(
+                            playlistId = "RDAMPL$browseId",
+                            params = playlist.playlist.radioEndpointParams,
+                        ),
+                    isEditable = false,
+                ),
+            coroutineScope = coroutineScope,
+            onDismiss = menuState::dismiss,
+        )
     }
 }
 

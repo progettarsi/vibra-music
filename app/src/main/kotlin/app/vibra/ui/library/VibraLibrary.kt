@@ -93,6 +93,7 @@ data class LibraryData(
     val onRepeat: List<Song>,
     val albums: List<Album>,
     val artists: List<Artist>,
+    val isLoaded: Boolean = true,
 ) {
     val isEmpty: Boolean
         get() = playlists.isEmpty() && likedSongs.isEmpty() && onRepeat.isEmpty() && albums.isEmpty() && artists.isEmpty()
@@ -107,6 +108,7 @@ fun rememberLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()): Lib
     val onRepeat by viewModel.onRepeat.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.loaded.collectAsStateWithLifecycle()
     val pinnedRaw by rememberVibraSetting(app.vibra.library.PinnedPlaylistsKey, "")
     val pinned = remember(pinnedRaw) { app.vibra.library.decodePinnedPlaylists(pinnedRaw) }
     return LibraryData(
@@ -118,6 +120,7 @@ fun rememberLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()): Lib
         onRepeat = onRepeat,
         albums = albums,
         artists = artists,
+        isLoaded = isLoaded,
     )
 }
 
@@ -143,6 +146,7 @@ fun libraryBlocks(
     val cap = if (compact) BlockSize.Medium else BlockSize.Large
 
     if (data.isEmpty) {
+        if (!data.isLoaded) return blocks
         val text = stringResource(R.string.vibra_library_empty)
         blocks +=
             VibraBlock(key = "library_empty", relevance = 0.6f, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { _, modifier ->

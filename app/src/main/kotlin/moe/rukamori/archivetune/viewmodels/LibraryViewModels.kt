@@ -331,7 +331,7 @@ class LibraryAlbumsViewModel
                     withContext(Dispatchers.IO) {
                     albums
                         .filter {
-                            it.album.songCount == 0
+                            it.album.songCount == 0 && it.album.id.startsWith("MPRE")
                         }.forEach { album ->
                             YouTube
                                 .album(album.id)
@@ -341,7 +341,12 @@ class LibraryAlbumsViewModel
                                     }
                                 }.onFailure {
                                     reportException(it)
-                                    if (it.message?.contains("NOT_FOUND") == true) {
+                                    if (it.message?.contains("NOT_FOUND") == true &&
+                                        !database.spotifySync.hasAnyRemoteStateForLocal(
+                                            app.vibra.spotify.db.SpotifyRemoteState.KIND_ALBUM,
+                                            album.id,
+                                        )
+                                    ) {
                                         database.query {
                                             delete(album.album)
                                         }
@@ -699,7 +704,7 @@ class LibraryMixViewModel
                 albums.collect { albums ->
                     albums
                         .filter {
-                            it.album.songCount == 0
+                            it.album.songCount == 0 && it.album.id.startsWith("MPRE")
                         }.forEach { album ->
                             YouTube
                                 .album(album.id)
@@ -709,7 +714,12 @@ class LibraryMixViewModel
                                     }
                                 }.onFailure {
                                     reportException(it)
-                                    if (it.message?.contains("NOT_FOUND") == true) {
+                                    if (it.message?.contains("NOT_FOUND") == true &&
+                                        !database.spotifySync.hasAnyRemoteStateForLocal(
+                                            app.vibra.spotify.db.SpotifyRemoteState.KIND_ALBUM,
+                                            album.id,
+                                        )
+                                    ) {
                                         database.query {
                                             delete(album.album)
                                         }

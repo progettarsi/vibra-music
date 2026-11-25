@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,6 +92,7 @@ fun VibraPlayButton(
     size: Dp = VibraDimens.PlayerPlayButton,
     artworkUrl: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.primary,
+    containerBrush: Brush? = null,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
     val haptics = rememberVibraHaptics()
@@ -118,7 +120,9 @@ fun VibraPlayButton(
                 .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
                 .graphicsLayer { rotationZ = spin.degrees }
                 .clip(shape)
-                .background(containerColor)
+                .then(
+                    if (containerBrush != null) Modifier.background(containerBrush) else Modifier.background(containerColor),
+                )
                 .shapeTracingLoader(
                     state = loader,
                     shape = shape,

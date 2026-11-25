@@ -10,9 +10,11 @@ package moe.rukamori.archivetune.utils
 import android.content.Context
 import app.vibra.library.CHANNEL
 import app.vibra.library.LibraryActions
-import app.vibra.library.isPlaylistCreationMarker
+import app.vibra.library.MOVE
 import app.vibra.library.PLAYLIST
+import app.vibra.library.PlaylistEdit
 import app.vibra.library.VIDEO
+import app.vibra.library.isPlaylistCreationMarker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +54,7 @@ import moe.rukamori.archivetune.innertube.models.PODCAST_LIBRARY_BROWSE_ID
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.utils.completed
 import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
+import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.toMediaMetadata
 import timber.log.Timber
 import java.time.LocalDateTime
@@ -310,7 +313,12 @@ class SyncUtils
                         if (authoritative) {
                             val localLikedSongs = database.likedSongsByNameAsc().first()
                             if (!isSyncStillEnabled(gen)) return@onSuccess
-                            val importedSpotifyLikes = database.spotifyImportedIds("liked").toSet()
+                            val importedSpotifyLikes =
+                                app.vibra.spotify.activeSpotifyProtectedLocalIds(
+                                    context,
+                                    database,
+                                    app.vibra.spotify.db.SpotifyRemoteState.KIND_LIKED_TRACK,
+                                ) + database.spotifyImportedIds("liked")
                             val staleLikedSongs =
                                 localLikedSongs
                                     .asSequence()
@@ -394,23 +402,30 @@ class SyncUtils
                         }
                         val remoteSongs = rawRemoteSongs
                         val remoteIds = remoteSongs.map { it.id }.toSet()
-                        val localSongs = database.songsByNameAsc().first()
-                        val importedSpotifyLikes = database.spotifyImportedIds("liked").toSet()
+                        if (authoritative) {
+                            val localSongs = database.songsByNameAsc().first()
+                            val importedSpotifyLikes =
+                                app.vibra.spotify.activeSpotifyProtectedLocalIds(
+                                    context,
+                                    database,
+                                    app.vibra.spotify.db.SpotifyRemoteState.KIND_LIKED_TRACK,
+                                ) + database.spotifyImportedIds("liked")
 
-                        if (!isSyncStillEnabled(gen)) return@onSuccess
-                        val staleLibrarySongs =
-                            localSongs
-                                .asSequence()
-                                .filterNot { it.song.isLocal }
-                                .filterNot { it.id in remoteIds }
-                                .filterNot { it.id in importedSpotifyLikes }
-                                .map { it.song.copy(inLibrary = null) }
-                                .toList()
-                        if (staleLibrarySongs.isNotEmpty()) {
-                            database.withTransaction {
-                                staleLibrarySongs.forEach { staleSong ->
-                                    if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
-                                        update(staleSong)
+                            if (!isSyncStillEnabled(gen)) return@onSuccess
+                            val staleLibrarySongs =
+                                localSongs
+                                    .asSequence()
+                                    .filterNot { it.song.isLocal }
+                                    .filterNot { it.id in remoteIds }
+                                    .filterNot { it.id in importedSpotifyLikes }
+                                    .map { it.song.copy(inLibrary = null) }
+                                    .toList()
+                            if (staleLibrarySongs.isNotEmpty()) {
+                                database.withTransaction {
+                                    staleLibrarySongs.forEach { staleSong ->
+                                        if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
+                                            update(staleSong)
+                                        }
                                     }
                                 }
                             }
@@ -471,21 +486,30 @@ class SyncUtils
                             return@onSuccess
                         }
                         val remoteIds = remoteAlbums.map { it.id }.toSet()
-                        val localAlbums = database.albumsLikedByNameAsc().first()
+                        if (authoritative) {
+                            val localAlbums = database.albumsLikedByNameAsc().first()
+                            val protectedSpotifyAlbums =
+                                app.vibra.spotify.activeSpotifyProtectedLocalIds(
+                                    context,
+                                    database,
+                                    app.vibra.spotify.db.SpotifyRemoteState.KIND_ALBUM,
+                                )
 
-                        if (!isSyncStillEnabled(gen)) return@onSuccess
-                        val staleAlbums =
-                            localAlbums
-                                .asSequence()
-                                .filterNot { it.album.isLocal }
-                                .filterNot { it.id in remoteIds }
-                                .map { it.album.localToggleLike() }
-                                .toList()
-                        if (staleAlbums.isNotEmpty()) {
-                            database.withTransaction {
-                                if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                staleAlbums.forEach {
-                                    if (!libraryActions.protects(refresh, it.id, PLAYLIST, it.playlistId)) update(it)
+                            if (!isSyncStillEnabled(gen)) return@onSuccess
+                            val staleAlbums =
+                                localAlbums
+                                    .asSequence()
+                                    .filterNot { it.album.isLocal }
+                                    .filterNot { it.id in remoteIds }
+                                    .filterNot { it.id in protectedSpotifyAlbums }
+                                    .map { it.album.localToggleLike() }
+                                    .toList()
+                            if (staleAlbums.isNotEmpty()) {
+                                database.withTransaction {
+                                    if (!libraryActions.isCurrent(refresh)) return@withTransaction
+                                    staleAlbums.forEach {
+                                        if (!libraryActions.protects(refresh, it.id, PLAYLIST, it.playlistId)) update(it)
+                                    }
                                 }
                             }
                         }
@@ -547,23 +571,30 @@ class SyncUtils
                         }
                         val now = LocalDateTime.now()
                         val remoteIds = remoteArtists.map { it.id }.toSet()
-                        val localArtists = database.artistsBookmarkedByNameAsc().first()
+                        if (authoritative) {
+                            val localArtists = database.artistsBookmarkedByNameAsc().first()
 
-                        if (!isSyncStillEnabled(gen)) return@onSuccess
-                        val importedSpotifyArtists = database.spotifyImportedIds("artist").toSet()
-                        val staleArtists =
-                            localArtists
-                                .asSequence()
-                                .filterNot { it.artist.isLocal }
-                                .filterNot { it.id in remoteIds }
-                                .filterNot { it.id in importedSpotifyArtists }
-                                .map { it.artist.copy(bookmarkedAt = null, lastUpdateTime = now) }
-                                .toList()
-                        if (staleArtists.isNotEmpty()) {
-                            database.withTransaction {
-                                if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                staleArtists.forEach {
-                                    if (!libraryActions.protects(refresh, it.id, CHANNEL, it.channelId)) update(it)
+                            if (!isSyncStillEnabled(gen)) return@onSuccess
+                            val importedSpotifyArtists =
+                                app.vibra.spotify.activeSpotifyProtectedLocalIds(
+                                    context,
+                                    database,
+                                    app.vibra.spotify.db.SpotifyRemoteState.KIND_ARTIST,
+                                ) + database.spotifyImportedIds("artist")
+                            val staleArtists =
+                                localArtists
+                                    .asSequence()
+                                    .filterNot { it.artist.isLocal }
+                                    .filterNot { it.id in remoteIds }
+                                    .filterNot { it.id in importedSpotifyArtists }
+                                    .map { it.artist.copy(bookmarkedAt = null, lastUpdateTime = now) }
+                                    .toList()
+                            if (staleArtists.isNotEmpty()) {
+                                database.withTransaction {
+                                    if (!libraryActions.isCurrent(refresh)) return@withTransaction
+                                    staleArtists.forEach {
+                                        if (!libraryActions.protects(refresh, it.id, CHANNEL, it.channelId)) update(it)
+                                    }
                                 }
                             }
                         }
@@ -668,23 +699,30 @@ class SyncUtils
                         val now = LocalDateTime.now()
                         val remoteLikedIds = remotePlaylists.map { it.id }.toSet()
 
+                        val linkedSpotifyPlaylists = app.vibra.spotify.activeSpotifyLinkedLocalPlaylistIds(context, database)
                         val stalePlaylists =
                             localPlaylists
                                 .asSequence()
                                 .map { it.playlist }
                                 .filter { it.browseId != null }
                                 .filter { it.browseId !in remoteLikedIds }
-                                .map { it.copy(bookmarkedAt = null, lastUpdateTime = now) }
                                 .toList()
                         if (stalePlaylists.isNotEmpty()) {
                             database.withTransaction {
                                 if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                stalePlaylists.forEach {
-                                    val latest = getPlaylistById(it.id)?.playlist ?: return@forEach
-                                    if (latest.browseId == it.browseId &&
-                                        !libraryActions.protects(refresh, it.id, PLAYLIST, it.browseId) &&
-                                        !libraryActions.protectsPlaylist(refresh, it.id, it.browseId)
-                                    ) update(latest.copy(bookmarkedAt = null, lastUpdateTime = now))
+                                stalePlaylists.forEach { stale ->
+                                    val latest = getPlaylistById(stale.id)?.playlist ?: return@forEach
+                                    if (latest.browseId == stale.browseId &&
+                                        !libraryActions.protects(refresh, stale.id, PLAYLIST, stale.browseId) &&
+                                        !libraryActions.protectsPlaylist(refresh, stale.id, stale.browseId)
+                                    ) {
+                                        // Vibra: if this playlist is fused with Spotify, detach YTM browseId instead of hiding it.
+                                        if (latest.id in linkedSpotifyPlaylists) {
+                                            update(latest.copy(browseId = null, lastUpdateTime = now))
+                                        } else {
+                                            update(latest.copy(bookmarkedAt = null, lastUpdateTime = now))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1001,32 +1039,71 @@ class SyncUtils
 
             try {
                 onProgress(0, remoteIds.size)
+                var enqueuedMoves = false
                 val applied = database.withTransaction {
                     if (!canApply()) return@withTransaction false
+                    val playlistEntity = getPlaylistById(playlistId)?.playlist ?: return@withTransaction false
+                    val localEntries = playlistEntries(playlistId)
+                    val reconciled = reconcileRemotePlaylistOrder(playlistEntity.isEditable, localEntries, songs)
+                    val orderedSongs = reconciled.orderedSongs
+
                     database.clearPlaylist(playlistId)
+                    val insertedIds = IntArray(orderedSongs.size)
                     var completedSongs = 0
-                    songs.forEachIndexed { idx, song ->
-                        val songId = song.id ?: return@forEachIndexed
+                    orderedSongs.forEachIndexed { idx, song ->
+                        val songId = song.id
                         val existingSong = getSongByIdBlocking(songId)
                         if (existingSong == null) {
                             database.insert(song)
                         } else {
                             database.update(existingSong, song)
                         }
-                        database.insert(
-                            PlaylistSongMap(
-                                songId = songId,
-                                playlistId = playlistId,
-                                position = idx,
-                                setVideoId = song.setVideoId,
-                            ),
-                        )
+                        insertedIds[idx] =
+                            insertPlaylistEntry(
+                                PlaylistSongMap(
+                                    songId = songId,
+                                    playlistId = playlistId,
+                                    position = idx,
+                                    setVideoId = song.setVideoId,
+                                ),
+                            ).toInt()
                         completedSongs += 1
-                        onProgress(completedSongs, remoteIds.size)
+                        onProgress(completedSongs, orderedSongs.size)
                     }
+
+                    val account = refresh.account
+                    val anchorIdx = reconciled.anchorIndex
+                    if (account != null && anchorIdx != null && reconciled.promotedIndices.isNotEmpty()) {
+                        val anchorSetId = orderedSongs[anchorIdx].setVideoId
+                        val anchorEntryId = insertedIds[anchorIdx]
+                        if (anchorSetId != null) {
+                            val remoteId = browseId.removePrefix("VL")
+                            reconciled.promotedIndices.forEach { promotedIdx ->
+                                val promotedSong = orderedSongs[promotedIdx]
+                                val promotedSetId = promotedSong.setVideoId ?: return@forEach
+                                enqueuePlaylistEdit(
+                                    PlaylistEdit(
+                                        account = account,
+                                        playlistId = playlistId,
+                                        kind = MOVE,
+                                        remoteId = remoteId,
+                                        videoId = promotedSong.id,
+                                        entryId = insertedIds[promotedIdx],
+                                        setId = promotedSetId,
+                                        afterId = anchorEntryId,
+                                        afterSetId = anchorSetId,
+                                        toEnd = false,
+                                    ),
+                                )
+                                enqueuedMoves = true
+                            }
+                        }
+                    }
+
                     check(libraryActions.isCurrent(refresh))
                     true
                 }
+                if (enqueuedMoves) libraryActions.requestSync()
                 if (applied) downloadUtil.downloadPlaylistAdditions(downloadSnapshot, remoteIds)
                 Timber.d("syncPlaylist: Successfully synced playlist")
             } catch (e: Exception) {
@@ -1038,6 +1115,78 @@ class SyncUtils
             }
         }
     }
+
+internal data class ReconciledRemotePlaylist(
+    val orderedSongs: List<MediaMetadata>,
+    val promotedIndices: List<Int>,
+    val anchorIndex: Int?,
+)
+
+internal fun reconcileRemotePlaylistOrder(
+    isEditable: Boolean,
+    localEntries: List<PlaylistSongMap>,
+    remoteSongs: List<MediaMetadata>,
+): ReconciledRemotePlaylist {
+    if (!isEditable || localEntries.isEmpty() || remoteSongs.size <= 1) {
+        return ReconciledRemotePlaylist(remoteSongs, emptyList(), null)
+    }
+
+    val knownSetIds = localEntries.mapNotNullTo(mutableSetOf()) { it.setVideoId }
+    val unboundCounts = mutableMapOf<String, Int>()
+    val allLocalCounts = mutableMapOf<String, Int>()
+    localEntries.forEach { entry ->
+        allLocalCounts[entry.songId] = (allLocalCounts[entry.songId] ?: 0) + 1
+        if (entry.setVideoId == null) {
+            unboundCounts[entry.songId] = (unboundCounts[entry.songId] ?: 0) + 1
+        }
+    }
+
+    val isExisting = BooleanArray(remoteSongs.size)
+    remoteSongs.forEachIndexed { idx, song ->
+        val setId = song.setVideoId
+        if (setId != null && setId in knownSetIds) {
+            isExisting[idx] = true
+            val remaining = allLocalCounts[song.id] ?: 0
+            if (remaining > 0) allLocalCounts[song.id] = remaining - 1
+        }
+    }
+    remoteSongs.forEachIndexed { idx, song ->
+        if (isExisting[idx]) return@forEachIndexed
+        val counts = if (song.setVideoId == null) allLocalCounts else unboundCounts
+        val remaining = counts[song.id] ?: 0
+        if (remaining > 0) {
+            counts[song.id] = remaining - 1
+            isExisting[idx] = true
+        }
+    }
+
+    val firstExistingIndex = isExisting.indexOfFirst { it }
+    if (firstExistingIndex < 0) {
+        return ReconciledRemotePlaylist(remoteSongs, emptyList(), null)
+    }
+
+    val trailingNew = mutableListOf<MediaMetadata>()
+    val remaining = mutableListOf<MediaMetadata>()
+    remoteSongs.forEachIndexed { idx, song ->
+        if (!isExisting[idx] && idx > firstExistingIndex) {
+            trailingNew += song
+        } else {
+            remaining += song
+        }
+    }
+
+    if (trailingNew.isEmpty()) {
+        return ReconciledRemotePlaylist(remoteSongs, emptyList(), null)
+    }
+
+    val promoted = trailingNew.asReversed()
+    val ordered = promoted + remaining
+    return ReconciledRemotePlaylist(
+        orderedSongs = ordered,
+        promotedIndices = promoted.indices.toList(),
+        anchorIndex = promoted.size,
+    )
+}
 
 internal fun reconcileLikedSongTimestamps(
     songIds: List<String>,

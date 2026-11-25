@@ -417,7 +417,8 @@ fun LocalPlaylistScreen(
                     primary = true,
                     onClick = {
                         showRemoveDownloadDialog = false
-                        if (!editable) {
+                        // Vibra: never clear local songs of a Spotify-only playlist (browseId == null) on download removal.
+                        if (!editable && playlist?.playlist?.browseId != null) {
                             database.transaction {
                                 playlist?.id?.let { clearPlaylist(it) }
                             }
@@ -561,27 +562,26 @@ fun LocalPlaylistScreen(
                             .calculateBottomPadding(),
                 ),
         ) {
-            if (!isSearching) syncState?.let { status ->
+            if (!isSearching) syncState?.takeIf {
+                it.state == app.vibra.library.PlaylistSyncState.ConfirmCreation ||
+                    it.state == app.vibra.library.PlaylistSyncState.ConfirmAddition
+            }?.let { status ->
                 item(key = "playlist-sync-status") {
                     val state = status.state
-                    val pending = state == app.vibra.library.PlaylistSyncState.Pending
                     val confirmCreation = state == app.vibra.library.PlaylistSyncState.ConfirmCreation
-                    val confirmAddition = state == app.vibra.library.PlaylistSyncState.ConfirmAddition
                     androidx.compose.foundation.layout.Row(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            stringResource(when {
-                                pending -> R.string.vibra_playlist_sync_pending
-                                confirmCreation -> R.string.vibra_playlist_sync_unconfirmed
-                                confirmAddition -> R.string.vibra_playlist_sync_add_unconfirmed
-                                else -> R.string.vibra_playlist_sync_attention
-                            }),
+                            stringResource(
+                                if (confirmCreation) R.string.vibra_playlist_sync_unconfirmed
+                                else R.string.vibra_playlist_sync_add_unconfirmed,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
-                        if (!pending) androidx.compose.material3.TextButton(
-                            onClick = { if (confirmCreation || confirmAddition) confirmSyncRepeat = status else retryPlaylistSync() },
+                        androidx.compose.material3.TextButton(
+                            onClick = { confirmSyncRepeat = status },
                         ) { Text(stringResource(R.string.retry)) }
                     }
                 }

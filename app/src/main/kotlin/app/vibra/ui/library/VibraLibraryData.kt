@@ -14,10 +14,13 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -51,13 +54,15 @@ class VibraLibraryViewModel
         constructor(library: LibraryFacade) : this(library, null)
 
         private val weekAgo = daysAgoMillis(7)
+        private val _loaded = MutableStateFlow(false)
+        val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
-        val playlists = library.playlistsByUpdatedDateAsc().retainIn(this, scope, emptyList())
-        val likedSongs = library.likedSongsPreview().retainIn(this, scope, emptyList())
+        val playlists = library.playlistsByUpdatedDateAsc().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
+        val likedSongs = library.likedSongsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
         val likedCount = library.likedSongsCount().retainIn(this, scope, 0)
         val onRepeat = library.mostPlayedSongs(weekAgo, limit = 8).retainIn(this, scope, emptyList())
-        val albums = library.albumsPreview().retainIn(this, scope, emptyList())
-        val artists = library.artistsPreview().retainIn(this, scope, emptyList())
+        val albums = library.albumsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
+        val artists = library.artistsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
 
         /** The week's most played artist (a list of at most one). */
         val weekTopArtist = library.mostPlayedArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())

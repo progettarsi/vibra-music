@@ -37,9 +37,15 @@ class SpotifyAccountViewModel
 
         val syncState = sync.state
 
-        fun syncAll() = sync.sync()
+        fun syncAll() = sync.sync(automatic = false)
+
+        fun confirmMassRemovalAndSync() = sync.confirmMassRemovalAndSync()
 
         fun setShowPlaylists(show: Boolean) = sync.setPlaylistsEnabled(show)
+
+        fun setBilateralSync(enabled: Boolean) = sync.setBilateralSyncEnabled(enabled)
+
+        fun setMirrorRemovals(enabled: Boolean) = sync.setMirrorRemovalsEnabled(enabled)
 
         fun restoreSession() {
             viewModelScope.launch(Dispatchers.IO) {
@@ -119,11 +125,11 @@ class SpotifyAccountViewModel
             if (_uiState.value.isLoading) return
             viewModelScope.launch(Dispatchers.IO) {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                // Vibra: clear Spotify Room outboxes/links/untouched playlists BEFORE repository.logout() erases accountId.
+                runCatching { sync.removeImportedPlaylists(clearAccountState = true) }.onFailure(::reportException)
                 runCatching { repository.logout() }
                     .onSuccess {
                         _uiState.value = SpotifyAccountUiState()
-                        // Vibra: signing out takes the imported playlists away too.
-                        runCatching { sync.removeImportedPlaylists() }.onFailure(::reportException)
                     }.onFailure { error ->
                         if (error is CancellationException) throw error
                         reportException(error)

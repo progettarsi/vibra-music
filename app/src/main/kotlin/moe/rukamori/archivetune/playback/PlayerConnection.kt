@@ -131,6 +131,7 @@ class PlayerConnection(
     val playWhenReady = _playWhenReady.asStateFlow()
     val playbackParameters = MutableStateFlow(player.playbackParameters)
     val mediaMetadata = service.currentMediaMetadata
+    val autoDjTransition = service.autoDjTransition.asStateFlow()
     // Vibra: resolve music-video square covers once per connection instead of per-composable.
     private val _resolvedMediaMetadata = MutableStateFlow(applyCachedSongCover(mediaMetadata.value))
     val resolvedMediaMetadata = _resolvedMediaMetadata.asStateFlow()

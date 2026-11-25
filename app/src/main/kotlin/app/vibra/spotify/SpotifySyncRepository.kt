@@ -1,272 +1,952 @@
-/* Vibra (2026) — GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori). */
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
 package app.vibra.spotify
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.lifecycle.Lifecycle
+import app.vibra.library.LibraryActions
+import app.vibra.spotify.db.SpotifyLibraryOutbox
+import app.vibra.spotify.db.SpotifyPlaylistLink
+import app.vibra.spotify.db.SpotifyPlaylistOutbox
+import app.vibra.spotify.db.SpotifyRemoteState
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.constants.InnerTubeCookieKey
+import moe.rukamori.archivetune.constants.ShowSpotifyPlaylistsKey
+import moe.rukamori.archivetune.constants.SpotifyActiveAccountIdKey
+import moe.rukamori.archivetune.constants.SpotifyBilateralSyncKey
+import moe.rukamori.archivetune.constants.SpotifyMirrorRemovalsKey
+import moe.rukamori.archivetune.constants.SpotifySessionExpiredKey
+import moe.rukamori.archivetune.constants.SpotifySpDcKey
+import moe.rukamori.archivetune.db.InternalDatabase
+import moe.rukamori.archivetune.db.MusicDatabase
+import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
+import moe.rukamori.archivetune.network.NetworkMonitor
+import moe.rukamori.archivetune.spotify.SpotifyLibraryRepository
+import moe.rukamori.archivetune.spotify.SpotifyWriteCapabilities
+import moe.rukamori.archivetune.utils.dataStore
+import timber.log.Timber
+import java.security.MessageDigest
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import moe.rukamori.archivetune.db.MusicDatabase
-import moe.rukamori.archivetune.db.entities.*
-import moe.rukamori.archivetune.spotify.*
-import moe.rukamori.archivetune.network.NetworkMonitor
-import moe.rukamori.archivetune.constants.ShowSpotifyPlaylistsKey
-import moe.rukamori.archivetune.constants.SpotifySpDcKey
-import moe.rukamori.archivetune.utils.dataStore
-import java.security.MessageDigest
-import java.time.LocalDateTime
 
-/** The complete import reports partial failures explicitly; no remote account writes. */
+/** Observable bilateral Spotify sync state for settings & library UI. */
 data class SpotifySyncState(
     val running: Boolean = false,
     val phase: String = "idle",
     val processed: Int = 0,
+    val total: Int = 0,
     val imported: Int = 0,
     val unmatched: Int = 0,
     val errors: Int = 0,
-    val lastCompleted: Long = 0,
+    val pendingOutbound: Int = 0,
+    val lastCompleted: Long = 0L,
+    val sessionExpired: Boolean = false,
+    val rateLimitedUntil: Long = 0L,
+    val massRemovalWarning: String? = null,
+    val capabilities: SpotifyWriteCapabilities = SpotifyWriteCapabilities(),
 )
 
 @Singleton
-class SpotifySyncRepository @Inject constructor(
-    private val library: SpotifyLibraryRepository,
-    private val artistImport: SpotifyOnboardingImport,
-    private val database: MusicDatabase,
-    private val network: NetworkMonitor,
-    @ApplicationContext private val context: Context,
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
-    private val mutable = MutableStateFlow(SpotifySyncState())
-    val state: StateFlow<SpotifySyncState> = mutable.asStateFlow()
-    @Volatile private var job: Job? = null
-    private var started = false
-    private var lastAttempt = 0L
-    @Volatile private var generation = 0
+class SpotifySyncRepository
+    @Inject
+    constructor(
+        private val library: SpotifyLibraryRepository,
+        private val database: MusicDatabase,
+        private val libraryActions: LibraryActions,
+        private val network: NetworkMonitor,
+        @ApplicationContext private val context: Context,
+    ) : SpotifyMutationHook {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val mutex = Mutex()
+        private val mutable = MutableStateFlow(SpotifySyncState())
+        val state: StateFlow<SpotifySyncState> = mutable.asStateFlow()
 
-    fun start() {
-        if (started) return
-        started = true
-        scope.launch {
-            context.dataStore.data.map { it[SpotifySpDcKey] }.distinctUntilChanged().collect {
-                generation++
-                job?.cancelAndJoin()
-                job = null
-                lastAttempt = 0L
-                mutable.value = SpotifySyncState()
-                // Signed out of Spotify: its listening data stops conditioning the recommendations.
-                if (it.isNullOrBlank()) database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG) else sync()
-            }
-        }
-        scope.launch {
-            network.isOnline.collect { if (it) sync(automatic = true) }
-        }
-        scope.launch {
-            while (isActive) {
-                if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) sync(automatic = true)
-                delay(60_000)
-            }
-        }
-    }
+        @Volatile private var job: Job? = null
+        @Volatile private var generation = 0
+        @Volatile private var started = false
+        @Volatile private var lastForegroundDeltaAt = 0L
+        private val outboundTriggers = Channel<Unit>(Channel.CONFLATED)
 
-    @Synchronized
-    fun sync(automatic: Boolean = false) {
-        if (job?.isActive == true) return
-        val epoch = generation
-        job = scope.launch {
-            if (!mutex.tryLock()) return@launch
-            try {
-                if (context.dataStore.data.first()[SpotifySpDcKey].isNullOrBlank()) return@launch
-                if (!network.isOnline.first()) return@launch
-                if (automatic && mutable.value.lastCompleted > 0 && System.currentTimeMillis() - mutable.value.lastCompleted < SIX_HOURS) return@launch
-                if (automatic && System.currentTimeMillis() - lastAttempt < 15 * 60 * 1000L) return@launch
-                lastAttempt = System.currentTimeMillis()
-                check(library.restoreSession().isAuthenticated)
-                val account = Spotify.me().getOrThrow().id
-                val completedKey = longPreferencesKey("spotify_sync_completed_" + account)
-                val completed = context.dataStore.data.first()[completedKey] ?: 0L
-                mutable.update { it.copy(lastCompleted = completed) }
-                if (automatic && System.currentTimeMillis() - completed < SIX_HOURS) return@launch
-                lastAttempt = System.currentTimeMillis()
-                mutable.value = SpotifySyncState(running = true, phase = "artists", lastCompleted = completed)
-                suspend fun guard() { currentCoroutineContext().ensureActive(); check(epoch == generation) }
-                suspend fun attempt(block: suspend () -> Unit) {
-                    try { guard(); block() } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { mutable.update { it.copy(errors = it.errors + 1) } }
-                }
-                attempt {
-                    val totalArtists = library.followedArtists().size
-                    val artists = artistImport.importFollowedArtists().getOrThrow()
-                    mutable.update { it.copy(unmatched = it.unmatched + (totalArtists - artists.size).coerceAtLeast(0)) }
-                    for (artist in artists) {
-                        guard()
-                        database.withTransaction {
-                            val old = database.artist(artist.browseId).first()?.artist
-                            if (old == null) insert(ArtistEntity(id = artist.browseId, name = artist.name, thumbnailUrl = artist.thumbnailUrl, bookmarkedAt = LocalDateTime.now()))
-                            else if (old.bookmarkedAt == null) update(old.copy(bookmarkedAt = LocalDateTime.now()))
-                            saveSpotifyImport(SpotifyImportMap(account, "artist", artist.sourceId, artist.browseId))
-                        }
-                        mutable.update { it.copy(processed = it.processed + 1, imported = it.imported + 1) }
+        /** Optional callback notified once per sync completion so AlgoEngine refreshes once (never per-page). */
+        @Volatile
+        var onSyncCompleted: (() -> Unit)? = null
+
+        private val ytmBridge =
+            object : YtmMirrorBridge {
+                override suspend fun isYtmSignedIn(): Boolean =
+                    hasYouTubeLoginCookie(context.dataStore.data.first()[InnerTubeCookieKey])
+
+                override suspend fun mirrorUnlikeSong(songId: String) {
+                    libraryActions.changeSong(songId, suppressSpotifyHook = true) { song ->
+                        if (song.liked) song.copy(liked = false, likedDate = null) else song
                     }
                 }
-                val gate = Semaphore(4)
-                suspend fun resolve(tracks: List<moe.rukamori.archivetune.spotify.models.SpotifyTrack>) = coroutineScope {
-                    tracks.map { track -> async { gate.withPermit {
-                        guard()
-                        val mapped = database.spotifyImport(account, "song", track.id)
-                        val cached = mapped?.let { database.song(it.localId).first() }
-                        val metadata = if (cached != null) null else SpotifyPlaybackResolver.resolveToMetadata(track)
-                        val id = cached?.id ?: metadata?.id
-                        if (id != null) database.withTransaction {
-                            guard()
-                            if (metadata != null) insert(metadata)
-                            saveSpotifyImport(SpotifyImportMap(account, "song", track.id, id))
-                        }
-                        mutable.update { it.copy(processed = it.processed + 1, unmatched = it.unmatched + if (id == null) 1 else 0) }
-                        id
-                    } } }.awaitAll().filterNotNull()
-                }
-                mutable.update { it.copy(phase = "songs") }
-                attempt {
-                    for (id in resolve(library.likedSongs()).distinct()) {
-                        guard()
-                        database.withTransaction {
-                            val song = database.song(id).first()?.song ?: return@withTransaction
-                            update(song.copy(liked = true, likedDate = song.likedDate ?: LocalDateTime.now(), inLibrary = song.inLibrary ?: LocalDateTime.now()))
-                            saveSpotifyImport(SpotifyImportMap(account, "liked", id, id))
-                        }
-                        mutable.update { it.copy(imported = it.imported + 1) }
+
+                override suspend fun mirrorUnsaveAlbum(albumId: String) {
+                    val album = database.libraryAlbumEntity(albumId) ?: return
+                    if (album.bookmarkedAt != null) {
+                        libraryActions.toggleAlbum(album, suppressSpotifyHook = true)
                     }
                 }
-                mutable.update { it.copy(phase = "playlists") }
-                // Playlists turned off in settings: they are not imported (see setPlaylistsEnabled).
-                if (context.dataStore.data.first()[PlaylistsOffKey] != true) attempt {
-                    val playlists = library.refreshPlaylists()
-                    check(library.errorMessage.value == null)
-                    for (source in playlists) attempt {
-                        val ids = resolve(library.playlistTracks(source.id)).distinct()
-                        guard()
-                        val mapping = database.spotifyImport(account, "playlist", source.id)
-                        var existing = mapping?.let { database.playlist(it.localId).first() }
-                        if (existing == null && ids.isNotEmpty()) {
-                            val matches = database.playlistsByNameAsc().first().filter { it.playlist.name == source.name }
-                                .filter { database.playlistSongs(it.id).first().map { row -> row.song.id } == ids }
-                            existing = matches.singleOrNull()
-                        }
-                        val entity = existing?.playlist ?: PlaylistEntity(name = source.name, isLocal = true, bookmarkedAt = LocalDateTime.now())
-                        val current = existing?.let { database.playlistSongs(it.id).first().map { row -> row.song.id } }.orEmpty()
-                        val extras = current.filterNot { it in ids }
-                        // Only a playlist this import made can be removed later. One adopted by name stays the user's;
-                        // one mapped before snapshots existed counts only while it still matches Spotify exactly.
-                        val snapshot = nextImportSnapshot(
-                            isNew = existing == null,
-                            wasMapped = mapping != null,
-                            current = current,
-                            incoming = ids,
-                            previous = database.spotifyImportValue(PLAYLIST_SNAPSHOT, entity.id),
+
+                override suspend fun mirrorUnfollowArtist(artistId: String) {
+                    val artist = database.getArtistById(artistId) ?: return
+                    if (artist.bookmarkedAt != null) {
+                        libraryActions.toggleArtist(artist, suppressSpotifyHook = true)
+                    }
+                }
+
+                override suspend fun mirrorAddPlaylistSongs(playlistId: String, songIds: List<String>) {
+                    if (songIds.isNotEmpty()) {
+                        libraryActions.addPlaylistSongs(
+                            playlistId,
+                            songIds,
+                            allowDuplicates = true,
+                            suppressSpotifyHook = true,
+                            prependToTop = false,
                         )
-                        database.withTransaction {
-                            guard()
-                            if (existing == null) insert(entity) else update(entity.copy(name = source.name))
-                            clearPlaylist(entity.id)
-                            mergeImportedPlaylist(ids, extras).forEachIndexed { index, id -> insert(PlaylistSongMap(playlistId = entity.id, songId = id, position = index)) }
-                            saveSpotifyImport(SpotifyImportMap(account, "playlist", source.id, entity.id))
-                            saveSpotifyImport(SpotifyImportMap(account, PLAYLIST_SNAPSHOT, entity.id, snapshot))
-                        }
-                        mutable.update { it.copy(imported = it.imported + 1) }
                     }
                 }
-                guard()
-                // What the account plays most on Spotify. Only the personalization engine reads it,
-                // so it stays out of the counts above: a failure here must not mark the import partial.
-                try {
-                    val top = listOf("short_term", "medium_term").flatMap { Spotify.topTracks(timeRange = it).getOrThrow().items }.distinctBy { it.id }
-                    val matched = coroutineScope {
-                        top.map { track -> async { gate.withPermit {
-                            guard()
-                            val cached = database.spotifyImport(account, "song", track.id)?.let { database.song(it.localId).first() }
-                            val metadata = if (cached != null) null else SpotifyPlaybackResolver.resolveToMetadata(track)
-                            val id = cached?.id ?: metadata?.id
-                            if (id != null && metadata != null) database.withTransaction {
-                                insert(metadata)
-                                saveSpotifyImport(SpotifyImportMap(account, "song", track.id, id))
-                            }
-                            id?.let { track.id to it }
-                        } } }.awaitAll().filterNotNull()
-                    }
-                    guard()
-                    if (matched.isNotEmpty()) database.withTransaction {
-                        database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG)
-                        matched.forEach { (source, id) -> saveSpotifyImport(SpotifyImportMap(account, app.vibra.algo.SPOTIFY_TOP_SONG, source, id)) }
-                    }
-                } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-                guard()
-                val now = System.currentTimeMillis()
-                if (mutable.value.errors == 0 && mutable.value.unmatched == 0) context.dataStore.edit { it[completedKey] = now }
-                mutable.update { it.copy(running = false, phase = if (it.errors + it.unmatched == 0) "complete" else "partial", lastCompleted = if (it.errors + it.unmatched == 0) now else completed) }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { mutable.update { it.copy(running = false, phase = "error", errors = it.errors + 1) } }
-            finally { mutable.update { it.copy(running = false) }; mutex.unlock() }
-        }
-    }
-    /**
-     * The "Show playlists" switch. Off: the playlists imported from Spotify leave the library and
-     * are no longer imported; on again: they are imported at once.
-     */
-    fun setPlaylistsEnabled(enabled: Boolean) {
-        scope.launch {
-            context.dataStore.edit {
-                it[ShowSpotifyPlaylistsKey] = enabled
-                it[PlaylistsOffKey] = !enabled
-            }
-            if (enabled) sync() else removeImportedPlaylists()
-        }
-    }
 
-    /**
-     * Deletes the playlists imported from Spotify (signing out, playlists turned off). A playlist the
-     * user has made their own stays: one whose songs or order differ from the last import, one that
-     * existed before the import, or one synced to YouTube Music.
-     */
-    suspend fun removeImportedPlaylists() {
-        // A running import must not bring them back.
-        generation++
-        job?.cancelAndJoin()
-        for (playlistId in database.spotifyImportedIds("playlist")) {
-            // Compare and delete in the same transaction: a concurrent edit must not slip between them.
+                override suspend fun mirrorRemovePlaylistEntries(playlistId: String, entryIds: Set<Int>) {
+                    if (entryIds.isNotEmpty()) {
+                        libraryActions.removePlaylistSongs(playlistId, entryIds = entryIds, suppressSpotifyHook = true)
+                    }
+                }
+            }
+
+        private val engine =
+            SpotifySyncEngine(
+                database = database,
+                transport = library.transport,
+                ytmMirror = ytmBridge,
+                authenticatedCall = { block -> library.withAuthenticatedCall { block() } },
+            )
+
+        @Synchronized
+        fun start() {
+            if (started) return
+            started = true
+            libraryActions.spotifyHook = this
+
+            // Debounced outbound trigger (1.5s coalesce window for rapid toggles / multi-song playlist edits).
+            scope.launch {
+                for (ignored in outboundTriggers) {
+                    delay(OUTBOUND_DEBOUNCE_MS)
+                    outboundTriggers.tryReceive()
+                    if (context.dataStore.data.first()[SpotifySpDcKey].isNullOrBlank()) continue
+                    runCatching { scheduleSpotifyImmediateSync(context, forceFull = false) }
+                        .onFailure { Timber.w("Could not schedule Spotify drain (%s)", it.javaClass.simpleName) }
+                    if (network.isCurrentlyOnline()) {
+                        sync(automatic = true)
+                    }
+                }
+            }
+
+            // Observe Spotify sign-in / sign-out transitions.
+            scope.launch {
+                context.dataStore.data
+                    .map { it[SpotifySpDcKey] }
+                    .distinctUntilChanged()
+                    .collect { spDc ->
+                        generation++
+                        job?.cancelAndJoin()
+                        job = null
+                        lastForegroundDeltaAt = 0L
+                        mutable.value = SpotifySyncState()
+                        if (spDc.isNullOrBlank()) {
+                            runCatching { cancelAllSpotifyWork(context) }
+                            database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG)
+                        } else {
+                            runCatching { scheduleSpotifyPeriodicSync(context) }
+                            sync(automatic = false)
+                        }
+                    }
+            }
+
+            // Observe pending outbound count for UI status badge.
+            scope.launch {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                context.dataStore.data
+                    .map { it[SpotifyActiveAccountIdKey] }
+                    .distinctUntilChanged()
+                    .flatMapLatest { accountId ->
+                        if (accountId.isNullOrBlank()) {
+                            flowOf(0)
+                        } else {
+                            kotlinx.coroutines.flow.combine(
+                                database.spotifySync.observePendingLibraryOutboxCount(accountId),
+                                database.spotifySync.observePendingPlaylistOutboxCount(accountId),
+                            ) { libCount, plCount -> libCount + plCount }
+                        }
+                    }.collect { pending ->
+                        mutable.update { it.copy(pendingOutbound = pending) }
+                    }
+            }
+
+            // Trigger delta sync when connectivity returns.
+            scope.launch {
+                network.isOnline.distinctUntilChanged().collect { online ->
+                    if (online) sync(automatic = true)
+                }
+            }
+
+            // Foreground ON_START lifecycle hook (replaces the retired 60s polling loop; min 5-min cooldown).
+            scope.launch(Dispatchers.Main) {
+                ProcessLifecycleOwner.get().lifecycle.addObserver(
+                    object : DefaultLifecycleObserver {
+                        override fun onStart(owner: LifecycleOwner) {
+                            scope.launch {
+                                val elapsed = System.currentTimeMillis() - lastForegroundDeltaAt
+                                if (elapsed >= FOREGROUND_MIN_INTERVAL_MS) {
+                                    sync(automatic = true)
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        /** Flow of Spotify playlist IDs currently linked/fused into Room for the active account. */
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        fun observeLinkedSpotifyPlaylistIds(): Flow<Set<String>> =
+            context.dataStore.data
+                .map { it[SpotifyActiveAccountIdKey] }
+                .distinctUntilChanged()
+                .flatMapLatest { accountId ->
+                    if (accountId.isNullOrBlank()) {
+                        flowOf(emptySet())
+                    } else {
+                        database.spotifySync.observeLinkedSpotifyPlaylistIds(accountId).map { it.toSet() }
+                    }
+                }
+
+        @Synchronized
+        fun sync(
+            automatic: Boolean = false,
+            confirmMassRemovals: Boolean = false,
+        ) {
+            if (job?.isActive == true) return
+            val epoch = generation
+            job =
+                scope.launch {
+                    runSyncInternal(
+                        automatic = automatic,
+                        forceFull = !automatic,
+                        confirmMassRemovals = confirmMassRemovals,
+                        epoch = epoch,
+                    )
+                }
+        }
+
+        fun confirmMassRemovalAndSync() {
+            sync(automatic = false, confirmMassRemovals = true)
+        }
+
+        /** Invoked by [SpotifySyncWorker] in background / continuation / cooldown runs. */
+        suspend fun runSyncFromWorker(forceFull: Boolean = false): SpotifySyncOutcome? =
+            runSyncInternal(
+                automatic = !forceFull,
+                forceFull = forceFull,
+                confirmMassRemovals = false,
+                fromWorker = true,
+                epoch = generation,
+            )
+
+        private suspend fun runSyncInternal(
+            automatic: Boolean,
+            forceFull: Boolean,
+            confirmMassRemovals: Boolean,
+            fromWorker: Boolean = false,
+            epoch: Int,
+        ): SpotifySyncOutcome? {
+            if (!mutex.tryLock()) return null
+            try {
+                val prefs = context.dataStore.data.first()
+                if (prefs[SpotifySpDcKey].isNullOrBlank()) return null
+                if (!network.isOnline.first()) return null
+
+                if (automatic && prefs[SpotifySessionExpiredKey] == true) {
+                    mutable.update { it.copy(sessionExpired = true, phase = "session_expired") }
+                    return null
+                }
+
+                val session = library.restoreSession()
+                if (!session.isAuthenticated) {
+                    val expired = library.sessionExpired.value
+                    Log.w(TAG, "runSyncInternal aborted: not_authenticated expired=$expired")
+                    mutable.update { it.copy(running = false, sessionExpired = expired, phase = if (expired) "session_expired" else "error") }
+                    return null
+                }
+
+                val accountId =
+                    prefs[SpotifyActiveAccountIdKey]?.takeIf { it.isNotBlank() }
+                        ?: library.withAuthenticatedCall { library.transport.me().getOrThrow().id }.also { id ->
+                            if (id.isNotBlank()) {
+                                context.dataStore.edit { it[SpotifyActiveAccountIdKey] = id }
+                            }
+                        }
+                if (accountId.isBlank()) {
+                    Log.w(TAG, "runSyncInternal aborted: empty_account_id")
+                    return null
+                }
+
+                // Clear DataStore delta fast-path cursors AFTER resolving accountId on post-restore boot.
+                if (InternalDatabase.restoredSinceBoot) {
+                    clearDeltaCursors(accountId)
+                    InternalDatabase.restoredSinceBoot = false
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val cooldownKey = longPreferencesKey("spotify_cooldown_until_$accountId")
+                val cooldownUntil = context.dataStore.data.first()[cooldownKey] ?: 0L
+                if (automatic && cooldownUntil > nowMs) {
+                    mutable.update { it.copy(rateLimitedUntil = cooldownUntil) }
+                    return null
+                }
+
+                val cursors = readCursors(accountId)
+                val completedKey = longPreferencesKey("spotify_sync_completed_$accountId")
+                val lastCompleted = context.dataStore.data.first()[completedKey] ?: 0L
+                val isResumingChunk = cursors.likedResumeOffset > 0
+                // Never throttle WorkManager cooldown/continuation wakeups or resumed multi-chunk sweeps.
+                if (automatic && !fromWorker && !isResumingChunk &&
+                    nowMs - lastForegroundDeltaAt < FOREGROUND_MIN_INTERVAL_MS && !hasPendingOutbound(accountId)
+                ) {
+                    return null
+                }
+                lastForegroundDeltaAt = nowMs
+                val currentPrefs = context.dataStore.data.first()
+                val options =
+                    SpotifySyncOptions(
+                        bilateralEnabled = currentPrefs[SpotifyBilateralSyncKey] != false,
+                        mirrorRemovals = currentPrefs[SpotifyMirrorRemovalsKey] == true,
+                        syncPlaylists = currentPrefs[PlaylistsOffKey] != true,
+                        forceFullSweep = forceFull,
+                        confirmMassRemovals = confirmMassRemovals,
+                    )
+                Log.i(
+                    TAG,
+                    "sync start: auto=$automatic forceFull=$forceFull fromWorker=$fromWorker syncPlaylists=${options.syncPlaylists} bilateral=${options.bilateralEnabled} resumeOffset=${cursors.likedResumeOffset}",
+                )
+
+                mutable.update {
+                    it.copy(
+                        running = true,
+                        phase = "starting",
+                        processed = 0,
+                        total = 0,
+                        imported = 0,
+                        unmatched = 0,
+                        errors = 0,
+                        lastCompleted = lastCompleted,
+                        sessionExpired = false,
+                        rateLimitedUntil = 0L,
+                        massRemovalWarning = null,
+                    )
+                }
+
+                val outcome =
+                    engine.runSync(
+                        accountId = accountId,
+                        cursors = cursors,
+                        options = options,
+                        onProgress = { progress ->
+                            if (epoch == generation) {
+                                mutable.update {
+                                    it.copy(
+                                        running = true,
+                                        phase = progress.phase,
+                                        processed = progress.processed,
+                                        total = progress.total,
+                                        imported = progress.imported,
+                                        unmatched = progress.unmatched,
+                                        errors = progress.errors,
+                                    )
+                                }
+                            }
+                        },
+                    )
+
+                if (epoch != generation) return outcome
+
+                writeCursors(accountId, outcome.updatedCursors)
+                val doneAt = System.currentTimeMillis()
+                context.dataStore.edit { editPrefs ->
+                    if (outcome.rateLimitedUntilMs > doneAt) {
+                        editPrefs[cooldownKey] = outcome.rateLimitedUntilMs
+                    } else {
+                        editPrefs.remove(cooldownKey)
+                    }
+                    if (outcome.sessionExpired) {
+                        editPrefs[SpotifySessionExpiredKey] = true
+                    }
+                    if (outcome.complete && outcome.errors == 0) {
+                        editPrefs[completedKey] = doneAt
+                    }
+                }
+
+                val finalPhase =
+                    when {
+                        outcome.sessionExpired -> "session_expired"
+                        outcome.rateLimitedUntilMs > doneAt -> "rate_limited"
+                        outcome.massRemovalWarning != null -> "needs_confirmation"
+                        outcome.needsContinuation -> "continuing"
+                        outcome.complete && outcome.unmatched == 0 -> "complete"
+                        else -> "partial"
+                    }
+
+                mutable.update {
+                    it.copy(
+                        running = false,
+                        phase = finalPhase,
+                        processed = outcome.processed,
+                        imported = outcome.imported,
+                        unmatched = outcome.unmatched,
+                        errors = outcome.errors,
+                        pendingOutbound = outcome.remainingPendingOutbound,
+                        lastCompleted = if (outcome.complete) doneAt else lastCompleted,
+                        sessionExpired = outcome.sessionExpired,
+                        rateLimitedUntil = outcome.rateLimitedUntilMs,
+                        massRemovalWarning = outcome.massRemovalWarning,
+                        capabilities = outcome.capabilities,
+                    )
+                }
+
+                if (outcome.rateLimitedUntilMs > doneAt) {
+                    runCatching {
+                        scheduleSpotifyCooldownWakeup(context, outcome.rateLimitedUntilMs - doneAt)
+                    }
+                } else if (outcome.needsContinuation) {
+                    runCatching { scheduleSpotifyContinuation(context) }
+                }
+
+                Log.i(
+                    TAG,
+                    "sync end: phase=$finalPhase processed=${outcome.processed} imported=${outcome.imported} unmatched=${outcome.unmatched} errors=${outcome.errors} cont=${outcome.needsContinuation} pendingOut=${outcome.remainingPendingOutbound}",
+                )
+                onSyncCompleted?.invoke()
+                return outcome
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "sync crashed: ${e.javaClass.simpleName}: ${e.message?.take(80)}")
+                Timber.w("Spotify sync failed (%s)", e.javaClass.simpleName)
+                mutable.update { it.copy(running = false, phase = "error", errors = it.errors + 1) }
+                return null
+            } finally {
+                mutable.update { it.copy(running = false) }
+                mutex.unlock()
+            }
+        }
+
+        // ── Manual Playlist Link / Unlink ────────────────────────────────
+
+        suspend fun unlinkPlaylistFromSpotify(localPlaylistId: String) {
+            val accountId = activeAccountId() ?: return
             database.withTransaction {
-                val playlist = playlist(playlistId).first()
-                if (playlist == null) {
+                database.spotifySync.markPlaylistUnlinkedByUser(accountId, localPlaylistId, System.currentTimeMillis())
+                database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, localPlaylistId).forEach {
+                    database.spotifySync.deletePlaylistOutbox(it.id)
+                }
+            }
+        }
+
+        suspend fun linkPlaylistToSpotify(localPlaylistId: String, spotifyPlaylistId: String, writable: Boolean) {
+            val accountId = activeAccountId() ?: return
+            database.spotifySync.upsertPlaylistLink(
+                SpotifyPlaylistLink(
+                    accountId = accountId,
+                    spotifyPlaylistId = spotifyPlaylistId,
+                    localPlaylistId = localPlaylistId,
+                    ownerId = if (writable) accountId else "",
+                    writable = writable,
+                    unlinkedByUser = false,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            sync(automatic = false)
+        }
+
+        suspend fun isPlaylistLinkedToSpotify(localPlaylistId: String): Boolean {
+            val accountId = activeAccountId() ?: return false
+            return database.spotifySync.playlistLinkByLocalId(accountId, localPlaylistId) != null
+        }
+
+        // ── Settings Toggles & Safe Logout Cleanup ───────────────────────
+
+        fun setPlaylistsEnabled(enabled: Boolean) {
+            scope.launch {
+                context.dataStore.edit {
+                    it[ShowSpotifyPlaylistsKey] = enabled
+                    it[PlaylistsOffKey] = !enabled
+                }
+                if (enabled) sync(automatic = false) else removeImportedPlaylists()
+            }
+        }
+
+        fun setBilateralSyncEnabled(enabled: Boolean) {
+            scope.launch {
+                context.dataStore.edit { it[SpotifyBilateralSyncKey] = enabled }
+                if (enabled) notifyOutboundQueued()
+            }
+        }
+
+        fun setMirrorRemovalsEnabled(enabled: Boolean) {
+            scope.launch {
+                context.dataStore.edit { it[SpotifyMirrorRemovalsKey] = enabled }
+            }
+        }
+
+        /**
+         * Removes ONLY untouched Spotify-only playlists (browseId == null && isUntouchedImport)
+         * and clears outbound queues & Spotify links on sign-out. Never deletes fused YTM
+         * playlists or user-edited playlists.
+         */
+        suspend fun removeImportedPlaylists(clearAccountState: Boolean = false) {
+            generation++
+            job?.cancelAndJoin()
+            val accountId = activeAccountId()
+            if (clearAccountState && accountId != null) {
+                runCatching { cancelAllSpotifyWork(context) }
+                database.withTransaction {
+                    database.spotifySync.clearLibraryOutbox(accountId)
+                    database.spotifySync.clearPlaylistOutbox(accountId)
+                    database.spotifySync.clearRemoteState(accountId)
+                    database.spotifySync.clearPlaylistLinks(accountId)
+                }
+            }
+            for (playlistId in database.spotifyImportedIds("playlist")) {
+                database.withTransaction {
+                    val playlist = playlist(playlistId).first()
+                    if (playlist == null) {
+                        deleteSpotifyImport("playlist", playlistId)
+                        deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT, playlistId)
+                        return@withTransaction
+                    }
+                    val songs = playlistSongs(playlistId).first().map { it.song.id }
+                    val snapshot = spotifyImportValue(PLAYLIST_SNAPSHOT, playlistId)
+                    if (!isUntouchedImport(playlist.playlist.browseId, songs, snapshot)) return@withTransaction
+                    delete(playlist.playlist)
                     deleteSpotifyImport("playlist", playlistId)
                     deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT, playlistId)
-                    return@withTransaction
                 }
-                val songs = playlistSongs(playlistId).first().map { it.song.id }
-                val snapshot = spotifyImportValue(PLAYLIST_SNAPSHOT, playlistId)
-                if (!isUntouchedImport(playlist.playlist.browseId, songs, snapshot)) return@withTransaction
-                delete(playlist.playlist)
-                deleteSpotifyImport("playlist", playlistId)
-                deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT, playlistId)
             }
+        }
+
+        // ── Atomic In-Transaction SpotifyMutationHook Implementation ─────
+
+        override suspend fun onSongLikeChangedInTx(database: MusicDatabase, songId: String, liked: Boolean): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val existingRemote = database.spotifySync.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, songId)?.remoteId
+                ?: database.spotifySync.matchByLocal(app.vibra.spotify.db.SpotifyMatchCache.KIND_TRACK, songId)?.sourceId
+            database.spotifySync.upsertLibraryOutbox(
+                SpotifyLibraryOutbox(
+                    accountId = accountId,
+                    kind = SpotifyRemoteState.KIND_LIKED_TRACK,
+                    localId = songId,
+                    remoteId = existingRemote,
+                    desired = liked,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override suspend fun onAlbumSavedChangedInTx(database: MusicDatabase, albumId: String, saved: Boolean): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val existingRemote = database.spotifySync.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ALBUM, albumId)?.remoteId
+                ?: database.spotifySync.matchByLocal(app.vibra.spotify.db.SpotifyMatchCache.KIND_ALBUM, albumId)?.sourceId
+            database.spotifySync.upsertLibraryOutbox(
+                SpotifyLibraryOutbox(
+                    accountId = accountId,
+                    kind = SpotifyRemoteState.KIND_ALBUM,
+                    localId = albumId,
+                    remoteId = existingRemote,
+                    desired = saved,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override suspend fun onArtistFollowedChangedInTx(database: MusicDatabase, artistId: String, followed: Boolean): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val existingRemote = database.spotifySync.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ARTIST, artistId)?.remoteId
+                ?: database.spotifySync.matchByLocal(app.vibra.spotify.db.SpotifyMatchCache.KIND_ARTIST, artistId)?.sourceId
+            database.spotifySync.upsertLibraryOutbox(
+                SpotifyLibraryOutbox(
+                    accountId = accountId,
+                    kind = SpotifyRemoteState.KIND_ARTIST,
+                    localId = artistId,
+                    remoteId = existingRemote,
+                    desired = followed,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override suspend fun onPlaylistCreatedInTx(
+            database: MusicDatabase,
+            playlistId: String,
+            name: String,
+            publish: Boolean,
+        ): Boolean {
+            if (!publish) return false // Carbon P1-1: never silently push local-only scratch playlists!
+            val accountId = activeBilateralAccountId() ?: return false
+            // Idempotency guard (Neon P1-7): never duplicate CREATE if already linked or pending CREATE.
+            if (database.spotifySync.playlistLinkByLocalId(accountId, playlistId) != null) return false
+            val existingPending = database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+            if (existingPending.any { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }) return false
+
+            val ts = System.currentTimeMillis()
+            database.spotifySync.insertPlaylistOutbox(
+                SpotifyPlaylistOutbox(
+                    accountId = accountId,
+                    localPlaylistId = playlistId,
+                    action = SpotifyPlaylistOutbox.ACTION_CREATE,
+                    value = name,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = ts,
+                ),
+            )
+            // Also enqueue existing non-local tracks when publishing an existing local playlist to Spotify.
+            database.playlistEntries(playlistId).forEach { entry ->
+                val isLocalSong = database.getSongById(entry.songId)?.song?.isLocal == true
+                if (!isLocalSong) {
+                    database.spotifySync.insertPlaylistOutbox(
+                        SpotifyPlaylistOutbox(
+                            accountId = accountId,
+                            localPlaylistId = playlistId,
+                            action = SpotifyPlaylistOutbox.ACTION_ADD,
+                            songId = entry.songId,
+                            entryId = entry.id,
+                            revision = UUID.randomUUID().toString(),
+                            createdAt = ts,
+                        ),
+                    )
+                }
+            }
+            return true
+        }
+
+        override suspend fun onPlaylistRenamedInTx(database: MusicDatabase, playlistId: String, newName: String): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId)
+            val pending = database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+            val hasPendingCreate = pending.any { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }
+            if (link == null && !hasPendingCreate) return false
+            if (link != null && !link.writable) return false
+
+            val existingRename = pending.firstOrNull { it.action == SpotifyPlaylistOutbox.ACTION_RENAME }
+            if (existingRename != null) {
+                database.spotifySync.updatePlaylistOutbox(
+                    existingRename.copy(value = newName, revision = UUID.randomUUID().toString(), nextAttemptAt = null, blocked = false),
+                )
+            } else {
+                database.spotifySync.insertPlaylistOutbox(
+                    SpotifyPlaylistOutbox(
+                        accountId = accountId,
+                        localPlaylistId = playlistId,
+                        spotifyPlaylistId = link?.spotifyPlaylistId,
+                        action = SpotifyPlaylistOutbox.ACTION_RENAME,
+                        value = newName,
+                        revision = UUID.randomUUID().toString(),
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            return true
+        }
+
+        override suspend fun onPlaylistSongsAddedInTx(
+            database: MusicDatabase,
+            playlistId: String,
+            songIds: List<String>,
+        ): Boolean {
+            if (songIds.isEmpty()) return false
+            val accountId = activeBilateralAccountId() ?: return false
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId)
+            val hasPendingCreate =
+                database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+                    .any { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }
+            if (link == null && !hasPendingCreate) return false
+            if (link != null && !link.writable) return false
+
+            val ts = System.currentTimeMillis()
+            songIds.forEach { songId ->
+                database.spotifySync.insertPlaylistOutbox(
+                    SpotifyPlaylistOutbox(
+                        accountId = accountId,
+                        localPlaylistId = playlistId,
+                        spotifyPlaylistId = link?.spotifyPlaylistId,
+                        action = SpotifyPlaylistOutbox.ACTION_ADD,
+                        songId = songId,
+                        revision = UUID.randomUUID().toString(),
+                        createdAt = ts,
+                    ),
+                )
+            }
+            return true
+        }
+
+        override suspend fun onPlaylistSongsRemovedInTx(
+            database: MusicDatabase,
+            playlistId: String,
+            songIds: List<String>,
+        ): Boolean {
+            if (songIds.isEmpty()) return false
+            val accountId = activeBilateralAccountId() ?: return false
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId)
+            val hasPendingCreate =
+                database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+                    .any { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }
+            if (link == null && !hasPendingCreate) return false
+            if (link != null && !link.writable) return false
+
+            val ts = System.currentTimeMillis()
+            songIds.forEach { songId ->
+                database.spotifySync.insertPlaylistOutbox(
+                    SpotifyPlaylistOutbox(
+                        accountId = accountId,
+                        localPlaylistId = playlistId,
+                        spotifyPlaylistId = link?.spotifyPlaylistId,
+                        action = SpotifyPlaylistOutbox.ACTION_REMOVE,
+                        songId = songId,
+                        revision = UUID.randomUUID().toString(),
+                        createdAt = ts,
+                    ),
+                )
+            }
+            return true
+        }
+
+        override suspend fun onPlaylistSongMovedInTx(
+            database: MusicDatabase,
+            playlistId: String,
+            songId: String,
+            entryId: Int,
+            beforeEntryId: Int?,
+            afterEntryId: Int?,
+            beforeSongId: String?,
+            afterSongId: String?,
+            toEnd: Boolean,
+        ): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId)
+            val hasPendingCreate =
+                database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+                    .any { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }
+            if (link == null && !hasPendingCreate) return false
+            if (link != null && !link.writable) return false
+
+            val anchorValue =
+                when {
+                    toEnd -> null
+                    !afterSongId.isNullOrBlank() -> "$MOVE_AFTER_PREFIX$afterSongId"
+                    !beforeSongId.isNullOrBlank() -> "$MOVE_BEFORE_PREFIX$beforeSongId"
+                    else -> null
+                }
+            database.spotifySync.insertPlaylistOutbox(
+                SpotifyPlaylistOutbox(
+                    accountId = accountId,
+                    localPlaylistId = playlistId,
+                    spotifyPlaylistId = link?.spotifyPlaylistId,
+                    action = SpotifyPlaylistOutbox.ACTION_MOVE,
+                    value = anchorValue,
+                    songId = songId,
+                    entryId = entryId,
+                    beforeEntryId = beforeEntryId,
+                    afterEntryId = afterEntryId,
+                    toEnd = toEnd,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override suspend fun onPlaylistBookmarkToggledInTx(
+            database: MusicDatabase,
+            playlistId: String,
+            bookmarked: Boolean,
+        ): Boolean {
+            if (bookmarked) return false
+            val accountId = activeBilateralAccountId() ?: return false
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId) ?: return false
+            database.spotifySync.insertPlaylistOutbox(
+                SpotifyPlaylistOutbox(
+                    accountId = accountId,
+                    localPlaylistId = playlistId,
+                    spotifyPlaylistId = link.spotifyPlaylistId,
+                    action = SpotifyPlaylistOutbox.ACTION_UNFOLLOW,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override suspend fun onPlaylistRemovedInTx(database: MusicDatabase, playlistId: String): Boolean {
+            val accountId = activeBilateralAccountId() ?: return false
+            val pending = database.spotifySync.pendingPlaylistOutboxForPlaylist(accountId, playlistId)
+            val link = database.spotifySync.playlistLinkByLocalId(accountId, playlistId)
+            val pendingCreate = pending.firstOrNull { it.action == SpotifyPlaylistOutbox.ACTION_CREATE }
+            pending.filter { it.action != SpotifyPlaylistOutbox.ACTION_CREATE }.forEach {
+                database.spotifySync.deletePlaylistOutbox(it.id)
+            }
+            if (pendingCreate != null && pendingCreate.attempt == null && link == null) {
+                database.spotifySync.deletePlaylistOutbox(pendingCreate.id)
+                return false
+            }
+            if (link == null) return false
+            database.spotifySync.insertPlaylistOutbox(
+                SpotifyPlaylistOutbox(
+                    accountId = accountId,
+                    localPlaylistId = playlistId,
+                    spotifyPlaylistId = link.spotifyPlaylistId,
+                    action = if (link.writable) SpotifyPlaylistOutbox.ACTION_DELETE else SpotifyPlaylistOutbox.ACTION_UNFOLLOW,
+                    revision = UUID.randomUUID().toString(),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+
+        override fun notifyOutboundQueued() {
+            outboundTriggers.trySend(Unit)
+        }
+
+        // ── Helpers ──────────────────────────────────────────────────────
+
+        private suspend fun activeAccountId(): String? {
+            val prefs = context.dataStore.data.first()
+            if (prefs[SpotifySpDcKey].isNullOrBlank()) return null
+            return prefs[SpotifyActiveAccountIdKey]?.takeIf { it.isNotBlank() }
+        }
+
+        private suspend fun activeBilateralAccountId(): String? {
+            val prefs = context.dataStore.data.first()
+            if (prefs[SpotifySpDcKey].isNullOrBlank()) return null
+            if (prefs[SpotifyBilateralSyncKey] == false) return null
+            return prefs[SpotifyActiveAccountIdKey]?.takeIf { it.isNotBlank() }
+        }
+
+        private suspend fun hasPendingOutbound(accountId: String): Boolean =
+            database.spotifySync.pendingLibraryOutbox(accountId).isNotEmpty() ||
+                database.spotifySync.pendingPlaylistOutbox(accountId).isNotEmpty()
+
+        private suspend fun readCursors(accountId: String): SpotifySyncCursors {
+            val prefs = context.dataStore.data.first()
+            return SpotifySyncCursors(
+                lastFullLikesSweepAt = prefs[longPreferencesKey("spotify_sync_likes_full_$accountId")] ?: 0L,
+                lastLikesTotal = prefs[intPreferencesKey("spotify_sync_likes_total_$accountId")] ?: -1,
+                lastLikesHeadDigest = prefs[stringPreferencesKey("spotify_sync_likes_head_$accountId")].orEmpty(),
+                likedResumeOffset = prefs[intPreferencesKey("spotify_sync_likes_offset_$accountId")] ?: 0,
+                activeLikesSweepSyncId = prefs[longPreferencesKey("spotify_sync_likes_sweep_id_$accountId")] ?: 0L,
+                pendingLikesTotal = prefs[intPreferencesKey("spotify_sync_likes_pending_total_$accountId")] ?: -1,
+                pendingLikesHeadDigest = prefs[stringPreferencesKey("spotify_sync_likes_pending_head_$accountId")].orEmpty(),
+                retroactiveFusionDone = prefs[booleanPreferencesKey("spotify_sync_retro_fusion_$accountId")] == true,
+            )
+        }
+
+        private suspend fun writeCursors(accountId: String, cursors: SpotifySyncCursors) {
+            context.dataStore.edit { prefs ->
+                prefs[longPreferencesKey("spotify_sync_likes_full_$accountId")] = cursors.lastFullLikesSweepAt
+                prefs[intPreferencesKey("spotify_sync_likes_total_$accountId")] = cursors.lastLikesTotal
+                prefs[stringPreferencesKey("spotify_sync_likes_head_$accountId")] = cursors.lastLikesHeadDigest
+                prefs[intPreferencesKey("spotify_sync_likes_offset_$accountId")] = cursors.likedResumeOffset
+                prefs[longPreferencesKey("spotify_sync_likes_sweep_id_$accountId")] = cursors.activeLikesSweepSyncId
+                prefs[intPreferencesKey("spotify_sync_likes_pending_total_$accountId")] = cursors.pendingLikesTotal
+                prefs[stringPreferencesKey("spotify_sync_likes_pending_head_$accountId")] = cursors.pendingLikesHeadDigest
+                prefs[booleanPreferencesKey("spotify_sync_retro_fusion_$accountId")] = cursors.retroactiveFusionDone
+            }
+        }
+
+        private suspend fun clearDeltaCursors(accountId: String) {
+            context.dataStore.edit { prefs ->
+                prefs.remove(longPreferencesKey("spotify_sync_likes_full_$accountId"))
+                prefs.remove(intPreferencesKey("spotify_sync_likes_total_$accountId"))
+                prefs.remove(stringPreferencesKey("spotify_sync_likes_head_$accountId"))
+                prefs.remove(intPreferencesKey("spotify_sync_likes_offset_$accountId"))
+                prefs.remove(longPreferencesKey("spotify_sync_likes_sweep_id_$accountId"))
+                prefs.remove(intPreferencesKey("spotify_sync_likes_pending_total_$accountId"))
+                prefs.remove(stringPreferencesKey("spotify_sync_likes_pending_head_$accountId"))
+            }
+        }
+
+        companion object {
+            private const val TAG = "VibraSpotifySync"
+            private const val FOREGROUND_MIN_INTERVAL_MS = 5 * 60 * 1_000L
+            private const val OUTBOUND_DEBOUNCE_MS = 1_500L
+            private const val PLAYLIST_SNAPSHOT = "playlist_snapshot"
+            private val PlaylistsOffKey = booleanPreferencesKey("vibraSpotifyPlaylistsOff")
         }
     }
 
-    companion object {
-        private const val SIX_HOURS = 6 * 60 * 60 * 1000L
+/**
+ * Active-account-scoped Spotify provenance lookup used by [moe.rukamori.archivetune.utils.SyncUtils]
+ * across all 5 YTM sync methods so YTM pulls never wipe Spotify-owned songs, albums, artists, or fused playlists.
+ */
+internal suspend fun activeSpotifyProtectedLocalIds(
+    context: Context,
+    database: MusicDatabase,
+    kind: String,
+): Set<String> {
+    val prefs = context.dataStore.data.first()
+    if (prefs[SpotifySpDcKey].isNullOrBlank()) return emptySet()
+    val accountId = prefs[SpotifyActiveAccountIdKey]?.takeIf { it.isNotBlank() } ?: return emptySet()
+    val since = System.currentTimeMillis() - SpotifyOutboxDrainer.PROPAGATION_WINDOW_MS
+    val fromRemote = database.spotifySync.activeRemoteLocalIds(accountId, kind)
+    val fromOutbox = database.spotifySync.protectedDesiredLocalIds(accountId, kind, since)
+    return (fromRemote + fromOutbox).toSet()
+}
 
-        /** Provenance row: sourceId is the local playlist, localId the digest of its last imported songs. */
-        private const val PLAYLIST_SNAPSHOT = "playlist_snapshot"
-        private val PlaylistsOffKey = booleanPreferencesKey("vibraSpotifyPlaylistsOff")
-    }
+internal suspend fun activeSpotifyLinkedLocalPlaylistIds(
+    context: Context,
+    database: MusicDatabase,
+): Set<String> {
+    val prefs = context.dataStore.data.first()
+    if (prefs[SpotifySpDcKey].isNullOrBlank()) return emptySet()
+    val accountId = prefs[SpotifyActiveAccountIdKey]?.takeIf { it.isNotBlank() } ?: return emptySet()
+    return database.spotifySync.activeLinkedLocalPlaylistIds(accountId).toSet()
 }
 
 /**
@@ -279,7 +959,6 @@ internal fun isUntouchedImport(
     snapshot: String?,
 ): Boolean = browseId == null && snapshot != null && playlistSnapshot(songs) == snapshot
 
-// A non-digest provenance value prevents adopted or edited playlists from becoming deletable on reimport.
 private const val USER_OWNED_PLAYLIST = "user-owned"
 
 /** Preserve user ownership across subsequent syncs, including adoption of an existing playlist by name. */
@@ -289,14 +968,14 @@ internal fun nextImportSnapshot(
     current: List<String>,
     incoming: List<String>,
     previous: String?,
-): String = when {
-    isNew -> playlistSnapshot(incoming)
-    previous == USER_OWNED_PLAYLIST -> USER_OWNED_PLAYLIST
-    // The merge keeps songs Spotify no longer returns, so it is the merged list that must match next time.
-    previous != null && previous == playlistSnapshot(current) -> playlistSnapshot(mergeImportedPlaylist(incoming, current))
-    previous == null && wasMapped && current == incoming -> playlistSnapshot(incoming)
-    else -> USER_OWNED_PLAYLIST
-}
+): String =
+    when {
+        isNew -> playlistSnapshot(incoming)
+        previous == USER_OWNED_PLAYLIST -> USER_OWNED_PLAYLIST
+        previous != null && previous == playlistSnapshot(current) -> playlistSnapshot(mergeImportedPlaylist(incoming, current))
+        previous == null && wasMapped && current == incoming -> playlistSnapshot(incoming)
+        else -> USER_OWNED_PLAYLIST
+    }
 
 /** Digest of a playlist's songs in order: any addition, removal or reorder changes it. */
 internal fun playlistSnapshot(songs: List<String>): String =

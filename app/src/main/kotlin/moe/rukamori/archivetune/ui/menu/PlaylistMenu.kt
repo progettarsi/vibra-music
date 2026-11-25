@@ -594,6 +594,43 @@ public fun PlaylistMenu(
           },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
       )
+      // Vibra: allow manually unlinking a fused/synced Spotify playlist so auto-fusion never re-links it.
+      val (spotifyAccountId) =
+        moe.rukamori.archivetune.utils.rememberPreference(
+          moe.rukamori.archivetune.constants.SpotifyActiveAccountIdKey,
+          "",
+        )
+      val linkedSpotifyPlaylists by remember(database, spotifyAccountId) {
+        if (spotifyAccountId.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList())
+        else database.spotifySync.observeActivePlaylistLinks(spotifyAccountId)
+      }.collectAsStateWithLifecycle(initialValue = emptyList())
+      val isLinkedToSpotify = remember(linkedSpotifyPlaylists, playlist.id) {
+        linkedSpotifyPlaylists.any { it.localPlaylistId == playlist.id }
+      }
+      if (isLinkedToSpotify && spotifyAccountId.isNotBlank()) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_spotify_unlink_playlist)) },
+          leadingContent = {
+            Icon(painter = painterResource(R.drawable.close), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              val acc = spotifyAccountId
+              coroutineScope.launch(Dispatchers.IO) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                  database.withTransaction {
+                    database.spotifySync.markPlaylistUnlinkedByUser(acc, playlist.id, System.currentTimeMillis())
+                    database.spotifySync.pendingPlaylistOutboxForPlaylist(acc, playlist.id).forEach {
+                      database.spotifySync.deletePlaylistOutbox(it.id)
+                    }
+                  }
+                }
+                withContext(Dispatchers.Main) { onDismiss() }
+              }
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
     }
     playlist.playlist.shareLink?.let { shareLink ->
       MediaMenuRow(

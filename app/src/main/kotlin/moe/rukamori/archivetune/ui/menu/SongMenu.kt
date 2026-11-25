@@ -642,7 +642,8 @@ fun SongMenu(
         modifier =
           Modifier.clickable {
             onDismiss()
-            database.query { update(song.song.toggleLibrary()) }
+            // Vibra: route through LibraryActions so unliking on library removal notifies YTM & Spotify outboxes.
+            syncUtils.libraryActions.toggleSongLibrary(song.id)
           },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
       )

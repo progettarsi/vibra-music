@@ -47,6 +47,7 @@ interface PlaybackFacade {
     val currentWindowIndex: StateFlow<Int>
     val currentSong: Flow<Song?>
     val error: StateFlow<PlaybackException?>
+    val autoDjTransition: StateFlow<AutoDjVisualTransition>
 
     fun playQueue(queue: Queue)
     fun togglePlayPause()
@@ -129,6 +130,9 @@ class PlayerConnectionPlaybackFacade(
 
     override val error: StateFlow<PlaybackException?>
         get() = connection.error
+
+    override val autoDjTransition: StateFlow<AutoDjVisualTransition>
+        get() = connection.autoDjTransition
 
     override fun playQueue(queue: Queue) {
         connection.playQueue(queue)

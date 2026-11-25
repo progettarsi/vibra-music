@@ -280,4 +280,14 @@
     <string name="vibra_transition_section_playlists">Playlist</string>
     <string name="vibra_transition_section_radio">Radio e Per te</string>
     <string name="vibra_transition_section_queue">Coda e brani singoli</string>
+    <string name="vibra_spotify_bilateral_sync_title">Sincronizzazione bidirezionale Spotify</string>
+    <string name="vibra_spotify_bilateral_sync_description">Mantiene mi piace, playlist, album e artisti sincronizzati costantemente in entrambe le direzioni con Spotify.</string>
+    <string name="vibra_spotify_mirror_removals_title">Rispecchia rimozioni esterne</string>
+    <string name="vibra_spotify_mirror_removals_description">Quando rimuovi un elemento su Spotify, rimuovilo anche da YouTube Music se collegato a entrambi.</string>
+    <string name="vibra_spotify_session_expired_title">Sessione Spotify scaduta</string>
+    <string name="vibra_spotify_session_expired_description">Tocca per accedere di nuovo e riprendere la sincronizzazione.</string>
+    <string name="vibra_spotify_mass_removal_title">Grande modifica rilevata su Spotify</string>
+    <string name="vibra_spotify_mass_removal_description">Sincronizzazione in pausa per proteggere la libreria. Tocca per confermare e continuare.</string>
+    <string name="vibra_spotify_pending_outbound">%1$d in attesa</string>
+    <string name="vibra_spotify_unlink_playlist">Scollega da Spotify</string>
 </resources>

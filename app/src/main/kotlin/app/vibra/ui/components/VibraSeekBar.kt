@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -100,6 +101,7 @@ fun VibraSeekBar(
     onScrub: (Float?) -> Unit = {},
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     fillColor: Color = MaterialTheme.colorScheme.primary,
+    fillBrush: Brush? = null,
     thickness: Dp = VibraDimens.ProgressTrack,
     wavy: Boolean = false,
     waveMoving: () -> Boolean = { true },
@@ -278,16 +280,29 @@ fun VibraSeekBar(
                     val y = cy + amp * ramp * sin((x / wavelength - phase.value) * 2f * PI.toFloat())
                     wavePath.lineTo(x, y)
                 }
-                drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                if (fillBrush != null) {
+                    drawPath(wavePath, brush = fillBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                } else {
+                    drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                }
             }
             // Thumb: a short rounded bar.
             val thumbHeight = (ThumbHeight.toPx() + (stroke - thickness.toPx()) * 2f).coerceAtMost(size.height)
-            drawRoundRect(
-                color = fillColor,
-                topLeft = Offset(thumbX - thumbWidth / 2f, cy - thumbHeight / 2f),
-                size = Size(thumbWidth, thumbHeight),
-                cornerRadius = CornerRadius(thumbWidth / 2f),
-            )
+            if (fillBrush != null) {
+                drawRoundRect(
+                    brush = fillBrush,
+                    topLeft = Offset(thumbX - thumbWidth / 2f, cy - thumbHeight / 2f),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = CornerRadius(thumbWidth / 2f),
+                )
+            } else {
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(thumbX - thumbWidth / 2f, cy - thumbHeight / 2f),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = CornerRadius(thumbWidth / 2f),
+                )
+            }
         }
     }
 }
