@@ -6,6 +6,7 @@ package moe.rukamori.archivetune.spotify
 
 import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
 import moe.rukamori.archivetune.spotify.models.SpotifyArtist
+import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyPaging
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylist
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylistTrack
@@ -98,6 +99,9 @@ interface SpotifyTransport {
     ): Result<String?>
 
     suspend fun unfollowPlaylist(playlistId: String): Result<Unit>
+
+    suspend fun home(sectionItemsLimit: Int = 10): Result<SpotifyHomeFeed> =
+        Result.failure(UnsupportedOperationException("Spotify home feed not supported by this transport"))
 }
 
 /** Default production transport backed by [Spotify]. */
@@ -186,4 +190,7 @@ object SpotifyWebTransport : SpotifyTransport {
 
     override suspend fun unfollowPlaylist(playlistId: String): Result<Unit> =
         Spotify.removeFromLibraryAdaptive(listOf("spotify:playlist:$playlistId"))
+
+    override suspend fun home(sectionItemsLimit: Int): Result<SpotifyHomeFeed> =
+        Spotify.home(sectionItemsLimit = sectionItemsLimit)
 }

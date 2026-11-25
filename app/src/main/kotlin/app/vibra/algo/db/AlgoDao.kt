@@ -26,6 +26,8 @@ data class PlaylistCountRow(val songId: String, val playlists: Int)
 
 data class ArtistNameRow(val name: String)
 
+data class ArtistIdNameRow(val id: String, val name: String)
+
 data class LikedSongRef(val id: String, val likedDate: Long?)
 
 /** What the engine needs to know about a song row to score it. */
@@ -137,6 +139,12 @@ interface AlgoDao {
 
     @Query("SELECT name FROM artist WHERE id IN (:ids)")
     suspend fun artistNames(ids: List<String>): List<ArtistNameRow>
+
+    @Query("SELECT id, name FROM artist WHERE blockedAt IS NULL")
+    suspend fun allArtistIdNames(): List<ArtistIdNameRow>
+
+    @Query("SELECT name FROM artist WHERE blockedAt IS NOT NULL")
+    suspend fun blockedArtistNames(): List<ArtistNameRow>
 
     @Query("SELECT id, likedDate FROM song WHERE liked = 1 AND isPodcast = 0")
     suspend fun likedSongs(): List<LikedSongRef>

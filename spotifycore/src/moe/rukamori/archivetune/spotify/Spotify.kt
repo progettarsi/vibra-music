@@ -1727,41 +1727,46 @@ object Spotify {
                     variables = vars,
                 )
 
-            val homeData =
-                response.obj("data")?.obj("home")
-                    ?: run {
-                        log("E", "spotifyHome: GQL response has no data.home — keys=${response.obj("data")?.keys}")
-                        throw SpotifyException(500, "Invalid home response")
-                    }
-
-            val greeting = homeData.obj("greeting")?.str("transformedLabel")
-            log("D", "spotifyHome: GQL home() OK greeting='$greeting'")
-
-            val sectionElements =
-                homeData
-                    .obj("sectionContainer")
-                    ?.obj("sections")
-                    ?.arr("items")
-                    ?: run {
-                        log("W", "spotifyHome: no sectionContainer.sections.items in response")
-                        return@runCatching moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed(
-                            greeting = greeting,
-                            sections = emptyList(),
-                        )
-                    }
-
-            log("D", "spotifyHome: parsing ${sectionElements.size} raw sections")
-            val sections =
-                sectionElements.mapNotNull { elem ->
-                    parseHomeSection(elem.jsonObject)
-                }
-            log("D", "spotifyHome: parsed ${sections.size}/${sectionElements.size} sections successfully")
-
-            moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed(
-                greeting = greeting,
-                sections = sections,
-            )
+            parseHomeFeedJson(response)
         }
+
+    // Vibra: extracted for deterministic parser unit tests and clean HTML stripping / cover selection.
+    fun parseHomeFeedJson(response: JsonObject): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed {
+        val homeData =
+            response.obj("data")?.obj("home")
+                ?: run {
+                    log("E", "spotifyHome: GQL response has no data.home — keys=${response.obj("data")?.keys}")
+                    throw SpotifyException(500, "Invalid home response")
+                }
+
+        val greeting = homeData.obj("greeting")?.str("transformedLabel")
+        log("D", "spotifyHome: GQL home() OK greeting='$greeting'")
+
+        val sectionElements =
+            homeData
+                .obj("sectionContainer")
+                ?.obj("sections")
+                ?.arr("items")
+                ?: run {
+                    log("W", "spotifyHome: no sectionContainer.sections.items in response")
+                    return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed(
+                        greeting = greeting,
+                        sections = emptyList(),
+                    )
+                }
+
+        log("D", "spotifyHome: parsing ${sectionElements.size} raw sections")
+        val sections =
+            sectionElements.mapNotNull { elem ->
+                runCatching { parseHomeSection(elem.jsonObject) }.getOrNull()
+            }
+        log("D", "spotifyHome: parsed ${sections.size}/${sectionElements.size} sections successfully")
+
+        return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed(
+            greeting = greeting,
+            sections = sections,
+        )
+    }
 
     private fun parseHomeSection(sectionObj: JsonObject): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedSection? {
         val sectionData = sectionObj.obj("data") ?: return null
@@ -1778,14 +1783,14 @@ object Spotify {
 
         val items =
             itemElements.mapNotNull { itemElem ->
-                parseHomeItem(itemElem.jsonObject)
+                runCatching { parseHomeItem(itemElem.jsonObject) }.getOrNull()
             }
 
         if (items.isEmpty()) return null
 
         return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedSection(
             sectionUri = sectionObj.str("uri") ?: "",
-            title = title,
+            title = title?.takeIf { it.isNotBlank() },
             typename = typename,
             totalCount = totalCount,
             items = items,
@@ -1796,6 +1801,9 @@ object Spotify {
         val content = itemObj.obj("content") ?: return null
         val wrapper = content.str("__typename") ?: return null
         val data = content.obj("data") ?: return null
+        // Vibra: ignore NotFound / RestrictedContent / GenericError wrappers inside home shelves.
+        val dataTypename = data.str("__typename")
+        if (dataTypename == "NotFound" || dataTypename == "RestrictedContent" || dataTypename == "GenericError") return null
 
         return when (wrapper) {
             "PlaylistResponseWrapper" -> parseHomePlaylist(data)
@@ -1805,20 +1813,43 @@ object Spotify {
         }
     }
 
+    private fun pickBestHomeImageUrl(sources: JsonArray?): String? {
+        if (sources == null || sources.isEmpty()) return null
+        val parsed =
+            sources.mapNotNull { elem ->
+                val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val url = obj.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                url to (obj.int("width") ?: 0)
+            }
+        if (parsed.isEmpty()) return null
+        return parsed.firstOrNull { it.second in 300..640 }?.first
+            ?: parsed.maxByOrNull { it.second }?.first
+            ?: parsed.first().first
+    }
+
+    private fun stripHtmlTags(raw: String?): String? =
+        raw
+            ?.replace(HOME_HTML_TAG_REGEX, "")
+            ?.replace("&amp;", "&")
+            ?.replace("&quot;", "\"")
+            ?.replace("&#x27;", "'")
+            ?.replace("&#39;", "'")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+    private val HOME_HTML_TAG_REGEX = Regex("<[^>]+>")
+
     private fun parseHomePlaylist(data: JsonObject): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist? {
-        val uri = data.str("uri") ?: return null
+        val uri = data.str("uri")?.takeIf { it.isNotBlank() } ?: return null
+        val id = uri.substringAfterLast(":").takeIf { it.isNotBlank() } ?: return null
+        val name = data.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val imageItem =
             data
                 .obj("images")
                 ?.arr("items")
                 ?.firstOrNull()
                 ?.jsonObject
-        val imageUrl =
-            imageItem
-                ?.arr("sources")
-                ?.firstOrNull()
-                ?.jsonObject
-                ?.str("url")
+        val imageUrl = pickBestHomeImageUrl(imageItem?.arr("sources"))
         val colorHex = imageItem?.obj("extractedColors")?.obj("colorDark")?.str("hex")
         val madeFor =
             data
@@ -1829,9 +1860,9 @@ object Spotify {
 
         return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist(
             uri = uri,
-            id = uri.substringAfterLast(":"),
-            name = data.str("name") ?: "",
-            description = data.str("description"),
+            id = id,
+            name = name,
+            description = stripHtmlTags(data.str("description")),
             format = data.str("format"),
             totalCount = data.obj("content")?.int("totalCount") ?: 0,
             imageUrl = imageUrl,
@@ -1842,23 +1873,19 @@ object Spotify {
     }
 
     private fun parseHomeAlbum(data: JsonObject): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Album? {
-        val uri = data.str("uri") ?: return null
+        val uri = data.str("uri")?.takeIf { it.isNotBlank() } ?: return null
+        val id = uri.substringAfterLast(":").takeIf { it.isNotBlank() } ?: return null
+        val name = data.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val artists =
             data.obj("artists")?.arr("items")?.mapNotNull {
                 parseGqlSimpleArtist(it.jsonObject)
             } ?: emptyList()
-        val imageUrl =
-            data
-                .obj("coverArt")
-                ?.arr("sources")
-                ?.firstOrNull()
-                ?.jsonObject
-                ?.str("url")
+        val imageUrl = pickBestHomeImageUrl(data.obj("coverArt")?.arr("sources"))
 
         return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Album(
             uri = uri,
-            id = uri.substringAfterLast(":"),
-            name = data.str("name") ?: "",
+            id = id,
+            name = name,
             albumType = data.str("type")?.lowercase(),
             artists = artists,
             imageUrl = imageUrl,
@@ -1866,20 +1893,15 @@ object Spotify {
     }
 
     private fun parseHomeArtist(data: JsonObject): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Artist? {
-        val uri = data.str("uri") ?: return null
+        val uri = data.str("uri")?.takeIf { it.isNotBlank() } ?: return null
+        val id = uri.substringAfterLast(":").takeIf { it.isNotBlank() } ?: return null
         val profile = data.obj("profile")
-        val imageUrl =
-            data
-                .obj("visuals")
-                ?.obj("avatarImage")
-                ?.arr("sources")
-                ?.firstOrNull()
-                ?.jsonObject
-                ?.str("url")
+        val name = profile?.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val imageUrl = pickBestHomeImageUrl(data.obj("visuals")?.obj("avatarImage")?.arr("sources"))
         return moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Artist(
             uri = uri,
-            id = uri.substringAfterLast(":"),
-            name = profile?.str("name") ?: "",
+            id = id,
+            name = name,
             imageUrl = imageUrl,
         )
     }

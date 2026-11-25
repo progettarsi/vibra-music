@@ -272,7 +272,7 @@ object SpotifyMapper {
             .trim()
     }
 
-    internal fun normalizeTitle(title: String): String =
+    fun normalizeTitle(title: String): String =
         normalizeUnicodeText(
             title
                 .replace(FEAT_PATTERN, "")

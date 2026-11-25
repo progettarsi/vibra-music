@@ -7,16 +7,21 @@
 
 package moe.rukamori.archivetune.spotify.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
 /**
  * Personalized Spotify home feed returned by the `home` GQL operation.
  * Mirrors what open.spotify.com shows on its landing page: Daily Mix,
  * Discover Weekly, Release Radar, Jump back in, recently played, etc.
  */
+@Serializable
 data class SpotifyHomeFeed(
     val greeting: String?,
     val sections: List<SpotifyHomeFeedSection>,
 )
 
+@Serializable
 data class SpotifyHomeFeedSection(
     val sectionUri: String,
     val title: String?,
@@ -25,9 +30,12 @@ data class SpotifyHomeFeedSection(
     val items: List<SpotifyHomeFeedItem>,
 )
 
+@Serializable
 sealed class SpotifyHomeFeedItem {
     abstract val uri: String
 
+    @Serializable
+    @SerialName("playlist")
     data class Playlist(
         override val uri: String,
         val id: String,
@@ -41,6 +49,8 @@ sealed class SpotifyHomeFeedItem {
         val madeForUsername: String?,
     ) : SpotifyHomeFeedItem()
 
+    @Serializable
+    @SerialName("album")
     data class Album(
         override val uri: String,
         val id: String,
@@ -50,6 +60,8 @@ sealed class SpotifyHomeFeedItem {
         val imageUrl: String?,
     ) : SpotifyHomeFeedItem()
 
+    @Serializable
+    @SerialName("artist")
     data class Artist(
         override val uri: String,
         val id: String,

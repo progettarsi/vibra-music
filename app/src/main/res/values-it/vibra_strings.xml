@@ -290,4 +290,5 @@
     <string name="vibra_spotify_mass_removal_description">Sincronizzazione in pausa per proteggere la libreria. Tocca per confermare e continuare.</string>
     <string name="vibra_spotify_pending_outbound">%1$d in attesa</string>
     <string name="vibra_spotify_unlink_playlist">Scollega da Spotify</string>
+    <string name="vibra_spotify_item_unavailable">Impossibile aprire questo elemento al momento</string>
 </resources>

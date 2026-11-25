@@ -123,6 +123,7 @@ fun VibraHomeScreen(
     val forYou: ForYouViewModel = hiltViewModel()
     val algoHome: app.vibra.algo.home.AlgoHomeViewModel = hiltViewModel()
     val algoPlan by algoHome.plan.collectAsStateWithLifecycle()
+    val spotifyFeed by algoHome.spotifyFeed.collectAsStateWithLifecycle()
     val connection = LocalPlaybackFacade.current
     val context = LocalContext.current
     val downloaded by forYou.hasDownloads.collectAsStateWithLifecycle()
@@ -147,17 +148,30 @@ fun VibraHomeScreen(
     val playForYou = { forYou.play(success?.uiState, connection) { Toast.makeText(context, R.string.vibra_for_you_unavailable, Toast.LENGTH_SHORT).show() } }
     val feedSections by rememberUpdatedState(success?.uiState?.homePage?.sections.orEmpty())
 
-    // The engine ranks the shelves of a feed once, when it arrives; scrolling adds shelves without
-    // re-ranking, so the page does not move under the finger.
+    // The engine blends and ranks the first page of YouTube + Spotify shelves once per feed load;
+    // scrolling adds paginated YouTube shelves without re-ranking, and late Spotify responses merge
+    // strictly below the fold so the page never moves under the finger.
     val homeUi = success?.uiState
     val feedId = homeUi?.homePage?.sections?.firstOrNull()?.blockKey()
-    LaunchedEffect(feedId, homeUi?.similarRecommendations?.size, homeUi?.forgottenFavorites?.isEmpty()) {
+    LaunchedEffect(
+        feedId,
+        homeUi?.similarRecommendations?.size,
+        homeUi?.forgottenFavorites?.isEmpty(),
+        spotifyFeed,
+    ) {
         val ui = homeUi ?: return@LaunchedEffect
+        val ytSections = ui.toYouTubeFeedShelves()
+        val ytSimilar = ui.toSimilarFeedShelves()
+        val visibleRows = listState.firstVisibleItemIndex + listState.layoutInfo.visibleItemsInfo.size
+        val visibleShelfPrefix = if (listState.firstVisibleItemIndex <= 1) 0 else (visibleRows - 3).coerceAtLeast(1)
         algoHome.update(
             feedId = feedId,
-            firstPage = ui.homePage?.sections.orEmpty().map { it.blockKey() to it.items },
-            similar = ui.similarRecommendations.map { "similar_${it.title.id}" to it.items },
+            firstPage = ytSections,
+            similar = ytSimilar,
+            spotifyFeed = spotifyFeed,
+            keepListening = ui.keepListening,
             showRotation = ui.forgottenFavorites.isEmpty(),
+            visibleShelfPrefix = visibleShelfPrefix,
         )
     }
 
@@ -189,7 +203,10 @@ fun VibraHomeScreen(
 
     VibraPullToRefresh(
         isRefreshing = success?.uiState?.isRefreshing == true,
-        onRefresh = { viewModel.onAction(HomeAction.Refresh) },
+        onRefresh = {
+            viewModel.onAction(HomeAction.Refresh)
+            algoHome.refreshSpotifyHome(force = true)
+        },
     ) { travel, logo ->
         // The logo heads the feed and scrolls away with it, but a pull lowers the feed only:
         // the logo stays where it is and shows the refresh.
@@ -200,8 +217,12 @@ fun VibraHomeScreen(
                 success?.let {
                     homeBlocks(
                         ui = it.uiState,
+                        feedId = feedId,
                         plan = algoPlan,
+                        spotifyFeed = spotifyFeed,
                         onForYou = playForYou,
+                        onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
+                        onPlaySpotifyMix = { playlist -> algoHome.playSpotifyMix(playlist, connection) },
                         actions = actions,
                         navController = navController,
                     )
@@ -320,8 +341,12 @@ private val LogoRowHeight = LogoTopGap + 35.dp + 18.dp
 @Composable
 private fun homeBlocks(
     ui: HomeUiState,
+    feedId: String?,
     plan: app.vibra.algo.home.AlgoHomePlan,
+    spotifyFeed: moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed?,
     onForYou: () -> Unit,
+    onOpenSpotify: (moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem) -> Unit,
+    onPlaySpotifyMix: (moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist) -> Unit,
     actions: VibraItemActions,
     navController: NavController,
 ): List<VibraBlock> {
@@ -332,17 +357,29 @@ private fun homeBlocks(
     val hasPicks = localPicks.isNotEmpty() || remotePicks.isNotEmpty()
 
     // ── For You ────────────────────────────────────────────────────────────────────
-    // The cookies beside For You are dedicated mixes: real "Mix" playlists
-    // the feed or the account offers (My Mix, Discover Mix, Supermix…), started with one
-    // tap. YouTube's home chips only re-filter the feed, so they are not dressed up as
-    // playlists; with no mix available the For You blob takes the whole card.
-    val moods =
+    // The cookies beside For You are dedicated mixes: real "Mix" playlists from YouTube
+    // Music and Spotify (My Supermix, Daily Mix, daylist, Discover Weekly…), started with
+    // one tap. With no mix available the For You blob takes the whole card.
+    val ytMixes =
         (ui.homePage?.sections.orEmpty().flatMap { it.items } + ui.accountPlaylists)
             .filterIsInstance<PlaylistItem>()
             .filter { it.title.contains(MixMarker, ignoreCase = true) }
             .distinctBy { it.id }
-            .take(2)
-            .map { mix -> MoodEntry(label = mix.title, selected = false, onClick = { actions.play(mix) }) }
+    val moods =
+        app.vibra.home.HomeFeedBlender
+            .selectForYouMixes(youtubeMixes = ytMixes, spotifyFeed = spotifyFeed, limit = 2)
+            .map { mix ->
+                MoodEntry(
+                    label = mix.label,
+                    selected = false,
+                    onClick = {
+                        when (mix) {
+                            is app.vibra.home.ForYouMixCandidate.YouTube -> actions.play(mix.item)
+                            is app.vibra.home.ForYouMixCandidate.Spotify -> onPlaySpotifyMix(mix.item)
+                        }
+                    },
+                )
+            }
     val forYouTitle = stringResource(R.string.vibra_for_you)
     val forYouSubtitle = stringResource(if (hasPicks) R.string.vibra_for_you_subtitle else R.string.vibra_for_you_explore)
     blocks +=
@@ -458,31 +495,27 @@ private fun homeBlocks(
 
     engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.DISCOVERIES, 0.7f)?.let { blocks += it }
 
-    // ── Shelves: recommendations from your library, then the feed ──────────────────
+    // ── Shelves: intelligently blended YouTube Music + Spotify shelves ─────────────
     // "Similar to" shelves are named after the artist or song they start from, not after
-    // what they hold, so they go untitled.
-    val shelves =
-        ui.similarRecommendations.map { recommendation ->
-            FeedShelf(key = "similar_${recommendation.title.id}", title = null, items = recommendation.items, browseId = null)
-        } +
-            ui.homePage
-                ?.sections
-                .orEmpty()
-                .filter { it.items.isNotEmpty() && !VibraEmotionalShapes.isExcludedCategory(it.title) }
-                .map { section ->
-                    FeedShelf(
-                        key = section.blockKey(),
-                        title = section.contentTitle(),
-                        items = section.items,
-                        browseId = section.endpoint?.browseId,
-                    )
-                }
+    // what they hold, so they go untitled. Paginated YouTube shelves that arrive later are
+    // appended cleanly after the frozen blended first page without re-ranking.
+    val allYoutubeShelves = ui.toSimilarFeedShelves() + ui.toYouTubeFeedShelves()
+    val blendedShelves =
+        if (plan.feedId == feedId && plan.blendedShelves.isNotEmpty()) {
+            val handledKeys = plan.plannedKeys + plan.blendedShelves.map { it.key }
+            val paginatedTail = allYoutubeShelves.filter { it.key !in handledKeys }
+            plan.blendedShelves + paginatedTail
+        } else {
+            plan.order(allYoutubeShelves) { it.key }
+        }
     var step = 0
     // The engine puts the shelves closest to the listener's taste first; the sizes still follow
     // the rhythm, so the best shelf is the one that gets the spotlight.
-    plan.order(shelves) { it.key }.forEach { shelf ->
+    blendedShelves.forEach { shelf ->
         val onTitleClick = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
-        val songs = shelf.items.filterIsInstance<SongItem>()
+        val songs =
+            shelf.items
+                .mapNotNull { (it as? app.vibra.home.HomeShelfItem.YouTube)?.item as? SongItem }
         if (songs.size >= SongListMin && songs.size * 10 >= shelf.items.size * 6) {
             // Mostly songs: a list reads better than a wall of covers.
             val rows =
@@ -503,7 +536,14 @@ private fun homeBlocks(
                 }
             return@forEach
         }
-        val entries = shelf.items.map { it.toShelfEntry(actions) }
+        val entries =
+            shelf.items.map { item ->
+                when (item) {
+                    is app.vibra.home.HomeShelfItem.YouTube -> item.item.toShelfEntry(actions)
+                    is app.vibra.home.HomeShelfItem.Spotify ->
+                        item.item.toShelfEntry(onClick = { onOpenSpotify(item.item) })
+                }
+            }
         val shape = FeedRhythm[step++ % FeedRhythm.size]
         blocks +=
             if (shape == FeedShape.Spotlight) {
@@ -562,13 +602,37 @@ private fun HomePage.Section.blockKey(): String = "section_${title}_${items.firs
  */
 private fun HomePage.Section.contentTitle(): String? = title.takeIf { label.isNullOrBlank() && thumbnail == null }
 
-/** A shelf of the feed, whichever source it comes from. */
-private class FeedShelf(
-    val key: String,
-    val title: String?,
-    val items: List<YTItem>,
-    val browseId: String?,
-)
+/** Converts YouTube "similar to" recommendations into unified [app.vibra.home.HomeShelf] entries. */
+private fun HomeUiState.toSimilarFeedShelves(): List<app.vibra.home.HomeShelf> =
+    similarRecommendations.mapIndexed { idx, recommendation ->
+        app.vibra.home.HomeShelf(
+            key = "similar_${recommendation.title.id}",
+            title = null,
+            source = app.vibra.home.HomeShelfSource.YOUTUBE,
+            items = recommendation.items.map { app.vibra.home.HomeShelfItem.YouTube(it) },
+            browseId = null,
+            isPersonalMixShelf = false,
+            originalIndex = idx,
+        )
+    }
+
+/** Converts YouTube Home sections into unified [app.vibra.home.HomeShelf] entries. */
+private fun HomeUiState.toYouTubeFeedShelves(): List<app.vibra.home.HomeShelf> =
+    homePage
+        ?.sections
+        .orEmpty()
+        .filter { it.items.isNotEmpty() && !VibraEmotionalShapes.isExcludedCategory(it.title) }
+        .mapIndexed { idx, section ->
+            app.vibra.home.HomeShelf(
+                key = section.blockKey(),
+                title = section.contentTitle(),
+                source = app.vibra.home.HomeShelfSource.YOUTUBE,
+                items = section.items.map { app.vibra.home.HomeShelfItem.YouTube(it) },
+                browseId = section.endpoint?.browseId,
+                isPersonalMixShelf = section.title.contains(MixMarker, ignoreCase = true),
+                originalIndex = idx,
+            )
+        }
 
 /** How a shelf is drawn: one step of [FeedRhythm]. */
 private enum class FeedShape(

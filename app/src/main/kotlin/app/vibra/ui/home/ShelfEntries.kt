@@ -19,6 +19,7 @@ import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.PodcastItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 
 /*
  * Converters from engine items to the presentation-only [ShelfEntry]. Keeping them in one
@@ -75,3 +76,56 @@ fun LocalItem.toShelfEntry(actions: VibraItemActions): ShelfEntry =
         onClick = { actions.open(this) },
         onLongClick = { actions.showMenu(this) },
     )
+
+/** Human subtitle for a Spotify Home item. */
+fun SpotifyHomeFeedItem.subtitleText(): String? =
+    when (this) {
+        is SpotifyHomeFeedItem.Album ->
+            artists.joinToString { it.name }.takeIf { it.isNotBlank() }
+        is SpotifyHomeFeedItem.Playlist ->
+            ownerName
+                ?.takeUnless { it.equals("Spotify", ignoreCase = true) }
+                ?.takeIf { it.isNotBlank() }
+                ?: description?.takeIf { it.isNotBlank() }
+        is SpotifyHomeFeedItem.Artist -> null
+    }
+
+fun SpotifyHomeFeedItem.toShelfEntry(
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+): ShelfEntry =
+    when (this) {
+        is SpotifyHomeFeedItem.Playlist ->
+            ShelfEntry(
+                key = "sp_pl_$id",
+                title = name,
+                subtitle = subtitleText(),
+                thumbnailUrl = imageUrl,
+                circular = false,
+                playable = false,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+        is SpotifyHomeFeedItem.Album ->
+            ShelfEntry(
+                key = "sp_alb_$id",
+                title = name,
+                subtitle = subtitleText(),
+                thumbnailUrl = imageUrl,
+                circular = false,
+                playable = false,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+        is SpotifyHomeFeedItem.Artist ->
+            ShelfEntry(
+                key = "sp_art_$id",
+                title = name,
+                subtitle = null,
+                thumbnailUrl = imageUrl,
+                circular = true,
+                playable = false,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+    }

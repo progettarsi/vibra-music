@@ -289,4 +289,5 @@
     <string name="vibra_spotify_mass_removal_description">Sync paused to protect your library. Tap to confirm and continue.</string>
     <string name="vibra_spotify_pending_outbound">%1$d pending</string>
     <string name="vibra_spotify_unlink_playlist">Unlink from Spotify</string>
+    <string name="vibra_spotify_item_unavailable">Couldn\'t open this item right now</string>
 </resources>

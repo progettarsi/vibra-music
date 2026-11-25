@@ -6,6 +6,7 @@ package app.vibra.algo.home
 
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
+import app.vibra.home.HomeShelf
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
@@ -24,9 +25,15 @@ data class AlgoHomeSection(val kind: Kind, val songs: List<MediaMetadata>) {
  * arrives and then left alone, so nothing moves while the page is being looked at.
  */
 data class AlgoHomePlan(
+    /** Feed load identifier this plan belongs to, preventing stale-plan flashes on refresh. */
+    val feedId: String? = null,
     /** Score of each shelf the engine ranked; a shelf without a score keeps its place in the feed. */
     val shelfScores: Map<String, Double> = emptyMap(),
     val sections: List<AlgoHomeSection> = emptyList(),
+    /** Blended, deduplicated YouTube + Spotify shelves for the first page of this feed load. */
+    val blendedShelves: List<HomeShelf> = emptyList(),
+    /** All input shelf keys already evaluated by this plan (including shelves dropped by deduplication). */
+    val plannedKeys: Set<String> = emptySet(),
 ) {
     /** The best ranked shelves first, the rest in the order the feed gave them. */
     fun <T> order(shelves: List<T>, key: (T) -> String): List<T> {

@@ -348,6 +348,15 @@ class SpotifyLibraryRepository
                 artists.distinctBy { it.id }
             }
 
+        /** Vibra: personalized Spotify home feed (Daily Mix, Discover Weekly, Release Radar, etc.). */
+        suspend fun homeFeed(sectionItemsLimit: Int = 12): moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed =
+            withContext(Dispatchers.IO) {
+                ensureAuthenticated()
+                spotifyCallWithTokenRetry {
+                    transport.home(sectionItemsLimit = sectionItemsLimit).getOrThrow()
+                }
+            }
+
         suspend fun <T> withAuthenticatedCall(block: suspend () -> T): T =
             withContext(Dispatchers.IO) {
                 ensureAuthenticated()
