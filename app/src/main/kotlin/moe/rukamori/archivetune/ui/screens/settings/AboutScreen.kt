@@ -111,13 +111,33 @@ private fun VibraUpdateEntry() {
             showNotes = true
         },
         trailingContent = {
-            VibraFilledTonalButton(
-                onClick = {
-                    haptics.press()
-                    VibraUpdates.checkNow()
-                },
-                enabled = manual != VibraUpdates.CheckStatus.Checking,
-            ) { Text(stringResource(R.string.vibra_update_check_action)) }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (manual == VibraUpdates.CheckStatus.UpToDate) {
+                    Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                        color = app.vibra.ui.theme.VibraNoir.SurfaceFallback,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
+                    ) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = app.vibra.ui.theme.VibraNoir.Secondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                app.vibra.ui.components.VibraPrimaryWhiteButton(
+                    text = stringResource(R.string.vibra_update_check_action),
+                    onClick = {
+                        haptics.press()
+                        VibraUpdates.checkNow()
+                    },
+                    enabled = manual != VibraUpdates.CheckStatus.Checking,
+                )
+            }
         },
     )
     if (showNotes) PatchNotesSheet(version = BuildConfig.VERSION_NAME, onDismiss = { showNotes = false })

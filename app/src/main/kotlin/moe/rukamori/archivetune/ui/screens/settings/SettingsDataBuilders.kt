@@ -22,28 +22,38 @@ fun buildSettingsGroups(
     isAndroid12OrLater: Boolean,
     context: Context,
 ): List<SettingsGroup> {
-    val topics = listOf(
-        Triple("account", R.drawable.account, R.string.account),
+    val playbackTopics = listOf(
         Triple("player", R.drawable.music_note, R.string.settings_playback_audio),
-        Triple("modules", R.drawable.discover_tune, R.string.vibra_modules_title),
-        Triple("storage", R.drawable.storage, R.string.settings_downloads_storage),
         Triple("lyrics", R.drawable.lyrics, R.string.lyrics),
-        Triple("appearance", R.drawable.palette, R.string.appearance),
-        Triple("privacy", R.drawable.security, R.string.settings_privacy_history),
+        Triple("modules", R.drawable.discover_tune, R.string.vibra_modules_title),
+    )
+    val libraryTopics = listOf(
+        Triple("storage", R.drawable.storage, R.string.settings_downloads_storage),
         Triple("backup_restore", R.drawable.backup, R.string.backup_restore),
+        Triple("privacy", R.drawable.security, R.string.settings_privacy_history),
+    )
+    val appTopics = listOf(
+        Triple("account", R.drawable.account, R.string.account),
+        Triple("appearance", R.drawable.palette, R.string.appearance),
         Triple("about", R.drawable.info, R.string.about),
         Triple("advanced", R.drawable.tune, R.string.settings_advanced),
     )
-    return listOf(SettingsGroup(
-        title = stringResource(R.string.settings),
-        items = topics.map { (route, icon, title) ->
+    @Composable
+    fun toGroup(titleRes: Int, items: List<Triple<String, Int, Int>>) = SettingsGroup(
+        title = stringResource(titleRes),
+        items = items.map { (route, icon, title) ->
             SettingsItem(
                 key = route,
                 icon = painterResource(icon),
                 title = stringResource(title),
-                accentColor = MaterialTheme.colorScheme.primary,
+                accentColor = MaterialTheme.colorScheme.onSurface,
                 onClick = { navController.navigate("settings/$route") },
             )
         },
-    ))
+    )
+    return listOf(
+        toGroup(R.string.settings_playback_audio, playbackTopics),
+        toGroup(R.string.settings_downloads_storage, libraryTopics),
+        toGroup(R.string.settings, appTopics),
+    )
 }

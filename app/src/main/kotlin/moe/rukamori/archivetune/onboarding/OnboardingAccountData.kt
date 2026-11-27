@@ -40,4 +40,31 @@ class OnboardingAccountData @Inject constructor(@ApplicationContext private val 
         val info = YouTube.accountInfo().getOrThrow()
         OnboardingAccountProfile(info.name, info.thumbnailUrl)
     }
+
+    /** Unauthenticated popular artists for the PickArtists onboarding step; offline-safe. */
+    suspend fun popularArtists(limit: Int = 12): List<ImportedArtist> = withContext(Dispatchers.IO) {
+        val fromSearch =
+            runCatching {
+                YouTube.search("popular artists", YouTube.SearchFilter.FILTER_ARTIST).getOrThrow()
+                    .items
+                    .filterIsInstance<ArtistItem>()
+                    .distinctBy { it.id }
+                    .take(limit)
+                    .map { ImportedArtist(it.id, it.title, it.thumbnail) }
+            }.getOrDefault(emptyList())
+        if (fromSearch.isNotEmpty()) return@withContext fromSearch
+
+        runCatching {
+            YouTube.explore(useAccountContext = false).getOrThrow()
+                .newReleaseAlbums
+                .flatMap { album ->
+                    album.artists.orEmpty().mapNotNull { artist ->
+                        val id = artist.id ?: return@mapNotNull null
+                        ImportedArtist(id, artist.name, album.thumbnail)
+                    }
+                }
+                .distinctBy { it.browseId }
+                .take(limit)
+        }.getOrDefault(emptyList())
+    }
 }

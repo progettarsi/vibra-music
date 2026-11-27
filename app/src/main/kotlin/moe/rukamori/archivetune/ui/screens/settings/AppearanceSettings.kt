@@ -101,7 +101,31 @@ fun AppearanceSettings(navController: NavController) {
         Column(Modifier.padding(top = padding.calculateTopPadding())
             .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState()).padding(bottom = SettingsDimensions.ScreenBottomPadding)) {
+            val (homeStyle, onHomeStyleChange) =
+                rememberEnumPreference(
+                    moe.rukamori.archivetune.constants.HomeStyleKey,
+                    defaultValue = moe.rukamori.archivetune.constants.HomeStyle.VIBRA,
+                )
             PreferenceGroup(title = stringResource(R.string.theme)) {
+                item {
+                    EnumListPreference(
+                        title = { Text(stringResource(R.string.vibra_home_style_title)) },
+                        description =
+                            when (homeStyle) {
+                                moe.rukamori.archivetune.constants.HomeStyle.VIBRA -> stringResource(R.string.vibra_home_style_vibra_desc)
+                                moe.rukamori.archivetune.constants.HomeStyle.CLASSIC -> stringResource(R.string.vibra_home_style_classic_desc)
+                            },
+                        icon = { Icon(painterResource(R.drawable.home_filled), null) },
+                        selectedValue = homeStyle,
+                        onValueSelected = onHomeStyleChange,
+                        valueText = {
+                            when (it) {
+                                moe.rukamori.archivetune.constants.HomeStyle.VIBRA -> stringResource(R.string.vibra_home_style_vibra)
+                                moe.rukamori.archivetune.constants.HomeStyle.CLASSIC -> stringResource(R.string.vibra_home_style_classic)
+                            }
+                        },
+                    )
+                }
                 item {
                     EnumListPreference(
                         title = { Text(stringResource(R.string.vibra_rounding_title)) },
@@ -114,16 +138,6 @@ fun AppearanceSettings(navController: NavController) {
                             RoundingMode.CLASSIC -> stringResource(R.string.vibra_rounding_classic)
                         } },
                     )
-                }
-                item {
-                    EnumListPreference(title = { Text(stringResource(R.string.dark_theme)) },
-                        icon = { Icon(painterResource(R.drawable.dark_mode), null) },
-                        selectedValue = darkMode, onValueSelected = onDarkModeChange,
-                        valueText = { when(it) {
-                            DarkMode.ON -> stringResource(R.string.dark_theme_on)
-                            DarkMode.OFF -> stringResource(R.string.dark_theme_off)
-                            DarkMode.AUTO -> stringResource(R.string.dark_theme_follow_system)
-                        } })
                 }
                 item {
                     // Every row carries an icon, so all titles start on the same line.

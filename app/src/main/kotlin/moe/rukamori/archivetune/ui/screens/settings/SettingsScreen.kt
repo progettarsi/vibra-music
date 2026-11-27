@@ -14,15 +14,29 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -137,6 +151,15 @@ fun SettingsScreen(
                     bottom = SettingsDimensions.ScreenBottomPadding,
                 ),
         ) {
+            item(key = "account_header", contentType = "settings_account_header") {
+                SettingsAccountHeaderCard(
+                    onClick = { navController.navigate("settings/account") },
+                    modifier = Modifier
+                        .padding(horizontal = SettingsDimensions.ScreenHorizontalPadding)
+                        .padding(bottom = SettingsDimensions.SectionSpacing),
+                )
+            }
+
             if (shouldShowPermissionHint) {
                 item(key = "permission", contentType = "settings_banner") {
                     SettingsPermissionBanner(
@@ -194,5 +217,87 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+// Vibra: Noir account summary card at top of Settings
+@Composable
+private fun SettingsAccountHeaderCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val (accountName) = moe.rukamori.archivetune.utils.rememberPreference(
+        moe.rukamori.archivetune.constants.AccountNameKey,
+        "",
+    )
+    val (accountEmail) = moe.rukamori.archivetune.utils.rememberPreference(
+        moe.rukamori.archivetune.constants.AccountEmailKey,
+        "",
+    )
+    val (innerTubeCookie) = moe.rukamori.archivetune.utils.rememberPreference(
+        moe.rukamori.archivetune.constants.InnerTubeCookieKey,
+        "",
+    )
+    val isSignedIn = remember(innerTubeCookie) {
+        moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie(innerTubeCookie)
+    }
+    val displayName = accountName.ifBlank { stringResource(R.string.account) }
+    val statusText = if (isSignedIn) {
+        accountEmail.ifBlank { stringResource(R.string.yt_sync) }
+    } else {
+        stringResource(R.string.login)
+    }
+    val shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(app.vibra.ui.theme.VibraNoir.Surface, shape)
+            .border(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(app.vibra.ui.theme.VibraNoir.SurfaceFallback),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.account),
+                contentDescription = null,
+                tint = app.vibra.ui.theme.VibraNoir.Accent,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            androidx.compose.material3.Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium,
+                color = app.vibra.ui.theme.VibraNoir.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            androidx.compose.material3.Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = app.vibra.ui.theme.VibraNoir.Secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            painter = painterResource(app.vibra.ui.theme.VibraIcons.ArrowRight),
+            contentDescription = null,
+            tint = app.vibra.ui.theme.VibraNoir.Muted,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }

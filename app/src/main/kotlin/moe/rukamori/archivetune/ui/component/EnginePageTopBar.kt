@@ -42,7 +42,7 @@ fun EnginePageTopBar(
     scrollBehavior: TopAppBarScrollBehavior? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxWidth().background(app.vibra.ui.theme.VibraNoir.Back)) {
         Box(Modifier.fillMaxWidth()) {
             VibraTopBar(title = "", onBack = if (navigationIcon == null) onBack else null)
             if (navigationIcon != null) {
@@ -66,8 +66,8 @@ fun EnginePageTopBar(
                 val visibleHeight = (child.height + (state?.heightOffset ?: 0f)).roundToInt().coerceAtLeast(0)
                 layout(child.width, visibleHeight) { child.placeRelative(0, 0) }
             }.padding(horizontal = VibraDimens.Gutter).padding(bottom = 16.dp).semantics { heading() },
-            style = MaterialTheme.typography.headlineLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.displaySmall,
+            color = app.vibra.ui.theme.VibraNoir.Accent,
         )
         if (subtitle != null) {
             Box(Modifier.padding(horizontal = VibraDimens.Gutter).padding(bottom = 16.dp)) { subtitle() }

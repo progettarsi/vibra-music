@@ -109,12 +109,12 @@ enum class PreferenceGroupPosition { Single, First, Middle, Last }
 
 val LocalPreferenceGroupPosition = compositionLocalOf<PreferenceGroupPosition?> { null }
 
-private val PreferenceGroupLargeCorner = 28.dp
-private val PreferenceGroupSmallCorner = 6.dp
+private val PreferenceGroupLargeCorner = 22.dp
+private val PreferenceGroupSmallCorner = 4.dp
 private val PreferenceGroupHorizontalPadding = app.vibra.ui.theme.VibraDimens.Gutter
-private val PreferenceEntryMinHeight = 88.dp
-private val PreferenceEntryHorizontalPadding = 22.dp
-private val PreferenceEntryVerticalPadding = 18.dp
+private val PreferenceEntryMinHeight = 56.dp
+private val PreferenceEntryHorizontalPadding = 16.dp
+private val PreferenceEntryVerticalPadding = 12.dp
 
 @Composable
 private fun rememberPreferenceIconShape(): Shape = MaterialShapes.Ghostish.toShape()
@@ -223,26 +223,26 @@ fun PreferenceEntry(
                             .clip(preferenceIconShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
+                    CompositionLocalProvider(LocalContentColor provides app.vibra.ui.theme.VibraNoir.Accent) {
                         icon()
                     }
                 }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(12.dp))
             }
 
             Column(
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier.weight(1f),
             ) {
-                ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)) {
+                ProvideTextStyle(MaterialTheme.typography.titleMedium) {
                     title()
                 }
                 if (description != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = app.vibra.ui.theme.VibraNoir.Secondary,
                     )
                 }
                 content?.invoke()
@@ -261,8 +261,9 @@ fun PreferenceEntry(
         shape = resolvedShape,
         colors =
             CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = app.vibra.ui.theme.VibraNoir.Surface,
             ),
+        border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier =
             modifier
@@ -824,38 +825,10 @@ fun SwitchPreference(
         description = description,
         icon = icon,
         trailingContent = {
-            Switch(
+            app.vibra.ui.components.VibraSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = isEnabled,
-                thumbContent = {
-                    AnimatedContent(
-                        targetState = checked,
-                        transitionSpec = {
-                            fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                        },
-                        label = "switchThumbIcon",
-                    ) { isChecked ->
-                        Icon(
-                            painter =
-                                painterResource(
-                                    id = if (isChecked) R.drawable.check else R.drawable.close,
-                                ),
-                            contentDescription = null,
-                            modifier = Modifier.size(SwitchDefaults.IconSize),
-                        )
-                    }
-                },
-                colors =
-                    SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        checkedIconColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurface,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        uncheckedIconColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                modifier = Modifier.vibraControlFeedback(enabled = isEnabled),
             )
         },
         onClick = { onCheckedChange(!checked) },

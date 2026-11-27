@@ -85,36 +85,16 @@ fun PrivacySettings(
     }
 
     if (showClearListenHistoryDialog) {
-        DefaultDialog(
+        app.vibra.ui.components.VibraConfirmDialog(
+            title = stringResource(R.string.clear_listen_history),
+            body = stringResource(R.string.clear_listen_history_confirm),
+            confirmLabel = stringResource(android.R.string.ok),
+            severity = app.vibra.ui.components.ConfirmSeverity.Destructive,
+            onConfirm = {
+                showClearListenHistoryDialog = false
+                database.query { clearListenHistory() }
+            },
             onDismiss = { showClearListenHistoryDialog = false },
-            content = {
-                Text(
-                    text = stringResource(R.string.clear_listen_history_confirm),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                VibraDialogButton(
-                    onClick = { showClearListenHistoryDialog = false },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-
-                VibraDialogButton(
-                    primary = true,
-                    onClick = {
-                        showClearListenHistoryDialog = false
-                        database.query {
-                            clearListenHistory()
-                        }
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
         )
     }
 
@@ -123,36 +103,16 @@ fun PrivacySettings(
     }
 
     if (showClearSearchHistoryDialog) {
-        DefaultDialog(
+        app.vibra.ui.components.VibraConfirmDialog(
+            title = stringResource(R.string.clear_search_history),
+            body = stringResource(R.string.clear_search_history_confirm),
+            confirmLabel = stringResource(android.R.string.ok),
+            severity = app.vibra.ui.components.ConfirmSeverity.Destructive,
+            onConfirm = {
+                showClearSearchHistoryDialog = false
+                database.query { clearSearchHistory() }
+            },
             onDismiss = { showClearSearchHistoryDialog = false },
-            content = {
-                Text(
-                    text = stringResource(R.string.clear_search_history_confirm),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                VibraDialogButton(
-                    onClick = { showClearSearchHistoryDialog = false },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-
-                VibraDialogButton(
-                    primary = true,
-                    onClick = {
-                        showClearSearchHistoryDialog = false
-                        database.query {
-                            clearSearchHistory()
-                        }
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
         )
     }
 
@@ -225,6 +185,9 @@ fun PrivacySettings(
                     )
                 }
             }
+
+            // Vibra: personalization — one switch, one external-data toggle, reset and inspector.
+            app.vibra.algo.ui.AlgoSettingsGroup()
 
             PreferenceGroup(title = stringResource(R.string.misc)) {
 

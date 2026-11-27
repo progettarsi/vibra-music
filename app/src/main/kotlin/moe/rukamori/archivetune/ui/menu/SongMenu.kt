@@ -308,6 +308,13 @@ fun SongMenu(
 
   val bottomSheetPageState = LocalBottomSheetPageState.current
   val isLocalSong = song.song.isLocal
+  val queueFlight = app.vibra.ui.shell.LocalQueueFlight.current
+  val dockState = app.vibra.ui.dock.LocalVibraDockState.current
+  val playbackFacade = app.vibra.domain.playback.LocalPlaybackFacade.current
+  val reducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+  var artworkBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val addedToQueueMsg = stringResource(R.string.vibra_added_to_queue)
+  val undoLabel = stringResource(R.string.vibra_undo)
 
   val startRadioText = stringResource(R.string.start_radio)
   val playNextText = stringResource(R.string.play_next)
@@ -379,7 +386,22 @@ fun SongMenu(
             text = addToQueueText,
             onClick = {
               onDismiss()
-              playerConnection.addToQueue(song.toMediaItem())
+              playerConnection.addToQueue(
+                listOf(song.toMediaItem()),
+                onInserted = { uids ->
+                  queueFlight?.launch(song.song.thumbnailUrl, artworkBounds, reducedMotion) {
+                    dockState?.triggerLandingImpact()
+                    dockState?.showUndoConfirmation(
+                      message = addedToQueueMsg,
+                      undoLabel = undoLabel,
+                      announcement = addedToQueueMsg,
+                      onUndo = {
+                        if (uids.isNotEmpty()) playbackFacade?.undoQueueInsertion(uids)
+                      },
+                    )
+                  }
+                },
+              )
             },
           )
         )
@@ -528,6 +550,7 @@ fun SongMenu(
               ?.let { moe.rukamori.archivetune.utils.makeTimeString(it * 1000L) },
           ),
         artworkUrl = song.song.thumbnailUrl,
+        onArtworkBounds = { artworkBounds = it },
         layout = mediaLayout,
         onPlay = {
           onDismiss()

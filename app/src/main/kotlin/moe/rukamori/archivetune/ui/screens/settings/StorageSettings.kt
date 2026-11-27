@@ -11,12 +11,15 @@ package moe.rukamori.archivetune.ui.screens.settings
 
 import androidx.compose.animation.core.animateFloatAsState
 import app.vibra.ui.motion.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,7 +29,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import app.vibra.ui.components.VibraBasicAlertDialog as BasicAlertDialog
 import app.vibra.ui.motion.VibraButton as Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +67,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.ui.components.VibraBottomSheet
+import app.vibra.ui.components.vibraGlassCard
 import coil3.annotation.ExperimentalCoilApi
 import coil3.imageLoader
 import kotlinx.coroutines.Dispatchers
@@ -283,6 +289,15 @@ fun StorageSettings(
                     bottom = SettingsDimensions.ScreenBottomPadding,
                 ),
         ) {
+            NoirStorageOverviewCard(
+                downloadsBytes = downloadCacheSize,
+                cacheBytes = playerCacheSize + imageCacheSize,
+                freeBytes = remember {
+                    tryOrNull { android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes } ?: 0L
+                },
+            )
+            Spacer(Modifier.height(14.dp))
+
             StorageFolderSection(
                 state = screenState,
                 smartTrimmer = smartTrimmer,
@@ -308,17 +323,16 @@ fun StorageSettings(
             }
 
             if (clearDownloads) {
-                ActionPromptDialog(
+                app.vibra.ui.components.VibraConfirmDialog(
                     title = stringResource(R.string.clear_all_downloads),
-                    onDismiss = { clearDownloads = false },
+                    body = stringResource(R.string.clear_downloads_dialog),
+                    confirmLabel = stringResource(android.R.string.ok),
+                    severity = app.vibra.ui.components.ConfirmSeverity.Destructive,
                     onConfirm = {
                         viewModel.clearDownloads()
                         clearDownloads = false
                     },
-                    onCancel = { clearDownloads = false },
-                    content = {
-                        Text(text = stringResource(R.string.clear_downloads_dialog))
-                    },
+                    onDismiss = { clearDownloads = false },
                 )
             }
 
@@ -822,3 +836,79 @@ private const val StorageRefreshIntervalMillis = 500L
 private const val CacheSizeBytesPerMegabyte = 1024L * 1024L
 
 private fun cacheSizeMegabytesToBytes(sizeMegabytes: Int): Long = sizeMegabytes.toLong().coerceAtLeast(0L) * CacheSizeBytesPerMegabyte
+
+// Vibra: Noir segmented storage bar (Downloads / Cache / Free)
+@Composable
+private fun NoirStorageOverviewCard(
+    downloadsBytes: Long,
+    cacheBytes: Long,
+    freeBytes: Long,
+) {
+    val total = (downloadsBytes + cacheBytes + freeBytes).coerceAtLeast(1L).toFloat()
+    val dlFraction = (downloadsBytes / total).coerceIn(0f, 1f)
+    val cacheFraction = (cacheBytes / total).coerceIn(0f, 1f)
+    val freeFraction = (freeBytes / total).coerceIn(0f, 1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .vibraGlassCard(shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius))
+            .padding(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(app.vibra.ui.theme.VibraNoir.SurfaceFallback),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (dlFraction > 0.005f) {
+                    Box(
+                        Modifier
+                            .weight(dlFraction)
+                            .fillMaxHeight()
+                            .background(app.vibra.ui.theme.VibraNoir.Accent),
+                    )
+                }
+                if (cacheFraction > 0.005f) {
+                    Box(
+                        Modifier
+                            .weight(cacheFraction)
+                            .fillMaxHeight()
+                            .background(app.vibra.ui.theme.VibraNoir.Secondary),
+                    )
+                }
+                if (freeFraction > 0.005f) {
+                    Box(
+                        Modifier
+                            .weight(freeFraction)
+                            .fillMaxHeight()
+                            .background(app.vibra.ui.theme.VibraNoir.SurfaceStroke),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${stringResource(R.string.downloaded_songs)}: ${formatFileSize(downloadsBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
+                )
+                Text(
+                    text = "${stringResource(R.string.song_cache)}: ${formatFileSize(cacheBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = app.vibra.ui.theme.VibraNoir.Secondary,
+                )
+                Text(
+                    text = formatFileSize(freeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = app.vibra.ui.theme.VibraNoir.Muted,
+                )
+            }
+        }
+    }
+}

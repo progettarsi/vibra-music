@@ -41,6 +41,9 @@ class EngineOnboardingAccount
             return artists.map { it.toOnboarding() }
         }
 
+        override suspend fun discoverArtists(): List<OnboardingArtist> =
+            youTube.popularArtists().map { it.toOnboarding() }
+
         override fun importSpotifyPlaylists() = sync.sync()
 
         override suspend fun follow(artists: List<OnboardingArtist>) {

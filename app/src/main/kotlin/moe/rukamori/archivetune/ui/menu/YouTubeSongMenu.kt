@@ -184,6 +184,13 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
   val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
   val bottomSheetPageState = LocalBottomSheetPageState.current
+  val queueFlight = app.vibra.ui.shell.LocalQueueFlight.current
+  val dockState = app.vibra.ui.dock.LocalVibraDockState.current
+  val playbackFacade = app.vibra.domain.playback.LocalPlaybackFacade.current
+  val reducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+  var artworkBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val addedToQueueMsg = stringResource(R.string.vibra_added_to_queue)
+  val undoLabel = stringResource(R.string.vibra_undo)
   val dividerModifier = Modifier.padding(start = 56.dp)
   val startRadioText = stringResource(R.string.start_radio)
   val playNextText = stringResource(R.string.play_next)
@@ -245,7 +252,22 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           text = addToQueueText,
           onClick = {
             onDismiss()
-            playerConnection.addToQueue(song.toMediaItem())
+            playerConnection.addToQueue(
+              listOf(song.toMediaItem()),
+              onInserted = { uids ->
+                queueFlight?.launch(song.thumbnail, artworkBounds, reducedMotion) {
+                  dockState?.triggerLandingImpact()
+                  dockState?.showUndoConfirmation(
+                    message = addedToQueueMsg,
+                    undoLabel = undoLabel,
+                    announcement = addedToQueueMsg,
+                    onUndo = {
+                      if (uids.isNotEmpty()) playbackFacade?.undoQueueInsertion(uids)
+                    },
+                  )
+                }
+              },
+            )
           },
         ),
         NewAction(
@@ -369,6 +391,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
               ?.let { moe.rukamori.archivetune.utils.makeTimeString(it * 1000L) },
           ),
         artworkUrl = song.thumbnail,
+        onArtworkBounds = { artworkBounds = it },
         layout = mediaLayout,
         onPlay = {
           onDismiss()
