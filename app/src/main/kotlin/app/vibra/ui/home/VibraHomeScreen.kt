@@ -18,7 +18,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +59,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -115,6 +117,7 @@ import app.vibra.ui.theme.VibraNoir
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -336,214 +339,162 @@ fun VibraHomeScreen(
         }
 
         val density = LocalDensity.current
+        val compactHeaderPx = with(density) { 82.dp.toPx() }
         val morphDistancePx = with(density) { 172.dp.toPx() }
-        val collapseTriggerPx = morphDistancePx * 0.28f
-        val breakResistancePx = with(density) { 96.dp.toPx() }
+        val dragResistance = 0.72f
+        val snapThreshold = 0.34f
 
-        // Automatic magnetic scroll collapse + latch:
-        //  - 0%..28%: tracks finger 1:1; releasing before 28% smoothly springs back to Hero (0%).
-        //  - Crossing 28%: immediately engages magnetic latch & glides header smoothly to 100%,
-        //    and aligns the LazyColumn cleanly to morphDistancePx on finger lift (NEVER stops halfway!).
-        //  - Once latched: upward scrolls/flings stop cleanly at the compact topbar; returning to
-        //    the full Hero requires deliberate sustained drag past breakResistancePx (or logo tap).
-        var headerLatched by remember { mutableStateOf(false) }
-        var pullToExpandPx by remember { mutableFloatStateOf(0f) }
-        val headerCollapseAnim = remember { Animatable(0f) }
-        var snapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        // ── Symmetric Two-State Interactive Header Physics (0f = Hero, 1f = Compact TopBar) ──
+        //  • Scrubbing down from 0f: follows the finger with gentle 0.72× resistance.
+        //    - Releasing past 34% (or a downward flick) completes smoothly to 1f (never stops halfway).
+        //    - Reversing back above 34% before release scrubs smoothly back to 0f with the same resistance.
+        //  • Scrubbing up from 1f (at top of feed): exact mirror behavior!
+        //    - Flings returning to top of feed stop cleanly at 1f (compact topbar).
+        //    - Deliberately dragging down from top scrubs 1f → 0f with 0.72× resistance:
+        //      releasing past 34% open (<= 0.66f) completes smoothly to 0f; reversing back above 0.66f returns to 1f.
+        var headerProgress by remember { mutableFloatStateOf(0f) }
+        var gestureStartTarget by remember { mutableFloatStateOf(0f) }
+        var gestureActive by remember { mutableStateOf(false) }
+        var startedFromCollapsed by remember { mutableStateOf(false) }
+        var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-        val triggerCollapse: (alignList: Boolean) -> Unit = { alignList ->
-            if (!headerLatched) {
-                headerLatched = true
-                haptics.press()
-                scope.launch {
-                    val currentRaw =
-                        if (listState.firstVisibleItemIndex > 0) {
-                            1f
-                        } else {
-                            (listState.firstVisibleItemScrollOffset / morphDistancePx).coerceIn(0f, 1f)
+        val animateHeaderTo: (target: Float, velocityPerSec: Float) -> Unit = { target, velocityPerSec ->
+            settleJob?.cancel()
+            val clampedTarget = target.coerceIn(0f, 1f)
+            val startVal = headerProgress
+            if (abs(startVal - clampedTarget) < 0.001f) {
+                headerProgress = clampedTarget
+            } else {
+                settleJob =
+                    scope.launch {
+                        val anim = Animatable(startVal)
+                        anim.animateTo(
+                            targetValue = clampedTarget,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = 0.90f,
+                                    stiffness = 380f,
+                                ),
+                            initialVelocity = velocityPerSec.coerceIn(-4f, 4f),
+                        ) {
+                            headerProgress = value
                         }
-                    if (headerCollapseAnim.value < currentRaw) headerCollapseAnim.snapTo(currentRaw)
-                    headerCollapseAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
-                }
-            }
-            if (alignList && listState.firstVisibleItemIndex == 0) {
-                val remaining = morphDistancePx - listState.firstVisibleItemScrollOffset
-                if (remaining > 1f) {
-                    snapJob?.cancel()
-                    snapJob =
-                        scope.launch {
-                            listState.animateScrollBy(
-                                value = remaining,
-                                animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
-                            )
-                        }
-                }
-            }
-        }
-
-        val triggerExpand: () -> Unit = {
-            headerLatched = false
-            pullToExpandPx = 0f
-            snapJob?.cancel()
-            scope.launch {
-                headerCollapseAnim.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 380f))
-            }
-            snapJob =
-                scope.launch {
-                    if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset > 0) {
-                        listState.animateScrollBy(
-                            value = -listState.firstVisibleItemScrollOffset.toFloat(),
-                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f),
-                        )
-                    } else if (listState.firstVisibleItemIndex > 0) {
-                        listState.animateScrollToItem(0, 0)
+                        headerProgress = clampedTarget
                     }
-                }
+            }
         }
 
-        val magneticNestedScroll =
-            remember(listState, morphDistancePx, collapseTriggerPx, breakResistancePx) {
+        val settleHeader: (velocityY: Float) -> Unit = { velocityY ->
+            val p = headerProgress
+            if (p in 0.001f..0.999f) {
+                val target =
+                    if (gestureStartTarget < 0.5f) {
+                        // Started from Expanded Hero (0f): cross 34% or flick up-finger (negative y) -> 1f
+                        if (p >= snapThreshold || velocityY < -420f) 1f else 0f
+                    } else {
+                        // Started from Collapsed TopBar (1f): mirror! cross 66% (34% open) or flick down-finger -> 0f
+                        if (p <= (1f - snapThreshold) || velocityY > 420f) 0f else 1f
+                    }
+                if (target != gestureStartTarget) {
+                    haptics.press()
+                }
+                val normalizedVel = (-velocityY * dragResistance) / morphDistancePx
+                animateHeaderTo(target, normalizedVel)
+            }
+            gestureActive = false
+            startedFromCollapsed = false
+        }
+
+        val expandToHero: () -> Unit = {
+            gestureActive = false
+            startedFromCollapsed = false
+            scope.launch {
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.animateScrollToItem(0, 0)
+                }
+                animateHeaderTo(0f, 0f)
+            }
+        }
+
+        val symmetricHeaderNestedScroll =
+            remember(listState, morphDistancePx) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(
                         available: Offset,
                         source: NestedScrollSource,
                     ): Offset {
-                        if (available.y < 0f) {
-                            pullToExpandPx = 0f
-                            // Auto-complete header collapse the instant the user crosses the magnetic threshold
-                            if (!headerLatched && listState.firstVisibleItemIndex == 0) {
-                                val projected = listState.firstVisibleItemScrollOffset - available.y
-                                if (projected >= collapseTriggerPx) {
-                                    triggerCollapse(false)
-                                }
-                            }
+                        if (available.y == 0f) return Offset.Zero
+                        val atFeedTop =
+                            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+
+                        // Ignore fling momentum on the header so scrolling back to top lands cleanly on topbar
+                        if (source != NestedScrollSource.UserInput) {
                             return Offset.Zero
                         }
-                        if (available.y > 0f && headerLatched) {
-                            if (listState.firstVisibleItemIndex == 0) {
-                                val currentOffset = listState.firstVisibleItemScrollOffset.toFloat()
-                                val roomToLatch = (currentOffset - morphDistancePx).coerceAtLeast(0f)
-                                if (available.y > roomToLatch) {
-                                    val excess = available.y - roomToLatch
-                                    if (source == NestedScrollSource.UserInput) {
-                                        pullToExpandPx = (pullToExpandPx + excess).coerceAtMost(breakResistancePx * 1.25f)
-                                        if (pullToExpandPx >= breakResistancePx) {
-                                            haptics.press()
-                                            triggerExpand()
-                                        }
-                                    }
-                                    return Offset(0f, excess)
+
+                        if (!gestureActive) {
+                            settleJob?.cancel()
+                            gestureActive = true
+                            gestureStartTarget = if (headerProgress >= 0.5f) 1f else 0f
+                            startedFromCollapsed = gestureStartTarget >= 0.5f
+                        }
+
+                        // Scrolling DOWN (finger moving UP, available.y < 0): scrub 0f -> 1f with gentle resistance
+                        if (available.y < 0f && headerProgress < 1f) {
+                            val deltaP = (-available.y * dragResistance) / morphDistancePx
+                            val nextP = (headerProgress + deltaP).coerceIn(0f, 1f)
+                            val consumedY = -((nextP - headerProgress) * morphDistancePx / dragResistance)
+                            headerProgress = nextP
+                            return Offset(0f, consumedY)
+                        }
+
+                        // Scrolling UP (finger moving DOWN, available.y > 0) at top of feed: mirror scrub 1f -> 0f
+                        if (available.y > 0f && atFeedTop) {
+                            if (headerProgress > 0f) {
+                                val deltaP = (available.y * dragResistance) / morphDistancePx
+                                val nextP = (headerProgress - deltaP).coerceIn(0f, 1f)
+                                val consumedY = ((headerProgress - nextP) * morphDistancePx / dragResistance)
+                                headerProgress = nextP
+                                // If gesture started collapsed and reached 0f, absorb excess on THIS swipe
+                                // so opening the hero doesn't accidentally fire pull-to-refresh on the same drag.
+                                return if (startedFromCollapsed && nextP <= 0.001f) {
+                                    Offset(0f, available.y)
+                                } else {
+                                    Offset(0f, consumedY)
                                 }
+                            } else if (startedFromCollapsed) {
+                                return Offset(0f, available.y)
                             }
                         }
+
                         return Offset.Zero
                     }
 
                     override suspend fun onPreFling(available: Velocity): Velocity {
-                        pullToExpandPx = 0f
-                        if (headerLatched) {
-                            if (listState.firstVisibleItemIndex == 0) {
-                                val off = listState.firstVisibleItemScrollOffset.toFloat()
-                                // Upward fling hits magnetic stop cleanly
-                                if (available.y > 0f && off <= morphDistancePx + 4f) {
-                                    return Velocity(0f, available.y)
-                                }
-                                // Released partway through collapse: finish smoothly to morphDistancePx
-                                if (off < morphDistancePx - 2f && available.y > -900f) {
-                                    triggerCollapse(true)
-                                    return Velocity(0f, available.y)
-                                }
-                            }
-                            return Velocity.Zero
+                        val p = headerProgress
+                        if (p in 0.001f..0.999f) {
+                            settleHeader(available.y)
+                            // Consume fling during header settle so the LazyColumn doesn't jitter or overshoot
+                            return Velocity(0f, available.y)
                         }
-                        // Not yet latched & in hero region: ALWAYS snap cleanly to collapsed or expanded!
-                        if (listState.firstVisibleItemIndex == 0) {
-                            val off = listState.firstVisibleItemScrollOffset.toFloat()
-                            if (off > 0f) {
-                                return if (off >= collapseTriggerPx || available.y < -280f) {
-                                    val fastDownwardFlick = available.y <= -900f
-                                    triggerCollapse(!fastDownwardFlick)
-                                    if (fastDownwardFlick) Velocity.Zero else Velocity(0f, available.y)
-                                } else {
-                                    triggerExpand()
-                                    Velocity(0f, available.y)
-                                }
-                            }
-                        }
+                        gestureActive = false
+                        startedFromCollapsed = false
                         return Velocity.Zero
                     }
                 }
             }
 
-        // Rock-solid settle safety net: guarantees the header can NEVER rest halfway
-        LaunchedEffect(listState, morphDistancePx) {
-            launch {
-                snapshotFlow {
-                    listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= morphDistancePx - 2f
-                }.collect { collapsed ->
-                    if (collapsed && !headerLatched) {
-                        headerLatched = true
-                        headerCollapseAnim.snapTo(1f)
-                    }
-                }
-            }
+        // Bulletproof pointer-up & scroll-idle settle: guarantees headerProgress can NEVER stay halfway
+        LaunchedEffect(listState) {
             snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
-                if (!inProgress) {
-                    pullToExpandPx = 0f
-                    val idx = listState.firstVisibleItemIndex
-                    val off = listState.firstVisibleItemScrollOffset
-                    when {
-                        idx > 0 || off >= morphDistancePx - 2f -> {
-                            headerLatched = true
-                            if (headerCollapseAnim.value < 1f) {
-                                headerCollapseAnim.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 400f))
-                            }
-                        }
-                        off > 0 -> {
-                            if (headerLatched || off >= collapseTriggerPx) {
-                                triggerCollapse(true)
-                            } else {
-                                triggerExpand()
-                            }
-                        }
-                        !headerLatched && headerCollapseAnim.value > 0f -> {
-                            headerCollapseAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 400f))
-                        }
-                    }
+                if (!inProgress && headerProgress in 0.001f..0.999f && settleJob?.isActive != true) {
+                    settleHeader(0f)
                 }
             }
         }
 
-        val scrollOffsetPx: () -> Float = {
-            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-            when {
-                first == null -> 0f
-                first.index == 0 -> first.offset.toFloat()
-                else -> -morphDistancePx * 2f
-            }
-        }
-        val scrollProgress: () -> Float = {
-            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-            val raw =
-                when {
-                    first == null -> 0f
-                    first.index > 0 -> 1f
-                    else -> (-first.offset / morphDistancePx).coerceIn(0f, 1f)
-                }
-            val base =
-                when {
-                    headerLatched -> maxOf(raw, headerCollapseAnim.value)
-                    headerCollapseAnim.isRunning -> headerCollapseAnim.value
-                    else -> raw
-                }
-            val resistanceGive =
-                if (headerLatched && pullToExpandPx > 0f) {
-                    (pullToExpandPx / breakResistancePx).coerceIn(0f, 1f) * 0.07f
-                } else {
-                    0f
-                }
-            (base - resistanceGive).coerceIn(0f, 1f)
-        }
+        val scrollProgress: () -> Float = { headerProgress.coerceIn(0f, 1f) }
+        val scrollOffsetPx: () -> Float = { -headerProgress.coerceIn(0f, 1f) * morphDistancePx }
 
         // 2-tier sibling Haze architecture (zero self-recursion):
         // - backdropHaze: background + tilted 3x3 blurred grid + edge glows -> blurs glass cards
@@ -552,7 +503,28 @@ fun VibraHomeScreen(
         val scrollFeedHaze = rememberHazeState()
 
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().background(VibraNoir.Back),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(VibraNoir.Back)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            var wasPressed = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                val anyPressed = event.changes.any { it.pressed }
+                                if (wasPressed && !anyPressed) {
+                                    if (headerProgress in 0.001f..0.999f && settleJob?.isActive != true) {
+                                        settleHeader(0f)
+                                    } else {
+                                        gestureActive = false
+                                        startedFromCollapsed = false
+                                    }
+                                }
+                                wasPressed = anyPressed
+                            }
+                        }
+                    },
         ) {
             val viewportWidth = maxWidth
             val headerHeight = (maxHeight * 0.50f).coerceIn(390.dp, 460.dp)
@@ -595,7 +567,7 @@ fun VibraHomeScreen(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .nestedScroll(magneticNestedScroll)
+                                .nestedScroll(symmetricHeaderNestedScroll)
                                 .then(travel)
                                 .graphicsLayer {
                                     val r = reloadReveal.value
@@ -619,9 +591,20 @@ fun VibraHomeScreen(
                                 .testTag(if (success != null) "home_content" else "home_loading")
                                 .semantics { testTagsAsResourceId = true },
                     ) {
-                        // Reserve exact space for the upper header + hero For You / Let the vibe flow row
+                        // Dynamic header spacer: shrinks smoothly 254 dp -> 82 dp in layout phase (0 recompositions!)
                         item(key = HeroReserveKey) {
-                            Spacer(Modifier.fillMaxWidth().height(254.dp))
+                            Spacer(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .layout { measurable, constraints ->
+                                        val h =
+                                            (compactHeaderPx + (1f - headerProgress) * morphDistancePx)
+                                                .roundToInt()
+                                                .coerceAtLeast(0)
+                                        val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                                        layout(placeable.width, h) { placeable.place(0, 0) }
+                                    },
+                            )
                         }
 
                         when (val current = state) {
@@ -754,7 +737,7 @@ fun VibraHomeScreen(
                     topPadding = topPadding,
                     logoState = logoState,
                     scrollProgress = scrollProgress,
-                    onLogoClick = triggerExpand,
+                    onLogoClick = expandToHero,
                     onPlayForYou = playForYou,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
