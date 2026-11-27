@@ -444,9 +444,28 @@ fun VibraEdgeFade(
     val realBlur = rememberRealBlurEnabled() && hazeState != null
     val gradient =
         remember(edge, backColor) {
+            // Smooth 6-stop cubic-eased scrim eliminates the Mach-band seam at the box boundary
+            // so the top/bottom fade melts seamlessly into the dark Noir canvas and edge glows.
             when (edge) {
-                EdgePosition.Top -> Brush.verticalGradient(listOf(backColor.copy(alpha = 0.92f), Color.Transparent))
-                EdgePosition.Bottom -> Brush.verticalGradient(listOf(Color.Transparent, backColor.copy(alpha = 0.95f)))
+                EdgePosition.Top ->
+                    Brush.verticalGradient(
+                        0.00f to backColor.copy(alpha = 0.80f),
+                        0.26f to backColor.copy(alpha = 0.56f),
+                        0.50f to backColor.copy(alpha = 0.27f),
+                        0.72f to backColor.copy(alpha = 0.09f),
+                        0.88f to backColor.copy(alpha = 0.02f),
+                        1.00f to Color.Transparent,
+                    )
+
+                EdgePosition.Bottom ->
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.12f to backColor.copy(alpha = 0.02f),
+                        0.28f to backColor.copy(alpha = 0.10f),
+                        0.52f to backColor.copy(alpha = 0.30f),
+                        0.76f to backColor.copy(alpha = 0.62f),
+                        1.00f to backColor.copy(alpha = 0.88f),
+                    )
             }
         }
     val blurMod =

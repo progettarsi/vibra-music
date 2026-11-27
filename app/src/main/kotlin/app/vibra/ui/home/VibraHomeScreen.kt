@@ -7,7 +7,15 @@
 
 package app.vibra.ui.home
 
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,7 +41,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -41,9 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +70,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -84,6 +100,7 @@ import app.vibra.ui.components.VibraLogoMark
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
@@ -94,6 +111,8 @@ import app.vibra.ui.theme.VibraNoir
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -252,6 +271,27 @@ fun VibraHomeScreen(
         }
 
         // ── 1:1 Figma Homepage ───────────────────────────────────────────────────
+        val haptics = rememberVibraHaptics()
+        val isRefreshing = success?.uiState?.isRefreshing == true
+        var refreshGeneration by remember { mutableIntStateOf(0) }
+        var wasRefreshing by remember { mutableStateOf(false) }
+
+        // Smooth blur + fade veil during & right after reload so fresh blocks never snap in abruptly
+        val reloadReveal = remember { Animatable(1f) }
+        LaunchedEffect(isRefreshing) {
+            if (isRefreshing) {
+                wasRefreshing = true
+                reloadReveal.animateTo(0.52f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            } else if (wasRefreshing) {
+                wasRefreshing = false
+                refreshGeneration++
+                reloadReveal.animateTo(0.24f, tween(durationMillis = 90, easing = FastOutSlowInEasing))
+                reloadReveal.animateTo(1f, tween(durationMillis = 380, easing = FastOutSlowInEasing))
+            } else if (reloadReveal.value < 1f) {
+                reloadReveal.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+            }
+        }
+
         val headerCoverUrls =
             remember(homeUi, algoPlan) {
                 buildList {
@@ -269,6 +309,7 @@ fun VibraHomeScreen(
                     feedId = feedId,
                     plan = algoPlan,
                     spotifyFeed = spotifyFeed,
+                    refreshGeneration = refreshGeneration,
                     onForYou = playForYou,
                     onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
                     onPlaySpotifyMix = { playlist -> algoHome.playSpotifyMix(playlist, connection) },
@@ -279,6 +320,98 @@ fun VibraHomeScreen(
 
         val density = LocalDensity.current
         val morphDistancePx = with(density) { 172.dp.toPx() }
+        val breakResistancePx = with(density) { 96.dp.toPx() }
+
+        // Magnetic scroll latch:
+        //  - Scrolling past 28% magnetically completes the collapse to the topbar & latches it.
+        //  - Once latched, upward scrolls/flings stop at the compact topbar with firm resistance;
+        //    only a deliberate sustained drag past breakResistancePx (or tapping the logo) returns to Hero.
+        var headerLatched by remember { mutableStateOf(false) }
+        var pullToExpandPx by remember { mutableFloatStateOf(0f) }
+
+        val magneticNestedScroll =
+            remember(listState, morphDistancePx, breakResistancePx) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (available.y < 0f) {
+                            pullToExpandPx = 0f
+                            return Offset.Zero
+                        }
+                        if (available.y > 0f && headerLatched) {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                val currentOffset = listState.firstVisibleItemScrollOffset.toFloat()
+                                val roomToLatch = (currentOffset - morphDistancePx).coerceAtLeast(0f)
+                                if (available.y > roomToLatch) {
+                                    val excess = available.y - roomToLatch
+                                    if (source == NestedScrollSource.UserInput) {
+                                        pullToExpandPx = (pullToExpandPx + excess).coerceAtMost(breakResistancePx * 1.25f)
+                                        if (pullToExpandPx >= breakResistancePx) {
+                                            haptics.press()
+                                            headerLatched = false
+                                            pullToExpandPx = 0f
+                                            scope.launch { listState.animateScrollToItem(0, 0) }
+                                        }
+                                    }
+                                    // Consume excess so the list stops cleanly at the latched topbar detent
+                                    return Offset(0f, excess)
+                                }
+                            }
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        pullToExpandPx = 0f
+                        // Prevent upward flings from breaking the magnetic detent back into the full hero
+                        if (
+                            headerLatched &&
+                            available.y > 0f &&
+                            listState.firstVisibleItemIndex == 0 &&
+                            listState.firstVisibleItemScrollOffset <= morphDistancePx + 4f
+                        ) {
+                            return Velocity(0f, available.y)
+                        }
+                        return Velocity.Zero
+                    }
+                }
+            }
+
+        // Engage magnetic latch immediately upon reaching full collapse & snap partial drags on release
+        LaunchedEffect(listState, morphDistancePx) {
+            launch {
+                snapshotFlow {
+                    listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= morphDistancePx - 2f
+                }.collect { collapsed ->
+                    if (collapsed) headerLatched = true
+                }
+            }
+            snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
+                if (!inProgress) {
+                    pullToExpandPx = 0f
+                    val idx = listState.firstVisibleItemIndex
+                    val off = listState.firstVisibleItemScrollOffset
+                    when {
+                        idx > 0 || off >= morphDistancePx - 2f -> headerLatched = true
+                        !headerLatched && off > 0 -> {
+                            if (off >= morphDistancePx * 0.28f) {
+                                headerLatched = true
+                                haptics.press()
+                                listState.animateScrollToItem(0, morphDistancePx.roundToInt())
+                            } else {
+                                listState.animateScrollToItem(0, 0)
+                            }
+                        }
+                        headerLatched && off < morphDistancePx - 2f -> {
+                            listState.animateScrollToItem(0, morphDistancePx.roundToInt())
+                        }
+                    }
+                }
+            }
+        }
+
         val scrollOffsetPx: () -> Float = {
             val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
             when {
@@ -289,11 +422,20 @@ fun VibraHomeScreen(
         }
         val scrollProgress: () -> Float = {
             val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-            when {
-                first == null -> 0f
-                first.index > 0 -> 1f
-                else -> (-first.offset / morphDistancePx).coerceIn(0f, 1f)
-            }
+            val raw =
+                when {
+                    first == null -> 0f
+                    first.index > 0 -> 1f
+                    else -> (-first.offset / morphDistancePx).coerceIn(0f, 1f)
+                }
+            // Subtle tactile elastic give when pulling against the magnetic topbar resistance
+            val resistanceGive =
+                if (headerLatched && pullToExpandPx > 0f) {
+                    (pullToExpandPx / breakResistancePx).coerceIn(0f, 1f) * 0.07f
+                } else {
+                    0f
+                }
+            (raw - resistanceGive).coerceIn(0f, 1f)
         }
 
         // 2-tier sibling Haze architecture (zero self-recursion):
@@ -315,7 +457,7 @@ fun VibraHomeScreen(
                         .fillMaxSize()
                         .hazeSource(state = scrollFeedHaze, zIndex = 0f),
             ) {
-                // Layer 0: Fixed background + half-screen blurred 3x3 grid + vibrant edge glows.
+                // Layer 0: Fixed background + half-screen blurred 3x3 grid + subtle Noir edge glows.
                 // Does NOT receive `travel`, so pulling to refresh never cuts the top background!
                 Box(
                     modifier =
@@ -341,11 +483,28 @@ fun VibraHomeScreen(
                                 top = topPadding,
                                 bottom = bottomPadding + 24.dp,
                             ),
-                        verticalArrangement = Arrangement.spacedBy(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp),
                         modifier =
                             Modifier
                                 .fillMaxSize()
+                                .nestedScroll(magneticNestedScroll)
                                 .then(travel)
+                                .graphicsLayer {
+                                    val r = reloadReveal.value
+                                    alpha = lerpFloat(0.28f, 1f, r)
+                                    translationY = (1f - r) * 14.dp.toPx()
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        renderEffect =
+                                            if (r < 0.995f) {
+                                                val blurPx = ((1f - r) * 14.dp.toPx()).coerceAtLeast(0.5f)
+                                                RenderEffect
+                                                    .createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                                                    .asComposeRenderEffect()
+                                            } else {
+                                                null
+                                            }
+                                    }
+                                }
                                 .testTag(if (success != null) "home_content" else "home_loading")
                                 .semantics { testTagsAsResourceId = true },
                     ) {
@@ -406,53 +565,53 @@ fun VibraHomeScreen(
                                 val feed = dynamicFeed ?: return@LazyColumn
                                 val ui = current.uiState
 
-                                // 1. Hero Album/Playlist Bento (1 + 2x2)
-                                if (feed.heroAlbums.isNotEmpty()) {
-                                    item(key = "home_large_grid") {
-                                        HomeLargeGridCard(
-                                            items = feed.heroAlbums,
-                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
-                                        )
-                                    }
-                                }
-
-                                // 2. +songs grouped glass card (4 tracks)
-                                if (feed.heroSongs.isNotEmpty()) {
-                                    item(key = "home_songs_card") {
-                                        HomeSongsCard(
-                                            songs = feed.heroSongs,
-                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
-                                        )
-                                    }
-                                }
-
-                                // 3. Quick Grid (3x3 mixed Speed Dial)
-                                if (feed.quickGridItems.size >= 3) {
-                                    item(key = "home_quick_grid") {
-                                        HomeQuickGridCard(
-                                            items = feed.quickGridItems,
-                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
-                                        )
-                                    }
-                                }
-
-                                // 4. Mix Grid (1 + 2x2 procedural mixes — openable playlists)
-                                feed.mixGrid?.let { mixes ->
-                                    item(key = "home_mix_grid") {
-                                        HomeMixGridCard(
-                                            primary = mixes.primary,
-                                            secondary = mixes.secondary,
-                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
-                                        )
-                                    }
-                                }
-
-                                // 5. Dynamic continuation shelves (deduplicated, uniform Figma cards)
-                                feed.continuationShelves.forEach { module ->
+                                // 100% dynamic, algorithmically scheduled blocks (zero fixed positions!)
+                                feed.modules.forEach { module ->
                                     when (module) {
+                                        is DynamicHomeModule.QuickGrid -> {
+                                            item(key = module.key) {
+                                                HomeQuickGridCard(
+                                                    items = module.items,
+                                                    modifier =
+                                                        Modifier
+                                                            .animateItem(
+                                                                fadeInSpec = tween(320),
+                                                                fadeOutSpec = tween(200),
+                                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            )
+                                                            .padding(horizontal = VibraDimens.Gutter),
+                                                )
+                                            }
+                                        }
+
+                                        is DynamicHomeModule.MixGrid -> {
+                                            item(key = module.key) {
+                                                HomeMixGridCard(
+                                                    primary = module.primary,
+                                                    secondary = module.secondary,
+                                                    modifier =
+                                                        Modifier
+                                                            .animateItem(
+                                                                fadeInSpec = tween(320),
+                                                                fadeOutSpec = tween(200),
+                                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            )
+                                                            .padding(horizontal = VibraDimens.Gutter),
+                                                )
+                                            }
+                                        }
+
                                         is DynamicHomeModule.SongsShelf -> {
                                             item(key = module.key) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier =
+                                                        Modifier.animateItem(
+                                                            fadeInSpec = tween(320),
+                                                            fadeOutSpec = tween(200),
+                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        ),
+                                                ) {
                                                     if (!module.title.isNullOrBlank()) {
                                                         HomeSectionHeaderRow(
                                                             title = module.title,
@@ -469,7 +628,15 @@ fun VibraHomeScreen(
 
                                         is DynamicHomeModule.LargeGridShelf -> {
                                             item(key = module.key) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier =
+                                                        Modifier.animateItem(
+                                                            fadeInSpec = tween(320),
+                                                            fadeOutSpec = tween(200),
+                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        ),
+                                                ) {
                                                     if (!module.title.isNullOrBlank()) {
                                                         HomeSectionHeaderRow(
                                                             title = module.title,
@@ -490,6 +657,12 @@ fun VibraHomeScreen(
                                                     title = module.title.orEmpty(),
                                                     items = module.items,
                                                     onSeeAll = module.onSeeAll,
+                                                    modifier =
+                                                        Modifier.animateItem(
+                                                            fadeInSpec = tween(320),
+                                                            fadeOutSpec = tween(200),
+                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        ),
                                                 )
                                             }
                                         }
@@ -538,7 +711,9 @@ fun VibraHomeScreen(
                     logoState = logoState,
                     scrollProgress = scrollProgress,
                     onLogoClick = {
-                        scope.launch { listState.animateScrollToItem(0) }
+                        headerLatched = false
+                        pullToExpandPx = 0f
+                        scope.launch { listState.animateScrollToItem(0, 0) }
                     },
                     onPlayForYou = playForYou,
                     modifier = Modifier.align(Alignment.TopCenter),
@@ -572,10 +747,10 @@ private fun MorphingHomeHeader(
     var titleWidthPx by remember { mutableIntStateOf(0) }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Progressive top edge blur & fade dissolving scrolled feed behind the morphing topbar
+        // Progressive top edge blur & smooth 6-stop cubic fade dissolving scrolled feed behind topbar
         VibraEdgeFade(
             edge = EdgePosition.Top,
-            height = topPadding + 124.dp,
+            height = topPadding + 156.dp,
             modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
         )
 
@@ -699,44 +874,62 @@ private fun lerpFloat(
     fraction: Float,
 ): Float = start + (end - start) * fraction
 
-// ── Dynamic Feed Data Assembly (Strict Global Deduplication) ────────────────────
-
-private data class DynamicMixGrid(
-    val primary: HomeMixEntry,
-    val secondary: List<HomeMixEntry>,
-)
+// ── Dynamic Feed Data Assembly (Zero Fixed Blocks · Algo-Driven · Quick Picks Priority) ──
 
 private sealed interface DynamicHomeModule {
     val key: String
+    val visualFamily: Int
+
+    data class QuickGrid(
+        override val key: String,
+        val items: List<HomeMediaCard>,
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = 1
+    }
+
+    data class MixGrid(
+        override val key: String,
+        val primary: HomeMixEntry,
+        val secondary: List<HomeMixEntry>,
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = 2
+    }
 
     data class SongsShelf(
         override val key: String,
         val title: String?,
         val songs: List<HomeSongEntry>,
         val onSeeAll: (() -> Unit)?,
-    ) : DynamicHomeModule
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = 3
+    }
 
     data class LargeGridShelf(
         override val key: String,
         val title: String?,
         val items: List<HomeMediaCard>,
         val onSeeAll: (() -> Unit)?,
-    ) : DynamicHomeModule
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = 4
+    }
 
     data class CarouselShelf(
         override val key: String,
         val title: String?,
         val items: List<HomeMediaCard>,
         val onSeeAll: (() -> Unit)?,
-    ) : DynamicHomeModule
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = 5
+    }
 }
 
 private data class DynamicHomeFeed(
-    val heroAlbums: List<HomeMediaCard>,
-    val heroSongs: List<HomeSongEntry>,
-    val quickGridItems: List<HomeMediaCard>,
-    val mixGrid: DynamicMixGrid?,
-    val continuationShelves: List<DynamicHomeModule>,
+    val modules: List<DynamicHomeModule>,
+)
+
+private data class ScoredHomeModule(
+    val module: DynamicHomeModule,
+    val score: Float,
 )
 
 @Composable
@@ -745,6 +938,7 @@ private fun buildDynamicHomeFeed(
     feedId: String?,
     plan: AlgoHomePlan,
     spotifyFeed: SpotifyHomeFeed?,
+    refreshGeneration: Int,
     onForYou: () -> Unit,
     onOpenSpotify: (SpotifyHomeFeedItem) -> Unit,
     onPlaySpotifyMix: (SpotifyHomeFeedItem.Playlist) -> Unit,
@@ -767,77 +961,19 @@ private fun buildDynamicHomeFeed(
             plan.order(allYoutubeShelves) { it.key }
         }
 
-    // 1. Hero LargeGrid (1 + 2x2): prefer albums & playlists first, then artists/songs
-    val albumCandidates =
-        buildList {
-            ui.keepListening.filter { it is Album || it is Playlist }.forEach { add(it.toHomeMediaCard(actions)) }
-            blendedShelves
-                .filterNot { it.isPersonalMixShelf }
-                .flatMap { it.items }
-                .forEach { shelfItem ->
-                    val isCollection =
-                        when (shelfItem) {
-                            is HomeShelfItem.YouTube -> shelfItem.item is AlbumItem || shelfItem.item is PlaylistItem
-                            is HomeShelfItem.Spotify -> true
-                        }
-                    if (isCollection) add(shelfItem.toHomeMediaCard(actions, onOpenSpotify))
-                }
-            ui.keepListening.filterIsInstance<Artist>().forEach { add(it.toHomeMediaCard(actions)) }
-            ui.keepListening.filterIsInstance<Song>().forEach { add(it.toHomeMediaCard(actions)) }
-            ui.quickPicks.forEach { add(it.toHomeMediaCard(actions)) }
-            ui.remoteQuickPicks?.items.orEmpty().forEach { add(it.toHomeMediaCard(actions)) }
-        }
-    val heroAlbums = albumCandidates.mapNotNull { it.takeIfFresh() }.take(5)
+    // Deterministic-per-feed-and-refresh RNG: 100% stable while scrolling, freshly remixed on reload!
+    val seed =
+        (feedId.hashCode() * 31) xor
+            (plan.plannedKeys.hashCode() * 17) xor
+            (refreshGeneration * 1009)
+    val rng = Random(seed)
 
-    // 2. Hero +songs (4 tracks): prefer algo MOMENT / local quickPicks / remote quickPicks
     val localPicks = ui.quickPicks
     val remoteSongs = ui.remoteQuickPicks?.items.orEmpty().filterIsInstance<SongItem>()
-    val songCandidates =
-        buildList {
-            plan.section(AlgoHomeSection.Kind.MOMENT)?.songs.orEmpty().forEach { meta ->
-                add(
-                    HomeSongEntry(
-                        id = meta.id,
-                        title = meta.title,
-                        artist = meta.artists.joinToString { it.name },
-                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                        artworkUrl = meta.thumbnailUrl,
-                        onClick = { actions.playPick(meta) },
-                        onLongClick = null,
-                    ),
-                )
-            }
-            localPicks.forEachIndexed { idx, song ->
-                add(
-                    HomeSongEntry(
-                        id = song.id,
-                        title = song.song.title,
-                        artist = song.artists.joinToString { it.name },
-                        duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                        artworkUrl = song.song.thumbnailUrl,
-                        onClick = { actions.playSongs(localPicks, idx) },
-                        onLongClick = { actions.showMenu(song) },
-                    ),
-                )
-            }
-            remoteSongs.forEach { item ->
-                add(
-                    HomeSongEntry(
-                        id = item.id,
-                        title = item.title,
-                        artist = item.artists.joinToString { it.name },
-                        duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                        artworkUrl = item.thumbnail,
-                        onClick = { actions.open(item) },
-                        onLongClick = { actions.showMenu(item) },
-                    ),
-                )
-            }
-        }
-    val heroSongs = songCandidates.mapNotNull { it.takeIfFresh() }.take(4)
 
-    // 3. Quick Grid (3x3 Speed Dial): explicitly interleave Songs, Albums, Playlists & Artists
-    //    so Quick Picks always has rich variety rather than only artists!
+    // ── Build Candidate Modules (Quick Picks collected first so it ALWAYS gets top-tier variety!) ──
+
+    // A. Quick Grid (3x3 Speed Dial) — explicitly mixes Songs, Albums, Playlists & Artists
     val speedDialSongs =
         (localPicks.map { it.toHomeMediaCard(actions) } +
             remoteSongs.map { it.toHomeMediaCard(actions) } +
@@ -884,8 +1020,74 @@ private fun buildDynamicHomeFeed(
     val speedDialPool = if (speedDialWithArt.size >= 9) speedDialWithArt else interleavedSpeedDial
     val quickGridItems = speedDialPool.mapNotNull { it.takeIfFresh() }.take(9)
 
-    // 4. Mix Grid (1 + 2x2): always vibrant, procedural colors + paired outlined MD3 shapes,
-    //    tap OPENS playlist (long-press starts playback).
+    // B. Featured Album/Playlist Bento (1 + 2x2)
+    val albumCandidates =
+        buildList {
+            ui.keepListening.filter { it is Album || it is Playlist }.forEach { add(it.toHomeMediaCard(actions)) }
+            blendedShelves
+                .filterNot { it.isPersonalMixShelf }
+                .flatMap { it.items }
+                .forEach { shelfItem ->
+                    val isCollection =
+                        when (shelfItem) {
+                            is HomeShelfItem.YouTube -> shelfItem.item is AlbumItem || shelfItem.item is PlaylistItem
+                            is HomeShelfItem.Spotify -> true
+                        }
+                    if (isCollection) add(shelfItem.toHomeMediaCard(actions, onOpenSpotify))
+                }
+            ui.keepListening.filterIsInstance<Artist>().forEach { add(it.toHomeMediaCard(actions)) }
+            ui.keepListening.filterIsInstance<Song>().forEach { add(it.toHomeMediaCard(actions)) }
+            ui.quickPicks.forEach { add(it.toHomeMediaCard(actions)) }
+            ui.remoteQuickPicks?.items.orEmpty().forEach { add(it.toHomeMediaCard(actions)) }
+        }.sortedByDescending { !it.artworkUrl.isNullOrBlank() }
+    val featuredAlbums = albumCandidates.mapNotNull { it.takeIfFresh() }.take(5)
+
+    // C. +songs grouped glass card (4 tracks from algo MOMENT / quickPicks)
+    val songCandidates =
+        buildList {
+            plan.section(AlgoHomeSection.Kind.MOMENT)?.songs.orEmpty().forEach { meta ->
+                add(
+                    HomeSongEntry(
+                        id = meta.id,
+                        title = meta.title,
+                        artist = meta.artists.joinToString { it.name },
+                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = meta.thumbnailUrl,
+                        onClick = { actions.playPick(meta) },
+                        onLongClick = null,
+                    ),
+                )
+            }
+            localPicks.forEachIndexed { idx, song ->
+                add(
+                    HomeSongEntry(
+                        id = song.id,
+                        title = song.song.title,
+                        artist = song.artists.joinToString { it.name },
+                        duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = song.song.thumbnailUrl,
+                        onClick = { actions.playSongs(localPicks, idx) },
+                        onLongClick = { actions.showMenu(song) },
+                    ),
+                )
+            }
+            remoteSongs.forEach { item ->
+                add(
+                    HomeSongEntry(
+                        id = item.id,
+                        title = item.title,
+                        artist = item.artists.joinToString { it.name },
+                        duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = item.thumbnail,
+                        onClick = { actions.open(item) },
+                        onLongClick = { actions.showMenu(item) },
+                    ),
+                )
+            }
+        }
+    val featuredSongs = songCandidates.mapNotNull { it.takeIfFresh() }.take(4)
+
+    // D. Mix Grid (1 + 2x2): distinct procedural colors + paired outlined MD3 shapes, tap opens playlist
     val ytMixes =
         (ui.homePage?.sections.orEmpty().flatMap { it.items } + ui.accountPlaylists)
             .filterIsInstance<PlaylistItem>()
@@ -894,18 +1096,17 @@ private fun buildDynamicHomeFeed(
     val mixCandidates =
         HomeFeedBlender.selectForYouMixes(youtubeMixes = ytMixes, spotifyFeed = spotifyFeed, limit = 4)
 
-    // Choose distinct procedural colors & MD3 shapes across all 5 tiles (deterministic per mix ID)
     val usedColorIndices = HashSet<Int>()
-    fun nextDistinctColor(seed: String): Color {
-        var idx = abs(seed.hashCode()) % MixVibrantPalette.size
+    fun nextDistinctColor(seedKey: String): Color {
+        var idx = abs(seedKey.hashCode()) % MixVibrantPalette.size
         while (!usedColorIndices.add(idx) && usedColorIndices.size < MixVibrantPalette.size) {
             idx = (idx + 1) % MixVibrantPalette.size
         }
         return MixVibrantPalette[idx]
     }
-    fun shapeFor(seed: String, slot: Int): MixShapeKind {
+    fun shapeFor(seedKey: String, slot: Int): MixShapeKind {
         val all = MixShapeKind.entries
-        return all[abs(seed.hashCode() + slot * 31) % all.size]
+        return all[abs(seedKey.hashCode() + slot * 31) % all.size]
     }
 
     val primaryColor = nextDistinctColor("your_mix_primary")
@@ -923,7 +1124,6 @@ private fun buildDynamicHomeFeed(
                 label = candidate.label,
                 color = nextDistinctColor(mixId),
                 shapeKind = shapeFor(mixId, idx + 1),
-                // Tap opens the playlist screen; long-press plays immediately!
                 onClick = {
                     when (candidate) {
                         is ForYouMixCandidate.YouTube -> actions.open(candidate.item)
@@ -938,7 +1138,6 @@ private fun buildDynamicHomeFeed(
                 },
             )
     }
-    // Fill remaining mix slots with real playlists (YouTube / account / Spotify) so the 1+2x2 grid never looks empty
     if (secondaryMixes.size < 4) {
         val fallbackPlaylists =
             (ui.accountPlaylists +
@@ -963,8 +1162,9 @@ private fun buildDynamicHomeFeed(
         }
     }
 
-    val mixGrid =
-        DynamicMixGrid(
+    val mixModule =
+        DynamicHomeModule.MixGrid(
+            key = "home_mix_grid",
             primary =
                 HomeMixEntry(
                     id = "your_mix_primary",
@@ -977,16 +1177,60 @@ private fun buildDynamicHomeFeed(
             secondary = secondaryMixes,
         )
 
-    // 5. Dynamic Continuation Shelves (algo-v2 Discoveries/Rotation + blended YT/Spotify shelves + Forgotten)
-    val continuation = mutableListOf<DynamicHomeModule>()
+    // ── Dynamic Algorithmic Pool (ZERO fixed slots — Quick Picks prioritized near top) ──
+    val pool = mutableListOf<ScoredHomeModule>()
 
+    // Quick Picks gets top algorithmic priority (lands at index 0 most often, or index 1)
+    if (quickGridItems.size >= 3) {
+        pool +=
+            ScoredHomeModule(
+                module = DynamicHomeModule.QuickGrid(key = "home_quick_grid", items = quickGridItems),
+                score = rng.nextFloat() * 0.95f,
+            )
+    }
+    // Featured albums, songs & mixes compete organically alongside algo/blended shelves (no fixed positions!)
+    if (featuredAlbums.isNotEmpty()) {
+        pool +=
+            ScoredHomeModule(
+                module =
+                    DynamicHomeModule.LargeGridShelf(
+                        key = "home_large_grid",
+                        title = null,
+                        items = featuredAlbums,
+                        onSeeAll = null,
+                    ),
+                score = 0.65f + rng.nextFloat() * 3.4f,
+            )
+    }
+    if (featuredSongs.isNotEmpty()) {
+        pool +=
+            ScoredHomeModule(
+                module =
+                    DynamicHomeModule.SongsShelf(
+                        key = "home_songs_card",
+                        title = null,
+                        songs = featuredSongs,
+                        onSeeAll = null,
+                    ),
+                score = 0.65f + rng.nextFloat() * 3.4f,
+            )
+    }
+    if (secondaryMixes.isNotEmpty() || ui.quickPicks.isNotEmpty()) {
+        pool +=
+            ScoredHomeModule(
+                module = mixModule,
+                score = 0.90f + rng.nextFloat() * 3.6f,
+            )
+    }
+
+    // Algo-v2 Discoveries & Rotation
     val algoTitles =
         mapOf(
             AlgoHomeSection.Kind.DISCOVERIES to stringResource(R.string.vibra_algo_discoveries),
             AlgoHomeSection.Kind.ROTATION to stringResource(R.string.vibra_algo_rotation),
         )
-    listOf(AlgoHomeSection.Kind.DISCOVERIES, AlgoHomeSection.Kind.ROTATION).forEach { kind ->
-        val section = plan.section(kind) ?: return@forEach
+    listOf(AlgoHomeSection.Kind.DISCOVERIES, AlgoHomeSection.Kind.ROTATION).forEachIndexed { idx, kind ->
+        val section = plan.section(kind) ?: return@forEachIndexed
         val freshSongs =
             section.songs
                 .map { meta ->
@@ -1002,20 +1246,26 @@ private fun buildDynamicHomeFeed(
                 }.mapNotNull { it.takeIfFresh() }
                 .take(4)
         if (freshSongs.isNotEmpty()) {
-            continuation +=
-                DynamicHomeModule.SongsShelf(
-                    key = "algo_${section.key}",
-                    title = algoTitles[kind],
-                    songs = freshSongs,
-                    onSeeAll = null,
+            pool +=
+                ScoredHomeModule(
+                    module =
+                        DynamicHomeModule.SongsShelf(
+                            key = "algo_${section.key}",
+                            title = algoTitles[kind],
+                            songs = freshSongs,
+                            onSeeAll = null,
+                        ),
+                    score = 1.4f + idx * 1.1f + rng.nextFloat() * 2.8f,
                 )
         }
     }
 
-    var visualToggle = 0
-    blendedShelves.forEach { shelf ->
-        if (shelf.isPersonalMixShelf && secondaryMixes.isNotEmpty()) return@forEach
+    // Blended YouTube + Spotify shelves interleaved dynamically with the core modules
+    var visualToggle = abs(seed) % 2
+    blendedShelves.forEachIndexed { shelfIdx, shelf ->
+        if (shelf.isPersonalMixShelf && secondaryMixes.isNotEmpty()) return@forEachIndexed
         val onSeeAll = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
+        val baseScore = 1.2f + shelfIdx * 1.05f + rng.nextFloat() * 2.4f
 
         val ytSongs = shelf.items.mapNotNull { (it as? HomeShelfItem.YouTube)?.item as? SongItem }
         if (ytSongs.size >= SongListMin && ytSongs.size * 10 >= shelf.items.size * 6) {
@@ -1034,25 +1284,29 @@ private fun buildDynamicHomeFeed(
                     }.mapNotNull { it.takeIfFresh() }
                     .take(4)
             if (freshSongs.isNotEmpty()) {
-                continuation +=
-                    DynamicHomeModule.SongsShelf(
-                        key = "shelf_songs_${shelf.key}",
-                        title = shelf.title,
-                        songs = freshSongs,
-                        onSeeAll = onSeeAll,
+                pool +=
+                    ScoredHomeModule(
+                        module =
+                            DynamicHomeModule.SongsShelf(
+                                key = "shelf_songs_${shelf.key}",
+                                title = shelf.title,
+                                songs = freshSongs,
+                                onSeeAll = onSeeAll,
+                            ),
+                        score = baseScore,
                     )
             }
-            return@forEach
+            return@forEachIndexed
         }
 
         val freshCards =
             shelf.items
                 .map { it.toHomeMediaCard(actions, onOpenSpotify) }
                 .mapNotNull { it.takeIfFresh() }
-        if (freshCards.isEmpty()) return@forEach
+        if (freshCards.isEmpty()) return@forEachIndexed
 
         val useLargeGrid = freshCards.size >= 5 && (visualToggle++ % 2 == 1)
-        continuation +=
+        val module =
             if (useLargeGrid) {
                 DynamicHomeModule.LargeGridShelf(
                     key = "shelf_grid_${shelf.key}",
@@ -1068,9 +1322,10 @@ private fun buildDynamicHomeFeed(
                     onSeeAll = onSeeAll,
                 )
             }
+        pool += ScoredHomeModule(module = module, score = baseScore)
     }
 
-    // Forgotten favorites at tail
+    // Forgotten favorites dynamically scored in the lower half
     val forgottenTitle = stringResource(R.string.forgotten_favorites)
     val forgottenSongs =
         ui.forgottenFavorites
@@ -1087,22 +1342,36 @@ private fun buildDynamicHomeFeed(
             }.mapNotNull { it.takeIfFresh() }
             .take(4)
     if (forgottenSongs.isNotEmpty()) {
-        continuation +=
-            DynamicHomeModule.SongsShelf(
-                key = "forgotten_favorites",
-                title = forgottenTitle,
-                songs = forgottenSongs,
-                onSeeAll = null,
+        pool +=
+            ScoredHomeModule(
+                module =
+                    DynamicHomeModule.SongsShelf(
+                        key = "forgotten_favorites",
+                        title = forgottenTitle,
+                        songs = forgottenSongs,
+                        onSeeAll = null,
+                    ),
+                score = 3.5f + rng.nextFloat() * 3.0f,
             )
     }
 
-    return DynamicHomeFeed(
-        heroAlbums = heroAlbums,
-        heroSongs = heroSongs,
-        quickGridItems = quickGridItems,
-        mixGrid = mixGrid,
-        continuationShelves = continuation,
-    )
+    // Sort by algorithmic score, then apply a light anti-clumping pass so identical card
+    // layouts never stack back-to-back when another visual family is nearby.
+    val ordered = pool.sortedBy { it.score }.map { it.module }.toMutableList()
+    for (i in 1 until ordered.size) {
+        if (ordered[i].visualFamily == ordered[i - 1].visualFamily) {
+            val swapIdx = ((i + 1) until minOf(ordered.size, i + 4)).firstOrNull { j ->
+                ordered[j].visualFamily != ordered[i - 1].visualFamily
+            }
+            if (swapIdx != null) {
+                val tmp = ordered[i]
+                ordered[i] = ordered[swapIdx]
+                ordered[swapIdx] = tmp
+            }
+        }
+    }
+
+    return DynamicHomeFeed(modules = ordered)
 }
 
 /** Round-robin interleaving across buckets so Speed Dial always mixes songs, albums, playlists & artists. */

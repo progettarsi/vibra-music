@@ -169,58 +169,59 @@ fun VibraHomeHeaderGrid(
         }
     }
 
-    val leftGlow = cached?.ambientLeft ?: Color(0xFF6B3FA0)
-    val rightGlow = cached?.ambientRight ?: Color(0xFFB33B5E)
-    val lowerGlow = cached?.ambientLower ?: Color(0xFF28588A)
+    val leftGlow = cached?.ambientLeft ?: Color(0xFF3E2466)
+    val rightGlow = cached?.ambientRight ?: Color(0xFF6B2239)
+    val lowerGlow = cached?.ambientLower ?: Color(0xFF1A3A5C)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Living ambient glows behind the feed and along left/right vertical edges
+        // Subtle Noir edge glow — keeps the canvas deeply dark while lending faint living color to edges & glass
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .drawWithContent {
                         drawContent()
-                        // Upper-left radial bloom
+                        // Upper-left edge whisper
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(leftGlow.copy(alpha = 0.34f), Color.Transparent),
-                                    center = Offset(size.width * 0.08f, size.height * 0.24f),
-                                    radius = size.width * 0.95f,
+                                    colors = listOf(leftGlow.copy(alpha = 0.13f), Color.Transparent),
+                                    center = Offset(size.width * 0.02f, size.height * 0.20f),
+                                    radius = size.width * 0.72f,
                                 ),
                         )
-                        // Upper-right radial bloom
+                        // Upper-right edge whisper
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(rightGlow.copy(alpha = 0.30f), Color.Transparent),
-                                    center = Offset(size.width * 0.94f, size.height * 0.38f),
-                                    radius = size.width * 0.90f,
+                                    colors = listOf(rightGlow.copy(alpha = 0.11f), Color.Transparent),
+                                    center = Offset(size.width * 0.98f, size.height * 0.36f),
+                                    radius = size.width * 0.68f,
                                 ),
                         )
-                        // Mid-lower left edge glow so cards & edges keep living color while scrolling
+                        // Lower-left vertical edge whisper
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(lowerGlow.copy(alpha = 0.24f), Color.Transparent),
-                                    center = Offset(size.width * 0.05f, size.height * 0.72f),
-                                    radius = size.width * 0.85f,
+                                    colors = listOf(lowerGlow.copy(alpha = 0.08f), Color.Transparent),
+                                    center = Offset(0f, size.height * 0.70f),
+                                    radius = size.width * 0.62f,
                                 ),
                         )
-                        // Subtle right vertical edge aura
+                        // Lower-right vertical edge whisper
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(leftGlow.copy(alpha = 0.20f), Color.Transparent),
-                                    center = Offset(size.width * 0.98f, size.height * 0.84f),
-                                    radius = size.width * 0.78f,
+                                    colors = listOf(leftGlow.copy(alpha = 0.07f), Color.Transparent),
+                                    center = Offset(size.width, size.height * 0.85f),
+                                    radius = size.width * 0.58f,
                                 ),
                         )
                     },
         )
 
         // Upper half-screen tilted (-7.29 deg) 3x3 grid dissolved via true DstIn alpha mask (ZERO hard cut!)
+        // Fades cleanly all the way to 0% as the header collapses so the scrolled view has zero background seam.
         val img = cached?.bitmap
         if (img != null) {
             Box(
@@ -236,21 +237,21 @@ fun VibraHomeHeaderGrid(
                             val s = 1f + pull * 0.045f
                             scaleX = s
                             scaleY = s
-                            translationY = (scrollOffsetPx() * 0.24f).coerceAtMost(0f) + pull * 10.dp.toPx()
-                            alpha = (0.58f - 0.42f * p).coerceIn(0.12f, 0.65f)
+                            translationY = (scrollOffsetPx() * 0.22f).coerceAtMost(0f) + pull * 10.dp.toPx()
+                            alpha = (0.54f * (1f - p)).coerceIn(0f, 0.54f)
                         }
                         .drawWithContent {
                             drawContent()
-                            // Multi-stop smooth fade to 0% alpha well before the bottom boundary
+                            // Multi-stop cubic-like fade to 0% alpha well before the bottom boundary
                             drawRect(
                                 brush =
                                     Brush.verticalGradient(
-                                        0.0f to Color.White,
-                                        0.30f to Color.White,
-                                        0.52f to Color.White.copy(alpha = 0.68f),
-                                        0.72f to Color.White.copy(alpha = 0.26f),
-                                        0.88f to Color.White.copy(alpha = 0.05f),
-                                        1.0f to Color.Transparent,
+                                        0.00f to Color.White,
+                                        0.24f to Color.White.copy(alpha = 0.94f),
+                                        0.48f to Color.White.copy(alpha = 0.54f),
+                                        0.70f to Color.White.copy(alpha = 0.18f),
+                                        0.86f to Color.White.copy(alpha = 0.03f),
+                                        1.00f to Color.Transparent,
                                     ),
                                 blendMode = BlendMode.DstIn,
                             )
@@ -356,9 +357,9 @@ private fun extractVibrantAmbient(
                 val score = sat * 1.4f + (1f - abs(value - 0.62f))
                 if (score > bestScore) {
                     bestScore = score
-                    // Boost slightly for luminous ambient glow on dark #171717
-                    hsv[1] = (sat * 1.15f).coerceIn(0.45f, 0.90f)
-                    hsv[2] = value.coerceIn(0.55f, 0.88f)
+                    // Keep chromatic hue while restraining luminance so Noir background stays deeply dark
+                    hsv[1] = (sat * 1.05f).coerceIn(0.38f, 0.78f)
+                    hsv[2] = value.coerceIn(0.42f, 0.66f)
                     bestColor = Color(android.graphics.Color.HSVToColor(hsv))
                 }
             }
