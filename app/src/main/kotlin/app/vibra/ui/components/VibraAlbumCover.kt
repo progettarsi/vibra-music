@@ -153,7 +153,8 @@ fun VibraAlbumCover(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (!compact && title.isNotBlank()) {
+        val isLikedCover = isLikedSongsArtworkUrl(artworkUrl)
+        if (!compact && !isLikedCover && title.isNotBlank()) {
             Box(
                 modifier =
                     Modifier

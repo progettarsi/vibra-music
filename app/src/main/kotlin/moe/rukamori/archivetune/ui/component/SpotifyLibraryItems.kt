@@ -80,10 +80,10 @@ fun SpotifyLikedSongsListItem(
         title = stringResource(R.string.liked_songs),
         subtitle = stringResource(R.string.spotify_account),
         thumbnailContent = {
-            Icon(
-                painter = painterResource(R.drawable.favorite),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
+            app.vibra.ui.components.VibraArtwork(
+                url = app.vibra.ui.components.VibraLikedSongsCoverUri,
+                shape = adaptiveRoundedCornerShape(ThumbnailCornerRadius),
+                sizePx = app.vibra.ui.components.SmallArtworkPx,
                 modifier = Modifier.size(ListThumbnailSize),
             )
         },

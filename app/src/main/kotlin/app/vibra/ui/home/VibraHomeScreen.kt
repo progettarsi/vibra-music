@@ -18,6 +18,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,11 +96,14 @@ import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraHomeHeaderGrid
 import app.vibra.ui.components.VibraHomeVibraSkeleton
+import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.VibraLogoMark
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.components.isLikedSongsArtworkUrl
+import app.vibra.ui.components.isLikedSongsPlaylistId
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
@@ -111,7 +115,6 @@ import app.vibra.ui.theme.VibraNoir
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -276,22 +279,6 @@ fun VibraHomeScreen(
         var refreshGeneration by remember { mutableIntStateOf(0) }
         var wasRefreshing by remember { mutableStateOf(false) }
 
-        // Smooth blur + fade veil during & right after reload so fresh blocks never snap in abruptly
-        val reloadReveal = remember { Animatable(1f) }
-        LaunchedEffect(isRefreshing) {
-            if (isRefreshing) {
-                wasRefreshing = true
-                reloadReveal.animateTo(0.52f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
-            } else if (wasRefreshing) {
-                wasRefreshing = false
-                refreshGeneration++
-                reloadReveal.animateTo(0.24f, tween(durationMillis = 90, easing = FastOutSlowInEasing))
-                reloadReveal.animateTo(1f, tween(durationMillis = 380, easing = FastOutSlowInEasing))
-            } else if (reloadReveal.value < 1f) {
-                reloadReveal.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
-            }
-        }
-
         val headerCoverUrls =
             remember(homeUi, algoPlan) {
                 buildList {
@@ -302,7 +289,7 @@ fun VibraHomeScreen(
                 }.distinct().take(9)
             }
 
-        val dynamicFeed =
+        val liveDynamicFeed =
             success?.let {
                 buildDynamicHomeFeed(
                     ui = it.uiState,
@@ -318,19 +305,104 @@ fun VibraHomeScreen(
                 )
             }
 
+        // Snapshot-hold crossfade buffer: freezes the previous feed while refreshing and swaps
+        // ONLY when alpha hits 0f behind the blur veil — zero visible snapping on reload!
+        var holdFeedDuringReload by remember { mutableStateOf(false) }
+        var frozenFeed by remember { mutableStateOf<DynamicHomeFeed?>(null) }
+        val displayedFeed = if (holdFeedDuringReload && frozenFeed != null) frozenFeed else liveDynamicFeed
+
+        val reloadReveal = remember { Animatable(1f) }
+        LaunchedEffect(isRefreshing) {
+            if (isRefreshing) {
+                wasRefreshing = true
+                if (frozenFeed == null) frozenFeed = liveDynamicFeed
+                holdFeedDuringReload = true
+                reloadReveal.animateTo(0.36f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            } else if (wasRefreshing) {
+                wasRefreshing = false
+                // 1. Dissolve old feed completely out to 0% behind soft blur
+                reloadReveal.animateTo(0f, tween(durationMillis = 190, easing = FastOutSlowInEasing))
+                // 2. Swap invisibly at alpha == 0f (ZERO visible jump!)
+                refreshGeneration++
+                holdFeedDuringReload = false
+                frozenFeed = null
+                // 3. Rise smoothly into crystal focus
+                reloadReveal.animateTo(1f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+            } else if (reloadReveal.value < 1f) {
+                holdFeedDuringReload = false
+                frozenFeed = null
+                reloadReveal.animateTo(1f, tween(durationMillis = 300, easing = FastOutSlowInEasing))
+            }
+        }
+
         val density = LocalDensity.current
         val morphDistancePx = with(density) { 172.dp.toPx() }
+        val collapseTriggerPx = morphDistancePx * 0.28f
         val breakResistancePx = with(density) { 96.dp.toPx() }
 
-        // Magnetic scroll latch:
-        //  - Scrolling past 28% magnetically completes the collapse to the topbar & latches it.
-        //  - Once latched, upward scrolls/flings stop at the compact topbar with firm resistance;
-        //    only a deliberate sustained drag past breakResistancePx (or tapping the logo) returns to Hero.
+        // Automatic magnetic scroll collapse + latch:
+        //  - 0%..28%: tracks finger 1:1; releasing before 28% smoothly springs back to Hero (0%).
+        //  - Crossing 28%: immediately engages magnetic latch & glides header smoothly to 100%,
+        //    and aligns the LazyColumn cleanly to morphDistancePx on finger lift (NEVER stops halfway!).
+        //  - Once latched: upward scrolls/flings stop cleanly at the compact topbar; returning to
+        //    the full Hero requires deliberate sustained drag past breakResistancePx (or logo tap).
         var headerLatched by remember { mutableStateOf(false) }
         var pullToExpandPx by remember { mutableFloatStateOf(0f) }
+        val headerCollapseAnim = remember { Animatable(0f) }
+        var snapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+        val triggerCollapse: (alignList: Boolean) -> Unit = { alignList ->
+            if (!headerLatched) {
+                headerLatched = true
+                haptics.press()
+                scope.launch {
+                    val currentRaw =
+                        if (listState.firstVisibleItemIndex > 0) {
+                            1f
+                        } else {
+                            (listState.firstVisibleItemScrollOffset / morphDistancePx).coerceIn(0f, 1f)
+                        }
+                    if (headerCollapseAnim.value < currentRaw) headerCollapseAnim.snapTo(currentRaw)
+                    headerCollapseAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
+                }
+            }
+            if (alignList && listState.firstVisibleItemIndex == 0) {
+                val remaining = morphDistancePx - listState.firstVisibleItemScrollOffset
+                if (remaining > 1f) {
+                    snapJob?.cancel()
+                    snapJob =
+                        scope.launch {
+                            listState.animateScrollBy(
+                                value = remaining,
+                                animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                            )
+                        }
+                }
+            }
+        }
+
+        val triggerExpand: () -> Unit = {
+            headerLatched = false
+            pullToExpandPx = 0f
+            snapJob?.cancel()
+            scope.launch {
+                headerCollapseAnim.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 380f))
+            }
+            snapJob =
+                scope.launch {
+                    if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset > 0) {
+                        listState.animateScrollBy(
+                            value = -listState.firstVisibleItemScrollOffset.toFloat(),
+                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f),
+                        )
+                    } else if (listState.firstVisibleItemIndex > 0) {
+                        listState.animateScrollToItem(0, 0)
+                    }
+                }
+        }
 
         val magneticNestedScroll =
-            remember(listState, morphDistancePx, breakResistancePx) {
+            remember(listState, morphDistancePx, collapseTriggerPx, breakResistancePx) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(
                         available: Offset,
@@ -338,6 +410,13 @@ fun VibraHomeScreen(
                     ): Offset {
                         if (available.y < 0f) {
                             pullToExpandPx = 0f
+                            // Auto-complete header collapse the instant the user crosses the magnetic threshold
+                            if (!headerLatched && listState.firstVisibleItemIndex == 0) {
+                                val projected = listState.firstVisibleItemScrollOffset - available.y
+                                if (projected >= collapseTriggerPx) {
+                                    triggerCollapse(false)
+                                }
+                            }
                             return Offset.Zero
                         }
                         if (available.y > 0f && headerLatched) {
@@ -350,12 +429,9 @@ fun VibraHomeScreen(
                                         pullToExpandPx = (pullToExpandPx + excess).coerceAtMost(breakResistancePx * 1.25f)
                                         if (pullToExpandPx >= breakResistancePx) {
                                             haptics.press()
-                                            headerLatched = false
-                                            pullToExpandPx = 0f
-                                            scope.launch { listState.animateScrollToItem(0, 0) }
+                                            triggerExpand()
                                         }
                                     }
-                                    // Consume excess so the list stops cleanly at the latched topbar detent
                                     return Offset(0f, excess)
                                 }
                             }
@@ -365,27 +441,50 @@ fun VibraHomeScreen(
 
                     override suspend fun onPreFling(available: Velocity): Velocity {
                         pullToExpandPx = 0f
-                        // Prevent upward flings from breaking the magnetic detent back into the full hero
-                        if (
-                            headerLatched &&
-                            available.y > 0f &&
-                            listState.firstVisibleItemIndex == 0 &&
-                            listState.firstVisibleItemScrollOffset <= morphDistancePx + 4f
-                        ) {
-                            return Velocity(0f, available.y)
+                        if (headerLatched) {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                val off = listState.firstVisibleItemScrollOffset.toFloat()
+                                // Upward fling hits magnetic stop cleanly
+                                if (available.y > 0f && off <= morphDistancePx + 4f) {
+                                    return Velocity(0f, available.y)
+                                }
+                                // Released partway through collapse: finish smoothly to morphDistancePx
+                                if (off < morphDistancePx - 2f && available.y > -900f) {
+                                    triggerCollapse(true)
+                                    return Velocity(0f, available.y)
+                                }
+                            }
+                            return Velocity.Zero
+                        }
+                        // Not yet latched & in hero region: ALWAYS snap cleanly to collapsed or expanded!
+                        if (listState.firstVisibleItemIndex == 0) {
+                            val off = listState.firstVisibleItemScrollOffset.toFloat()
+                            if (off > 0f) {
+                                return if (off >= collapseTriggerPx || available.y < -280f) {
+                                    val fastDownwardFlick = available.y <= -900f
+                                    triggerCollapse(!fastDownwardFlick)
+                                    if (fastDownwardFlick) Velocity.Zero else Velocity(0f, available.y)
+                                } else {
+                                    triggerExpand()
+                                    Velocity(0f, available.y)
+                                }
+                            }
                         }
                         return Velocity.Zero
                     }
                 }
             }
 
-        // Engage magnetic latch immediately upon reaching full collapse & snap partial drags on release
+        // Rock-solid settle safety net: guarantees the header can NEVER rest halfway
         LaunchedEffect(listState, morphDistancePx) {
             launch {
                 snapshotFlow {
                     listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= morphDistancePx - 2f
                 }.collect { collapsed ->
-                    if (collapsed) headerLatched = true
+                    if (collapsed && !headerLatched) {
+                        headerLatched = true
+                        headerCollapseAnim.snapTo(1f)
+                    }
                 }
             }
             snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
@@ -394,18 +493,21 @@ fun VibraHomeScreen(
                     val idx = listState.firstVisibleItemIndex
                     val off = listState.firstVisibleItemScrollOffset
                     when {
-                        idx > 0 || off >= morphDistancePx - 2f -> headerLatched = true
-                        !headerLatched && off > 0 -> {
-                            if (off >= morphDistancePx * 0.28f) {
-                                headerLatched = true
-                                haptics.press()
-                                listState.animateScrollToItem(0, morphDistancePx.roundToInt())
-                            } else {
-                                listState.animateScrollToItem(0, 0)
+                        idx > 0 || off >= morphDistancePx - 2f -> {
+                            headerLatched = true
+                            if (headerCollapseAnim.value < 1f) {
+                                headerCollapseAnim.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 400f))
                             }
                         }
-                        headerLatched && off < morphDistancePx - 2f -> {
-                            listState.animateScrollToItem(0, morphDistancePx.roundToInt())
+                        off > 0 -> {
+                            if (headerLatched || off >= collapseTriggerPx) {
+                                triggerCollapse(true)
+                            } else {
+                                triggerExpand()
+                            }
+                        }
+                        !headerLatched && headerCollapseAnim.value > 0f -> {
+                            headerCollapseAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 400f))
                         }
                     }
                 }
@@ -428,14 +530,19 @@ fun VibraHomeScreen(
                     first.index > 0 -> 1f
                     else -> (-first.offset / morphDistancePx).coerceIn(0f, 1f)
                 }
-            // Subtle tactile elastic give when pulling against the magnetic topbar resistance
+            val base =
+                when {
+                    headerLatched -> maxOf(raw, headerCollapseAnim.value)
+                    headerCollapseAnim.isRunning -> headerCollapseAnim.value
+                    else -> raw
+                }
             val resistanceGive =
                 if (headerLatched && pullToExpandPx > 0f) {
                     (pullToExpandPx / breakResistancePx).coerceIn(0f, 1f) * 0.07f
                 } else {
                     0f
                 }
-            (raw - resistanceGive).coerceIn(0f, 1f)
+            (base - resistanceGive).coerceIn(0f, 1f)
         }
 
         // 2-tier sibling Haze architecture (zero self-recursion):
@@ -471,6 +578,7 @@ fun VibraHomeScreen(
                         scrollProgress = scrollProgress,
                         scrollOffsetPx = scrollOffsetPx,
                         pullProgress = logoState.pull,
+                        isRefreshing = isRefreshing,
                     )
                 }
 
@@ -491,12 +599,15 @@ fun VibraHomeScreen(
                                 .then(travel)
                                 .graphicsLayer {
                                     val r = reloadReveal.value
-                                    alpha = lerpFloat(0.28f, 1f, r)
-                                    translationY = (1f - r) * 14.dp.toPx()
+                                    alpha = r
+                                    val s = lerpFloat(0.968f, 1f, r)
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = (1f - r) * 18.dp.toPx()
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                         renderEffect =
                                             if (r < 0.995f) {
-                                                val blurPx = ((1f - r) * 14.dp.toPx()).coerceAtLeast(0.5f)
+                                                val blurPx = ((1f - r) * 18.dp.toPx()).coerceAtLeast(0.5f)
                                                 RenderEffect
                                                     .createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
                                                     .asComposeRenderEffect()
@@ -562,107 +673,40 @@ fun VibraHomeScreen(
                                 }
 
                             is HomeScreenState.Success -> {
-                                val feed = dynamicFeed ?: return@LazyColumn
+                                val feed = displayedFeed ?: return@LazyColumn
                                 val ui = current.uiState
 
-                                // 100% dynamic, algorithmically scheduled blocks (zero fixed positions!)
+                                // 100% dynamic Vibra blocks + weighted horizontal multi-block decks (ZERO carousels!)
                                 feed.modules.forEach { module ->
-                                    when (module) {
-                                        is DynamicHomeModule.QuickGrid -> {
-                                            item(key = module.key) {
-                                                HomeQuickGridCard(
-                                                    items = module.items,
-                                                    modifier =
-                                                        Modifier
-                                                            .animateItem(
-                                                                fadeInSpec = tween(320),
-                                                                fadeOutSpec = tween(200),
-                                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                            )
-                                                            .padding(horizontal = VibraDimens.Gutter),
-                                                )
-                                            }
-                                        }
-
-                                        is DynamicHomeModule.MixGrid -> {
-                                            item(key = module.key) {
-                                                HomeMixGridCard(
-                                                    primary = module.primary,
-                                                    secondary = module.secondary,
-                                                    modifier =
-                                                        Modifier
-                                                            .animateItem(
-                                                                fadeInSpec = tween(320),
-                                                                fadeOutSpec = tween(200),
-                                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                            )
-                                                            .padding(horizontal = VibraDimens.Gutter),
-                                                )
-                                            }
-                                        }
-
-                                        is DynamicHomeModule.SongsShelf -> {
-                                            item(key = module.key) {
-                                                Column(
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier =
-                                                        Modifier.animateItem(
-                                                            fadeInSpec = tween(320),
-                                                            fadeOutSpec = tween(200),
-                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                        ),
-                                                ) {
-                                                    if (!module.title.isNullOrBlank()) {
-                                                        HomeSectionHeaderRow(
-                                                            title = module.title,
-                                                            onSeeAll = module.onSeeAll,
-                                                        )
-                                                    }
-                                                    HomeSongsCard(
-                                                        songs = module.songs,
-                                                        modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                    item(key = module.key) {
+                                        val animMod =
+                                            Modifier.animateItem(
+                                                fadeInSpec = tween(320),
+                                                fadeOutSpec = tween(200),
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            )
+                                        when (module) {
+                                            is DynamicHomeModule.BlockDeck -> {
+                                                HomeBlockPagerDeck(
+                                                    pageCount = module.pages.size,
+                                                    pageTitle = { page -> module.pages[page].headerTitle },
+                                                    pageSeeAll = { page -> module.pages[page].headerSeeAll },
+                                                    modifier = animMod,
+                                                ) { page ->
+                                                    RenderSingleHomeBlock(
+                                                        block = module.pages[page],
+                                                        showHeader = false,
+                                                        horizontalPadding = false,
                                                     )
                                                 }
                                             }
-                                        }
 
-                                        is DynamicHomeModule.LargeGridShelf -> {
-                                            item(key = module.key) {
-                                                Column(
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier =
-                                                        Modifier.animateItem(
-                                                            fadeInSpec = tween(320),
-                                                            fadeOutSpec = tween(200),
-                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                        ),
-                                                ) {
-                                                    if (!module.title.isNullOrBlank()) {
-                                                        HomeSectionHeaderRow(
-                                                            title = module.title,
-                                                            onSeeAll = module.onSeeAll,
-                                                        )
-                                                    }
-                                                    HomeLargeGridCard(
-                                                        items = module.items,
-                                                        modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        is DynamicHomeModule.CarouselShelf -> {
-                                            item(key = module.key) {
-                                                HomeAlbumCarouselSection(
-                                                    title = module.title.orEmpty(),
-                                                    items = module.items,
-                                                    onSeeAll = module.onSeeAll,
-                                                    modifier =
-                                                        Modifier.animateItem(
-                                                            fadeInSpec = tween(320),
-                                                            fadeOutSpec = tween(200),
-                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                        ),
+                                            else -> {
+                                                RenderSingleHomeBlock(
+                                                    block = module,
+                                                    showHeader = true,
+                                                    horizontalPadding = true,
+                                                    modifier = animMod,
                                                 )
                                             }
                                         }
@@ -710,11 +754,7 @@ fun VibraHomeScreen(
                     topPadding = topPadding,
                     logoState = logoState,
                     scrollProgress = scrollProgress,
-                    onLogoClick = {
-                        headerLatched = false
-                        pullToExpandPx = 0f
-                        scope.launch { listState.animateScrollToItem(0, 0) }
-                    },
+                    onLogoClick = triggerExpand,
                     onPlayForYou = playForYou,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
@@ -874,17 +914,85 @@ private fun lerpFloat(
     fraction: Float,
 ): Float = start + (end - start) * fraction
 
-// ── Dynamic Feed Data Assembly (Zero Fixed Blocks · Algo-Driven · Quick Picks Priority) ──
+@Composable
+private fun RenderSingleHomeBlock(
+    block: DynamicHomeModule,
+    showHeader: Boolean,
+    horizontalPadding: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cardMod = if (horizontalPadding) Modifier.padding(horizontal = VibraDimens.Gutter) else Modifier
+    when (block) {
+        is DynamicHomeModule.QuickGrid -> {
+            HomeQuickGridCard(
+                items = block.items,
+                modifier = modifier.then(cardMod),
+            )
+        }
+
+        is DynamicHomeModule.MixGrid -> {
+            HomeMixGridCard(
+                primary = block.primary,
+                secondary = block.secondary,
+                modifier = modifier.then(cardMod),
+            )
+        }
+
+        is DynamicHomeModule.SongsShelf -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = modifier,
+            ) {
+                if (showHeader && !block.title.isNullOrBlank()) {
+                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
+                }
+                HomeSongsCard(songs = block.songs, modifier = cardMod)
+            }
+        }
+
+        is DynamicHomeModule.LargeGridShelf -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = modifier,
+            ) {
+                if (showHeader && !block.title.isNullOrBlank()) {
+                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
+                }
+                HomeLargeGridCard(items = block.items, modifier = cardMod)
+            }
+        }
+
+        is DynamicHomeModule.QuadGridShelf -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = modifier,
+            ) {
+                if (showHeader && !block.title.isNullOrBlank()) {
+                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
+                }
+                HomeQuadGridCard(items = block.items, modifier = cardMod)
+            }
+        }
+
+        is DynamicHomeModule.BlockDeck -> Unit
+    }
+}
+
+// ── Dynamic Feed Data Assembly (Zero Fixed Blocks · Zero Carousels · Weighted Block Decks) ──
 
 private sealed interface DynamicHomeModule {
     val key: String
     val visualFamily: Int
+    val deckCompatibilityGroup: Int
+    val headerTitle: String? get() = null
+    val headerSeeAll: (() -> Unit)? get() = null
 
     data class QuickGrid(
         override val key: String,
         val items: List<HomeMediaCard>,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 1
+        override val deckCompatibilityGroup: Int = 10
     }
 
     data class MixGrid(
@@ -893,6 +1001,8 @@ private sealed interface DynamicHomeModule {
         val secondary: List<HomeMixEntry>,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 2
+        // Same 1 + 2×2 bento geometry as LargeGridShelf — pairs seamlessly in a BlockDeck!
+        override val deckCompatibilityGroup: Int = 20
     }
 
     data class SongsShelf(
@@ -902,6 +1012,9 @@ private sealed interface DynamicHomeModule {
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 3
+        override val deckCompatibilityGroup: Int = 30
+        override val headerTitle: String? get() = title
+        override val headerSeeAll: (() -> Unit)? get() = onSeeAll
     }
 
     data class LargeGridShelf(
@@ -911,15 +1024,29 @@ private sealed interface DynamicHomeModule {
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 4
+        override val deckCompatibilityGroup: Int = 20
+        override val headerTitle: String? get() = title
+        override val headerSeeAll: (() -> Unit)? get() = onSeeAll
     }
 
-    data class CarouselShelf(
+    data class QuadGridShelf(
         override val key: String,
         val title: String?,
         val items: List<HomeMediaCard>,
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 5
+        override val deckCompatibilityGroup: Int = 40
+        override val headerTitle: String? get() = title
+        override val headerSeeAll: (() -> Unit)? get() = onSeeAll
+    }
+
+    data class BlockDeck(
+        override val key: String,
+        val pages: List<DynamicHomeModule>,
+    ) : DynamicHomeModule {
+        override val visualFamily: Int = pages.firstOrNull()?.visualFamily ?: 6
+        override val deckCompatibilityGroup: Int = -1
     }
 }
 
@@ -1261,7 +1388,6 @@ private fun buildDynamicHomeFeed(
     }
 
     // Blended YouTube + Spotify shelves interleaved dynamically with the core modules
-    var visualToggle = abs(seed) % 2
     blendedShelves.forEachIndexed { shelfIdx, shelf ->
         if (shelf.isPersonalMixShelf && secondaryMixes.isNotEmpty()) return@forEachIndexed
         val onSeeAll = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
@@ -1305,22 +1431,48 @@ private fun buildDynamicHomeFeed(
                 .mapNotNull { it.takeIfFresh() }
         if (freshCards.isEmpty()) return@forEachIndexed
 
-        val useLargeGrid = freshCards.size >= 5 && (visualToggle++ % 2 == 1)
+        // Zero flat carousels in Vibra Home: every media shelf becomes a real Vibra Glass Block
+        // (1+2×2 LargeGrid for 5+ items, 2×2 QuadGrid for 2–4 items; 10+ items can split into a 2-page deck!)
         val module =
-            if (useLargeGrid) {
-                DynamicHomeModule.LargeGridShelf(
-                    key = "shelf_grid_${shelf.key}",
-                    title = shelf.title,
-                    items = freshCards.take(5),
-                    onSeeAll = onSeeAll,
-                )
-            } else {
-                DynamicHomeModule.CarouselShelf(
-                    key = "shelf_carousel_${shelf.key}",
-                    title = shelf.title,
-                    items = freshCards.take(10),
-                    onSeeAll = onSeeAll,
-                )
+            when {
+                freshCards.size >= 10 -> {
+                    val pageA =
+                        DynamicHomeModule.LargeGridShelf(
+                            key = "shelf_grid_${shelf.key}_a",
+                            title = shelf.title,
+                            items = freshCards.take(5),
+                            onSeeAll = onSeeAll,
+                        )
+                    val pageB =
+                        DynamicHomeModule.LargeGridShelf(
+                            key = "shelf_grid_${shelf.key}_b",
+                            title = shelf.title,
+                            items = freshCards.drop(5).take(5),
+                            onSeeAll = onSeeAll,
+                        )
+                    DynamicHomeModule.BlockDeck(
+                        key = "deck_split_${shelf.key}",
+                        pages = listOf(pageA, pageB),
+                    )
+                }
+
+                freshCards.size >= 5 -> {
+                    DynamicHomeModule.LargeGridShelf(
+                        key = "shelf_grid_${shelf.key}",
+                        title = shelf.title,
+                        items = freshCards.take(5),
+                        onSeeAll = onSeeAll,
+                    )
+                }
+
+                else -> {
+                    DynamicHomeModule.QuadGridShelf(
+                        key = "shelf_quad_${shelf.key}",
+                        title = shelf.title,
+                        items = freshCards.take(4),
+                        onSeeAll = onSeeAll,
+                    )
+                }
             }
         pool += ScoredHomeModule(module = module, score = baseScore)
     }
@@ -1355,23 +1507,62 @@ private fun buildDynamicHomeFeed(
             )
     }
 
-    // Sort by algorithmic score, then apply a light anti-clumping pass so identical card
-    // layouts never stack back-to-back when another visual family is nearby.
-    val ordered = pool.sortedBy { it.score }.map { it.module }.toMutableList()
-    for (i in 1 until ordered.size) {
-        if (ordered[i].visualFamily == ordered[i - 1].visualFamily) {
-            val swapIdx = ((i + 1) until minOf(ordered.size, i + 4)).firstOrNull { j ->
-                ordered[j].visualFamily != ordered[i - 1].visualFamily
+    // Sort by algorithmic score, then pair selected height-matched blocks into horizontal weighted
+    // BlockDecks (2–3 blocks per row) and anti-clump consecutive rows for organic rhythm!
+    val sorted = pool.sortedBy { it.score }.map { it.module }
+    val consumed = BooleanArray(sorted.size)
+    val combined = mutableListOf<DynamicHomeModule>()
+    for (i in sorted.indices) {
+        if (consumed[i]) continue
+        val current = sorted[i]
+        consumed[i] = true
+        // Keep QuickGrid solo near the top; compatible blocks (LargeGrid/MixGrid, Songs, QuadGrid)
+        // can organically combine with 1–2 nearby height-matched siblings into a weighted horizontal deck!
+        val canPair =
+            current !is DynamicHomeModule.QuickGrid &&
+                current !is DynamicHomeModule.BlockDeck &&
+                current.deckCompatibilityGroup > 0 &&
+                (combined.size >= 1) &&
+                rng.nextFloat() < 0.62f
+        if (canPair) {
+            val pages = mutableListOf(current)
+            for (j in (i + 1) until sorted.size) {
+                if (pages.size >= 3) break
+                if (consumed[j]) continue
+                val candidate = sorted[j]
+                if (candidate.deckCompatibilityGroup == current.deckCompatibilityGroup) {
+                    consumed[j] = true
+                    pages += candidate
+                }
+            }
+            combined +=
+                if (pages.size > 1) {
+                    DynamicHomeModule.BlockDeck(
+                        key = "deck_${pages.joinToString("_") { it.key }}",
+                        pages = pages,
+                    )
+                } else {
+                    current
+                }
+        } else {
+            combined += current
+        }
+    }
+
+    for (i in 1 until combined.size) {
+        if (combined[i].visualFamily == combined[i - 1].visualFamily) {
+            val swapIdx = ((i + 1) until minOf(combined.size, i + 4)).firstOrNull { j ->
+                combined[j].visualFamily != combined[i - 1].visualFamily
             }
             if (swapIdx != null) {
-                val tmp = ordered[i]
-                ordered[i] = ordered[swapIdx]
-                ordered[swapIdx] = tmp
+                val tmp = combined[i]
+                combined[i] = combined[swapIdx]
+                combined[swapIdx] = tmp
             }
         }
     }
 
-    return DynamicHomeFeed(modules = ordered)
+    return DynamicHomeFeed(modules = combined)
 }
 
 /** Round-robin interleaving across buckets so Speed Dial always mixes songs, albums, playlists & artists. */
@@ -1398,11 +1589,17 @@ private fun moe.rukamori.archivetune.innertube.models.YTItem.toHomeMediaCard(
             is PlaylistItem -> MediaCardKind.Playlist
             else -> MediaCardKind.Album
         }
+    val resolvedArt =
+        if (isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)) {
+            VibraLikedSongsCoverUri
+        } else {
+            entry.thumbnailUrl
+        }
     return HomeMediaCard(
         id = id,
         title = entry.title,
         subtitle = entry.subtitle,
-        artworkUrl = entry.thumbnailUrl,
+        artworkUrl = resolvedArt,
         kind = kind,
         onClick = entry.onClick,
         onLongClick = entry.onLongClick,
@@ -1418,11 +1615,17 @@ private fun LocalItem.toHomeMediaCard(actions: VibraItemActions): HomeMediaCard 
             is Artist -> MediaCardKind.Artist
             is Playlist -> MediaCardKind.Playlist
         }
+    val resolvedArt =
+        if (isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)) {
+            VibraLikedSongsCoverUri
+        } else {
+            entry.thumbnailUrl
+        }
     return HomeMediaCard(
         id = id,
         title = entry.title,
         subtitle = entry.subtitle,
-        artworkUrl = entry.thumbnailUrl,
+        artworkUrl = resolvedArt,
         kind = kind,
         onClick = entry.onClick,
         onLongClick = entry.onLongClick,

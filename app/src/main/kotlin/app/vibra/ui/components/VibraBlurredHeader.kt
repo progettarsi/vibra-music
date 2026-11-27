@@ -76,10 +76,16 @@ fun VibraBlurredHeader(
                         .map { url ->
                             async {
                                 runCatching {
+                                    val data: Any =
+                                        if (isLikedSongsArtworkUrl(url)) {
+                                            moe.rukamori.archivetune.R.drawable.vibra_liked_songs_cover
+                                        } else {
+                                            url
+                                        }
                                     val req =
                                         ImageRequest
                                             .Builder(context)
-                                            .data(url)
+                                            .data(data)
                                             .size(180)
                                             .allowHardware(false)
                                             .build()

@@ -170,7 +170,7 @@ private fun SpotifyLikedSongsContent(
                 MediaDetailHero(
                     extraActionsInRow = true,
                     title = title,
-                    thumbnailUrl = null,
+                    thumbnailUrl = app.vibra.ui.components.VibraLikedSongsCoverUri,
                     fallbackIcon = R.drawable.favorite,
                     systemBarsTopPadding = systemBarsTopPadding,
                     metadata = metadata,

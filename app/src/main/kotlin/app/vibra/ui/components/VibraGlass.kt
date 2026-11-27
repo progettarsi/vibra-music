@@ -28,18 +28,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -444,27 +448,47 @@ fun VibraEdgeFade(
     val realBlur = rememberRealBlurEnabled() && hazeState != null
     val gradient =
         remember(edge, backColor) {
-            // Smooth 6-stop cubic-eased scrim eliminates the Mach-band seam at the box boundary
-            // so the top/bottom fade melts seamlessly into the dark Noir canvas and edge glows.
             when (edge) {
                 EdgePosition.Top ->
                     Brush.verticalGradient(
-                        0.00f to backColor.copy(alpha = 0.80f),
-                        0.26f to backColor.copy(alpha = 0.56f),
-                        0.50f to backColor.copy(alpha = 0.27f),
-                        0.72f to backColor.copy(alpha = 0.09f),
-                        0.88f to backColor.copy(alpha = 0.02f),
+                        0.00f to backColor.copy(alpha = 0.72f),
+                        0.32f to backColor.copy(alpha = 0.44f),
+                        0.62f to backColor.copy(alpha = 0.14f),
                         1.00f to Color.Transparent,
                     )
 
                 EdgePosition.Bottom ->
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.12f to backColor.copy(alpha = 0.02f),
-                        0.28f to backColor.copy(alpha = 0.10f),
-                        0.52f to backColor.copy(alpha = 0.30f),
-                        0.76f to backColor.copy(alpha = 0.62f),
-                        1.00f to backColor.copy(alpha = 0.88f),
+                        0.38f to backColor.copy(alpha = 0.16f),
+                        0.68f to backColor.copy(alpha = 0.50f),
+                        1.00f to backColor.copy(alpha = 0.86f),
+                    )
+            }
+        }
+    // True offscreen DstIn alpha mask: guarantees the blurred Haze output AND scrim fade
+    // strictly to 0.0f before the Box boundary, making a hard horizontal cut impossible.
+    val alphaMask =
+        remember(edge) {
+            when (edge) {
+                EdgePosition.Top ->
+                    Brush.verticalGradient(
+                        0.00f to Color.White,
+                        0.32f to Color.White.copy(alpha = 0.92f),
+                        0.56f to Color.White.copy(alpha = 0.48f),
+                        0.76f to Color.White.copy(alpha = 0.14f),
+                        0.90f to Color.White.copy(alpha = 0.02f),
+                        1.00f to Color.Transparent,
+                    )
+
+                EdgePosition.Bottom ->
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.10f to Color.White.copy(alpha = 0.02f),
+                        0.24f to Color.White.copy(alpha = 0.14f),
+                        0.44f to Color.White.copy(alpha = 0.48f),
+                        0.68f to Color.White.copy(alpha = 0.92f),
+                        1.00f to Color.White,
                     )
             }
         }
@@ -497,6 +521,11 @@ fun VibraEdgeFade(
             modifier
                 .fillMaxWidth()
                 .height(height)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(brush = alphaMask, blendMode = BlendMode.DstIn)
+                }
                 .then(blurMod)
                 .background(gradient),
     )

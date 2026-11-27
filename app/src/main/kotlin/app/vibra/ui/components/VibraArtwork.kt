@@ -9,6 +9,7 @@ import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.motion.ExpansionArtworkContent
 import app.vibra.ui.shell.LocalPageFlight
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,23 @@ import coil3.request.crossfade
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
 import moe.rukamori.archivetune.ui.utils.resize
+
+/** Sentinel URI that resolves to Vibra's official Figma Liked Songs cover everywhere. */
+const val VibraLikedSongsCoverUri = "vibra://liked-songs"
+
+/** Returns true if [url] points to YouTube Music's stock Liked Songs art or Vibra's sentinel URI. */
+fun isLikedSongsArtworkUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    return url == VibraLikedSongsCoverUri ||
+        url.contains("liked-music", ignoreCase = true) ||
+        url.contains("liked_music", ignoreCase = true) ||
+        url.contains("liked-songs", ignoreCase = true) ||
+        url.contains("pbg/liked", ignoreCase = true)
+}
+
+/** Returns true if [playlistId] identifies the user's Liked Songs playlist across YouTube or local DB. */
+fun isLikedSongsPlaylistId(playlistId: String?): Boolean =
+    playlistId == "LM" || playlistId == "VLLM" || playlistId == "liked"
 
 /**
  * Artwork image clipped to any (expressive) shape, with a designed fallback.
@@ -88,7 +106,15 @@ fun VibraArtwork(
                 .background(containerColor),
         contentAlignment = Alignment.Center,
     ) {
-        if (url.isNullOrBlank() || (failed && previous == null)) {
+        if (isLikedSongsArtworkUrl(url)) {
+            val likedPainter = painterResource(R.drawable.vibra_liked_songs_cover)
+            Image(
+                painter = likedPainter,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (url.isNullOrBlank() || (failed && previous == null)) {
             ArtworkPlaceholder(fallbackIcon)
         } else {
             val model =

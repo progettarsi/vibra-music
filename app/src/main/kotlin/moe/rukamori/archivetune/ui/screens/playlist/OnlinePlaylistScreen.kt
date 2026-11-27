@@ -293,9 +293,16 @@ fun OnlinePlaylistScreen(
                         val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
                         val fallbackPlaySong = songs.firstOrNull()
 
+                        val rawThumb = if (headerPlaylist != null) headerPlaylist.thumbnail else openingPreview?.thumbnailUrl
+                        val resolvedThumb =
+                            if (app.vibra.ui.components.isLikedSongsPlaylistId(headerPlaylist?.id) || app.vibra.ui.components.isLikedSongsArtworkUrl(rawThumb)) {
+                                app.vibra.ui.components.VibraLikedSongsCoverUri
+                            } else {
+                                rawThumb
+                            }
                         MediaDetailHero(
                             title = headerPlaylist?.title ?: requireNotNull(openingPreview).title,
-                            thumbnailUrl = if (headerPlaylist != null) headerPlaylist.thumbnail else openingPreview?.thumbnailUrl,
+                            thumbnailUrl = resolvedThumb,
                             isLoading = headerPlaylist == null,
                             fallbackIcon = R.drawable.queue_music,
                             systemBarsTopPadding = systemBarsTopPadding,

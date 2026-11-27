@@ -13,6 +13,10 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.LruCache
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,9 +29,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -50,10 +56,13 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.R
 
 @Immutable
 private data class CachedHeaderGrid(
@@ -83,15 +92,49 @@ fun VibraHomeHeaderGrid(
     scrollProgress: () -> Float,
     scrollOffsetPx: () -> Float,
     pullProgress: () -> Float = { 0f },
+    isRefreshing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val cleanedUrls = remember(coverUrls) { coverUrls.filterNotNull().filter { it.isNotBlank() }.distinct().take(9) }
     val cacheKey = remember(cleanedUrls) { cleanedUrls.joinToString("|") }
-    var cached by remember(cacheKey) { mutableStateOf(if (cacheKey.isNotEmpty()) HeaderGridCache.get(cacheKey) else null) }
+    var cached by remember { mutableStateOf(if (cacheKey.isNotEmpty()) HeaderGridCache.get(cacheKey) else null) }
+    var previousCached by remember { mutableStateOf<CachedHeaderGrid?>(null) }
+    val crossfade = remember { Animatable(1f) }
+
+    // Smooth GPU reload breathing phase (only ticks frames while isRefreshing == true!)
+    var reloadPhase by remember { mutableFloatStateOf(0f) }
+    val refreshBlend = remember { Animatable(0f) }
+    LaunchedEffect(isRefreshing) {
+        if (isRefreshing) {
+            refreshBlend.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+        } else {
+            refreshBlend.animateTo(0f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+        }
+    }
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) return@LaunchedEffect
+        val start = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                reloadPhase = ((now - start) / 1_000_000_000f) * 2.2f
+            }
+        }
+    }
 
     LaunchedEffect(cacheKey) {
-        if (cleanedUrls.isEmpty() || cached != null) return@LaunchedEffect
+        if (cleanedUrls.isEmpty()) return@LaunchedEffect
+        val existing = HeaderGridCache.get(cacheKey)
+        if (existing != null) {
+            if (existing !== cached) {
+                previousCached = cached
+                cached = existing
+                crossfade.snapTo(0f)
+                crossfade.animateTo(1f, tween(durationMillis = 560, easing = FastOutSlowInEasing))
+                previousCached = null
+            }
+            return@LaunchedEffect
+        }
         val built =
             withContext(Dispatchers.IO) {
                 val loader = SingletonImageLoader.get(context)
@@ -100,10 +143,16 @@ fun VibraHomeHeaderGrid(
                         .map { url ->
                             async {
                                 runCatching {
+                                    val data: Any =
+                                        if (isLikedSongsArtworkUrl(url)) {
+                                            R.drawable.vibra_liked_songs_cover
+                                        } else {
+                                            url
+                                        }
                                     val req =
                                         ImageRequest
                                             .Builder(context)
-                                            .data(url)
+                                            .data(data)
                                             .size(160)
                                             .allowHardware(false)
                                             .build()
@@ -138,10 +187,10 @@ fun VibraHomeHeaderGrid(
                         drawRoundedCoverTile(canvas, bmp, dst, corner, srcPaint)
                     }
 
-                    // Extract vibrant high-chroma ambient tones for living glow & vertical edges
-                    val ambientLeft = extractVibrantAmbient(bitmaps[0], fallback = Color(0xFF7B4DFF))
-                    val ambientRight = extractVibrantAmbient(bitmaps[bitmaps.size / 2], fallback = Color(0xFFFF4D6D))
-                    val ambientLower = extractVibrantAmbient(bitmaps.last(), fallback = Color(0xFF2F80ED))
+                    // Extract chromatic edge tones with restrained luminance for deep Noir backdrop
+                    val ambientLeft = extractVibrantAmbient(bitmaps[0], fallback = Color(0xFF3E2466))
+                    val ambientRight = extractVibrantAmbient(bitmaps[bitmaps.size / 2], fallback = Color(0xFF6B2239))
+                    val ambientLower = extractVibrantAmbient(bitmaps.last(), fallback = Color(0xFF1A3A5C))
 
                     // Progressive blur: blend radius 10 (top) smoothly into radius 30 (bottom)
                     val topBlur = base.copy(Bitmap.Config.ARGB_8888, true)
@@ -165,28 +214,49 @@ fun VibraHomeHeaderGrid(
             }
         if (built != null) {
             HeaderGridCache.put(cacheKey, built)
+            previousCached = cached
             cached = built
+            crossfade.snapTo(0f)
+            crossfade.animateTo(1f, tween(durationMillis = 560, easing = FastOutSlowInEasing))
+            previousCached = null
         }
     }
 
-    val leftGlow = cached?.ambientLeft ?: Color(0xFF3E2466)
-    val rightGlow = cached?.ambientRight ?: Color(0xFF6B2239)
-    val lowerGlow = cached?.ambientLower ?: Color(0xFF1A3A5C)
+    val leftGlow by animateColorAsState(
+        targetValue = cached?.ambientLeft ?: Color(0xFF3E2466),
+        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        label = "homeLeftGlow",
+    )
+    val rightGlow by animateColorAsState(
+        targetValue = cached?.ambientRight ?: Color(0xFF6B2239),
+        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        label = "homeRightGlow",
+    )
+    val lowerGlow by animateColorAsState(
+        targetValue = cached?.ambientLower ?: Color(0xFF1A3A5C),
+        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        label = "homeLowerGlow",
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Subtle Noir edge glow — keeps the canvas deeply dark while lending faint living color to edges & glass
+        // Subtle Noir edge glow — drifts gently in a slow aurora orbit during reload
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .drawWithContent {
                         drawContent()
+                        val blend = refreshBlend.value
+                        val orbitX = sin(reloadPhase) * size.width * 0.14f * blend
+                        val orbitY = cos(reloadPhase * 0.85f) * size.height * 0.06f * blend
+                        val boost = 1f + 0.35f * blend * (0.5f + 0.5f * sin(reloadPhase * 1.4f))
+
                         // Upper-left edge whisper
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(leftGlow.copy(alpha = 0.13f), Color.Transparent),
-                                    center = Offset(size.width * 0.02f, size.height * 0.20f),
+                                    colors = listOf(leftGlow.copy(alpha = (0.13f * boost).coerceAtMost(0.20f)), Color.Transparent),
+                                    center = Offset(size.width * 0.02f + orbitX, size.height * 0.20f + orbitY),
                                     radius = size.width * 0.72f,
                                 ),
                         )
@@ -194,8 +264,8 @@ fun VibraHomeHeaderGrid(
                         drawRect(
                             brush =
                                 Brush.radialGradient(
-                                    colors = listOf(rightGlow.copy(alpha = 0.11f), Color.Transparent),
-                                    center = Offset(size.width * 0.98f, size.height * 0.36f),
+                                    colors = listOf(rightGlow.copy(alpha = (0.11f * boost).coerceAtMost(0.18f)), Color.Transparent),
+                                    center = Offset(size.width * 0.98f - orbitX, size.height * 0.36f - orbitY),
                                     radius = size.width * 0.68f,
                                 ),
                         )
@@ -221,9 +291,10 @@ fun VibraHomeHeaderGrid(
         )
 
         // Upper half-screen tilted (-7.29 deg) 3x3 grid dissolved via true DstIn alpha mask (ZERO hard cut!)
-        // Fades cleanly all the way to 0% as the header collapses so the scrolled view has zero background seam.
+        // Smoothly crossfades on new covers & breathes/floats gently during reload; fades to 0% when scrolled.
         val img = cached?.bitmap
-        if (img != null) {
+        val prevImg = previousCached?.bitmap
+        if (img != null || prevImg != null) {
             Box(
                 modifier =
                     Modifier
@@ -233,16 +304,22 @@ fun VibraHomeHeaderGrid(
                             compositingStrategy = CompositingStrategy.Offscreen
                             val p = scrollProgress().coerceIn(0f, 1f)
                             val pull = pullProgress().coerceIn(0f, 1.5f)
-                            // Gentle breathing zoom on pull-to-refresh (never cuts the top edge!)
-                            val s = 1f + pull * 0.045f
+                            val blend = refreshBlend.value
+                            val breathScale = 1f + sin(reloadPhase * 1.2f) * 0.035f * blend
+                            val revealScale = 1f + (1f - crossfade.value) * 0.035f
+                            val s = (1f + pull * 0.045f) * breathScale * revealScale
                             scaleX = s
                             scaleY = s
-                            translationY = (scrollOffsetPx() * 0.22f).coerceAtMost(0f) + pull * 10.dp.toPx()
-                            alpha = (0.54f * (1f - p)).coerceIn(0f, 0.54f)
+                            translationY =
+                                (scrollOffsetPx() * 0.22f).coerceAtMost(0f) +
+                                    pull * 10.dp.toPx() +
+                                    cos(reloadPhase) * 6.dp.toPx() * blend
+                            val breathAlpha = 1f - 0.24f * blend * (0.5f + 0.5f * cos(reloadPhase * 1.5f))
+                            alpha = (0.54f * (1f - p) * breathAlpha).coerceIn(0f, 0.54f)
                         }
                         .drawWithContent {
                             drawContent()
-                            // Multi-stop cubic-like fade to 0% alpha well before the bottom boundary
+                            // Multi-stop smooth fade to 0% alpha well before the bottom boundary
                             drawRect(
                                 brush =
                                     Brush.verticalGradient(
@@ -257,19 +334,38 @@ fun VibraHomeHeaderGrid(
                             )
                         },
             ) {
-                Image(
-                    bitmap = img,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .requiredSize(580.dp)
-                            .offset(y = (-90).dp)
-                            .graphicsLayer {
-                                rotationZ = -7.29f
-                            },
-                )
+                if (prevImg != null && crossfade.value < 0.995f) {
+                    Image(
+                        bitmap = prevImg,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .requiredSize(580.dp)
+                                .offset(y = (-90).dp)
+                                .graphicsLayer {
+                                    rotationZ = -7.29f + sin(reloadPhase * 0.9f) * 2.4f * refreshBlend.value
+                                    alpha = 1f - crossfade.value
+                                },
+                    )
+                }
+                if (img != null) {
+                    Image(
+                        bitmap = img,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .requiredSize(580.dp)
+                                .offset(y = (-90).dp)
+                                .graphicsLayer {
+                                    rotationZ = -7.29f + sin(reloadPhase * 0.9f) * 2.4f * refreshBlend.value
+                                    alpha = crossfade.value
+                                },
+                    )
+                }
             }
         }
     }

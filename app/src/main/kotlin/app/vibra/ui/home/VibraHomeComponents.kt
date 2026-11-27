@@ -8,7 +8,15 @@
 package app.vibra.ui.home
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,8 +37,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
@@ -53,6 +67,9 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +86,7 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
+import kotlin.math.abs
 import moe.rukamori.archivetune.R
 
 @Immutable
@@ -525,6 +543,178 @@ private fun MixTile(
         )
 
         Box(modifier = Modifier.fillMaxSize().border(1.dp, VibraNoir.SurfaceStroke, tileShape))
+    }
+}
+
+/**
+ * Compact 2×2 glass block for 2–4 media items (replaces flat horizontal carousels in Vibra Home).
+ * Every cover carries its media-type icon before the title; artists render circular.
+ */
+@Composable
+fun HomeQuadGridCard(
+    items: List<HomeMediaCard>,
+    modifier: Modifier = Modifier,
+) {
+    val cells = items.take(4)
+    if (cells.isEmpty()) return
+    val outerShape = RoundedCornerShape(VibraDimens.GlassRadius)
+    val rows = cells.chunked(2)
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .vibraGlassSurface(shape = outerShape, blurRadius = 18.dp)
+                .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rowItems.forEach { card ->
+                    VibraAlbumCover(
+                        title = card.title,
+                        subtitle = card.subtitle,
+                        artworkUrl = card.artworkUrl,
+                        onClick = card.onClick,
+                        onLongClick = card.onLongClick,
+                        kind = card.kind,
+                        compact = false,
+                        cornerRadius = 13.dp,
+                        titleSize = 15.sp,
+                        fallbackIcon = card.fallbackIcon,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (rowItems.size < 2) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Multi-block horizontal deck (Augusto's weighted horizontal block row):
+ * Lets multiple matched-height Vibra glass blocks live on the same row and be swiped horizontally
+ * with deliberate, weighted snap resistance (`snapPositionalThreshold = 0.42f` + `0.76x` drag weight)
+ * so vertical scrolling never triggers accidental swipes while intentional swipes feel solid & tactile.
+ */
+@Composable
+fun HomeBlockPagerDeck(
+    pageCount: Int,
+    pageTitle: (Int) -> String?,
+    pageSeeAll: (Int) -> (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    pageContent: @Composable (page: Int) -> Unit,
+) {
+    if (pageCount <= 0) return
+    val pagerState = rememberPagerState(pageCount = { pageCount })
+
+    // Heavy deliberate horizontal feel: consumes ~24% of raw horizontal drag to add tactile weight
+    val heavyHorizontalDrag =
+        remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput && abs(available.x) > abs(available.y)) {
+                        return Offset(available.x * 0.24f, 0f)
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+
+    val weightedFling =
+        PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+            snapPositionalThreshold = 0.42f,
+            snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+        )
+
+    val currentTitle = pageTitle(pagerState.currentPage)
+    val anyTitle = remember(pageCount, currentTitle) { (0 until pageCount).any { !pageTitle(it).isNullOrBlank() } }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (anyTitle) {
+            AnimatedContent(
+                targetState = pagerState.currentPage,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "blockDeckHeader",
+            ) { page ->
+                val title = pageTitle(page)
+                if (!title.isNullOrBlank()) {
+                    HomeSectionHeaderRow(
+                        title = title,
+                        onSeeAll = pageSeeAll(page),
+                    )
+                } else {
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),
+            pageSpacing = 10.dp,
+            flingBehavior = weightedFling,
+            beyondViewportPageCount = 1,
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .nestedScroll(heavyHorizontalDrag),
+        ) { page ->
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val pageOffset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                            val s = 1f - 0.045f * pageOffset
+                            scaleX = s
+                            scaleY = s
+                            alpha = 1f - 0.28f * pageOffset
+                        },
+            ) {
+                pageContent(page)
+            }
+        }
+
+        if (pageCount > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(pageCount) { idx ->
+                    val selected = pagerState.currentPage == idx
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (selected) 18.dp else 5.dp,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+                        label = "deckDotWidth",
+                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .height(5.dp)
+                                .width(dotWidth)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) VibraNoir.Accent.copy(alpha = 0.82f) else VibraNoir.Accent.copy(alpha = 0.22f),
+                                ),
+                    )
+                }
+            }
+        }
     }
 }
 

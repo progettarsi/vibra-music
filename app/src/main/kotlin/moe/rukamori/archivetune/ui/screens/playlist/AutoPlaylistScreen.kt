@@ -314,7 +314,12 @@ fun AutoPlaylistScreen(
                     ) {
                         MediaDetailHero(
                             title = playlist,
-                            thumbnailUrl = songs.firstOrNull()?.song?.thumbnailUrl,
+                            thumbnailUrl =
+                                if (playlistType == PlaylistType.LIKE) {
+                                    app.vibra.ui.components.VibraLikedSongsCoverUri
+                                } else {
+                                    songs.firstOrNull()?.song?.thumbnailUrl
+                                },
                             fallbackIcon = R.drawable.music_note,
                             systemBarsTopPadding = systemBarsTopPadding,
                             metadata =

@@ -429,7 +429,7 @@ fun VibraLibraryScreen(
                                             .padding(14.dp),
                                 ) {
                                     app.vibra.ui.components.VibraArtwork(
-                                        url = data.likedSongs.firstOrNull()?.song?.thumbnailUrl,
+                                        url = app.vibra.ui.components.VibraLikedSongsCoverUri,
                                         shape = radii.glassTileShape,
                                         sizePx = app.vibra.ui.components.SmallArtworkPx,
                                         fallbackIcon = app.vibra.ui.theme.VibraIcons.HeartFilled,
