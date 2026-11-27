@@ -49,6 +49,8 @@ data class MediaInfoFormat(
     val sampleRate: Int?,
     val loudnessDb: Double?,
     val contentLength: Long,
+    val sourceLabel: String? = null,
+    val bitDepth: Int? = null,
 )
 
 @Immutable

@@ -104,13 +104,19 @@ internal fun mapMediaInfo(
     val bitrate = format?.bitrate?.takeIf { it > 0 }?.let { "${it / 1000} Kbps" }
     val technical = buildList {
         format?.let {
+            it.sourceLabel?.takeIf(String::isNotBlank)?.let { source ->
+                add(MediaInfoDetail(R.string.vibra_modules_audio_source, source))
+            }
             it.itag.takeIf { value -> value > 0 }?.let { value ->
                 add(MediaInfoDetail(R.string.media_info_itag, value.toString()))
             }
             it.mimeType.takeIf(String::isNotBlank)?.let { value -> add(MediaInfoDetail(R.string.mime_type, value)) }
             it.codecs.takeIf(String::isNotBlank)?.let { value -> add(MediaInfoDetail(R.string.codecs, value)) }
             bitrate?.let { value -> add(MediaInfoDetail(R.string.bitrate, value)) }
-            it.sampleRate?.takeIf { value -> value > 0 }?.let { value -> add(MediaInfoDetail(R.string.sample_rate, "$value Hz")) }
+            it.sampleRate?.takeIf { value -> value > 0 }?.let { value ->
+                val sampleText = it.bitDepth?.let { bits -> "$bits-bit · $value Hz" } ?: "$value Hz"
+                add(MediaInfoDetail(R.string.sample_rate, sampleText))
+            }
             it.loudnessDb?.let { value -> add(MediaInfoDetail(R.string.loudness, "$value dB")) }
             fileSize?.let { value -> add(MediaInfoDetail(R.string.file_size, value)) }
         }

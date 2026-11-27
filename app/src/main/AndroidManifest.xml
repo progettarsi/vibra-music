@@ -182,6 +182,11 @@
         </activity>
 
         <activity
+            android:name="app.vibra.modules.mochy.ModuleSignInActivity"
+            android:exported="false"
+            android:theme="@style/Theme.ArchiveTune" />
+
+        <activity
             android:name=".musicrecognition.MusicRecognitionTileActionActivity"
             android:excludeFromRecents="true"
             android:exported="false"

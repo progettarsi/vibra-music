@@ -88,6 +88,33 @@ class MediaInfoViewModelTest {
         assertEquals(MediaInfoState.Loading, map(data.copy(local = MediaInfoState.Loading)).technicalDetails)
     }
 
+    @Test
+    fun surfacesExternalSourceAndBitDepthInsteadOfItag() {
+        val format = MediaInfoFormat(
+            itag = 0,
+            mimeType = "audio/flac",
+            codecs = "FLAC",
+            bitrate = 2_400_000,
+            sampleRate = 96_000,
+            loudnessDb = null,
+            contentLength = 0L,
+            sourceLabel = "Confih Hi-Res",
+            bitDepth = 24,
+        )
+        val data = MediaInfoData(
+            local = MediaInfoState.Success(LocalMediaInfo("Song", "Artist", null, isLocal = false, format = format)),
+            metadata = MediaInfoState.Empty,
+            statistics = MediaInfoState.Empty,
+        )
+
+        val result = map(data)
+        val details = (result.technicalDetails as MediaInfoState.Success).data.associate { it.labelRes to it.value }
+        assertEquals("Confih Hi-Res", details[R.string.vibra_modules_audio_source])
+        assertEquals("FLAC", details[R.string.codecs])
+        assertEquals("24-bit · 96000 Hz", details[R.string.sample_rate])
+        assertNull(details[R.string.media_info_itag])
+    }
+
     private fun map(data: MediaInfoData, locale: Locale = Locale.US) =
         mapMediaInfo("track-id", data, locale) { error("No file size expected") }
 }

@@ -158,3 +158,7 @@
 -keep class moe.rukamori.archivetune.models.MediaMetadata$* { *; }
 -keep class moe.rukamori.archivetune.models.QueueData$* { *; }
 -keep class moe.rukamori.archivetune.models.QueueType$* { *; }
+
+## External module bridge ABI (Mochy .mochyymodule DEX compatibility)
+-keep interface com.mochyy.mochymusic.module.bridge.shared.** { *; }
+-keep class com.mochyy.mochymusic.module.bridge.shared.** { *; }

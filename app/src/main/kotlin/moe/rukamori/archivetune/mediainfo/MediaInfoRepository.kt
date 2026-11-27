@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.mediainfo
 
+import app.vibra.modules.core.ExternalSourceRouter
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -17,17 +18,31 @@ import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.utils.isLocalMediaId
 
-class MediaInfoRepository @Inject constructor(private val database: MusicDatabase) {
+class MediaInfoRepository @Inject constructor(
+    private val database: MusicDatabase,
+    private val externalSourceRouter: ExternalSourceRouter,
+) {
     fun observeLocal(videoId: String): Flow<LocalMediaInfo> =
-        combine(database.song(videoId), database.format(videoId)) { song, format ->
-            LocalMediaInfo(
-                title = song?.title,
-                artists = song?.artists?.takeIf { it.isNotEmpty() }?.joinToString { it.name },
-                artwork = song?.thumbnailUrl,
-                isLocal = song?.song?.isLocal == true || videoId.isLocalMediaId(),
-                albumName = song?.song?.albumName,
-                durationSeconds = song?.song?.duration?.takeIf { it > 0 },
-                format = format?.let {
+        combine(
+            database.song(videoId),
+            database.format(videoId),
+            externalSourceRouter.activeStreamInfo,
+        ) { song, format, activeStreams ->
+            val ext = activeStreams[videoId]
+            val resolvedFormat = if (ext != null) {
+                MediaInfoFormat(
+                    itag = 0,
+                    mimeType = ext.mimeType ?: ext.qualityLabel,
+                    codecs = ext.codec ?: ext.qualityLabel,
+                    bitrate = ext.bitrateBps ?: 0,
+                    sampleRate = ext.sampleRateHz,
+                    loudnessDb = null,
+                    contentLength = 0L,
+                    sourceLabel = ext.sourceLabel,
+                    bitDepth = ext.bitDepth,
+                )
+            } else {
+                format?.let {
                     MediaInfoFormat(
                         itag = it.itag,
                         mimeType = it.mimeType,
@@ -37,7 +52,16 @@ class MediaInfoRepository @Inject constructor(private val database: MusicDatabas
                         loudnessDb = it.loudnessDb,
                         contentLength = it.contentLength,
                     )
-                },
+                }
+            }
+            LocalMediaInfo(
+                title = song?.title,
+                artists = song?.artists?.takeIf { it.isNotEmpty() }?.joinToString { it.name },
+                artwork = song?.thumbnailUrl,
+                isLocal = song?.song?.isLocal == true || videoId.isLocalMediaId(),
+                albumName = song?.song?.albumName,
+                durationSeconds = song?.song?.duration?.takeIf { it > 0 },
+                format = resolvedFormat,
             )
         }.flowOn(Dispatchers.IO)
 

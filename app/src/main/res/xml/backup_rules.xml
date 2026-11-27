@@ -9,4 +9,10 @@
     <exclude
         domain="database"
         path="exoplayer_internal.db" />
+    <exclude
+        domain="file"
+        path="./vibra_modules" />
+    <exclude
+        domain="sharedpref"
+        path="vibra_module_vault_" />
 </full-backup-content>

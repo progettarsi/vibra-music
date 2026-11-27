@@ -58,6 +58,7 @@ include(":lastfm")
 include(":shazamkit")
 include(":spotifycore")
 include(":morideobfuscator")
+include(":module-bridge")
 
 // Use a local copy of NewPipe Extractor by uncommenting the lines below.
 // We assume, that ArchiveTune and NewPipe Extractor have the same parent directory.

@@ -66,6 +66,7 @@ import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.extensions.togglePlayPause
+import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ALBUM
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ARTIST
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_COMMUNITY_PLAYLIST
@@ -304,16 +305,19 @@ fun OnlineSearchResult(
         ) {
             ChipsRow(
                 chips =
-                    listOf(
-                        null to stringResource(R.string.filter_all),
-                        FILTER_SONG to stringResource(R.string.filter_songs),
-                        FILTER_VIDEO to stringResource(R.string.filter_videos),
-                        FILTER_ALBUM to stringResource(R.string.filter_albums),
-                        FILTER_ARTIST to stringResource(R.string.filter_artists),
-                        FILTER_PODCAST to stringResource(R.string.podcast),
-                        FILTER_COMMUNITY_PLAYLIST to stringResource(R.string.filter_community_playlists),
-                        FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists),
-                    ),
+                    buildList {
+                        add(null to stringResource(R.string.filter_all))
+                        add(FILTER_SONG to stringResource(R.string.filter_songs))
+                        if (viewModel.hasExternalSearchModules) {
+                            add(YouTube.SearchFilter(OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) to stringResource(R.string.vibra_filter_external))
+                        }
+                        add(FILTER_VIDEO to stringResource(R.string.filter_videos))
+                        add(FILTER_ALBUM to stringResource(R.string.filter_albums))
+                        add(FILTER_ARTIST to stringResource(R.string.filter_artists))
+                        add(FILTER_PODCAST to stringResource(R.string.podcast))
+                        add(FILTER_COMMUNITY_PLAYLIST to stringResource(R.string.filter_community_playlists))
+                        add(FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists))
+                    },
                 currentValue = searchFilter,
                 onValueUpdate = {
                     if (viewModel.filter.value != it) {
@@ -324,16 +328,19 @@ fun OnlineSearchResult(
                     }
                 },
                 icons =
-                    mapOf(
-                        null to R.drawable.search,
-                        FILTER_SONG to R.drawable.music_note,
-                        FILTER_VIDEO to R.drawable.slow_motion_video,
-                        FILTER_ALBUM to R.drawable.album,
-                        FILTER_ARTIST to R.drawable.person,
-                        FILTER_PODCAST to R.drawable.mic,
-                        FILTER_COMMUNITY_PLAYLIST to R.drawable.queue_music,
-                        FILTER_FEATURED_PLAYLIST to R.drawable.playlist_play,
-                    ),
+                    buildMap {
+                        put(null, R.drawable.search)
+                        put(FILTER_SONG, R.drawable.music_note)
+                        if (viewModel.hasExternalSearchModules) {
+                            put(YouTube.SearchFilter(OnlineSearchViewModel.EXTERNAL_FILTER_VALUE), R.drawable.tune)
+                        }
+                        put(FILTER_VIDEO, R.drawable.slow_motion_video)
+                        put(FILTER_ALBUM, R.drawable.album)
+                        put(FILTER_ARTIST, R.drawable.person)
+                        put(FILTER_PODCAST, R.drawable.mic)
+                        put(FILTER_COMMUNITY_PLAYLIST, R.drawable.queue_music)
+                        put(FILTER_FEATURED_PLAYLIST, R.drawable.playlist_play)
+                    },
             )
         }
 
@@ -346,7 +353,49 @@ fun OnlineSearchResult(
                     .asPaddingValues(),
             modifier = Modifier.weight(1f),
         ) {
-            if (searchFilter == null) {
+            if (searchFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+                val tracks = viewModel.externalTracks
+                items(
+                    items = tracks,
+                    key = { "ext_${it.moduleId}_${it.trackId}" },
+                    contentType = { "external_search_result" },
+                ) { track ->
+                    app.vibra.modules.ui.ExternalCatalogTrackRow(
+                        track = track,
+                        onClick = {
+                            val mediaId = "extsrc:${track.moduleId}:${track.trackId}"
+                            val metadata = androidx.media3.common.MediaMetadata.Builder()
+                                .setTitle(track.title)
+                                .setArtist(track.artist)
+                                .setAlbumTitle(track.album)
+                                .build()
+                            val item = androidx.media3.common.MediaItem.Builder()
+                                .setMediaId(mediaId)
+                                .setUri(track.directStreamUrl ?: "https://vibra.local/$mediaId")
+                                .setMediaMetadata(metadata)
+                                .build()
+                            playerConnection.playQueue(
+                                ListQueue(
+                                    title = track.moduleName,
+                                    items = listOf(item),
+                                ),
+                            )
+                        },
+                    )
+                }
+                if (viewModel.externalLoading) {
+                    item(key = "ext_loading", contentType = "loading") {
+                        ShimmerHost { repeat(6) { ListItemPlaceHolder() } }
+                    }
+                } else if (viewModel.externalLoaded && tracks.isEmpty()) {
+                    item(key = "ext_empty", contentType = "empty") {
+                        EmptyPlaceholder(
+                            icon = R.drawable.search,
+                            text = stringResource(R.string.no_results_found),
+                        )
+                    }
+                }
+            } else if (searchFilter == null) {
                 allModeSections.forEachIndexed { index, summary ->
                     if (index > 0) {
                         item(key = "divider_$index", contentType = "divider") {
@@ -437,8 +486,12 @@ fun OnlineSearchResult(
             }
 
             val failure =
-                searchFilter?.let { if (itemsPage == null) viewModel.failureOf(it) else null }
-                    ?: viewModel.allModeFailure().takeIf { searchFilter == null && allModeSections.isEmpty() }
+                if (searchFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+                    null
+                } else {
+                    searchFilter?.let { if (itemsPage == null) viewModel.failureOf(it) else null }
+                        ?: viewModel.allModeFailure().takeIf { searchFilter == null && allModeSections.isEmpty() }
+                }
             if (failure != null) {
                 item(key = "load_failed", contentType = "error") {
                     MediaDetailStatePanel(
@@ -450,7 +503,7 @@ fun OnlineSearchResult(
                         modifier = Modifier.fillParentMaxSize(),
                     )
                 }
-            } else if (searchFilter == null && allModeSections.isEmpty() && !isAllModeLoaded || searchFilter != null && itemsPage == null) {
+            } else if (searchFilter?.value != OnlineSearchViewModel.EXTERNAL_FILTER_VALUE && (searchFilter == null && allModeSections.isEmpty() && !isAllModeLoaded || searchFilter != null && itemsPage == null)) {
                 item(key = "initial_loading", contentType = "loading") {
                     ShimmerHost {
                         repeat(8) {

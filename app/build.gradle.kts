@@ -72,8 +72,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = if (vibraBeta) 31 else 27
-        versionName = if (vibraBeta) "1.8.0-beta4" else "1.7.1"
+        versionCode = if (vibraBeta) 36 else 27
+        versionName = if (vibraBeta) "1.8.0-beta9" else "1.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -392,6 +392,7 @@ dependencies {
 
     implementation(libs.media3)
     implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
+    implementation("androidx.media3:media3-exoplayer-dash:${libs.versions.media3.get()}")
     implementation(libs.media3.session)
     implementation(libs.car.app)
     implementation(libs.media3.okhttp)
@@ -425,6 +426,8 @@ dependencies {
     implementation(project(":shazamkit"))
     implementation(project(":spotifycore"))
     implementation(project(":morideobfuscator"))
+    implementation(project(":module-bridge"))
+    implementation(libs.quickjs.kt)
     implementation("com.materialkolor:material-kolor:5.0.1")
 
     implementation(libs.webkit)
