@@ -9,6 +9,7 @@ package app.vibra.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,16 +42,26 @@ fun VibraCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
-    shape: Shape = VibraShapes.Card,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    shape: Shape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape,
+    containerColor: Color = app.vibra.ui.theme.VibraNoir.Surface,
+    strokeColor: Color = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cardModifier =
         when {
             onLongClick != null ->
-                modifier.interactiveLongSurface(shape, onLongClick, containerColor, onClick = onClick ?: {})
-            onClick != null -> modifier.interactiveSurface(shape, containerColor, onClick = onClick)
-            else -> modifier.clip(shape).background(containerColor)
+                modifier
+                    .interactiveLongSurface(shape, onLongClick, containerColor, onClick = onClick ?: {})
+                    .border(1.dp, strokeColor, shape)
+            onClick != null ->
+                modifier
+                    .interactiveSurface(shape, containerColor, onClick = onClick)
+                    .border(1.dp, strokeColor, shape)
+            else ->
+                modifier
+                    .clip(shape)
+                    .background(containerColor)
+                    .border(1.dp, strokeColor, shape)
         }
     Column(modifier = cardModifier, content = content)
 }

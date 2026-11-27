@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -338,3 +339,249 @@ fun VibraGlyphButton(
 }
 
 private val CompactPrimaryHeight = 48.dp
+
+/**
+ * Noir glass pill button (56 dp standard, 48 dp topbar).
+ * Uses Haze 2.0.1 glass surface for foreground chrome or lightweight translucent fill inside cards.
+ */
+@Composable
+fun VibraGlassPillButton(
+    text: String,
+    @DrawableRes icon: Int?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = VibraDimens.PillButtonHeight,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+    useRealBlur: Boolean = false,
+    contentColor: Color = app.vibra.ui.theme.VibraNoir.Accent,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+        label = "glassPillScale",
+    )
+    val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
+    val surfaceMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 20.dp, tint = fill)
+        } else {
+            Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+        }
+
+    androidx.compose.foundation.layout.Row(
+        modifier =
+            modifier
+                .heightIn(min = height)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .then(surfaceMod)
+                .playbackClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                ) {
+                    haptics.press()
+                    onClick()
+                }.padding(horizontal = if (text.isEmpty()) 16.dp else 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        val alpha = if (enabled) 1f else 0.4f
+        if (icon != null) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = if (text.isEmpty()) "" else null,
+                tint = contentColor.copy(alpha = alpha),
+                modifier = Modifier.size(iconSize),
+            )
+            if (text.isNotEmpty()) Spacer(Modifier.width(8.dp))
+        }
+        if (text.isNotEmpty()) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor.copy(alpha = alpha),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Circular Noir glass icon button (56 dp standard, 48 dp topbar). */
+@Composable
+fun VibraGlassIconButton(
+    @DrawableRes icon: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = VibraDimens.PillButtonHeight,
+    iconSize: Dp = 22.dp,
+    enabled: Boolean = true,
+    useRealBlur: Boolean = false,
+    tint: Color = app.vibra.ui.theme.VibraNoir.Accent,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+        label = "glassIconScale",
+    )
+    val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
+    val surfaceMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 20.dp, tint = fill)
+        } else {
+            Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+        }
+
+    Box(
+        modifier =
+            modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .then(surfaceMod)
+                .playbackClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                ) {
+                    haptics.press()
+                    onClick()
+                }.semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = tint.copy(alpha = if (enabled) 1f else 0.4f),
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/** High-emphasis white pill CTA (#FFFFFF background, #14141A content: Save, Done, Create, Onboarding). */
+@Composable
+fun VibraPrimaryWhiteButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    @DrawableRes icon: Int? = null,
+    height: Dp = VibraDimens.PillButtonHeight,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+        label = "whiteBtnScale",
+    )
+    val bg =
+        if (enabled) app.vibra.ui.theme.VibraNoir.Accent else app.vibra.ui.theme.VibraNoir.Accent.copy(alpha = 0.35f)
+
+    androidx.compose.foundation.layout.Row(
+        modifier =
+            modifier
+                .heightIn(min = height)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(CircleShape)
+                .background(bg)
+                .playbackClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled && !loading,
+                    role = Role.Button,
+                ) {
+                    haptics.press()
+                    onClick()
+                }.padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        if (loading) {
+            VibraLoadingIndicator(color = app.vibra.ui.theme.VibraNoir.OnAccent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = app.vibra.ui.theme.VibraNoir.OnAccent,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = app.vibra.ui.theme.VibraNoir.OnAccent,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Calibrated destructive pill button for confirmation dialogs. */
+@Composable
+fun VibraDangerButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = VibraDimens.PillButtonHeight,
+    containerColor: Color = app.vibra.ui.theme.VibraNoir.Danger,
+    contentColor: Color = Color(0xFF1A0909),
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+        label = "dangerBtnScale",
+    )
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = height)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(CircleShape)
+                .background(containerColor)
+                .playbackClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                ) {
+                    haptics.press()
+                    onClick()
+                }.padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
+}

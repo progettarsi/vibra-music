@@ -26,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.motion.Liquid
@@ -74,30 +76,26 @@ fun VibraRow(
     background: RowBackground = RowBackground.Card,
     bounceOnTap: Boolean = false,
     containerInset: androidx.compose.ui.unit.Dp? = null,
+    onThumbnailBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
 ) {
     val radii = LocalVibraRadii.current
     val nested = remember(radii, containerInset) {
         containerInset?.let { VibraRowShapes(radii.inset(radii.card, it)) }
     }
-    val shapes = nested ?: radii.rowShapes
+    val rowClipShape = nested?.container ?: radii.glassRowShape
+    val thumbClipShape = nested?.thumbnail ?: radii.glassThumbShape
     val containerColor by animateColorAsState(
         targetValue =
             when {
-                isActive -> MaterialTheme.colorScheme.secondaryContainer
-                background == RowBackground.Card -> MaterialTheme.colorScheme.surfaceContainer
+                isActive -> app.vibra.ui.theme.VibraNoir.TappedSurface
+                background == RowBackground.Card -> app.vibra.ui.theme.VibraNoir.Surface
                 else -> Color.Transparent
             },
         animationSpec = Liquid.effects(),
         label = "rowContainer",
     )
-    val titleColor =
-        if (isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
-    val secondaryColor =
-        if (isActive) {
-            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        }
+    val titleColor = app.vibra.ui.theme.VibraNoir.Accent
+    val secondaryColor = app.vibra.ui.theme.VibraNoir.Secondary
 
     // The row owns the bounce of the caller's click modifier: it scales outside the rounded clip
     // and background, so card, ripple and content move as one. Trailing controls keep their own.
@@ -106,20 +104,27 @@ fun VibraRow(
             modifier =
                 modifier
                     .tapBounceLayer(bounce)
-                    .clip(shapes.container)
+                    .clip(rowClipShape)
                     .background(containerColor)
                     .then(if (bounceOnTap && bounce != null) Modifier.tapBounceInput(bounce) else Modifier)
                     .then(interactionModifier)
                     .heightIn(min = VibraDimens.RowHeight)
-                    .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TapBounceHostContent {
+                val thumbBoundsMod =
+                    if (onThumbnailBounds != null) {
+                        Modifier.onPlaced { onThumbnailBounds(it.boundsInRoot()) }
+                    } else {
+                        Modifier
+                    }
                 Box(
                     modifier =
                         Modifier
                             .size(VibraDimens.RowThumbnail)
-                            .clip(shapes.thumbnail),
+                            .then(thumbBoundsMod)
+                            .clip(thumbClipShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (nested == null) thumbnail()
@@ -135,7 +140,7 @@ fun VibraRow(
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -163,28 +168,25 @@ fun VibraRow(
     }
 }
 
-/** Plain subtitle text in the row's label style. */
+/** Plain subtitle text in the row's label style (13 sp Medium Secondary). */
 @Composable
 fun RowSubtitleText(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.bodySmall,
         color = LocalContentColor.current,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
 }
 
-/**
- * Duration on the trailing edge (Figma "3:00", title-medium). Muted rather than the accent
- * colour: it is the least important fact in the row and must not pull the eye from the title.
- */
+/** Duration on the trailing edge (13 sp Medium Secondary). */
 @Composable
 fun RowDurationText(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+        color = LocalContentColor.current,
         maxLines = 1,
         modifier = Modifier.padding(start = 8.dp),
     )

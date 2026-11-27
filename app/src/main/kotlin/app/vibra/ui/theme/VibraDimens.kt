@@ -23,37 +23,58 @@ object VibraDimens {
     /** Horizontal page gutter: every card starts at x = 20 (layout grid 20/362/20). */
     val Gutter = 20.dp
 
-    /** Vertical gap between home cards (homepageContent auto-layout gap = 10). */
-    val CardGap = 10.dp
+    /** Vertical gap between cards and sections. */
+    val CardGap = 12.dp
+    val SectionGap = 24.dp
 
-    /** Gap between song rows inside cards and lists (Canzone stack: 67.5 → 77.7). */
+    /** Gap between song rows inside legacy cards. */
     val RowGap = 10.dp
 
-    /** Height of the song row ("Canzone", 67.54). */
-    val RowHeight = 68.dp
+    /** Height of the song row inside grouped glass cards (Figma "Song"). */
+    val RowHeight = 63.dp
 
-    /** Artwork thumbnail with exact 8 dp margins in a 68 dp song row. */
-    val RowThumbnail = RowHeight - 16.dp
+    /** Artwork thumbnail in a 63 dp song row. */
+    val RowThumbnail = 48.dp
 
-    /** Floating dock height (dock symbol 55.46). */
-    val DockHeight = 56.dp
+    /** Floating glass dock height (Figma "dock": 70 dp). */
+    val DockHeight = 70.dp
 
-    /** Gap between dock pills (profile 0–15.3 %, player 17.96 %, search 84.96 % of 362). */
-    val DockGap = 9.dp
+    /** Gap between dock pills. */
+    val DockGap = 10.dp
 
-    /** Space between the dock and the bottom system inset (874 − 853.46 = 20.5). */
-    val DockBottomMargin = 20.dp
+    /** Space between the dock and the bottom navigation bar inset. */
+    val DockBottomMargin = 16.dp
 
-    /** Small round icon buttons in action rows (49.6) and the player add button (40). */
-    val ActionButton = 50.dp
+    /** Topbar floating glass button height (48 dp). */
+    val TopBarButtonHeight = 48.dp
 
-    /** Large primary action height (Play button 66 in Figma, M3 "medium-large"). */
-    val PrimaryActionHeight = 64.dp
+    /** Standard glass pill / icon button height (56 dp). */
+    val PillButtonHeight = 56.dp
 
-    /** Cookie play button of the full player (Union 95.16). */
+    /** Filter chip height (40 dp stadium). */
+    val ChipHeight = 40.dp
+
+    /** Settings row minimum height (56 dp). */
+    val SettingsRowMinHeight = 56.dp
+
+    /** Onboarding primary CTA height (70 dp). */
+    val OnboardingCtaHeight = 70.dp
+
+    /** Outer glass container radius (22 dp). */
+    val GlassRadius = 22.dp
+    val GlassRowRadius = 15.dp
+    val GlassTileRadius = 11.dp
+
+    /** Round icon buttons in action rows (56 dp). */
+    val ActionButton = 56.dp
+
+    /** Large primary action height (56 dp in Noir redesign). */
+    val PrimaryActionHeight = 56.dp
+
+    /** Cookie play button of the full player (preserved). */
     val PlayerPlayButton = 96.dp
 
-    /** Progress line thickness (thin M3 Expressive slider, "playing menu MD3"). */
+    /** Progress line thickness (preserved). */
     val ProgressTrack = 4.dp
 }
 

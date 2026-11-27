@@ -37,6 +37,12 @@ data class VibraRadii(val base: Dp = 32.dp) {
     val rowThumbnail: Dp get() = inset(row, 8.dp)
     val sheet: Dp get() = card + 20.dp
 
+    // Noir glass radii (exact 22 dp / 15 dp / 11 dp in Classic, scaled cleanly in Automatic).
+    val glassCard: Dp get() = (base * (22f / 32f)).coerceIn(18.dp, 26.dp)
+    val glassRow: Dp get() = inset(glassCard, 7.dp)
+    val glassTile: Dp get() = inset(glassCard, 11.dp)
+    val glassThumb: Dp get() = inset(glassRow, 4.dp)
+
     // Allocate shared outlines once per style, not on each row/card recomposition.
     internal val cardShape = RoundedCornerShape(card)
     internal val rowShapes = VibraRowShapes(row)
@@ -45,6 +51,10 @@ data class VibraRadii(val base: Dp = 32.dp) {
     internal val albumCoverShape = RoundedCornerShape(albumCover)
     internal val innerArtworkShape = RoundedCornerShape(innerArtwork)
     internal val sheetShape = RoundedCornerShape(topStart = sheet, topEnd = sheet)
+    val glassCardShape = RoundedCornerShape(glassCard)
+    val glassRowShape = RoundedCornerShape(glassRow)
+    val glassTileShape = RoundedCornerShape(glassTile)
+    val glassThumbShape = RoundedCornerShape(glassThumb)
 
     fun scaled(classic: Dp): Dp = classic * (base.value / 32f)
     fun inset(outer: Dp, gap: Dp): Dp = (outer - gap).coerceAtLeast(0.dp)

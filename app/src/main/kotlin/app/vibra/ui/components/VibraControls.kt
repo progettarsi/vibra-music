@@ -1,0 +1,322 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+package app.vibra.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraNoir
+
+/**
+ * 40 dp stadium filter chip (Figma Chip):
+ * Selected = white #FFFFFF fill + dark #14141A text;
+ * Unselected = Noir glass fill + #FFFFFF text.
+ */
+@Composable
+fun VibraChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    useRealBlur: Boolean = false,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "chipScale",
+    )
+    val bg by animateColorAsState(
+        targetValue =
+            when {
+                selected -> VibraNoir.Accent
+                pressed -> VibraNoir.TappedSurface
+                else -> VibraNoir.Surface
+            },
+        animationSpec = VibraMotion.screen(),
+        label = "chipBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) VibraNoir.OnAccent else VibraNoir.Accent,
+        animationSpec = VibraMotion.screen(),
+        label = "chipText",
+    )
+    val surfaceMod =
+        if (useRealBlur && !selected) {
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 16.dp, tint = bg)
+        } else {
+            Modifier
+                .clip(CircleShape)
+                .background(bg, CircleShape)
+                .then(if (!selected) Modifier.border(1.dp, VibraNoir.SurfaceStroke, CircleShape) else Modifier)
+        }
+
+    Box(
+        modifier =
+            modifier
+                .height(VibraDimens.ChipHeight)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.then(surfaceMod)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Tab,
+                    onClick = {
+                        haptics.press()
+                        onClick()
+                    },
+                ).padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Custom Noir 48×28 dp pill switch (Figma Switch 59225:5389). */
+@Composable
+fun VibraSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val haptics = rememberVibraHaptics()
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) VibraNoir.Accent else Color(0xFF2C2C30),
+        animationSpec = VibraMotion.screen(),
+        label = "switchTrack",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) VibraNoir.OnAccent else VibraNoir.Muted,
+        animationSpec = VibraMotion.screen(),
+        label = "switchThumb",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 23.dp else 3.dp,
+        animationSpec = VibraMotion.expand(),
+        label = "switchOffset",
+    )
+
+    Box(
+        modifier =
+            modifier
+                .size(width = 48.dp, height = 28.dp)
+                .clip(CircleShape)
+                .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
+                .border(1.dp, if (checked) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
+                .clickable(enabled = enabled, role = Role.Switch) {
+                    haptics.toggle(!checked)
+                    onCheckedChange(!checked)
+                },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .offset(x = thumbOffset)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor),
+        )
+    }
+}
+
+/** Monochrome 22 dp radio indicator (Figma Radio). */
+@Composable
+fun VibraRadio(
+    selected: Boolean,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberVibraHaptics()
+    val ringColor by animateColorAsState(
+        targetValue = if (selected) VibraNoir.Accent else Color(0x40FFFFFF),
+        animationSpec = VibraMotion.screen(),
+        label = "radioRing",
+    )
+    val dotScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = VibraMotion.expand(),
+        label = "radioDot",
+    )
+    val clickMod =
+        if (onClick != null) {
+            Modifier.clickable(role = Role.RadioButton) {
+                haptics.press()
+                onClick()
+            }
+        } else {
+            Modifier
+        }
+
+    Box(
+        modifier =
+            modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .border(2.dp, ringColor, CircleShape)
+                .then(clickMod),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (dotScale > 0.01f) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(10.dp)
+                        .graphicsLayer {
+                            scaleX = dotScale
+                            scaleY = dotScale
+                        }.clip(CircleShape)
+                        .background(VibraNoir.Accent),
+            )
+        }
+    }
+}
+
+/** 22 dp Noir glass text input field (Figma TextField 59341:6906). */
+@Composable
+fun VibraTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 4,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val shape = LocalVibraRadii.current.glassCardShape
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val stroke by animateColorAsState(
+        targetValue = if (focused) Color(0x4DFFFFFF) else VibraNoir.SurfaceStroke,
+        animationSpec = VibraMotion.screen(),
+        label = "fieldStroke",
+    )
+
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .vibraGlassCard(shape = shape, fill = VibraNoir.Surface, stroke = stroke)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (leading != null) leading()
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = VibraNoir.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                maxLines = maxLines,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = VibraNoir.Accent),
+                cursorBrush = SolidColor(VibraNoir.Accent),
+                interactionSource = interactionSource,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (trailing != null) trailing()
+    }
+}
+
+/** 24 sp Bold section header with optional "See all" trailing action. */
+@Composable
+fun VibraSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (actionLabel != null && onActionClick != null) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = VibraNoir.Muted,
+                modifier =
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onActionClick)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+    }
+}

@@ -97,8 +97,8 @@ fun ArchiveTuneTheme(
     val context = LocalContext.current
     // Vibra: the hand-tuned Figma scheme replaces wallpaper-based Material You colours by
     // default; generated schemes are still used for album-art theming and custom palettes.
-    val useVibraScheme =
-        (seedPalette == null && themeColor == DefaultThemeColor) || seedPalette?.isVibraDefault() == true
+    // Vibra: global chrome always uses Noir; Profile color stays local (DESIGN.md §9).
+    val useVibraScheme = seedPalette == null || seedPalette.isVibraDefault()
 
     val customFontFamily =
         produceState<FontFamily?>(
@@ -189,6 +189,7 @@ fun ArchiveTuneTheme(
     CompositionLocalProvider(
         LocalArchiveTuneFontPreference provides fontPreference,
         LocalArchiveTuneFontFamily provides resolvedFontFamily,
+        app.vibra.ui.theme.LocalVibraRadii provides radii,
     ) {
         MaterialExpressiveTheme(
             colorScheme = animatedColorScheme,

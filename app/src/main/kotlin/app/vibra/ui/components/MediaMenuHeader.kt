@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,13 +59,14 @@ fun MediaMenuSheet(
 @Composable
 fun MenuCard(
   modifier: Modifier = Modifier,
-  shape: Shape = VibraShapes.Card,
+  shape: Shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius),
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Surface(
     modifier.fillMaxWidth(),
     shape = shape,
-    color = MaterialTheme.colorScheme.surfaceContainer,
+    color = app.vibra.ui.theme.VibraNoir.Surface,
+    border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
   ) {
     Column(content = content)
   }
@@ -80,6 +83,7 @@ fun MediaMenuHeader(
   modifier: Modifier = Modifier,
   artworkShape: Shape = RoundedCornerShape(concentric(MenuTokens.CardRadius, MenuTokens.ExpandedHeaderInset)),
   compactArtwork: Dp = MenuTokens.CompactArtwork,
+  onArtworkBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
   toggle: @Composable () -> Unit = {},
 ) {
   val compact = layout == MediaMenuLayout.Compact
@@ -104,6 +108,13 @@ fun MediaMenuHeader(
           else artworkShape,
         modifier =
           Modifier.size(if (compact) compactArtwork else MenuTokens.ExpandedArtwork)
+            .then(
+              if (onArtworkBounds != null)
+                Modifier.onGloballyPositioned { coords ->
+                  onArtworkBounds(coords.boundsInRoot())
+                }
+              else Modifier
+            )
             .then(
               if (compact && onPlay != null)
                 Modifier.clickable(role = Role.Button, onClickLabel = playLabel, onClick = onPlay)

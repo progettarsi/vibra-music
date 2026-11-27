@@ -456,6 +456,57 @@ fun VibraDialog(
   openExpanded: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val modalHost = LocalVibraModalHost.current
+  if (modalHost != null) {
+    val entryId = remember { Any() }
+    val latestDismiss by rememberUpdatedState(onDismissRequest)
+    val latestContent by rememberUpdatedState(content)
+    val latestModifier by rememberUpdatedState(modifier)
+    val latestPadding by rememberUpdatedState(contentPadding)
+    val latestGroup by rememberUpdatedState(groupContent)
+    val latestProps by rememberUpdatedState(properties)
+    val entry = remember(entryId) {
+      VibraModalEntry(
+        id = entryId,
+        dismissOnOutsideTap = properties.dismissOnClickOutside,
+        dismissOnBack = properties.dismissOnBackPress,
+        alignment = Alignment.Center,
+        onDismiss = { latestDismiss() },
+        content = { _ ->
+          Column(
+            latestModifier
+              .fillMaxWidth()
+              .padding(horizontal = 20.dp),
+          ) {
+            if (latestGroup) {
+              Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius),
+                color = app.vibra.ui.theme.VibraNoir.Surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
+              ) {
+                Column(Modifier.fillMaxWidth().padding(latestPadding), content = latestContent)
+              }
+            } else {
+              Column(Modifier.fillMaxWidth().padding(latestPadding), content = latestContent)
+            }
+          }
+        },
+      )
+    }
+    androidx.compose.runtime.SideEffect {
+      modalHost.show(
+        entry.copy(
+          dismissOnOutsideTap = latestProps.dismissOnClickOutside,
+          dismissOnBack = latestProps.dismissOnBackPress,
+        )
+      )
+    }
+    DisposableEffect(modalHost, entryId) {
+      onDispose { modalHost.dismiss(entryId) }
+    }
+    return
+  }
+
   val outsideDismissAllowed =
     androidx.compose.runtime.rememberUpdatedState(properties.dismissOnClickOutside)
   // SheetState keys include this callback. Keep its identity stable while busy/properties change.
@@ -540,11 +591,14 @@ fun VibraDialogButton(
       colors =
         if (destructive) {
           ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.error,
-            contentColor = MaterialTheme.colorScheme.onError,
+            containerColor = app.vibra.ui.theme.VibraNoir.Danger,
+            contentColor = app.vibra.ui.theme.VibraNoir.Accent,
           )
         } else {
-          ButtonDefaults.buttonColors()
+          ButtonDefaults.buttonColors(
+            containerColor = app.vibra.ui.theme.VibraNoir.Accent,
+            contentColor = app.vibra.ui.theme.VibraNoir.Back,
+          )
         },
       contentPadding = padding,
       content = label,
@@ -584,10 +638,12 @@ fun vibraOutlinedTextFieldColors() =
 @Composable
 fun vibraTextFieldColors(): TextFieldColors =
   TextFieldDefaults.colors(
-    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-    errorContainerColor = MaterialTheme.colorScheme.errorContainer,
+    focusedContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback,
+    unfocusedContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback,
+    disabledContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback.copy(alpha = 0.6f),
+    errorContainerColor = app.vibra.ui.theme.VibraNoir.DangerContainer,
+    focusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
+    unfocusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
     focusedIndicatorColor = Color.Transparent,
     unfocusedIndicatorColor = Color.Transparent,
     disabledIndicatorColor = Color.Transparent,

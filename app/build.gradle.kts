@@ -450,6 +450,8 @@ dependencies {
     implementation("androidx.compose.material3.adaptive:adaptive:1.4.0-alpha03")
     implementation(libs.accompanist.lyrics.ui)
     implementation(libs.accompanist.lyrics.core)
+    implementation(libs.haze)
+    implementation(libs.haze.blur)
 }
 
 androidComponents {

@@ -15,20 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import moe.rukamori.archivetune.R
 
-/*
- * Typography tokens — one family, Google Sans Flex, everywhere.
- *
- * The roles differ by weight, roundness and slant instead of by family:
- *   • display / headline ... VibraDisplay: rounded terminals (ROND), SemiBold‥Bold — big
- *                            titles, the player title, section headers;
- *   • title / body / label . VibraSans: plain terminals, Normal‥SemiBold — everything read;
- *   • italic ............... the slant axis (no separate file), for secondary voices such
- *                            as captions and "from …" lines (see VibraTextStyles).
- * Roboto stays bundled for the few inherited places that ask for it explicitly. All fonts
- * are variable files (OFL-1.1, licences in assets/licenses), so the UI renders identically
- * on OEM skins that replace the system font.
- */
-
 /** Builds one static instance of a variable font file for a given weight/style. */
 private fun variableFont(
     resId: Int,
@@ -42,20 +28,26 @@ private fun variableFont(
     variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight), *extraAxes),
 )
 
-/**
- * Google Sans Flex — the expressive display family (player title "APNEA" in Figma).
- * `ROND` adds the soft, rounded terminals that match the cookie-shaped controls.
- */
+/** Google Sans Flex — display family with rounded terminals for hero & player titles. */
 val VibraDisplay: FontFamily =
     FontFamily(
         listOf(FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map {
             variableFont(R.font.vibra_google_sans_flex, it, FontStyle.Normal, FontVariation.Setting("ROND", 40f))
-        },
+        } +
+            listOf(FontWeight.Bold, FontWeight.ExtraBold).map {
+                variableFont(
+                    R.font.vibra_google_sans_flex,
+                    it,
+                    FontStyle.Italic,
+                    FontVariation.Setting("ROND", 40f),
+                    FontVariation.Setting("slnt", -10f),
+                )
+            },
     )
 
-private val SansWeights = listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold)
+private val SansWeights = listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
 
-/** Google Sans Flex for reading text; italics come from its slant axis. */
+/** Google Sans Flex for reading text & UI labels; italics come from its slant axis. */
 val VibraSans: FontFamily =
     FontFamily(
         SansWeights.map { variableFont(R.font.vibra_google_sans_flex, it) } +
@@ -65,8 +57,8 @@ val VibraSans: FontFamily =
     )
 
 /**
- * M3 type scale: display/headline roles in [VibraDisplay], the rest in [fontFamily]
- * (Google Sans Flex unless the caller asks otherwise).
+ * M3 type scale aligned to Figma 06 Tipografia.
+ * Negative tracking is used ONLY for sizes >= 44 sp; body/meta/label stay neutral.
  */
 fun vibraTypography(fontFamily: FontFamily = VibraSans): Typography {
     fun style(
@@ -84,30 +76,74 @@ fun vibraTypography(fontFamily: FontFamily = VibraSans): Typography {
     )
 
     return Typography(
-        displayLarge = style(57, 64, FontWeight.SemiBold, -0.25f, VibraDisplay),
-        displayMedium = style(45, 52, FontWeight.SemiBold, family = VibraDisplay),
-        displaySmall = style(36, 44, FontWeight.SemiBold, family = VibraDisplay),
-        headlineLarge = style(32, 40, FontWeight.SemiBold, family = VibraDisplay),
-        headlineMedium = style(28, 36, FontWeight.SemiBold, family = VibraDisplay),
-        headlineSmall = style(24, 32, FontWeight.SemiBold, family = VibraDisplay),
-        titleLarge = style(22, 28, FontWeight.Medium),
-        titleMedium = style(16, 24, FontWeight.Medium, 0.15f),
-        titleSmall = style(14, 20, FontWeight.Medium, 0.1f),
-        bodyLarge = style(16, 24, FontWeight.Normal, 0.5f),
-        bodyMedium = style(14, 20, FontWeight.Normal, 0.25f),
-        bodySmall = style(12, 16, FontWeight.Normal, 0.4f),
-        labelLarge = style(14, 20, FontWeight.Medium, 0.1f),
-        labelMedium = style(12, 16, FontWeight.Medium, 0.5f),
-        labelSmall = style(11, 16, FontWeight.Medium, 0.5f),
+        displayLarge = style(56, 62, FontWeight.Bold, -0.84f, VibraDisplay),
+        displayMedium = style(44, 52, FontWeight.Bold, -0.44f, VibraDisplay),
+        displaySmall = style(36, 42, FontWeight.Bold, 0f, VibraDisplay),
+        headlineLarge = style(32, 38, FontWeight.Bold, 0f, VibraDisplay),
+        headlineMedium = style(28, 34, FontWeight.Bold, 0f, VibraDisplay),
+        headlineSmall = style(24, 30, FontWeight.Bold, 0f, VibraDisplay),
+        titleLarge = style(20, 26, FontWeight.Medium),
+        // Keeps 16 sp so VibraPlayer's PlayerTitle(30) / titleMedium(16) scale stays intact.
+        titleMedium = style(16, 22, FontWeight.SemiBold),
+        titleSmall = style(14, 20, FontWeight.SemiBold),
+        bodyLarge = style(16, 22, FontWeight.Medium),
+        bodyMedium = style(14, 20, FontWeight.Medium),
+        bodySmall = style(13, 18, FontWeight.Medium),
+        labelLarge = style(14, 20, FontWeight.SemiBold),
+        labelMedium = style(13, 18, FontWeight.SemiBold, 1.0f),
+        labelSmall = style(11, 15, FontWeight.Medium),
     )
 }
 
-/** Extra roles the M3 scale does not cover. */
+/** Extra roles outside the standard M3 scale. */
 object VibraTextStyles {
-    /**
-     * Now-playing title: Google Sans Flex Bold, rounded. Sized like Apple Music / Koda so a
-     * long title still leaves the cover room (it was 45 sp, which dominated the screen).
-     */
+    val Display =
+        TextStyle(
+            fontFamily = VibraDisplay,
+            fontWeight = FontWeight.Bold,
+            fontSize = 120.sp,
+            lineHeight = 120.sp,
+            letterSpacing = (-2.4).sp,
+        )
+
+    val Hero =
+        TextStyle(
+            fontFamily = VibraDisplay,
+            fontWeight = FontWeight.Bold,
+            fontSize = 88.sp,
+            lineHeight = 92.sp,
+            letterSpacing = (-1.76).sp,
+        )
+
+    val Wordmark =
+        TextStyle(
+            fontFamily = VibraDisplay,
+            fontWeight = FontWeight.ExtraBold,
+            fontStyle = FontStyle.Italic,
+            fontSize = 40.sp,
+            lineHeight = 46.sp,
+        )
+
+    val StatNumber =
+        TextStyle(
+            fontFamily = VibraDisplay,
+            fontWeight = FontWeight.Bold,
+            fontStyle = FontStyle.Italic,
+            fontSize = 36.sp,
+            lineHeight = 40.sp,
+            fontFeatureSettings = "tnum",
+        )
+
+    val Eyebrow =
+        TextStyle(
+            fontFamily = VibraSans,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            letterSpacing = 1.04.sp,
+        )
+
+    // Preserved for untouched VibraPlayer
     val PlayerTitle =
         TextStyle(
             fontFamily = VibraDisplay,
@@ -117,7 +153,6 @@ object VibraTextStyles {
             letterSpacing = (-0.2).sp,
         )
 
-    /** Artists under the player title. */
     val PlayerArtist =
         TextStyle(
             fontFamily = VibraSans,
@@ -126,7 +161,6 @@ object VibraTextStyles {
             lineHeight = 24.sp,
         )
 
-    /** Large lyric lines share the expressive display family. */
     val Lyrics =
         TextStyle(
             fontFamily = VibraDisplay,
