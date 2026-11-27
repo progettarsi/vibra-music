@@ -124,8 +124,19 @@ class CandidatePool internal constructor(
         val blocked = database.getBlockedArtistIds().toSet()
         fun allowed(song: MediaMetadata) = song.id !in exclude && song.artists.none { it.id != null && it.id in blocked }
         val familiar = familiar(bucket, now, limit).filter(::allowed).map { it to AlgoTuning.FAMILIAR_PRIOR }
+        val rawFound =
+            dao.unservedCandidates(limit * 2)
+                .map { it.toMetadata() to it.weight.coerceIn(0.05, 1.0) }
+                .filter { allowed(it.first) }
         val found =
-            dao.unservedCandidates(limit).map { it.toMetadata() to it.weight.coerceIn(0.0, 1.0) }.filter { allowed(it.first) }
+            rotate(
+                rawFound.map { pair ->
+                    val discount = if (engine.profile.served(pair.first.id, now)) 0.35 else 1.0
+                    pair to pair.second * discount
+                },
+                limit,
+                random,
+            )
         return (familiar + found).distinctBy { it.first.id }
     }
 
@@ -161,8 +172,19 @@ class CandidatePool internal constructor(
             .map { it.toMediaMetadata().copy(liked = it.song.liked, inLibrary = it.song.inLibrary) }
     }
 
-    /** Found songs still waiting to be offered. */
-    suspend fun found(limit: Int): List<MediaMetadata> = dao.unservedCandidates(limit).map { it.toMetadata() }
+    /** Found songs still waiting to be offered, rotated by weight so all sources surface. */
+    suspend fun found(limit: Int): List<MediaMetadata> {
+        val now = System.currentTimeMillis()
+        val raw = dao.unservedCandidates(limit * 2)
+        return rotate(
+            raw.map { row ->
+                val discount = if (engine.profile.served(row.songId, now)) 0.35 else 1.0
+                row.toMetadata() to row.weight.coerceIn(0.05, 1.0) * discount
+            },
+            limit,
+            random,
+        )
+    }
 
     suspend fun markServed(ids: List<String>, now: Long) {
         if (ids.isNotEmpty()) dao.markServed(ids, now)

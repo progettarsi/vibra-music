@@ -123,5 +123,8 @@ private fun describe(row: InspectorRow): String {
     val time = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(row.at))
     val played = "${row.playedMs / 1000}s" + if (row.durationMs > 0) "/${row.durationMs / 1000}s" else ""
     val fresh = if (row.discovery) " · new" else ""
-    return "$time  ${row.title.take(28)} — ${row.outcome.name.lowercase()} · ${row.source.name.lowercase()} · $played$fresh"
+    val bpm = row.bpm?.let { " · ${it.toInt()}bpm" }.orEmpty()
+    val energy = row.energy?.let { " · E${(it * 100).toInt()}" }.orEmpty()
+    val ctx = if (row.contextTags.isEmpty()) "" else " · ${row.contextTags.joinToString(",") { it.removePrefix("ctx:") }}"
+    return "$time  ${row.title.take(26)} — ${row.outcome.name.lowercase()} · ${row.source.name.lowercase()} · $played$fresh$bpm$energy$ctx"
 }

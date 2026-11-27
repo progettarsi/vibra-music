@@ -12,6 +12,7 @@ import app.vibra.algo.features.FeatureStore
 import app.vibra.algo.pool.CandidatePool
 import app.vibra.algo.steer.QueueSteering
 import app.vibra.algo.work.AlgoMaintenanceWorker
+import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.LibraryFacts
 import app.vibra.algo.profile.ProfileStore
 import app.vibra.algo.profile.backfill
@@ -21,6 +22,7 @@ import app.vibra.algo.profile.exploreEvidence
 import app.vibra.algo.profile.libraryPrior
 import app.vibra.algo.profile.outcomeDelta
 import app.vibra.algo.profile.repeatEvidence
+import app.vibra.algo.score.ARTIST_KNOWN
 import app.vibra.algo.session.SessionEvent
 import app.vibra.algo.session.SessionState
 import app.vibra.algo.session.featureVector
@@ -68,6 +70,9 @@ data class InspectorRow(
     val playedMs: Long,
     val durationMs: Long,
     val discovery: Boolean,
+    val bpm: Float? = null,
+    val energy: Float? = null,
+    val contextTags: List<String> = emptyList(),
 )
 
 /**
@@ -210,12 +215,22 @@ class AlgoEngine @Inject constructor(
         val artistIds =
             metadata?.artists?.mapNotNull { it.id }?.takeIf { it.isNotEmpty() }
                 ?: dao.songArtistsOf(listOf(raw.songId)).map { it.artistId }
-        val songFeatures = features.load(listOf(raw.songId)) { artistIds }.getValue(raw.songId)
+        val songFeatures =
+            features.load(
+                ids = listOf(raw.songId),
+                artistsOf = { artistIds },
+                titleOf = { metadata?.title },
+                albumOf = { metadata?.album?.title },
+            ).getValue(raw.songId)
+        val bucket = bucketOf(raw.at)
         val proposed =
             raw.source == SignalSource.RADIO_YT || raw.source == SignalSource.ENGINE || raw.source == SignalSource.FOR_YOU
-        val discovery =
-            proposed && !profile.known(raw.songId) && metadata?.liked != true && metadata?.inLibrary == null
-        val bucket = bucketOf(raw.at)
+        val knownSong = profile.known(raw.songId) || metadata?.liked == true || metadata?.inLibrary != null
+        val artistAffinity =
+            artistIds.maxOfOrNull { profile.affinity(AffinityKind.ARTIST, it, bucket, raw.at) } ?: 0.0
+        // Align with Scorer.Novelty: NEW is a full discovery, KNOWN_ARTIST is a bridge discovery.
+        val discovery = proposed && !knownSong && artistAffinity <= ARTIST_KNOWN
+        val bridgeDiscovery = proposed && !knownSong && artistAffinity > ARTIST_KNOWN
         val fraction = if (durationMs > 0) raw.playedMs.toDouble() / durationMs else 0.0
 
         val previous = session.recent.lastOrNull()
@@ -231,6 +246,7 @@ class AlgoEngine @Inject constructor(
                 source = raw.source,
                 discovery = discovery,
                 at = raw.at,
+                bpm = songFeatures.bpm,
             ),
         )
         profile.apply(
@@ -238,7 +254,22 @@ class AlgoEngine @Inject constructor(
             bucket,
             raw.at,
         )
-        if (discovery) profile.addExplore(bucket, exploreEvidence(outcome), raw.at)
+        if (outcome.positive) {
+            profile.addAudioPreference(
+                bucket = bucket,
+                energy = songFeatures.energy,
+                bpm = songFeatures.bpm,
+                weight = if (outcome == Outcome.LIKED) 1.5 else 1.0,
+                now = raw.at,
+            )
+        }
+        if (discovery) {
+            profile.addExplore(bucket, exploreEvidence(outcome), raw.at)
+        } else if (bridgeDiscovery && outcome.positive) {
+            // Completing/liking an unheard deep cut by a loved artist gently builds exploration confidence.
+            val ev = exploreEvidence(outcome)
+            profile.addExplore(bucket, app.vibra.algo.profile.ExploreState(ev.alpha * 0.4, 0.0), raw.at)
+        }
         // Read before the play is noted: was this song already heard in the last days?
         val stale = profile.stale(raw.songId, raw.at)
         if (!discovery) profile.addRepeat(bucket, repeatEvidence(outcome, raw.source, stale), raw.at)
@@ -260,11 +291,24 @@ class AlgoEngine @Inject constructor(
         )
         // New candidates are looked for when something happens, never on a timer: a like, a
         // discovery that was played through, or the first track of a new session.
-        if (outcome == Outcome.LIKED || (discovery && outcome.positive)) pool.requestRefill(metadata)
+        if (outcome == Outcome.LIKED || ((discovery || bridgeDiscovery) && outcome.positive)) pool.requestRefill(metadata)
         else if (session.id != sessionBefore) pool.requestRefill()
+        val ctxTags = songFeatures.tags.keys.filter { it.startsWith("ctx:") }.take(2)
         _inspector.value =
-            (listOf(InspectorRow(raw.at, metadata?.title ?: raw.songId, outcome, raw.source, raw.playedMs, durationMs, discovery)) +
-                _inspector.value).take(60)
+            (listOf(
+                InspectorRow(
+                    at = raw.at,
+                    title = metadata?.title ?: raw.songId,
+                    outcome = outcome,
+                    source = raw.source,
+                    playedMs = raw.playedMs,
+                    durationMs = durationMs,
+                    discovery = discovery,
+                    bpm = songFeatures.bpm,
+                    energy = songFeatures.energy,
+                    contextTags = ctxTags,
+                ),
+            ) + _inspector.value).take(60)
     }
 
     /** The radio was restarted because of repeated skips; the count starts again. */

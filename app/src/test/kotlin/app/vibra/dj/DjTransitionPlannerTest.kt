@@ -438,4 +438,98 @@ class DjTransitionPlannerTest {
         assertEquals(TempoRegime.FREE_TEMPO, noBridgePlan.tempoRegime)
         assertEquals(1.0f, DjTransitionPlanner.outgoingSpeedAtProgress(noBridgePlan, 0.35f), 1e-5f)
     }
+
+    @Test
+    fun `VOCAL_HANDOFF_POCKET summed dual-deck loudness has no initial boost surge`() {
+        val outGrid = syntheticGrid(bpm = 120.0, startSec = 150.0, beatCount = 60)
+        val inGrid = syntheticGrid(bpm = 120.0, startSec = 0.0, beatCount = 60)
+        val outAnalysis =
+            TrackWindowAnalysis(
+                beatGrid = outGrid,
+                lastVocalEndMs = 174_000L,
+                camelotKey = 7,
+                keyConfidence = 0.80f,
+                energyCurve = constantCurve(60, 0.75f),
+                vocalCurve = ByteArray(60) { if (it < 48) 210.toByte() else 10 },
+                percCurve = constantCurve(60, 0.55f),
+                curveStartMs = 150_000L,
+            )
+        val inAnalysis =
+            TrackWindowAnalysis(
+                beatGrid = inGrid,
+                firstAudibleMs = 0L,
+                inVocalEntryMs = 5_000L,
+                camelotKey = 7,
+                keyConfidence = 0.80f,
+                energyCurve = constantCurve(60, 0.75f),
+                vocalCurve = ByteArray(60) { if (it >= 10) 210.toByte() else 10 },
+                percCurve = constantCurve(60, 0.55f),
+                curveStartMs = 0L,
+            )
+        val plan = DjTransitionPlanner.plan(180_000L, 195_000L, 8_000L, outAnalysis, inAnalysis)!!
+
+        val sr = 48_000
+        val mixSec = 8.0
+        val frames = (mixSec * sr).toInt()
+        val lA = FloatArray(frames); val rA = FloatArray(frames)
+        val lB = FloatArray(frames); val rB = FloatArray(frames)
+        for (f in 0 until frames) {
+            val t = f.toDouble() / sr
+            val sA = (0.28 * sin(2.0 * PI * 220.0 * t) + 0.18 * sin(2.0 * PI * 880.0 * t)).toFloat()
+            val sB = (0.28 * sin(2.0 * PI * 261.63 * t) + 0.18 * sin(2.0 * PI * 1046.5 * t)).toFloat()
+            lA[f] = sA; rA[f] = sA
+            lB[f] = sB; rB[f] = sB
+        }
+        val baselineRmsDb = DspTestHarness.measureRmsDbfs(DspTestHarness.StereoBuffer(lA, rA, sr))
+        val baselineLufs = DspTestHarness.measureLoudness(DspTestHarness.StereoBuffer(lA, rA, sr)).integratedLufs
+        val bus = SharedTransitionBus()
+        bus.setTargetBusRms(10.0.pow(baselineRmsDb / 20.0).toFloat())
+        bus.compensationActive = true
+        val dspA = DjDeckDspProcessor(0, bus)
+        val dspB = DjDeckDspProcessor(1, bus)
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(sr, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        dspA.configure(fmt); dspB.configure(fmt)
+        dspA.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+        dspB.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+
+        val sumL = FloatArray(frames); val sumR = FloatArray(frames)
+        val block = 1024
+        val inBufA = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val inBufB = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var cursor = 0
+        while (cursor < frames) {
+            val len = minOf(block, frames - cursor)
+            val p = cursor.toFloat() / frames.toFloat()
+            val compPhase = (p / 0.85f).coerceIn(0f, 1f)
+            val s = sin(PI * compPhase).toFloat()
+            bus.compensationStrength = s * s
+            val (pa, pb) = DjTransitionPlanner.evaluateDspFrame(plan, p, 1f, 1f)
+            dspA.setParams(pa); dspB.setParams(pb)
+            inBufA.clear(); inBufB.clear()
+            for (i in 0 until len) {
+                inBufA.putShort((lA[cursor + i] * 32767f).toInt().toShort())
+                inBufA.putShort((rA[cursor + i] * 32767f).toInt().toShort())
+                inBufB.putShort((lB[cursor + i] * 32767f).toInt().toShort())
+                inBufB.putShort((rB[cursor + i] * 32767f).toInt().toShort())
+            }
+            inBufA.flip(); inBufB.flip()
+            dspA.queueInput(inBufA); dspB.queueInput(inBufB)
+            val outA = dspA.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val outB = dspB.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until len) {
+                val al = if (outA.remaining() >= 4) outA.short / 32768f else 0f
+                val ar = if (outA.remaining() >= 2) outA.short / 32768f else 0f
+                val bl = if (outB.remaining() >= 4) outB.short / 32768f else 0f
+                val br = if (outB.remaining() >= 2) outB.short / 32768f else 0f
+                sumL[cursor + i] = (al + bl).coerceIn(-1f, 1f)
+                sumR[cursor + i] = (ar + br).coerceIn(-1f, 1f)
+            }
+            cursor += len
+        }
+        val mixLoudness = DspTestHarness.measureLoudness(DspTestHarness.StereoBuffer(sumL, sumR, sr))
+        assertTrue(
+            "Expected no volume boost surge during VOCAL_HANDOFF_POCKET (maxShortTerm=${mixLoudness.maxShortTermLufs}, base=$baselineLufs)",
+            mixLoudness.maxShortTermLufs <= baselineLufs + 1.5,
+        )
+    }
 }

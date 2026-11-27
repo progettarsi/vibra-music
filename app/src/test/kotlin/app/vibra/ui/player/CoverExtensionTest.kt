@@ -86,11 +86,29 @@ class CoverExtensionTest {
     }
 
     @Test
-    fun focus_extendsPastTheSquareInsteadOfEndingOnItsBoundary() {
-        val title = slot.bottom + 65f
-        val atEdge = fieldFocus(slot.bottom, slot, title, 0.35f)
-        assertTrue(atEdge > 0.1f && atEdge < 0.9f)
-        assertEquals(0f, fieldFocus(title + slot.height, slot, title, 0.35f), 0f)
+    fun cover_staysClampedZeroOutsideTheSquare() {
+        assertEquals(0f, coverOpacity(-0.1f), 0f)
+        assertEquals(0f, coverOpacity(0f), 0f)
+        assertEquals(0f, coverOpacity(1f), 0f)
+        assertEquals(0f, coverOpacity(1.2f), 0f)
+
+        var prevTop = 0f
+        for (i in 1..19) {
+            val f = i * 0.004f
+            val v = coverOpacity(f)
+            assertTrue("top fade should rise strictly at $f", v > prevTop)
+            prevTop = v
+        }
+        for (i in 8..90) {
+            assertEquals(1f, coverOpacity(i / 100f), 0.0001f)
+        }
+        var prevBottom = 1f
+        for (i in 1..19) {
+            val f = 0.90f + i * 0.005f
+            val v = coverOpacity(f)
+            assertTrue("bottom fade should fall strictly at $f", v < prevBottom)
+            prevBottom = v
+        }
     }
 
     @Test

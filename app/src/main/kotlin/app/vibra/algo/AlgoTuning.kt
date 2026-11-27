@@ -73,13 +73,28 @@ internal object AlgoTuning {
     const val SERVED_MEMORY_MS = DAY_MS
     const val FAMILIAR_DRAW = 3
 
-    // Discovery share.
-    const val EXPLORE_PRIOR_STRENGTH = 8.0
-    const val EXPLORE_MIN = 0.03
-    const val EXPLORE_MAX = 0.35
+    // Discovery share & dynamic boldness (Blocco 2).
+    const val EXPLORE_PRIOR_STRENGTH = 4.0
+    const val EXPLORE_MIN = 0.06
+    const val EXPLORE_MAX = 0.40
     const val EXPLORE_CAP = 0.40
+    /** Upper bound when session momentum or familiar-skip boredom boosts exploration. */
+    const val EXPLORE_SESSION_CAP = 0.55
+    /** Anti-starvation floor when not in cooldown and no discoveries were just skipped. */
+    const val EXPLORE_FLOOR = 0.08
+    const val EXPLORE_ACCEPT_BOOST = 0.08
+    const val EXPLORE_ACCEPT_BOOST_CAP = 0.20
+    const val EXPLORE_BOREDOM_BOOST = 0.06
+    const val EXPLORE_BOREDOM_BOOST_CAP = 0.18
+    const val EXPLORE_REPEAT_INFLUENCE = 0.10
     const val EXPLORE_FORGET = 0.98
-    const val DISCOVERY_COOLDOWN_TRACKS = 6
+    const val DISCOVERY_COOLDOWN_TRACKS = 4
+
+    // Per-moment audio preferences (Blocco 3) & lyrical context (Blocco 4).
+    const val AUDIO_PREF_FORGET = 0.97
+    const val AUDIO_PREF_MIN_WEIGHT = 2.0
+    const val SESSION_AUDIO_SHARE = 0.70
+    const val LYRICS_BATCH_SIZE = 40
 
     // Candidate score.
     const val W_YT_RANK = 0.20
@@ -88,7 +103,10 @@ internal object AlgoTuning {
     const val W_TAG = 0.15
     const val W_SESSION_LIKE = 0.20
     const val W_SESSION_DISLIKE = 0.25
-    const val W_ENERGY = 0.10
+    const val W_ENERGY = 0.12
+    const val W_BPM = 0.08
+    const val W_LYRIC_CONTEXT = 0.14
+    const val W_BRIDGE_DISCOVERY = 0.08
     const val W_LIKED = 0.08
     const val W_DURATION = 0.03
     const val W_FATIGUE = 0.35
@@ -102,8 +120,12 @@ internal object AlgoTuning {
 
     // What the engine adds to a page of YouTube's proposals.
     const val MIN_PAGE = 8
-    const val EXTRA_SHARE = 0.15
-    const val CONFIDENT_KNOWN_SONGS = 50.0
+    const val EXTRA_SHARE = 0.18
+    const val EXTRA_DISCOVERY_MIN_SCORE = 0.12
+    const val CONFIDENT_KNOWN_SONGS = 60.0
+    const val CONFIDENT_LIBRARY_SONGS = 120.0
+    /** Library alone can bootstrap familiarity, but full confidence requires real listening feedback. */
+    const val LIBRARY_CONFIDENCE_CAP = 0.45
     const val FAMILIAR_PRIOR = 0.5
     const val FOR_YOU_FIRST = 20
     const val FOR_YOU_PAGE = 15

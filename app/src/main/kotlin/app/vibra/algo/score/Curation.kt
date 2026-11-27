@@ -74,18 +74,45 @@ internal fun curate(
     val usable = extras.filter { it.id !in keptIds && it.id !in session.skipped }.sortedByDescending { it.score }
     val median = kept.map { it.score }.sorted().let { if (it.isEmpty()) Double.NEGATIVE_INFINITY else it[it.size / 2] }
     val base = maxOf(size, AlgoTuning.MIN_PAGE)
+    val effectiveShare =
+        if (session.discoveryCooldown > 0) 0.0
+        else discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
     // Without drift the engine only adds what clearly beats YouTube's middle; with drift it steps in.
     val wanted =
         if (state.drifting) ceil(state.severity * base / 2.0).toInt().coerceAtLeast(2)
         else (base * AlgoTuning.EXTRA_SHARE * (0.5 + confidence)).roundToInt()
-    val injected =
-        usable.filter { state.drifting || it.score > median }.take(wanted + dropped.size.coerceAtMost(wanted))
+    val totalInject = wanted + dropped.size.coerceAtMost(wanted)
+
+    // Discoveries lack song/artist/liked affinity bonuses, so on a familiar-heavy page they would
+    // be crowded out by the familiar extras and the inflated page median. Reserve a share of
+    // injection slots for strong extra discoveries when the listener wants exploration.
+    val keptDiscoveries = kept.filter { it.discovery }
+    val pageNeedsDiscoveries = keptDiscoveries.size < (effectiveShare * base).roundToInt()
+    val discoveryBar =
+        if (pageNeedsDiscoveries) {
+            val discMed = keptDiscoveries.map { it.score }.sorted().let { if (it.isEmpty()) AlgoTuning.EXTRA_DISCOVERY_MIN_SCORE else it[it.size / 2] }
+            minOf(median, maxOf(discMed, AlgoTuning.EXTRA_DISCOVERY_MIN_SCORE))
+        } else {
+            median
+        }
+    val extraDiscoveries =
+        if (effectiveShare > 0.0 && totalInject > 0) {
+            val discSlots =
+                if (pageNeedsDiscoveries) ceil(totalInject * effectiveShare).toInt().coerceAtLeast(1)
+                else (totalInject * effectiveShare).roundToInt()
+            usable.filter { it.discovery && (state.drifting || it.score > discoveryBar) }.take(discSlots)
+        } else {
+            emptyList()
+        }
+    val extraDiscoveryIds = extraDiscoveries.mapTo(HashSet()) { it.id }
+    val extraRest =
+        usable.filter { it.id !in extraDiscoveryIds && (state.drifting || it.score > median) }
+            .take((totalInject - extraDiscoveries.size).coerceAtLeast(0))
+    val injected = extraDiscoveries + extraRest
 
     val pool = kept + injected
     val discoveries = pool.filter { it.discovery }.sortedByDescending { it.score }
-    val allowedByShare =
-        if (session.discoveryCooldown > 0) 0
-        else (discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_CAP) * pool.size).roundToInt()
+    val allowedByShare = (effectiveShare * pool.size).roundToInt()
     // With a thin profile "never heard" describes nearly everything, so the share is not enforced yet.
     val allowed = allowedByShare + ((1.0 - confidence.coerceIn(0.0, 1.0)) * (discoveries.size - allowedByShare).coerceAtLeast(0)).roundToInt()
     val floor = maxOf(AlgoTuning.MIN_PAGE, size / 3).coerceAtMost(pool.size)
@@ -191,7 +218,7 @@ internal fun mix(
     val usable = candidates.filter { it.id !in session.skipped }.distinctBy { it.id }
     val safe = usable.filterNot { it.discovery }.sortedByDescending { it.score }
     val discoveries = usable.filter { it.discovery }.sortedByDescending { it.score }
-    val share = if (session.discoveryCooldown > 0) 0.0 else discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_CAP)
+    val share = if (session.discoveryCooldown > 0) 0.0 else discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
     val wanted = (share * size).roundToInt()
     // An untrusted profile cannot tell what is safe; let discoveries make up the difference.
     val relaxed = wanted + ((1.0 - confidence.coerceIn(0.0, 1.0)) * (size - wanted)).roundToInt()

@@ -88,6 +88,10 @@ data class DjTransitionPlan(
     val outgoingHasEarlyVocals: Boolean = false,
     /** Whether incoming has vocals during the later portion of the mix (activates A Mid pocket). */
     val incomingHasLateVocals: Boolean = false,
+    /** Measured integrated LUFS of the analyzed outgoing tail window, if available. */
+    val outgoingLufs: Float? = null,
+    /** Measured integrated LUFS of the analyzed incoming head window, if available. */
+    val incomingLufs: Float? = null,
 )
 
 /**
@@ -421,6 +425,8 @@ object DjTransitionPlanner {
             isFadeAware = isNaturalFade,
             outgoingHasEarlyVocals = outgoingHasEarlyVocals,
             incomingHasLateVocals = incomingHasLateVocals,
+            outgoingLufs = outgoing?.lufs,
+            incomingLufs = incoming?.lufs,
         )
     }
 
@@ -464,18 +470,18 @@ object DjTransitionPlanner {
         // Stage 2 (0.28..0.58): Bar-aligned Bass Swap (A low 1->0, B low 0->1); complementary mids keep constant energy.
         // Stage 3 (0.58..0.78): B owns full groove (1/1/1); A pulls mids back & floats via soft HPF (40->280 Hz).
         // Stage 4 (0.78..1.00): A glides out cleanly with airy HPF (280->720 Hz) + subtle dub echo shimmer.
-        val inEntry = smoothstep(0.00f, 0.20f, p)
+        val inEntry = smoothstep(0.00f, 0.28f, p)
         val bassSwap = smoothstep(0.42f, 0.54f, p)
         val outExit = smoothstep(0.68f, 1.00f, p)
 
         val outLow = 1f - bassSwap
         val inLow = bassSwap
 
-        val outMid = lerp(1.0f, 0.78f, smoothstep(0.28f, 0.58f, p)) * lerp(1.0f, 0.30f, smoothstep(0.58f, 0.90f, p))
-        val inMid = lerp(0.65f, 1.0f, smoothstep(0.08f, 0.48f, p))
+        val outMid = lerp(1.0f, 0.72f, smoothstep(0.22f, 0.56f, p)) * lerp(1.0f, 0.25f, smoothstep(0.56f, 0.90f, p))
+        val inMid = lerp(0.55f, 1.0f, smoothstep(0.10f, 0.54f, p))
 
-        val outHigh = lerp(1.0f, 0.65f, smoothstep(0.58f, 0.92f, p))
-        val inHigh = lerp(0.55f, 1.0f, smoothstep(0.00f, 0.25f, p))
+        val outHigh = lerp(1.0f, 0.74f, smoothstep(0.18f, 0.55f, p)) * lerp(1.0f, 0.55f, smoothstep(0.55f, 0.92f, p))
+        val inHigh = lerp(0.50f, 1.0f, smoothstep(0.00f, 0.52f, p))
 
         val outDryFader = 1f - outExit
         val inDryFader = inEntry
@@ -604,19 +610,21 @@ object DjTransitionPlanner {
         // Tight, punchy 1-bar DJ bass swap right on the musical handoff beat (never mushy dual-kick).
         val bassSwap = smoothstep((swap - 0.06f).coerceAtLeast(0.15f), (swap + 0.06f).coerceAtMost(0.85f), p)
 
-        // Constant-energy overlap: A stays strong through swap while B reaches full 1.0x BEFORE A fades out!
+        // Constant-energy complementary overlap: A eases gently as B rises so summed Mid/High never stacks +3 dB!
         val outDryFader =
             if (p <= swap) {
-                lerp(1.0f, 0.94f, smoothstep(0f, swap, p))
+                lerp(1.0f, 0.78f, smoothstep(0.15f, swap, p))
             } else {
-                0.94f * cos(((p - swap) / (1f - swap)).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
+                0.78f * cos(((p - swap) / (1f - swap)).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
             }
-        val inDryFader =
+        val inDryFader = smoothstep(0.0f, (swap + 0.08f).coerceAtMost(0.95f), p)
+        val outHigh =
             if (p <= swap) {
-                sin((p / swap).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
+                lerp(1.0f, 0.78f, smoothstep(0.18f, swap, p))
             } else {
-                1.0f
+                lerp(0.78f, 0.50f, smoothstep(swap, 1.0f, p))
             }
+        val inHigh = lerp(0.65f, 1.0f, smoothstep(0.0f, (swap + 0.06f).coerceAtMost(0.95f), p))
 
         val inPocketDb =
             if (plan.outgoingHasEarlyVocals) {
@@ -666,7 +674,7 @@ object DjTransitionPlanner {
                 dryFader = outDryFader,
                 lowGain = 1f - bassSwap,
                 midGain = if (p <= swap) 1.0f else lerp(1.0f, 0.50f, smoothstep(swap, 1.0f, p)),
-                highGain = lerp(1.0f, 0.65f, smoothstep(swap, 1.0f, p)),
+                highGain = outHigh,
                 midVocalPocketDb = outPocketDb,
                 yieldsToPartnerVocal = p >= swap,
                 svfMode = if (outLpfHz < 15_500f) DjDeckDspProcessor.Params.SVF_LOW_PASS else DjDeckDspProcessor.Params.SVF_BYPASS,
@@ -684,7 +692,7 @@ object DjTransitionPlanner {
                 dryFader = inDryFader,
                 lowGain = bassSwap,
                 midGain = 1.0f, // Mid pocket handles vocal clarity without hollowing stereo instruments
-                highGain = 1.0f,
+                highGain = inHigh,
                 midVocalPocketDb = inPocketDb,
                 yieldsToPartnerVocal = p < swap,
                 svfMode = if (inHpfHz > 30f) DjDeckDspProcessor.Params.SVF_HIGH_PASS else DjDeckDspProcessor.Params.SVF_BYPASS,

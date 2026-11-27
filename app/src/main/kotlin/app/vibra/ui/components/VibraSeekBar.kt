@@ -102,6 +102,7 @@ fun VibraSeekBar(
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     fillColor: Color = MaterialTheme.colorScheme.primary,
     fillBrush: Brush? = null,
+    fillBrushProvider: (() -> Brush?)? = null,
     thickness: Dp = VibraDimens.ProgressTrack,
     wavy: Boolean = false,
     waveMoving: () -> Boolean = { true },
@@ -253,6 +254,7 @@ fun VibraSeekBar(
             val thumbX = size.width * animatedFraction.value
             val thumbWidth = ThumbWidth.toPx()
             val gap = ThumbGap.toPx()
+            val activeBrush = fillBrushProvider?.invoke() ?: fillBrush
             // Remaining track: thinner, after a gap from the thumb.
             val restStart = thumbX + thumbWidth / 2f + gap
             if (restStart < size.width) {
@@ -280,17 +282,17 @@ fun VibraSeekBar(
                     val y = cy + amp * ramp * sin((x / wavelength - phase.value) * 2f * PI.toFloat())
                     wavePath.lineTo(x, y)
                 }
-                if (fillBrush != null) {
-                    drawPath(wavePath, brush = fillBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                if (activeBrush != null) {
+                    drawPath(wavePath, brush = activeBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 } else {
                     drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
             }
             // Thumb: a short rounded bar.
             val thumbHeight = (ThumbHeight.toPx() + (stroke - thickness.toPx()) * 2f).coerceAtMost(size.height)
-            if (fillBrush != null) {
+            if (activeBrush != null) {
                 drawRoundRect(
-                    brush = fillBrush,
+                    brush = activeBrush,
                     topLeft = Offset(thumbX - thumbWidth / 2f, cy - thumbHeight / 2f),
                     size = Size(thumbWidth, thumbHeight),
                     cornerRadius = CornerRadius(thumbWidth / 2f),

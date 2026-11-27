@@ -83,6 +83,9 @@ class DjDeckDspProcessor(
     @Volatile
     private var targetParams: Params = Params.DRY
 
+    @Volatile
+    private var snapNextBlockDryFaderToZero = false
+
     private val lr4 = LinkwitzRiley3Band()
     private val vocalPocket = MidSideVocalPocket()
     private val svf = CytomicSvf()
@@ -116,6 +119,18 @@ class DjDeckDspProcessor(
     /** Atomically updates target DSP parameters from any thread without locking or filter resets. */
     fun setParams(params: Params) {
         targetParams = params
+    }
+
+    /** Arms a standby deck in muted mode so pre-buffered prepare() frames are exact digital silence. */
+    fun prepareStandbyMuted(normalizationGain: Float = 1f) {
+        val clampedNorm = normalizationGain.takeIf { it.isFinite() }?.coerceIn(0.25f, 1.5f) ?: 1f
+        snapNextBlockDryFaderToZero = true
+        targetParams =
+            Params(
+                mode = Mode.PLAIN_CROSSFADE,
+                normalizationGain = clampedNorm,
+                dryFader = 0f,
+            )
     }
 
     /** Requests a smooth, click-free return to dry bypass (never resets filter states from Main thread). */
@@ -162,6 +177,13 @@ class DjDeckDspProcessor(
         if (remaining == 0) return
 
         val p = targetParams
+        if (snapNextBlockDryFaderToZero && p.dryFader <= 1e-4f) {
+            curDryFader = 0.0
+            curNormGain = p.normalizationGain.toDouble().coerceIn(0.25, 1.5)
+            snapNextBlockDryFaderToZero = false
+        } else if (p.dryFader > 1e-4f) {
+            snapNextBlockDryFaderToZero = false
+        }
         val bytesPerFrame = 2 * channelCount
         val frameCount = remaining / bytesPerFrame
         if (frameCount <= 0) return
@@ -234,6 +256,9 @@ class DjDeckDspProcessor(
         val p = targetParams
         curNormGain = p.normalizationGain.toDouble()
         curDryFader = p.dryFader.toDouble()
+        if (p.dryFader <= 1e-4f) {
+            snapNextBlockDryFaderToZero = false
+        }
         curLowGain = p.lowGain.toDouble()
         curMidGain = p.midGain.toDouble()
         curHighGain = p.highGain.toDouble()
@@ -258,6 +283,7 @@ class DjDeckDspProcessor(
         echoOut.resetState()
         limiter.resetState()
         targetParams = Params.DRY
+        snapNextBlockDryFaderToZero = false
         curNormGain = 1.0
         curDryFader = 1.0
         curLowGain = 1.0

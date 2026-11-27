@@ -22,7 +22,8 @@ internal class LoudnessCompensatorLimiter {
     private var sampleRate = 48_000.0
     private var attackCoeff = 0.04
     private var releaseCoeff = 0.00046
-    private var makeupSmoothCoeff = 0.00026
+    private var makeupUpCoeff = 0.00015
+    private var makeupDownCoeff = 0.0021
     private var rmsEmaAlpha = 0.00026
 
     private var envelope = 0.0
@@ -40,10 +41,11 @@ internal class LoudnessCompensatorLimiter {
 
     fun configure(sr: Int) {
         sampleRate = sr.coerceAtLeast(8_000).toDouble()
-        // Fast attack (0.5 ms), musical release (45 ms), smooth makeup ramp (80 ms)
+        // Fast attack (0.5 ms), musical release (45 ms), gentle upward makeup (140 ms) & fast downward pull-back (10 ms)
         attackCoeff = 1.0 - exp(-1.0 / (0.0005 * sampleRate))
         releaseCoeff = 1.0 - exp(-1.0 / (0.045 * sampleRate))
-        makeupSmoothCoeff = 1.0 - exp(-1.0 / (0.080 * sampleRate))
+        makeupUpCoeff = 1.0 - exp(-1.0 / (0.140 * sampleRate))
+        makeupDownCoeff = 1.0 - exp(-1.0 / (0.010 * sampleRate))
         rmsEmaAlpha = 1.0 - exp(-1.0 / (0.120 * sampleRate))
         resetState()
     }
@@ -72,11 +74,18 @@ internal class LoudnessCompensatorLimiter {
             return
         }
         val combinedRms = sqrt(myRms * myRms + partnerRms * partnerRms)
-        if (combinedRms <= 1e-4) {
+        if (combinedRms <= targetBusRms * 0.25) {
             targetMakeupGain = 1.0
             return
         }
-        val maxAllowed = 1.0 + (MAX_MAKEUP_LINEAR - 1.0) * strength
+        // Only compensate genuine dual-deck overlap dips; once either deck fades out, return smoothly to 1.0.
+        val overlapGate = (minOf(myRms, partnerRms) / (targetBusRms * 0.18)).coerceIn(0.0, 1.0)
+        val effectiveStrength = strength * overlapGate
+        if (effectiveStrength <= 1e-4) {
+            targetMakeupGain = 1.0
+            return
+        }
+        val maxAllowed = 1.0 + (MAX_MAKEUP_LINEAR - 1.0) * effectiveStrength
         targetMakeupGain = (targetBusRms / combinedRms).coerceIn(1.0, maxAllowed)
     }
 
@@ -88,7 +97,8 @@ internal class LoudnessCompensatorLimiter {
         val instSq = 0.5 * (preL * preL + preR * preR)
         rmsSqEma += (instSq - rmsSqEma) * rmsEmaAlpha
 
-        currentMakeupGain += (targetMakeupGain - currentMakeupGain) * makeupSmoothCoeff
+        val makeupCoeff = if (targetMakeupGain < currentMakeupGain) makeupDownCoeff else makeupUpCoeff
+        currentMakeupGain += (targetMakeupGain - currentMakeupGain) * makeupCoeff
         val gL = preL * currentMakeupGain
         val gR = preR * currentMakeupGain
 
@@ -128,8 +138,8 @@ internal class LoudnessCompensatorLimiter {
     }
 
     companion object {
-        /** +4.5 dB maximum zero-dip bus compensation makeup. */
-        const val MAX_MAKEUP_LINEAR = 1.6788
+        /** +2.0 dB maximum zero-dip bus compensation makeup. */
+        const val MAX_MAKEUP_LINEAR = 1.2589
 
         /** Soft-knee onset at -1.2 dBFS (0.871 linear). */
         private const val KNEE_START = 0.871

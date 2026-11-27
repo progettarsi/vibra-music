@@ -9,8 +9,8 @@ import app.vibra.algo.AlgoEngine
 import app.vibra.algo.AlgoTuning
 import app.vibra.algo.features.SongFeatures
 import app.vibra.algo.profile.bucketOf
+import app.vibra.algo.profile.dynamicDiscoveryShare
 import app.vibra.algo.profile.freshShare
-import app.vibra.algo.profile.sampleBeta
 import app.vibra.algo.score.Candidate
 import app.vibra.algo.score.ScoreContext
 import app.vibra.algo.score.Scored
@@ -97,9 +97,16 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 val exclude = queued + songs.map { it.id }
                 val extras = engine.pool.extras(exclude, bucket, now, limit = 40)
                 val features = engine.features.loadFor(songs + extras.map { it.first } + listOfNotNull(seed))
-                val session = sessionFor(engine.session, seed, features[seed?.id]?.tags.orEmpty())
+                val session = sessionFor(engine.session, seed, seed?.id?.let(features::get))
                 val appetite = engine.profile.repeatAppetite(bucket)
-                val context = ScoreContext(bucket, now, appetite)
+                val context =
+                    ScoreContext(
+                        bucket = bucket,
+                        now = now,
+                        repeatAppetite = appetite,
+                        targetEnergy = engine.profile.preferredEnergy(bucket),
+                        targetBpm = engine.profile.preferredBpm(bucket),
+                    )
                 val page = scoreAll(songs, features, engine.profile, session, context)
                 val own =
                     scoreAll(extras.map { it.first }, features, engine.profile, session, context, extra = true) { index, _ ->
@@ -110,7 +117,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                     curate(
                         page = page,
                         extras = own,
-                        discoveryShare = sampleBeta(explore.alpha, explore.beta, random),
+                        discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random),
                         confidence = engine.profile.confidence(),
                         session = session,
                         freshShare = freshShare(appetite),
@@ -171,7 +178,14 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 val songs = eligible.map { it.metadata }
                 val features = engine.features.loadFor(songs)
                 val bucket = bucketOf(now)
-                val context = ScoreContext(bucket, now, engine.profile.repeatAppetite(bucket))
+                val context =
+                    ScoreContext(
+                        bucket = bucket,
+                        now = now,
+                        repeatAppetite = engine.profile.repeatAppetite(bucket),
+                        targetEnergy = engine.profile.preferredEnergy(bucket),
+                        targetBpm = engine.profile.preferredBpm(bucket),
+                    )
                 val djBonuses =
                     if (anchorId != null) {
                         runCatching { djCompatibilityLookup?.invoke(anchorId, songs.map { it.id }) }.getOrNull().orEmpty()
@@ -220,7 +234,14 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
             val features = engine.features.loadFor(all.map { it.first })
             val session = engine.session
             val appetite = engine.profile.repeatAppetite(bucket)
-            val context = ScoreContext(bucket, now, appetite)
+            val context =
+                ScoreContext(
+                    bucket = bucket,
+                    now = now,
+                    repeatAppetite = appetite,
+                    targetEnergy = engine.profile.preferredEnergy(bucket),
+                    targetBpm = engine.profile.preferredBpm(bucket),
+                )
             val scored =
                 all.map { (song, prior) ->
                     score(
@@ -240,7 +261,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 mix(
                     candidates = scored,
                     size = size,
-                    discoveryShare = sampleBeta(explore.alpha, explore.beta, random),
+                    discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random),
                     confidence = engine.profile.confidence(),
                     session = session,
                     previousArtists = session.recentArtists.takeLast(2),
@@ -251,8 +272,14 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
             picked.map { it.candidate.metadata.copy(algoOrigin = AlgoOrigin.FOR_YOU) }
         }
 
-    /** With nothing accepted yet, the song the radio started from stands in for the mood. */
-    private fun sessionFor(session: SessionState, seed: MediaMetadata?, seedTags: Map<String, Float>): SessionState =
-        if (seed == null || session.liked.isNotEmpty()) session
-        else session.copy(liked = featureVector(seed.artists.mapNotNull { it.id }, seedTags))
+    /** With nothing accepted yet, the song the radio started from stands in for the mood, energy, and tempo. */
+    private fun sessionFor(session: SessionState, seed: MediaMetadata?, seedFeatures: SongFeatures?): SessionState {
+        if (seed == null) return session
+        val seedTags = seedFeatures?.tags.orEmpty()
+        return session.copy(
+            liked = if (session.liked.isNotEmpty()) session.liked else featureVector(seed.artists.mapNotNull { it.id }, seedTags),
+            energy = session.energy ?: seedFeatures?.energy,
+            bpm = session.bpm ?: seedFeatures?.bpm,
+        )
+    }
 }

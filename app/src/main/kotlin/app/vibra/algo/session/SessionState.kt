@@ -5,6 +5,7 @@
 package app.vibra.algo.session
 
 import app.vibra.algo.AlgoTuning
+import app.vibra.algo.features.LocalAudioFeatures
 import app.vibra.algo.signal.Outcome
 import app.vibra.algo.signal.SignalSource
 import kotlin.math.pow
@@ -20,6 +21,7 @@ data class SessionEvent(
     val source: SignalSource,
     val discovery: Boolean,
     val at: Long,
+    val bpm: Float? = null,
 )
 
 /**
@@ -32,9 +34,12 @@ data class SessionState(
     val liked: Map<String, Float> = emptyMap(),
     val disliked: Map<String, Float> = emptyMap(),
     val energy: Float? = null,
+    val bpm: Float? = null,
     val skipStreak: Int = 0,
     val radioSkipStreak: Int = 0,
+    val discoveryAccepted: Int = 0,
     val discoverySkips: Int = 0,
+    val familiarSkips: Int = 0,
     val discoveryCooldown: Int = 0,
     val accepted: Int = 0,
     val skipped: Set<String> = emptySet(),
@@ -102,9 +107,14 @@ internal fun reduce(state: SessionState, event: SessionEvent): SessionState {
             liked = blend(liked, event.vector, AlgoTuning.SESSION_ALPHA),
             energy = event.energy?.let { e -> base.energy?.let { it + (e - it) * AlgoTuning.SESSION_ALPHA } ?: e }
                 ?: base.energy,
+            bpm = event.bpm?.takeIf { it in LocalAudioFeatures.MIN_VALID_BPM..LocalAudioFeatures.MAX_VALID_BPM }
+                ?.let { LocalAudioFeatures.blendBpm(base.bpm, it, AlgoTuning.SESSION_ALPHA) }
+                ?: base.bpm,
             skipStreak = 0,
             radioSkipStreak = 0,
+            discoveryAccepted = if (event.discovery) (base.discoveryAccepted + 1).coerceAtMost(5) else base.discoveryAccepted,
             discoverySkips = if (event.discovery) 0 else base.discoverySkips,
+            familiarSkips = if (!event.discovery) 0 else base.familiarSkips,
             accepted = base.accepted + 1,
             completed = if (endsPlay) base.completed + event.songId else base.completed,
             skipped = base.skipped - event.songId,
@@ -117,7 +127,11 @@ internal fun reduce(state: SessionState, event: SessionEvent): SessionState {
             disliked = blend(disliked, event.vector, AlgoTuning.SESSION_ALPHA),
             skipStreak = base.skipStreak + if (skip) 1 else 0,
             radioSkipStreak = base.radioSkipStreak + if (skip && event.source == SignalSource.RADIO_YT) 1 else 0,
+            discoveryAccepted = if (skip && event.discovery) 0 else base.discoveryAccepted,
             discoverySkips = if (pause) 0 else discoverySkips,
+            familiarSkips =
+                if (skip && !event.discovery && event.source != SignalSource.USER_PICK) (base.familiarSkips + 1).coerceAtMost(5)
+                else base.familiarSkips,
             discoveryCooldown = if (pause) AlgoTuning.DISCOVERY_COOLDOWN_TRACKS + 1 else base.discoveryCooldown,
             skipped = base.skipped + event.songId,
         )

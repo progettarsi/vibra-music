@@ -475,6 +475,8 @@ class MusicService :
     @Inject lateinit var playbackAttempts: PlaybackAttemptController
     // Vibra: personalization engine; every use is behind algo.active.
     @Inject lateinit var algo: app.vibra.algo.AlgoEngine
+    private var algoAudioAnalysisJob: Job? = null
+    private var algoLastLocalUri: Uri? = null
     private var playbackErrorRecoveryJob: Job? = null
     private var nextHistorySessionToken = 0L
     private var currentHistorySessionToken = 0L
@@ -929,6 +931,7 @@ class MusicService :
                 djDao = database.dj,
                 algoDao = database.algo,
                 lyricsLookup = { id -> database.getLyricsById(id)?.lyrics },
+                onAlgoFeaturesUpdated = { id -> algo.features.invalidate(id) },
             )
         djCachePreWarmer =
             app.vibra.dj.CachePreWarmer(
@@ -1845,7 +1848,13 @@ class MusicService :
                 dualDeckPlayer.volume = master
                 dualDeckPlayer.setMixGains(dualDeckPlayer.activeDeckIndex, 1f, dualDeckPlayer.standbyDeckIndex, 0f)
                 deckDspProcessors[dualDeckPlayer.activeDeckIndex].requestDryBypass(normalizationGain = activeNorm)
-                deckDspProcessors[dualDeckPlayer.standbyDeckIndex].requestDryBypass(normalizationGain = 1f)
+                if (dualDeckPlayer.phase == app.vibra.dj.playback.DualDeckPhase.ARMED_STANDBY) {
+                    deckDspProcessors[dualDeckPlayer.standbyDeckIndex].prepareStandbyMuted(
+                        normalizationFactorForMediaId(activeTransitionTarget?.mediaId),
+                    )
+                } else {
+                    deckDspProcessors[dualDeckPlayer.standbyDeckIndex].requestDryBypass(normalizationGain = 1f)
+                }
             }
         } else if (::player.isInitialized) {
             player.volume = finalVolume
@@ -1923,14 +1932,17 @@ class MusicService :
         if (!::dualDeckPlayer.isInitialized) return
         val master = (playerVolume.value * audioFocusVolumeFactor.value).coerceIn(0f, 1f)
         dualDeckPlayer.volume = master
-        dualDeckPlayer.setMixGains(activeOutgoingDeckIndex, 1f, activeIncomingDeckIndex, 1f)
+        val clampedProgress = progress.coerceIn(0f, 1f)
+        // Keep standby AudioTrack hard-muted at p=0 (and during warm pre-start), then unmute smoothly over 1.5%.
+        val inTrackGain = if (clampedProgress <= 0f) 0f else (clampedProgress / 0.015f).coerceIn(0f, 1f)
+        dualDeckPlayer.setMixGains(activeOutgoingDeckIndex, 1f, activeIncomingDeckIndex, inTrackGain)
 
         val outDsp = deckDspProcessors[activeOutgoingDeckIndex]
         val inDsp = deckDspProcessors[activeIncomingDeckIndex]
-        val clampedProgress = progress.coerceIn(0f, 1f)
-        // Smooth edge window: 0 at p=0 and p>=0.92 (zero swell/drop when compensation disables at p=1), 1 at midpoint.
-        val compPhase = (clampedProgress / 0.92f).coerceIn(0f, 1f)
-        djTransitionBus.compensationStrength = kotlin.math.sin(kotlin.math.PI * compPhase).toFloat()
+        // Smooth edge window: 0 at p=0 and p>=0.85, peaking at midpoint with gentle bell to avoid solo intro/outro boost.
+        val compPhase = (clampedProgress / 0.85f).coerceIn(0f, 1f)
+        val s = kotlin.math.sin(kotlin.math.PI * compPhase).toFloat()
+        djTransitionBus.compensationStrength = s * s
         if (!useAutoDjDsp || djPlan == null) {
             val (outgoingGain, incomingGain) = app.vibra.dj.DjTransitionPlanner.equalPowerGains(clampedProgress)
             outDsp.setParams(
@@ -2082,6 +2094,40 @@ class MusicService :
                             djCachePreWarmer?.preWarmHead(target.mediaId, inUri)
                         }
 
+                        if (djMode && remainingToTrigger in 1L..AUTO_DJ_CANVAS_FADE_LEAD_MS) {
+                            val currentVisual = autoDjTransition.value
+                            if (!currentVisual.active &&
+                                (
+                                    !currentVisual.approaching ||
+                                        currentVisual.incomingMediaId != target.mediaId ||
+                                        currentVisual.outgoingMediaId != currentMediaId
+                                )
+                            ) {
+                                val outItem = player.currentMediaItem
+                                val outMeta = currentMediaMetadata.value ?: outItem?.metadata
+                                val inMeta = inItem?.metadata
+                                autoDjTransition.value =
+                                    app.vibra.domain.playback.AutoDjVisualTransition(
+                                        active = false,
+                                        approaching = true,
+                                        outgoingMediaId = currentMediaId,
+                                        outgoingTitle = outMeta?.title ?: outItem?.mediaMetadata?.title?.toString().orEmpty(),
+                                        outgoingArtists = buildAutoDjArtists(outMeta, outItem),
+                                        outgoingThumbnailUrl = outMeta?.thumbnailUrl ?: outItem?.mediaMetadata?.artworkUri?.toString(),
+                                        incomingMediaId = target.mediaId,
+                                        incomingTitle = inMeta?.title ?: inItem?.mediaMetadata?.title?.toString().orEmpty(),
+                                        incomingArtists = buildAutoDjArtists(inMeta, inItem),
+                                        incomingThumbnailUrl = inMeta?.thumbnailUrl ?: inItem?.mediaMetadata?.artworkUri?.toString(),
+                                        durationMs = activeDuration,
+                                    )
+                            }
+                        } else if (remainingToTrigger > AUTO_DJ_CANVAS_FADE_CANCEL_HYSTERESIS_MS) {
+                            val currentVisual = autoDjTransition.value
+                            if (currentVisual.approaching && !currentVisual.active) {
+                                autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+                            }
+                        }
+
                         // Stage 2 (Auto DJ): wait briefly for head pre-warm (even when scrubbing near end!)
                         // and allow upgrade retries whenever cached bytes arrive (> 2.5 s before trigger).
                         val headReadyForAnalysis =
@@ -2178,6 +2224,12 @@ class MusicService :
                 } finally {
                     djAnalysisJob?.cancel()
                     djCachePreWarmer?.cancelActiveAsync()
+                    if (!isCrossfading) {
+                        val currentVisual = autoDjTransition.value
+                        if (currentVisual.approaching && !currentVisual.active) {
+                            autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+                        }
+                    }
                 }
             }
     }
@@ -2334,7 +2386,9 @@ class MusicService :
         activeTransitionTarget = target
         // Enable passive RMS metering on the active deck ahead of mix start so baselineRms is exact.
         val activeIdx = dualDeckPlayer.activeDeckIndex
+        val standbyIdx = dualDeckPlayer.standbyDeckIndex
         val outNorm = normalizationFactorForMediaId(player.currentMediaItem?.mediaId)
+        val inNorm = normalizationFactorForMediaId(target.mediaId)
         deckDspProcessors[activeIdx].setParams(
             app.vibra.dj.dsp.DjDeckDspProcessor.Params(
                 mode = app.vibra.dj.dsp.DjDeckDspProcessor.Mode.PLAIN_CROSSFADE,
@@ -2342,6 +2396,8 @@ class MusicService :
                 dryFader = 1f,
             ),
         )
+        // Mute standby DSP BEFORE armStandbyDeck() so every pre-decoded prepare() frame is exact digital silence.
+        deckDspProcessors[standbyIdx].prepareStandbyMuted(inNorm)
         return if (dualDeckPlayer.armStandbyDeck(canonicalIdx, targetItem, cuePositionMs)) {
             dualDeckPlayer.standbyDeck
         } else {
@@ -2425,8 +2481,8 @@ class MusicService :
                     val inCueMs = djPlan?.inStartMs ?: 0L
                     val outStartMs = djPlan?.outStartMs ?: outgoingPlayer.currentPosition.coerceAtLeast(0L)
                     val commitProgress = djPlan?.commitProgress ?: 1.0f
-                    val outNorm = normalizationFactorForMediaId(outgoingMediaId)
-                    val inNorm = normalizationFactorForMediaId(target.mediaId)
+                    val outNorm = ensureNormalizationFactorLoaded(outgoingMediaId, djPlan?.outgoingLufs)
+                    val inNorm = ensureNormalizationFactorLoaded(target.mediaId, djPlan?.incomingLufs)
                     val warmPreStartMs = warmPreStartLeadMs(djPlan)
                     val preStartCueMs = warmPreStartCueMs(djPlan)
 
@@ -2444,13 +2500,8 @@ class MusicService :
                         djTransitionBus.compensationStrength = 0f
                     }
 
-                    if (preStartCueMs > 0L && kotlin.math.abs(incomingPlayer.currentPosition - preStartCueMs) > 120L) {
-                        incomingPlayer.seekTo(preStartCueMs)
-                    }
-
-                    // Initialize both DSP chains at p=0 (preserving incoming initial lowGain/SVF/pocket
-                    // during Warm Pre-Start while keeping dryFader & echo strictly muted at 0f!).
-                    applyDualDeckMixDsp(0f, outNorm, inNorm, useAutoDjDsp, djPlan)
+                    // CRITICAL ORDER:
+                    // 1. Keep incoming DSP strictly muted (dryFader=0f) & AudioTrack volume at 0f BEFORE seek/play!
                     if (djPlan != null) {
                         val (_, inParamsAtZero) =
                             app.vibra.dj.DjTransitionPlanner.evaluateDspFrame(djPlan, 0f, outNorm, inNorm)
@@ -2462,17 +2513,50 @@ class MusicService :
                             ),
                         )
                     } else {
-                        inDsp.setParams(
-                            app.vibra.dj.dsp.DjDeckDspProcessor.Params(
-                                mode = app.vibra.dj.dsp.DjDeckDspProcessor.Mode.PLAIN_CROSSFADE,
-                                normalizationGain = inNorm,
-                                dryFader = 0f,
-                            ),
-                        )
+                        inDsp.prepareStandbyMuted(inNorm)
+                    }
+                    // 2. Apply p=0 DSP with AudioTrack gain=0f on incomingDeck before seeking/starting incomingPlayer.
+                    applyDualDeckMixDsp(0f, outNorm, inNorm, useAutoDjDsp, djPlan)
+                    if (preStartCueMs > 0L && kotlin.math.abs(incomingPlayer.currentPosition - preStartCueMs) > 120L) {
+                        incomingPlayer.seekTo(preStartCueMs)
                     }
                     incomingPlayer.playWhenReady = crossfadePlaybackRequested
                     if (crossfadePlaybackRequested) {
                         incomingPlayer.play()
+                    }
+
+                    val emitAutoDjVisual = autoDjEnabled || useAutoDjDsp
+                    val outMeta = currentMediaMetadata.value ?: outgoingPlayer.currentMediaItem?.metadata
+                    val inMeta = targetItem.metadata
+                    val outgoingTitle =
+                        outMeta?.title
+                            ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty()
+                    val outgoingArtists = buildAutoDjArtists(outMeta, outgoingPlayer.currentMediaItem)
+                    val outgoingThumbUrl =
+                        outMeta?.thumbnailUrl
+                            ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.artworkUri?.toString()
+                    val incomingTitle =
+                        inMeta?.title
+                            ?: targetItem.mediaMetadata.title?.toString().orEmpty()
+                    val incomingArtists = buildAutoDjArtists(inMeta, targetItem)
+                    val incomingThumbUrl =
+                        inMeta?.thumbnailUrl
+                            ?: targetItem.mediaMetadata.artworkUri?.toString()
+                    if (emitAutoDjVisual && !autoDjTransition.value.approaching && !autoDjTransition.value.active) {
+                        autoDjTransition.value =
+                            app.vibra.domain.playback.AutoDjVisualTransition(
+                                active = false,
+                                approaching = true,
+                                outgoingMediaId = outgoingMediaId,
+                                outgoingTitle = outgoingTitle,
+                                outgoingArtists = outgoingArtists,
+                                outgoingThumbnailUrl = outgoingThumbUrl,
+                                incomingMediaId = target.mediaId,
+                                incomingTitle = incomingTitle,
+                                incomingArtists = incomingArtists,
+                                incomingThumbnailUrl = incomingThumbUrl,
+                                durationMs = remainingDurationMs,
+                            )
                     }
 
                     // Warm Silent Pre-Start (400 ms): AudioTrack + SonicAudioProcessor wake up and
@@ -2516,25 +2600,24 @@ class MusicService :
                     var lastTickMs = android.os.SystemClock.elapsedRealtime()
                     var lastOutSpeed = 1.0f
                     var lastOutSpeedUpdateMs = -1L
-                    val emitAutoDjVisual = autoDjEnabled || useAutoDjDsp
                     val visualTransitionId = if (emitAutoDjVisual) ++autoDjVisualSeq else 0L
-                    val outgoingThumbUrl =
-                        currentMediaMetadata.value?.thumbnailUrl
-                            ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.artworkUri?.toString()
-                    val incomingThumbUrl =
-                        (targetItem.localConfiguration?.tag as? MediaMetadata)?.thumbnailUrl
-                            ?: targetItem.mediaMetadata.artworkUri?.toString()
                     if (emitAutoDjVisual) {
                         autoDjTransition.value =
                             app.vibra.domain.playback.AutoDjVisualTransition(
                                 active = true,
+                                approaching = false,
                                 transitionId = visualTransitionId,
                                 outgoingMediaId = outgoingMediaId,
+                                outgoingTitle = outgoingTitle,
+                                outgoingArtists = outgoingArtists,
                                 outgoingThumbnailUrl = outgoingThumbUrl,
                                 incomingMediaId = target.mediaId,
+                                incomingTitle = incomingTitle,
+                                incomingArtists = incomingArtists,
                                 incomingThumbnailUrl = incomingThumbUrl,
                                 progress = 0f,
                                 durationMs = remainingDurationMs,
+                                resolution = app.vibra.domain.playback.AutoDjTransitionResolution.NONE,
                             )
                     }
                     while (isActive && elapsedMs < remainingDurationMs) {
@@ -2557,10 +2640,12 @@ class MusicService :
                                 autoDjTransition.value =
                                     autoDjTransition.value.copy(progress = crossfadeProgress)
                             }
+                            val liveOutNorm = normalizationFactorForMediaId(outgoingMediaId)
+                            val liveInNorm = normalizationFactorForMediaId(target.mediaId)
                             applyDualDeckMixDsp(
                                 progress = crossfadeProgress,
-                                outgoingNorm = outNorm,
-                                incomingNorm = inNorm,
+                                outgoingNorm = liveOutNorm,
+                                incomingNorm = liveInNorm,
                                 useAutoDjDsp = useAutoDjDsp,
                                 djPlan = djPlan,
                             )
@@ -2640,13 +2725,23 @@ class MusicService :
                         dualDeckPlayer.finishExitingTail()
                     }
 
+                    val finalInNorm = normalizationFactorForMediaId(target.mediaId)
+                    if (audioNormalizationEnabled) {
+                        normalizeFactor.value = finalInNorm
+                    }
                     djTransitionBus.compensationActive = false
                     outDsp.requestDryBypass(normalizationGain = 1f)
-                    inDsp.requestDryBypass(normalizationGain = inNorm)
+                    inDsp.requestDryBypass(normalizationGain = finalInNorm)
                     isCrossfading = false
                     crossfadeProgress = 0f
                     if (emitAutoDjVisual) {
-                        autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+                        autoDjTransition.value =
+                            autoDjTransition.value.copy(
+                                active = false,
+                                approaching = false,
+                                progress = 1f,
+                                resolution = app.vibra.domain.playback.AutoDjTransitionResolution.COMPLETED,
+                            )
                     }
                     crossfadeOutgoingMediaId = null
                     crossfadeIncomingBaseVolume = 1f
@@ -2698,6 +2793,9 @@ class MusicService :
                             val t = ((android.os.SystemClock.elapsedRealtime() - startedAt).toFloat() / rampMs).coerceIn(0f, 1f)
                             val p = startProgress + (1f - startProgress) * t
                             applyDualDeckMixDsp(p, outNorm, inNorm, useAutoDjDsp = false)
+                            if (autoDjTransition.value.active) {
+                                autoDjTransition.value = autoDjTransition.value.copy(progress = p)
+                            }
                             if (t >= 1f) break
                             delay(16L)
                         }
@@ -2710,6 +2808,15 @@ class MusicService :
                         deckDspProcessors[1].requestDryBypass()
                         isCrossfading = false
                         crossfadeProgress = 0f
+                        if (autoDjTransition.value.active || autoDjTransition.value.approaching) {
+                            autoDjTransition.value =
+                                autoDjTransition.value.copy(
+                                    active = false,
+                                    approaching = false,
+                                    progress = 1f,
+                                    resolution = app.vibra.domain.playback.AutoDjTransitionResolution.SETTLE_TO_INCOMING,
+                                )
+                        }
                         crossfadeOutgoingMediaId = null
                         activeTransitionTarget = null
                         currentMediaMetadata.value = player.currentMetadata
@@ -2723,6 +2830,17 @@ class MusicService :
                 crossfadeJob = null
                 isCrossfading = false
                 crossfadeProgress = 0f
+                val currentVisual = autoDjTransition.value
+                if (currentVisual.active) {
+                    autoDjTransition.value =
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.REVERSE_TO_OUTGOING,
+                        )
+                } else if (currentVisual.approaching) {
+                    autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+                }
                 crossfadeOutgoingMediaId = null
                 djTransitionBus.compensationActive = false
                 deckDspProcessors[0].requestDryBypass()
@@ -2737,6 +2855,103 @@ class MusicService :
                 scheduleCrossfade()
             }
 
+            is app.vibra.dj.playback.DualDeckAction.FadeOutStandbyAndAbort -> {
+                crossfadeJob?.cancel()
+                crossfadeJob = null
+                instantSmartCommitJob?.cancel()
+                instantSmartCommitJob = null
+                isCrossfading = false
+                crossfadeProgress = 0f
+                val currentVisual = autoDjTransition.value
+                autoDjTransition.value =
+                    if (currentVisual.active) {
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.REVERSE_TO_OUTGOING,
+                        )
+                    } else {
+                        app.vibra.domain.playback.AutoDjVisualTransition()
+                    }
+                crossfadeOutgoingMediaId = null
+                activeTransitionTarget = null
+                djTransitionBus.compensationActive = false
+                deckDspProcessors[0].requestDryBypass()
+                deckDspProcessors[1].requestDryBypass()
+                dualDeckPlayer.setActiveDjSpeedRatio(1f)
+                dualDeckPlayer.setStandbyDjSpeedRatio(1f)
+                applyEffectiveVolumeImmediately()
+            }
+
+            is app.vibra.dj.playback.DualDeckAction.FadeOutExitingAndSeekActive,
+            is app.vibra.dj.playback.DualDeckAction.PauseActiveAndFadeOutExiting,
+            -> {
+                crossfadeJob?.cancel()
+                crossfadeJob = null
+                instantSmartCommitJob?.cancel()
+                instantSmartCommitJob = null
+                isCrossfading = false
+                crossfadeProgress = 0f
+                val currentVisual = autoDjTransition.value
+                autoDjTransition.value =
+                    if (currentVisual.active) {
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            progress = 1f,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.SETTLE_TO_INCOMING,
+                        )
+                    } else {
+                        app.vibra.domain.playback.AutoDjVisualTransition()
+                    }
+                crossfadeOutgoingMediaId = null
+                activeTransitionTarget = null
+                djTransitionBus.compensationActive = false
+                deckDspProcessors[0].requestDryBypass()
+                deckDspProcessors[1].requestDryBypass()
+                dualDeckPlayer.setActiveDjSpeedRatio(1f)
+                dualDeckPlayer.setStandbyDjSpeedRatio(1f)
+                applyEffectiveVolumeImmediately()
+            }
+
+            is app.vibra.dj.playback.DualDeckAction.FadeOutSecondaryAndSeekPrevious -> {
+                crossfadeJob?.cancel()
+                crossfadeJob = null
+                instantSmartCommitJob?.cancel()
+                instantSmartCommitJob = null
+                isCrossfading = false
+                crossfadeProgress = 0f
+                val currentVisual = autoDjTransition.value
+                val targetMediaId =
+                    targetIndex?.let { idx ->
+                        runCatching { dualDeckPlayer.getMediaItemAt(idx).mediaId }.getOrNull()
+                    }
+                autoDjTransition.value =
+                    if (currentVisual.active && targetMediaId == currentVisual.outgoingMediaId) {
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.REVERSE_TO_OUTGOING,
+                        )
+                    } else if (currentVisual.active) {
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.ABORTED,
+                        )
+                    } else {
+                        app.vibra.domain.playback.AutoDjVisualTransition()
+                    }
+                crossfadeOutgoingMediaId = null
+                activeTransitionTarget = null
+                djTransitionBus.compensationActive = false
+                deckDspProcessors[0].requestDryBypass()
+                deckDspProcessors[1].requestDryBypass()
+                dualDeckPlayer.setActiveDjSpeedRatio(1f)
+                dualDeckPlayer.setStandbyDjSpeedRatio(1f)
+                applyEffectiveVolumeImmediately()
+            }
+
             else -> {
                 crossfadeJob?.cancel()
                 crossfadeJob = null
@@ -2744,6 +2959,17 @@ class MusicService :
                 instantSmartCommitJob = null
                 isCrossfading = false
                 crossfadeProgress = 0f
+                val currentVisual = autoDjTransition.value
+                autoDjTransition.value =
+                    if (currentVisual.active) {
+                        currentVisual.copy(
+                            active = false,
+                            approaching = false,
+                            resolution = app.vibra.domain.playback.AutoDjTransitionResolution.ABORTED,
+                        )
+                    } else {
+                        app.vibra.domain.playback.AutoDjVisualTransition()
+                    }
                 crossfadeOutgoingMediaId = null
                 activeTransitionTarget = null
                 djTransitionBus.compensationActive = false
@@ -2820,6 +3046,15 @@ class MusicService :
             targetPlayer.bufferedPosition >= duration - CROSSFADE_END_GUARD_MS
     }
 
+    private fun buildAutoDjArtists(
+        meta: MediaMetadata?,
+        mediaItem: MediaItem?,
+    ): List<MediaMetadata.Artist> =
+        meta?.artists?.takeIf { it.isNotEmpty() }
+            ?: mediaItem?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }?.let {
+                listOf(MediaMetadata.Artist(id = null, name = it))
+            }.orEmpty()
+
     private fun resolveCrossfadeTargetIndex(target: CrossfadeTarget): Int {
         target.occurrenceUid?.let { uid -> return (player as? ProgressivePlayer)?.queue?.indexOf(uid) ?: C.INDEX_UNSET }
         if (target.index in 0 until player.mediaItemCount &&
@@ -2851,7 +3086,17 @@ class MusicService :
         instantSmartCommitJob = null
         isCrossfading = false
         crossfadeProgress = 0f
-        autoDjTransition.value = app.vibra.domain.playback.AutoDjVisualTransition()
+        val currentVisual = autoDjTransition.value
+        autoDjTransition.value =
+            if (currentVisual.active) {
+                currentVisual.copy(
+                    active = false,
+                    approaching = false,
+                    resolution = app.vibra.domain.playback.AutoDjTransitionResolution.ABORTED,
+                )
+            } else {
+                app.vibra.domain.playback.AutoDjVisualTransition()
+            }
         crossfadeOutgoingMediaId = null
         crossfadeIncomingBaseVolume = 1f
         crossfadePlaybackRequested = false
@@ -2941,13 +3186,44 @@ class MusicService :
             return 1f
         }
 
-        if (format?.id == currentMediaId) {
+        if (format?.id == currentMediaId && format.normalizationLoudnessDb() != null) {
             val factor = calculateAudioNormalizationFactor(format, normalizeAudio = true)
             audioNormalizationFactorCache[currentMediaId] = factor
             return factor
         }
 
         return audioNormalizationFactorCache[currentMediaId] ?: 1f
+    }
+
+    private suspend fun ensureNormalizationFactorLoaded(
+        mediaId: String?,
+        fallbackLufs: Float? = null,
+    ): Float {
+        if (!audioNormalizationEnabled || mediaId.isNullOrBlank()) return 1f
+        audioNormalizationFactorCache[mediaId]?.let { return it }
+
+        val format =
+            kotlinx.coroutines.withTimeoutOrNull(150L) {
+                withContext(Dispatchers.IO) {
+                    runCatching { database.format(mediaId).first() }.getOrNull()
+                }
+            }
+        if (format?.id == mediaId && format.normalizationLoudnessDb() != null) {
+            return resolveAudioNormalizationFactor(mediaId, format, normalizeAudio = true)
+        }
+
+        if (fallbackLufs != null && fallbackLufs.isFinite() && fallbackLufs > -50f) {
+            val loudnessRelativeDb = fallbackLufs - (-14.0f)
+            val factor =
+                10f.pow(-loudnessRelativeDb / 20f)
+                    .takeIf { it.isFinite() }
+                    ?.coerceIn(MIN_AUDIO_NORMALIZATION_FACTOR, MAX_AUDIO_NORMALIZATION_FACTOR)
+                    ?: 1f
+            audioNormalizationFactorCache[mediaId] = factor
+            return factor
+        }
+
+        return 1f
     }
 
     private fun FormatEntity.normalizationLoudnessDb(): Float? =
@@ -4519,6 +4795,12 @@ class MusicService :
     ) {
         super.onMediaItemTransition(mediaItem, reason)
         val previousId = playbackAttempts.state.value.mediaId
+        val previousMeta = currentMediaMetadata.value
+        val previousLocalUri = algoLastLocalUri
+        algoLastLocalUri =
+            mediaItem?.localConfiguration?.uri?.takeIf {
+                it.scheme.equals("file", ignoreCase = true) || it.scheme.equals("content", ignoreCase = true)
+            }
         playbackErrorRecoveryJob?.cancel()
         previousId?.let { resolveAudioStream.invalidate(it, StreamPurpose.PLAYBACK) }
         playbackAttempts.begin(mediaItem?.mediaId)
@@ -4531,6 +4813,23 @@ class MusicService :
                 mediaItem?.metadata,
             )
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) steerAfterTransition()
+            // Vibra: measure local BPM & psychoacoustic energy on cached/local tracks even when Auto DJ is off.
+            if (previousId != null &&
+                previousMeta?.isPodcast != true &&
+                app.vibra.power.PowerSave.level.value == app.vibra.power.PowerSaveLevel.OFF &&
+                algoAudioAnalysisJob?.isActive != true
+            ) {
+                val decoder = djWindowDecoder
+                if (decoder != null) {
+                    val durMs = previousMeta?.duration?.takeIf { it > 0 }?.times(1_000L)
+                    algoAudioAnalysisJob =
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                decoder.analyzeForAlgoIfCached(previousId, previousLocalUri, durMs)
+                            }
+                        }
+                }
+            }
         }
 
         if (sleepTimer.pauseWhenSongEnd) {
@@ -5959,6 +6258,8 @@ class MusicService :
         djCachePreWarmer = null
         djWindowDecoder?.clear()
         djWindowDecoder = null
+        algoAudioAnalysisJob?.cancel()
+        algoAudioAnalysisJob = null
         algo.steering.djCompatibilityLookup = null
         audioRouteRecoveryJob?.cancel()
         if (audioDeviceCallbackRegistered) {
@@ -6173,6 +6474,8 @@ class MusicService :
         const val EFFECTIVE_VOLUME_RAMP_MIN_DELTA = 0.015f
         const val MIN_CROSSFADE_DURATION_MS = 500L
         const val CROSSFADE_END_GUARD_MS = 150L
+        const val AUTO_DJ_CANVAS_FADE_LEAD_MS = 2_200L
+        const val AUTO_DJ_CANVAS_FADE_CANCEL_HYSTERESIS_MS = 2_800L
         const val CROSSFADE_PREPARE_AHEAD_MS = 30_000L
         const val CROSSFADE_READY_TIMEOUT_MS = 5_000L
         const val CROSSFADE_START_BUFFER_MARGIN_MS = 5_000L

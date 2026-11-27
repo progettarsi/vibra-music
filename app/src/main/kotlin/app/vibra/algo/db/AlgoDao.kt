@@ -9,6 +9,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import app.vibra.dj.db.DjTrackProfileEntity
 
 /** One play from the old history table, as the profile backfill reads it. */
 data class HistoryPlay(
@@ -21,6 +22,8 @@ data class HistoryPlay(
 data class SongArtistRef(val songId: String, val artistId: String)
 
 data class LoudnessRow(val id: String, val loudnessDb: Double?)
+
+data class LyricsRow(val id: String, val lyrics: String)
 
 data class PlaylistCountRow(val songId: String, val playlists: Int)
 
@@ -73,6 +76,32 @@ interface AlgoDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFeature(feature: AlgoSongFeature)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeaturesIfAbsent(features: List<AlgoSongFeature>)
+
+    @Query("UPDATE algo_song_feature SET sources = sources | :sourceBit WHERE songId IN (:ids)")
+    suspend fun addFeatureSourceBit(ids: List<String>, sourceBit: Int)
+
+    @Transaction
+    suspend fun markFeatureSourceBit(ids: List<String>, sourceBit: Int) {
+        if (ids.isEmpty()) return
+        insertFeaturesIfAbsent(
+            ids.map { id ->
+                AlgoSongFeature(
+                    songId = id,
+                    energy = null,
+                    bpm = null,
+                    loudness = null,
+                    mbid = null,
+                    sources = sourceBit,
+                    status = 0,
+                    fetchedAt = 0L,
+                )
+            },
+        )
+        addFeatureSourceBit(ids, sourceBit)
+    }
 
     @Query("SELECT * FROM algo_song_feature WHERE songId IN (:ids)")
     suspend fun features(ids: List<String>): List<AlgoSongFeature>
@@ -136,6 +165,21 @@ interface AlgoDao {
 
     @Query("SELECT id, loudnessDb FROM format WHERE id IN (:ids)")
     suspend fun loudness(ids: List<String>): List<LoudnessRow>
+
+    @Query("SELECT id, lyrics FROM lyrics WHERE id IN (:ids) AND lyrics != 'LYRICS_NOT_FOUND'")
+    suspend fun lyrics(ids: List<String>): List<LyricsRow>
+
+    @Query(
+        "SELECT l.id AS id, l.lyrics AS lyrics FROM lyrics l " +
+            "LEFT JOIN algo_song_feature f ON f.songId = l.id " +
+            "WHERE l.lyrics != 'LYRICS_NOT_FOUND' " +
+            "AND (f.sources IS NULL OR (f.sources & :source) = 0) " +
+            "LIMIT :limit",
+    )
+    suspend fun unanalyzedLyrics(source: Int, limit: Int): List<LyricsRow>
+
+    @Query("SELECT * FROM dj_track_profile WHERE mediaId IN (:ids)")
+    suspend fun djProfiles(ids: List<String>): List<DjTrackProfileEntity>
 
     @Query("SELECT name FROM artist WHERE id IN (:ids)")
     suspend fun artistNames(ids: List<String>): List<ArtistNameRow>

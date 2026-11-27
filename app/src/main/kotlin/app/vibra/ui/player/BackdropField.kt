@@ -57,14 +57,3 @@ internal fun fieldSourceY(position: Float, topSpread: Float, bottomSpread: Float
         else -> position
     }.coerceIn(0f, 1f)
 }
-
-/** Nitidezza sul campo completo: la dissolvenza termina oltre il quadrato, sotto il titolo. */
-internal fun fieldFocus(y: Float, slot: Rect, titleY: Float, bottomSpread: Float, topSpread: Float = 0.2f): Float {
-    val topRoll = 0.04f + 0.06f * ((topSpread - 0.1f) / 0.25f).coerceIn(0f, 1f)
-    val topStart = slot.top - slot.height * 0.06f
-    val topEnd = slot.top + slot.height * (topRoll + 0.08f)
-    val top = smoothstep((y - topStart) / (topEnd - topStart))
-    val start = slot.top + slot.height * fieldBottomRoll(bottomSpread)
-    val end = maxOf(slot.bottom + slot.height * 0.12f, titleY + slot.height * 0.03f)
-    return top * (1f - smoothstep((y - start) / (end - start)))
-}

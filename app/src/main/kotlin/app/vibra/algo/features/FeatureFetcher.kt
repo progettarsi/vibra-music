@@ -44,11 +44,13 @@ import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.isLowDataModeActive
 
-/** Where a tag or a feature came from. */
+/** Where a tag or a feature came from (bitmask in `algo_song_feature.sources`). */
 object FeatureSource {
     const val YOUTUBE = 1
     const val MUSICBRAINZ = 2
     const val ACOUSTICBRAINZ = 8
+    const val LOCAL_AUDIO = 16
+    const val LYRICS = 32
 }
 
 object FeatureStatus {
@@ -83,9 +85,12 @@ class FeatureFetcher internal constructor(
 
     /** One small round of work; safe to call often, it does nothing when there is nothing to do. */
     internal suspend fun step(youtube: RequestBudget) {
-        if (!engine.active || !networkAllowed() || !working.tryLock()) return
+        if (!engine.active || !working.tryLock()) return
         try {
             val now = System.currentTimeMillis()
+            // Local lyrics indexing runs completely offline (even when external services or network are off).
+            analyzeCachedLyrics()
+            if (!networkAllowed()) return
             crawlMood(youtube, now)
             if (externalAllowed()) {
                 tagArtists(now)
@@ -94,6 +99,24 @@ class FeatureFetcher internal constructor(
         } finally {
             working.unlock()
         }
+    }
+
+    /** Extracts circadian context and mood tags from locally cached lyrics in small offline batches. */
+    private suspend fun analyzeCachedLyrics() {
+        val pending = runCatching { dao.unanalyzedLyrics(FeatureSource.LYRICS, AlgoTuning.LYRICS_BATCH_SIZE) }.getOrDefault(emptyList())
+        if (pending.isEmpty()) return
+        val tagsToWrite = ArrayList<AlgoSongTag>()
+        val changedIds = ArrayList<String>()
+        for (row in pending) {
+            val extracted = LyricContextAnalyzer.analyzeLyrics(row.lyrics)
+            extracted.forEach { (tag, weight) ->
+                tagsToWrite += AlgoSongTag(row.id, tag, weight.toDouble(), FeatureSource.LYRICS)
+            }
+            if (extracted.isNotEmpty()) changedIds += row.id
+        }
+        if (tagsToWrite.isNotEmpty()) dao.upsertTags(tagsToWrite)
+        dao.markFeatureSourceBit(pending.map { it.id }, FeatureSource.LYRICS)
+        changedIds.forEach(engine.features::invalidate)
     }
 
     /** Tags the songs of one of YouTube's mood or genre categories; a different one each time. */
@@ -175,7 +198,15 @@ class FeatureFetcher internal constructor(
         val pending =
             top.filter { id ->
                 val row = known[id]
-                row == null || (row.status == FeatureStatus.MISSING && now - row.fetchedAt > AlgoTuning.MISS_RETRY_MS)
+                when {
+                    row == null -> true
+                    // Local audio analysis already measured real BPM & energy on-device: skip external lookup.
+                    (row.sources and FeatureSource.LOCAL_AUDIO) != 0 && row.bpm != null && row.energy != null -> false
+                    // Only lyrics bit was set so far: still eligible for AcousticBrainz mood/tempo lookup.
+                    (row.sources and FeatureSource.ACOUSTICBRAINZ) == 0 -> true
+                    row.status == FeatureStatus.MISSING && now - row.fetchedAt > AlgoTuning.MISS_RETRY_MS -> true
+                    else -> false
+                }
             }.take(4)
         if (pending.isEmpty()) return
         val songs = database.getSongsByIds(pending).filter { !it.song.isLocal && !it.song.isPodcast }
@@ -195,19 +226,21 @@ class FeatureFetcher internal constructor(
         // Recordings were identified but the allowance for measuring them is spent: ask again later.
         if (found.isNotEmpty() && !measured) return
         mbids.forEach { (songId, mbid) ->
+            val prev = known[songId]
             val rhythm = mbid?.let(low::get)
             val (tags, moodEnergy) = TagVocabulary.fromAcoustic(mbid?.let(high::get)?.moods.orEmpty())
             val bpm = rhythm?.bpm
+            val hasLocal = prev != null && (prev.sources and FeatureSource.LOCAL_AUDIO) != 0
             dao.replaceTags(songId, FeatureSource.ACOUSTICBRAINZ, tags.map { AlgoSongTag(songId, it.first, it.second.toDouble(), FeatureSource.ACOUSTICBRAINZ) })
             dao.upsertFeature(
                 AlgoSongFeature(
                     songId = songId,
-                    energy = moodEnergy?.let { estimateEnergy(it, bpm?.toFloat(), null)?.toDouble() },
-                    bpm = bpm,
-                    loudness = rhythm?.loudness,
-                    mbid = mbid,
-                    sources = FeatureSource.ACOUSTICBRAINZ,
-                    status = if (bpm != null || tags.isNotEmpty() || moodEnergy != null) FeatureStatus.FOUND else FeatureStatus.MISSING,
+                    energy = if (hasLocal && prev.energy != null) prev.energy else moodEnergy?.let { estimateEnergy(it, bpm?.toFloat(), null)?.toDouble() } ?: prev?.energy,
+                    bpm = if (hasLocal && prev.bpm != null) prev.bpm else bpm ?: prev?.bpm,
+                    loudness = if (hasLocal && prev.loudness != null) prev.loudness else rhythm?.loudness ?: prev?.loudness,
+                    mbid = mbid ?: prev?.mbid,
+                    sources = (prev?.sources ?: 0) or FeatureSource.ACOUSTICBRAINZ,
+                    status = if (bpm != null || tags.isNotEmpty() || moodEnergy != null || hasLocal) FeatureStatus.FOUND else FeatureStatus.MISSING,
                     fetchedAt = now,
                 ),
             )

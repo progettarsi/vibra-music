@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -16,6 +15,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -55,47 +55,31 @@ internal fun DrawScope.drawArtworkField(
 }
 
 private class FocusMaskCache {
-    private var lastHeight = Float.NaN
     private var lastSlot: Rect? = null
-    private var lastTitleY = Float.NaN
-    private var lastTopSpread = Float.NaN
-    private var lastBottomSpread = Float.NaN
     private var brush: Brush? = null
 
-    fun brushFor(
-        height: Float,
-        slot: Rect,
-        titleY: Float,
-        bottomSpread: Float,
-        topSpread: Float,
-    ): Brush {
+    fun brushFor(slot: Rect): Brush {
         val cached = brush
-        if (cached != null &&
-            height == lastHeight &&
-            slot == lastSlot &&
-            titleY == lastTitleY &&
-            topSpread == lastTopSpread &&
-            bottomSpread == lastBottomSpread
-        ) {
+        if (cached != null && slot == lastSlot) {
             return cached
         }
         val stops =
             Array(65) { i ->
-                val y = height * i / 64f
-                i / 64f to Color.Black.copy(alpha = fieldFocus(y, slot, titleY, bottomSpread, topSpread))
+                val f = i / 64f
+                f to Color.Black.copy(alpha = coverOpacity(f))
             }
-        return Brush.verticalGradient(colorStops = stops, endY = height).also {
-            lastHeight = height
+        return Brush.verticalGradient(
+            colorStops = stops,
+            startY = slot.top,
+            endY = slot.bottom,
+        ).also {
             lastSlot = slot
-            lastTitleY = titleY
-            lastTopSpread = topSpread
-            lastBottomSpread = bottomSpread
             brush = it
         }
     }
 }
 
-/** Il fuoco si attenua sullo stesso campo, senza tagliare il disegno al fondo del quadrato. */
+/** Copertina nitida 1:1 nello slot senza deformazioni, sfumata sui bordi nel campo esteso. */
 @Composable
 internal fun UnifiedCoverField(
     content: GraphicsLayer,
@@ -114,16 +98,30 @@ internal fun UnifiedCoverField(
     }) {
         if (visibility() <= 0.001f || content.size.width <= 0 || content.size.height <= 0) return@Canvas
         val canvas = size
-        val topSpread = crop?.topSpread ?: 0.2f
-        val bottomSpread = crop?.bottomSpread ?: 0.2f
-        val maskBrush = maskCache.brushFor(canvas.height, slot, titleY, bottomSpread, topSpread)
+        val maskBrush = maskCache.brushFor(slot)
         focused.compositingStrategy = CompositingStrategy.Offscreen
         focused.record(IntSize(canvas.width.roundToInt(), canvas.height.roundToInt())) {
-            drawArtworkField(slot, canvas, topSpread, bottomSpread) { target, source ->
-                drawCoverContent(content, target, source, IntSize(slot.width.roundToInt(), slot.height.roundToInt()))
+            clipRect(slot.left, slot.top, slot.right, slot.bottom) {
+                drawCoverContent(
+                    content,
+                    slot,
+                    Rect(0f, 0f, 1f, 1f),
+                    IntSize(slot.width.roundToInt(), slot.height.roundToInt()),
+                )
+                drawBackdropScrims(
+                    slot,
+                    canvas,
+                    crop?.topScrim ?: MinTopScrim,
+                    crop?.bottomScrim ?: MinBottomScrim,
+                    titleY,
+                )
+                drawRect(
+                    brush = maskBrush,
+                    topLeft = slot.topLeft,
+                    size = slot.size,
+                    blendMode = BlendMode.DstIn,
+                )
             }
-            drawBackdropScrims(slot, canvas, crop?.topScrim ?: MinTopScrim, crop?.bottomScrim ?: MinBottomScrim, titleY)
-            drawRect(maskBrush, blendMode = BlendMode.DstIn)
         }
         // The blur goes on this layer itself: on a parent of the layers the cover is recorded
         // into, the cover and its field would not be drawn at all.

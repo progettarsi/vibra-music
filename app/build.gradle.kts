@@ -72,8 +72,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = if (vibraBeta) 31 else 27
-        versionName = if (vibraBeta) "1.8.0-beta4" else "1.7.1"
+        versionCode = if (vibraBeta) 37 else 27
+        versionName = if (vibraBeta) "1.8.0-beta10" else "1.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

@@ -6,6 +6,15 @@
 package app.vibra.domain.playback
 
 import androidx.compose.runtime.Immutable
+import moe.rukamori.archivetune.models.MediaMetadata
+
+enum class AutoDjTransitionResolution {
+    NONE,
+    COMPLETED,
+    REVERSE_TO_OUTGOING,
+    SETTLE_TO_INCOMING,
+    ABORTED,
+}
 
 /**
  * Live visual state of an active AutoDJ dual-deck transition emitted by the playback engine
@@ -14,11 +23,17 @@ import androidx.compose.runtime.Immutable
 @Immutable
 data class AutoDjVisualTransition(
     val active: Boolean = false,
+    val approaching: Boolean = false,
     val transitionId: Long = 0L,
     val outgoingMediaId: String = "",
+    val outgoingTitle: String = "",
+    val outgoingArtists: List<MediaMetadata.Artist> = emptyList(),
     val outgoingThumbnailUrl: String? = null,
     val incomingMediaId: String = "",
+    val incomingTitle: String = "",
+    val incomingArtists: List<MediaMetadata.Artist> = emptyList(),
     val incomingThumbnailUrl: String? = null,
     val progress: Float = 0f,
     val durationMs: Long = 6_500L,
+    val resolution: AutoDjTransitionResolution = AutoDjTransitionResolution.NONE,
 )

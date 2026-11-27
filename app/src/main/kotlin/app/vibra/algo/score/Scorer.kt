@@ -5,6 +5,8 @@
 package app.vibra.algo.score
 
 import app.vibra.algo.AlgoTuning
+import app.vibra.algo.features.LocalAudioFeatures
+import app.vibra.algo.features.LyricContextAnalyzer
 import app.vibra.algo.features.SongFeatures
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
@@ -30,8 +32,16 @@ data class Candidate(
 /**
  * [repeatAppetite] is how much the listener wants the same songs again in this moment (0..1): the
  * more they do, the less a song heard lately is held back, though never inside the rest window.
+ * [targetEnergy] and [targetBpm] are the moment's learned audio preferences, blended with the
+ * live session when both exist.
  */
-data class ScoreContext(val bucket: Int, val now: Long, val repeatAppetite: Double = 0.0)
+data class ScoreContext(
+    val bucket: Int,
+    val now: Long,
+    val repeatAppetite: Double = 0.0,
+    val targetEnergy: Float? = null,
+    val targetBpm: Float? = null,
+)
 
 /** How new a song is to the listener. */
 enum class Novelty { KNOWN, KNOWN_ARTIST, NEW }
@@ -49,7 +59,7 @@ data class Scored(
     val discovery get() = novelty == Novelty.NEW
 }
 
-private const val ARTIST_KNOWN = 0.1
+internal const val ARTIST_KNOWN = 0.1
 
 /**
  * One number per candidate. YouTube's own order is one term among the others, so with an empty
@@ -76,7 +86,29 @@ internal fun score(candidate: Candidate, profile: ProfileView, session: SessionS
     val vector = featureVector(artists, tags)
     val like = cosine(vector, session.liked)
     val dislike = cosine(vector, session.disliked)
-    val energy = candidate.features.energy?.let { own -> session.energy?.let { 1.0 - 2.0 * abs(own - it) } } ?: 0.0
+
+    // Blend live session energy/BPM (70%) with per-moment learned preference (30%) when both exist.
+    val desiredEnergy =
+        when {
+            session.energy != null && context.targetEnergy != null ->
+                (AlgoTuning.SESSION_AUDIO_SHARE * session.energy + (1.0 - AlgoTuning.SESSION_AUDIO_SHARE) * context.targetEnergy).toFloat()
+            else -> session.energy ?: context.targetEnergy
+        }
+    val energy = candidate.features.energy?.let { own -> desiredEnergy?.let { 1.0 - 2.0 * abs(own - it) } } ?: 0.0
+
+    val desiredBpm =
+        when {
+            session.bpm != null && context.targetBpm != null ->
+                LocalAudioFeatures.blendBpm(context.targetBpm, session.bpm, AlgoTuning.SESSION_AUDIO_SHARE.toFloat())
+            else -> session.bpm ?: context.targetBpm
+        }
+    val bpmMatch =
+        candidate.features.bpm?.let { own ->
+            desiredBpm?.let { LocalAudioFeatures.octaveBpmMatch(own, it) }
+        } ?: 0.0
+
+    val lyricContext = LyricContextAnalyzer.lyricContextMatch(tags, context.bucket)
+
     val duration =
         when {
             metadata.duration <= 0 -> 0.0
@@ -91,6 +123,9 @@ internal fun score(candidate: Candidate, profile: ProfileView, session: SessionS
             artist > ARTIST_KNOWN -> Novelty.KNOWN_ARTIST
             else -> Novelty.NEW
         }
+    // Unheard tracks by a loved artist ("bridge discoveries") get a modest lift so deep cuts
+    // aren't always buried under already-heard hits that enjoy song + liked bonuses.
+    val bridgeBonus = if (novelty == Novelty.KNOWN_ARTIST && artist > 0.0) AlgoTuning.W_BRIDGE_DISCOVERY * artist else 0.0
 
     // A song heard minutes ago stays out whatever the listener's habits; past that window, someone
     // who likes repeats gets their songs back sooner.
@@ -112,6 +147,9 @@ internal fun score(candidate: Candidate, profile: ProfileView, session: SessionS
             AlgoTuning.W_SESSION_LIKE * like -
             AlgoTuning.W_SESSION_DISLIKE * dislike +
             AlgoTuning.W_ENERGY * energy +
+            AlgoTuning.W_BPM * bpmMatch +
+            AlgoTuning.W_LYRIC_CONTEXT * lyricContext +
+            bridgeBonus +
             AlgoTuning.W_LIKED * (if (liked) 1.0 else 0.0) +
             AlgoTuning.W_DURATION * duration -
             repetition -

@@ -16,6 +16,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.clickable
@@ -128,6 +130,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
@@ -171,6 +174,7 @@ import app.vibra.ui.motion.nudge
 import app.vibra.ui.motion.rememberLiquidNudge
 import app.vibra.ui.motion.rememberLiquidSheetState
 import app.vibra.ui.motion.rememberScreenCorners
+import moe.rukamori.archivetune.LocalAnimationsDisabled
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraTextStyles
 import kotlin.math.roundToInt
@@ -316,28 +320,46 @@ fun VibraPlayerSheet(
     val screenCornerPixels = screenCorners.pixels(LocalDensity.current)
     val spin = LocalPlaybackSpin.current
     val accent = rememberArtworkAccent(metadata.thumbnailUrl)
-    val autoDjTransition by connection.autoDjTransition.collectAsStateWithLifecycle()
+    val autoDjMeta by
+        remember(connection) {
+            connection.autoDjTransition.map { it.copy(progress = 0f) }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(
+            initialValue = connection.autoDjTransition.value.copy(progress = 0f),
+        )
+    val autoDjController = rememberAutoDjVisualController(connection.autoDjTransition)
+    val activeTransition = autoDjController.renderedTransition
     val autoDjOutgoingAccent =
         rememberArtworkAccent(
-            if (autoDjTransition.active) autoDjTransition.outgoingThumbnailUrl else metadata.thumbnailUrl,
+            activeTransition?.outgoingThumbnailUrl
+                ?: autoDjMeta.outgoingThumbnailUrl.takeIf { autoDjMeta.approaching }
+                ?: metadata.thumbnailUrl,
         )
     val autoDjIncomingAccent =
         rememberArtworkAccent(
-            if (autoDjTransition.active) autoDjTransition.incomingThumbnailUrl else metadata.thumbnailUrl,
+            activeTransition?.incomingThumbnailUrl
+                ?: autoDjMeta.incomingThumbnailUrl.takeIf { autoDjMeta.approaching }
+                ?: metadata.thumbnailUrl,
         )
-    val autoDjAccentBrush =
-        if (autoDjTransition.active) {
-            val frame =
-                AutoDjTransitionKinematics.sample(
-                    progress = autoDjTransition.progress,
-                    durationMs = autoDjTransition.durationMs,
-                    floatAmpFraction = 0f,
-                )
-            AutoDjTransitionKinematics.blendedAccentBrush(
-                outgoing = autoDjOutgoingAccent.color,
-                incoming = autoDjIncomingAccent.color,
-                accentBlend = frame.accentBlend,
-            )
+    val autoDjAccentBrushProvider: (() -> Brush?)? =
+        if (autoDjController.isVisible) {
+            {
+                val t = autoDjController.renderedTransition
+                if (t == null) {
+                    null
+                } else {
+                    val frame =
+                        AutoDjTransitionKinematics.sample(
+                            progress = autoDjController.progress.value,
+                            durationMs = t.durationMs,
+                            floatAmpFraction = 0f,
+                        )
+                    AutoDjTransitionKinematics.blendedAccentBrush(
+                        outgoing = autoDjOutgoingAccent.color,
+                        incoming = autoDjIncomingAccent.color,
+                        accentBlend = frame.accentBlend,
+                    )
+                }
+            }
         } else {
             null
         }
@@ -537,6 +559,38 @@ fun VibraPlayerSheet(
             LaunchedEffect(backdropBaker) {
                 snapshotFlow { sheet.isOpenOrOpening }.collect { open -> if (!open) backdropBaker.retainOnly(currentUrl) }
             }
+            // Pre-bake outgoing & incoming backdrops as soon as an AutoDJ transition approaches so both
+            // unified decks have their blurred full-screen backdrops ready at frame 0.
+            LaunchedEffect(
+                coverSlot,
+                titleSlot?.top,
+                fullWidthPx,
+                fullHeightPx,
+                autoDjMeta.approaching,
+                autoDjMeta.active,
+                autoDjMeta.outgoingThumbnailUrl,
+                autoDjMeta.incomingThumbnailUrl,
+            ) {
+                val slot = coverSlot ?: return@LaunchedEffect
+                if (!autoDjMeta.approaching && !autoDjMeta.active) return@LaunchedEffect
+                val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
+                val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
+                backdropBaker.bake(
+                    slot = slot,
+                    size = size,
+                    urls = listOfNotNull(autoDjMeta.outgoingThumbnailUrl, autoDjMeta.incomingThumbnailUrl),
+                    titleY = titleY,
+                )
+            }
+            val suppressMotionMedia = !landscape && (autoDjMeta.approaching || autoDjController.isVisible)
+            val animationsDisabled = LocalAnimationsDisabled.current
+            val canvasDjAlphaState =
+                animateFloatAsState(
+                    targetValue = if (suppressMotionMedia) 0f else 1f,
+                    animationSpec = if (animationsDisabled) snap() else spring(dampingRatio = 1f, stiffness = 110f),
+                    label = "autoDjCanvasFade",
+                )
+            val canvasDjAlpha = { canvasDjAlphaState.value }
             val titleFlight =
                 TitleFlight(
                     miniText = miniText,
@@ -605,8 +659,8 @@ fun VibraPlayerSheet(
                             url = metadata.thumbnailUrl,
                             slot = coverSlot,
                             titleY = titleSlot?.top,
-                            visibility = backdropVisibility,
-                            videoMix = { videoVisibility() * (currentVideo.playback?.reveal?.value ?: 0f) },
+                            visibility = { backdropVisibility() * canvasDjAlpha() },
+                            videoMix = { videoVisibility() * canvasDjAlpha() * (currentVideo.playback?.reveal?.value ?: 0f) },
                             offsetX = { coverSwipe.offsetPx },
                         )
                         revealed?.let { url ->
@@ -644,9 +698,9 @@ fun VibraPlayerSheet(
                             CanvasSurface(
                                 canvas = layerCanvas,
                                 // A Canvas keeps looping while the audio is paused: only visibility and lifecycle stop it.
-                                active = { current && videoActive() },
+                                active = { current && videoActive() && canvasDjAlpha() > 0.01f },
                                 prepareWhen = { current && videoPrepare() },
-                                visibility = videoVisibility,
+                                visibility = { videoVisibility() * canvasDjAlpha() },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
@@ -656,16 +710,16 @@ fun VibraPlayerSheet(
                             ArtworkVideoSurface(
                                 stream = video,
                                 master = connection.player,
-                                active = { current && videoActive() },
+                                active = { current && videoActive() && canvasDjAlpha() > 0.01f },
                                 prepareWhen = { current && videoPrepare() },
-                                visibility = videoVisibility,
+                                visibility = { videoVisibility() * canvasDjAlpha() },
                                 current = currentVideo.takeIf { current },
                                 pictureAspect = pictureAspect,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
                         contentDescription = metadata.title,
-                        rerecord = timerBlurRadius,
+                        rerecord = { timerBlurRadius() + canvasDjAlpha() },
                     )
                     if (!landscape) {
                         val slot = coverSlot
@@ -696,10 +750,10 @@ fun VibraPlayerSheet(
                                 canvas = fullCanvas,
                                 portrait = true,
                                 // Runs while its decoder is kept (see CanvasVideo): a frame is ready when the player reopens.
-                                active = { videoAllowed() },
+                                active = { videoAllowed() && canvasDjAlpha() > 0.01f },
                                 prepareWhen = { videoPrepare() },
                                 // The scene already hides everything while the cookie is the mini-player.
-                                visibility = { if (unifiedFlight) 1f else videoVisibility() },
+                                visibility = { (if (unifiedFlight) 1f else videoVisibility()) * canvasDjAlpha() },
                                 // Like the cover page, it slides with a swipe.
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
@@ -710,14 +764,17 @@ fun VibraPlayerSheet(
                         }
                     }
                 }
-                if (autoDjTransition.active && !landscape) {
+                if (autoDjController.isVisible && !landscape) {
                     coverSlot?.let { slot ->
                         AutoDjTransitionOverlay(
-                            transition = autoDjTransition,
+                            controller = autoDjController,
                             coverSlot = slot,
+                            titleY = titleSlot?.top,
+                            backdropBaker = backdropBaker,
                             outgoingAccent = autoDjOutgoingAccent,
                             incomingAccent = autoDjIncomingAccent,
                             visibility = { ((sheet.progress - 0.5f) / 0.5f).coerceIn(0f, 1f) * (1f - lyrics()) },
+                            timerBlurRadius = timerBlurRadius,
                         )
                     }
                 }
@@ -752,7 +809,6 @@ fun VibraPlayerSheet(
                             renderEffect = timerBlurEffect(timerBlurRadius())
                         }.onPlaced { timerPanel.buttonLayer = it },
                 ) {
-                    val autoDjMaxTitleBlurPx = with(density) { 9.dp.toPx() }
                     PlayerContent(
                         connection = connection,
                         nowPlaying = nowPlaying,
@@ -773,19 +829,8 @@ fun VibraPlayerSheet(
                         titleFlight = titleFlight,
                         coverGesture = coverSwipeGesture,
                         lyrics = lyrics,
-                        autoDjTitleBlurPx = {
-                            if (!autoDjTransition.active) {
-                                0f
-                            } else {
-                                AutoDjTransitionKinematics
-                                    .sample(
-                                        progress = autoDjTransition.progress,
-                                        durationMs = autoDjTransition.durationMs,
-                                        floatAmpFraction = 0f,
-                                    ).metadataBlurFraction * autoDjMaxTitleBlurPx
-                            }
-                        },
-                        autoDjAccentBrush = autoDjAccentBrush,
+                        autoDjController = autoDjController,
+                        autoDjAccentBrushProvider = autoDjAccentBrushProvider,
                     )
 
                     FlyingMiniText(metadata = metadata, flight = titleFlight, sheet = sheet, scroll = miniTitleScroll)
@@ -1212,8 +1257,8 @@ private fun PlayerContent(
     titleFlight: TitleFlight,
     coverGesture: Modifier,
     lyrics: () -> Float,
-    autoDjTitleBlurPx: () -> Float = { 0f },
-    autoDjAccentBrush: Brush? = null,
+    autoDjController: AutoDjVisualController,
+    autoDjAccentBrushProvider: (() -> Brush?)? = null,
 ) {
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
@@ -1277,38 +1322,100 @@ private fun PlayerContent(
             )
         }
     }
+    val maxTitleBlurPx = with(density) { 6.dp.toPx() }
+    val motionAllowed = ambientMotionAllowed
     val title: @Composable () -> Unit = {
-        PlayerTitleBlock(
-            metadata = metadata,
-            navController = navController,
-            sheet = sheet,
-            modifier =
-                Modifier
-                    .onPlaced(onTitleSlot)
-                    .graphicsLayer {
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        val slot = titleFlight.slot()
-                        if (slot == null) {
-                            // Landscape fades with its column; portrait waits for the slot.
-                            alpha = if (landscape) 1f else 0f
-                            return@graphicsLayer
-                        }
-                        // The mirror of FlyingMiniText: starts where (and as small as)
-                        // the mini-player text is, lands in place at full size.
-                        val djBlur = autoDjTitleBlurPx()
-                        val djBlurNorm = (djBlur / 24f).coerceIn(0f, 1f)
-                        alpha = titleFlight.crossfade() * (1f - lyrics()) * (1f - djBlurNorm * 0.25f)
-                        renderEffect = timerBlurEffect(djBlur)
-                        val rest = 1f - titleFlight.progress()
-                        val mini = titleFlight.miniText()
-                        val miniTop = mini.center.y - size.height / titleFlight.scale / 2f
-                        translationX = (mini.left - slot.left) * rest
-                        translationY = (miniTop - slot.top) * rest - lyrics() * LyricsRise.toPx()
-                        val scale = lerp(1f / titleFlight.scale, 1f, titleFlight.progress())
-                        scaleX = scale
-                        scaleY = scale
-                    },
-        )
+        val baseTitleModifier =
+            Modifier
+                .onPlaced(onTitleSlot)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    val slot = titleFlight.slot()
+                    if (slot == null) {
+                        // Landscape fades with its column; portrait waits for the slot.
+                        alpha = if (landscape) 1f else 0f
+                        return@graphicsLayer
+                    }
+                    // The mirror of FlyingMiniText: starts where (and as small as)
+                    // the mini-player text is, lands in place at full size.
+                    alpha = titleFlight.crossfade() * (1f - lyrics())
+                    val rest = 1f - titleFlight.progress()
+                    val mini = titleFlight.miniText()
+                    val miniTop = mini.center.y - size.height / titleFlight.scale / 2f
+                    translationX = (mini.left - slot.left) * rest
+                    translationY = (miniTop - slot.top) * rest - lyrics() * LyricsRise.toPx()
+                    val scale = lerp(1f / titleFlight.scale, 1f, titleFlight.progress())
+                    scaleX = scale
+                    scaleY = scale
+                }
+        val renderedDj = autoDjController.renderedTransition
+        if (renderedDj != null && !landscape) {
+            val outTitle = renderedDj.outgoingTitle.ifBlank { metadata.title }
+            val outArtists = renderedDj.outgoingArtists.ifEmpty { metadata.artists }
+            val inTitle = renderedDj.incomingTitle.ifBlank { metadata.title }
+            val inArtists = renderedDj.incomingArtists.ifEmpty { metadata.artists }
+            val incomingInteractive = metadata.id == renderedDj.incomingMediaId
+            Box(modifier = baseTitleModifier.fillMaxWidth()) {
+                PlayerTitleBlock(
+                    title = outTitle,
+                    artists = outArtists,
+                    navController = navController,
+                    sheet = sheet,
+                    interactive = !incomingInteractive,
+                    modifier =
+                        Modifier
+                            .zIndex(if (incomingInteractive) 0f else 1f)
+                            .graphicsLayer {
+                                val t =
+                                    AutoDjTransitionKinematics
+                                        .sample(
+                                            progress = autoDjController.progress.value,
+                                            durationMs = renderedDj.durationMs,
+                                            floatAmpFraction = 0f,
+                                        ).outgoingTitle
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                alpha = t.alpha
+                                translationY = t.translationYDp.dp.toPx()
+                                scaleX = t.scale
+                                scaleY = t.scale
+                                renderEffect = if (motionAllowed) timerBlurEffect(t.blurFraction * maxTitleBlurPx) else null
+                            },
+                )
+                PlayerTitleBlock(
+                    title = inTitle,
+                    artists = inArtists,
+                    navController = navController,
+                    sheet = sheet,
+                    interactive = incomingInteractive,
+                    modifier =
+                        Modifier
+                            .zIndex(if (incomingInteractive) 1f else 0f)
+                            .graphicsLayer {
+                                val t =
+                                    AutoDjTransitionKinematics
+                                        .sample(
+                                            progress = autoDjController.progress.value,
+                                            durationMs = renderedDj.durationMs,
+                                            floatAmpFraction = 0f,
+                                        ).incomingTitle
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                alpha = t.alpha
+                                translationY = t.translationYDp.dp.toPx()
+                                scaleX = t.scale
+                                scaleY = t.scale
+                                renderEffect = if (motionAllowed) timerBlurEffect(t.blurFraction * maxTitleBlurPx) else null
+                            },
+                )
+            }
+        } else {
+            PlayerTitleBlock(
+                title = metadata.title,
+                artists = metadata.artists,
+                navController = navController,
+                sheet = sheet,
+                modifier = baseTitleModifier,
+            )
+        }
     }
     val controls: @Composable ColumnScope.() -> Unit = {
         PlayerControls(
@@ -1319,7 +1426,7 @@ private fun PlayerContent(
             compact = landscape,
             lyrics = lyrics,
             shown = { sheet.isOpenOrOpening },
-            autoDjAccentBrush = autoDjAccentBrush,
+            autoDjAccentBrushProvider = autoDjAccentBrushProvider,
         )
     }
 
@@ -1584,14 +1691,16 @@ private fun NoArtworkMark(
 /** Title and artists; the title block the mini-player text flies into. */
 @Composable
 private fun PlayerTitleBlock(
-    metadata: MediaMetadata,
+    title: String,
+    artists: List<MediaMetadata.Artist>,
     navController: NavController,
     sheet: LiquidSheetState,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         VibraMarquee(
-            text = metadata.title,
+            text = title,
             style = VibraTextStyles.PlayerTitle,
             color = OnBackdrop,
             modifier = Modifier.fillMaxWidth(),
@@ -1601,7 +1710,8 @@ private fun PlayerTitleBlock(
             home = { ((1f - sheet.progress) / (1f - TitleCrossfadeEnd)).coerceIn(0f, 1f) },
         )
         PlayerArtists(
-            artists = metadata.artists,
+            artists = artists,
+            interactive = interactive,
             onArtist = { id ->
                 sheet.collapse()
                 navController.navigateToArtist(id)
@@ -1615,19 +1725,20 @@ private fun PlayerTitleBlock(
 private fun PlayerArtists(
     artists: List<MediaMetadata.Artist>,
     onArtist: (String) -> Unit,
+    interactive: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
     val currentOnArtist by rememberUpdatedState(onArtist)
     // A file without artist tags still gets its line, so the title never stands alone.
     val unknownArtist = stringResource(R.string.unknown_artist)
     val text =
-        remember(artists, unknownArtist) {
+        remember(artists, unknownArtist, interactive) {
             buildAnnotatedString {
                 if (artists.none { it.name.isNotBlank() }) append(unknownArtist)
                 artists.forEachIndexed { index, artist ->
                     if (index > 0) append(", ")
                     val id = artist.id
-                    if (id == null) {
+                    if (id == null || !interactive) {
                         append(artist.name)
                     } else {
                         withLink(
@@ -1656,7 +1767,7 @@ private fun PlayerProgressSection(
     isPlaying: Boolean,
     mediaId: String?,
     fillColor: Color,
-    fillBrush: Brush? = null,
+    fillBrushProvider: (() -> Brush?)? = null,
     shown: () -> Boolean,
 ) {
     val position = rememberPlaybackPosition(connection.player, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
@@ -1673,7 +1784,7 @@ private fun PlayerProgressSection(
         },
         trackColor = OnBackdrop.copy(alpha = 0.24f),
         fillColor = fillColor,
-        fillBrush = fillBrush,
+        fillBrushProvider = fillBrushProvider,
         wavy = isPlaying,
         waveMoving = shown,
     )
@@ -1720,7 +1831,7 @@ private fun PlayerControls(
     compact: Boolean,
     lyrics: () -> Float,
     shown: () -> Boolean,
-    autoDjAccentBrush: Brush? = null,
+    autoDjAccentBrushProvider: (() -> Brush?)? = null,
 ) {
     val haptics = rememberVibraHaptics()
     val accent = LocalPlayerAccent.current
@@ -1736,7 +1847,7 @@ private fun PlayerControls(
         isPlaying = nowPlaying.isPlaying,
         mediaId = metadata.id,
         fillColor = accent.color,
-        fillBrush = autoDjAccentBrush,
+        fillBrushProvider = autoDjAccentBrushProvider,
         shown = shown,
     )
 
@@ -1773,7 +1884,7 @@ private fun PlayerControls(
             onClick = connection::togglePlayPause,
             size = TransportPlayButton,
             containerColor = accent.color,
-            containerBrush = autoDjAccentBrush,
+            containerBrushProvider = autoDjAccentBrushProvider,
             contentColor = accent.on,
         )
         SkipButton(

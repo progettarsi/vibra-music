@@ -5,6 +5,7 @@
 package app.vibra.algo.profile
 
 import app.vibra.algo.AlgoTuning
+import app.vibra.algo.session.SessionState
 import app.vibra.algo.signal.Outcome
 import java.util.Random
 import kotlin.math.ln
@@ -27,14 +28,47 @@ data class ExploreState(val alpha: Double, val beta: Double) {
     }
 }
 
-/** Someone who replays a few songs starts near zero discoveries; someone who rarely repeats starts high. */
+/**
+ * Someone who replays a few songs starts near [AlgoTuning.EXPLORE_MIN]; someone with broad taste
+ * starts high. Above 30 plays a Heaps-law sublinear denominator (`30 * (plays/30)^0.75`) keeps
+ * large histories from artificially collapsing into a timid prior.
+ */
 internal fun explorePrior(distinctSongs: Int, plays: Int): ExploreState {
-    val variety = if (plays <= 0) 0.5 else (distinctSongs.toDouble() / plays).coerceIn(0.0, 1.0)
+    val variety =
+        if (plays <= 0) 0.5
+        else {
+            val expected = if (plays <= 30) plays.toDouble() else 30.0 * (plays / 30.0).pow(0.75)
+            (distinctSongs.toDouble() / expected).coerceIn(0.0, 1.0)
+        }
     val share = (AlgoTuning.EXPLORE_MAX * variety).coerceIn(AlgoTuning.EXPLORE_MIN, AlgoTuning.EXPLORE_MAX)
     return ExploreState(
         AlgoTuning.EXPLORE_PRIOR_STRENGTH * share,
         AlgoTuning.EXPLORE_PRIOR_STRENGTH * (1 - share),
     )
+}
+
+/**
+ * Dynamic discovery share for a queue draw: starts from Thompson sampling on the listener's
+ * long-term [state], then adapts live to the current [session] and [repeatAppetite]:
+ * - Accepted discoveries in this session create momentum (dare more).
+ * - Skipping familiar tracks signals boredom with the usual rotation (dare more).
+ * - Low repeat appetite in this moment gently raises exploration.
+ * - An anti-starvation floor keeps a quiet probe alive unless in cooldown or actively skipping
+ *   discoveries, so a historically timid profile can still discover a change of mood.
+ */
+internal fun dynamicDiscoveryShare(
+    state: ExploreState,
+    session: SessionState,
+    repeatAppetite: Double,
+    random: Random,
+): Double {
+    if (session.discoveryCooldown > 0) return 0.0
+    val sampled = sampleBeta(state.alpha, state.beta, random).coerceAtMost(AlgoTuning.EXPLORE_CAP)
+    val momentum = (session.discoveryAccepted * AlgoTuning.EXPLORE_ACCEPT_BOOST).coerceAtMost(AlgoTuning.EXPLORE_ACCEPT_BOOST_CAP)
+    val boredom = (session.familiarSkips * AlgoTuning.EXPLORE_BOREDOM_BOOST).coerceAtMost(AlgoTuning.EXPLORE_BOREDOM_BOOST_CAP)
+    val repeatShift = (0.5 - repeatAppetite.coerceIn(0.0, 1.0)) * AlgoTuning.EXPLORE_REPEAT_INFLUENCE
+    val adjusted = (sampled + momentum + boredom + repeatShift).coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
+    return if (session.discoverySkips == 0) maxOf(adjusted, AlgoTuning.EXPLORE_FLOOR) else adjusted
 }
 
 /** What a discovery's outcome adds; anything else leaves the counts alone. */

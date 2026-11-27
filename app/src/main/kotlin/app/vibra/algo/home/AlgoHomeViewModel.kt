@@ -270,7 +270,14 @@ class AlgoHomeViewModel
             showRotation: Boolean,
         ): List<AlgoHomeSection> {
             val session = algo.session
-            val context = ScoreContext(bucket, now)
+            val context =
+                ScoreContext(
+                    bucket = bucket,
+                    now = now,
+                    repeatAppetite = algo.profile.repeatAppetite(bucket),
+                    targetEnergy = algo.profile.preferredEnergy(bucket),
+                    targetBpm = algo.profile.preferredBpm(bucket),
+                )
 
             suspend fun pick(songs: List<MediaMetadata>): List<MediaMetadata> {
                 if (songs.size < MIN_SONGS) return emptyList()

@@ -221,4 +221,71 @@ class DjDeckDspProcessorTest {
         val echo1Db = DspTestHarness.measureRmsDbfs(out, 0.50, 0.56)
         assertTrue("Expected audible 500 ms first echo after isolated hit (> -35 dBFS), got $echo1Db dBFS", echo1Db > -35.0)
     }
+
+    @Test
+    fun `prepareStandbyMuted outputs exact silence on frame 0 even after prior BYPASS_DRY playback`() {
+        val bus = SharedTransitionBus()
+        val processor = DjDeckDspProcessor(deckIndex = 1, bus = bus)
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(48_000, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        processor.configure(fmt)
+        processor.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+
+        // Simulate prior playback on this deck in BYPASS_DRY (curDryFader = 1.0)
+        val loudSine = DspTestHarness.stereoSine(freqHz = 440.0, durationSec = 0.1, amplitude = 0.9f)
+        DspTestHarness.processStereo(processor, loudSine)
+
+        // Arm as standby muted WITHOUT flush (just like prepareStandbyDeckForTarget before prepare)
+        processor.prepareStandbyMuted(normalizationGain = 0.5f)
+        val preBufferedSine = DspTestHarness.stereoSine(freqHz = 440.0, durationSec = 0.1, amplitude = 0.9f)
+        val inBuf = java.nio.ByteBuffer.allocateDirect(preBufferedSine.frameCount * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until preBufferedSine.frameCount) {
+            inBuf.putShort((preBufferedSine.left[i] * 32767f).toInt().toShort())
+            inBuf.putShort((preBufferedSine.right[i] * 32767f).toInt().toShort())
+        }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+        val outBuf = processor.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var maxAbs = 0f
+        while (outBuf.remaining() >= 2) {
+            val s = kotlin.math.abs(outBuf.short / 32768f)
+            if (s > maxAbs) maxAbs = s
+        }
+        assertTrue("Expected exact digital silence on frame 0 after prepareStandbyMuted, got maxAbs=$maxAbs", maxAbs < 1e-4f)
+    }
+
+    @Test
+    fun `LoudnessCompensatorLimiter does not boost solo incoming track or blast on Beat 1 drop`() {
+        val limiter = LoudnessCompensatorLimiter()
+        limiter.configure(48_000)
+
+        // Quiet intro with partner silent (partnerRms = 0): must NOT boost solo track!
+        limiter.updateBusMakeup(
+            compensationActive = true,
+            compensationStrength = 1.0,
+            myRms = 0.04,
+            partnerRms = 0.0,
+            targetBusRms = 0.28,
+        )
+        var maxGainSolo = 0.0
+        for (i in 0 until 2_400) {
+            limiter.processStereoFrame(0.05, 0.05, 1.0)
+            maxGainSolo = maxOf(maxGainSolo, kotlin.math.abs(limiter.outL) / 0.05)
+        }
+        assertTrue("Solo track must not be boosted when partner is silent, got gain=$maxGainSolo", maxGainSolo <= 1.02)
+
+        // Even with active partner overlap, makeup must never exceed MAX_MAKEUP_LINEAR (+2.0 dB = 1.2589)
+        limiter.updateBusMakeup(
+            compensationActive = true,
+            compensationStrength = 1.0,
+            myRms = 0.10,
+            partnerRms = 0.10,
+            targetBusRms = 0.28,
+        )
+        var maxGainOverlap = 0.0
+        for (i in 0 until 4_800) {
+            limiter.processStereoFrame(0.10, 0.10, 1.0)
+            maxGainOverlap = maxOf(maxGainOverlap, kotlin.math.abs(limiter.outL) / 0.10)
+        }
+        assertTrue("Overlap makeup must stay <= +2.0 dB (1.26x), got $maxGainOverlap", maxGainOverlap <= 1.27)
+    }
 }

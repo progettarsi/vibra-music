@@ -11,6 +11,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
 import app.vibra.algo.db.AlgoDao
 import app.vibra.algo.db.AlgoSongFeature
+import app.vibra.algo.features.FeatureSource
+import app.vibra.algo.features.FeatureStatus
+import app.vibra.algo.features.LocalAudioFeatures
 import app.vibra.dj.analysis.LyricsVocalPrior
 import app.vibra.dj.analysis.VocalPrior
 import app.vibra.dj.db.DjTrackProfileDao
@@ -48,6 +51,7 @@ class AudioWindowDecoder(
     private val djDao: DjTrackProfileDao? = null,
     private val algoDao: AlgoDao? = null,
     private val lyricsLookup: (suspend (String) -> String?)? = null,
+    private val onAlgoFeaturesUpdated: ((String) -> Unit)? = null,
 ) {
     private val cache = LruCache<String, TrackWindowAnalysis>(64)
     private val analysisDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -156,6 +160,32 @@ class AudioWindowDecoder(
         return result
     }
 
+    /**
+     * Zero-network background helper for personalization: analyzes a track's head window ONLY if
+     * it is already cached on disk or local, populating `dj_track_profile` and `algo_song_feature`
+     * with real BPM and psychoacoustic energy even when Auto DJ is disabled.
+     */
+    suspend fun analyzeForAlgoIfCached(
+        mediaId: String,
+        uri: Uri?,
+        durationMs: Long?,
+    ) {
+        if (durationMs != null && durationMs > 0L && durationMs < MIN_ANALYZABLE_DURATION_MS) return
+        val dao = djDao
+        if (dao != null) {
+            val existing = runCatching { withContext(Dispatchers.IO) { dao.get(mediaId) } }.getOrNull()
+            if (existing != null) {
+                runCatching {
+                    withContext(Dispatchers.IO) { writeBackAlgoFeatures(mediaId, existing, System.currentTimeMillis()) }
+                }
+                return
+            }
+        }
+        val isLocal = uri?.scheme.equals("file", ignoreCase = true) || uri?.scheme.equals("content", ignoreCase = true)
+        if (!isLocal && pickCacheForMedia(mediaId) == null) return
+        analyzeHead(mediaId = mediaId, uri = if (isLocal) uri else null, durationMs = durationMs)
+    }
+
     fun clear() {
         synchronized(cache) { cache.evictAll() }
     }
@@ -197,7 +227,7 @@ class AudioWindowDecoder(
                 if (dbWriteCounter.incrementAndGet() % TRIM_INTERVAL == 0) {
                     dao.trimToLimit(DjTrackProfileEntity.MAX_CACHED_PROFILES)
                 }
-                writeBackAlgoFeaturesIfNull(mediaId, merged, nowMs)
+                writeBackAlgoFeatures(mediaId, merged, nowMs)
             }
         }.onFailure { t ->
             Timber.tag(TAG).d(t, "Failed to persist dj_track_profile for mediaId=%s", mediaId)
@@ -205,56 +235,49 @@ class AudioWindowDecoder(
     }
 
     /**
-     * Zero-cost personalization bonus: fills `bpm`, `energy`, and `loudness` in `algo_song_feature`
-     * strictly where currently `null`, preserving any existing metadata/MBID values.
+     * Zero-cost personalization upgrade: writes real on-device BPM, psychoacoustic energy, and
+     * LUFS into `algo_song_feature` under [FeatureSource.LOCAL_AUDIO], preserving existing MBID
+     * and source flags, and invalidates the feature store cache.
      */
-    private suspend fun writeBackAlgoFeaturesIfNull(
+    private suspend fun writeBackAlgoFeatures(
         mediaId: String,
         profile: DjTrackProfileEntity,
         nowMs: Long,
     ) {
         val aDao = algoDao ?: return
-        val bpm = profile.bpm?.takeIf { it in 40.0..240.0 }
-        val meanEnergy =
-            meanNormalizedByte(profile.headEnergyCurve)
-                ?: meanNormalizedByte(profile.tailEnergyCurve)
-        val loudness = (profile.headLufs ?: profile.tailLufs)?.toDouble()
-        if (bpm == null && meanEnergy == null && loudness == null) return
+        val estimate = LocalAudioFeatures.fromDjProfile(profile)
+        val bpm = estimate.bpm?.toDouble()
+        val energy = estimate.energy?.toDouble()
+        val loudness = estimate.loudnessDb?.toDouble()
+        if (bpm == null && energy == null && loudness == null) return
 
         val existing = aDao.features(listOf(mediaId)).firstOrNull()
-        if (existing != null) {
-            val needBpm = existing.bpm == null && bpm != null
-            val needEnergy = existing.energy == null && meanEnergy != null
-            val needLoudness = existing.loudness == null && loudness != null
-            if (!needBpm && !needEnergy && !needLoudness) return
-            aDao.upsertFeature(
+        val updated =
+            if (existing != null) {
+                val alreadyLocal = (existing.sources and FeatureSource.LOCAL_AUDIO) != 0
+                if (alreadyLocal && existing.bpm != null && existing.energy != null) return
                 existing.copy(
-                    bpm = existing.bpm ?: bpm,
-                    energy = existing.energy ?: meanEnergy,
-                    loudness = existing.loudness ?: loudness,
-                ),
-            )
-        } else {
-            aDao.upsertFeature(
+                    bpm = bpm ?: existing.bpm,
+                    energy = energy ?: existing.energy,
+                    loudness = loudness ?: existing.loudness,
+                    sources = existing.sources or FeatureSource.LOCAL_AUDIO,
+                    status = FeatureStatus.FOUND,
+                    fetchedAt = if (existing.fetchedAt > 0L) existing.fetchedAt else nowMs,
+                )
+            } else {
                 AlgoSongFeature(
                     songId = mediaId,
-                    energy = meanEnergy,
+                    energy = energy,
                     bpm = bpm,
                     loudness = loudness,
                     mbid = null,
-                    sources = 0,
-                    status = 0,
+                    sources = FeatureSource.LOCAL_AUDIO,
+                    status = FeatureStatus.FOUND,
                     fetchedAt = nowMs,
-                ),
-            )
-        }
-    }
-
-    private fun meanNormalizedByte(curve: ByteArray): Double? {
-        if (curve.isEmpty()) return null
-        var sum = 0.0
-        for (b in curve) sum += (b.toInt() and 0xFF) / 255.0
-        return (sum / curve.size).coerceIn(0.0, 1.0)
+                )
+            }
+        aDao.upsertFeature(updated)
+        onAlgoFeaturesUpdated?.invoke(mediaId)
     }
 
     private fun pickCacheForMedia(mediaId: String): Cache? {

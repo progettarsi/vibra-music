@@ -8,6 +8,7 @@ import app.vibra.algo.AlgoTuning
 import app.vibra.algo.db.AlgoAffinity
 import app.vibra.algo.db.AlgoDao
 import app.vibra.algo.db.AlgoExplore
+import app.vibra.algo.features.LocalAudioFeatures
 import app.vibra.algo.signal.Outcome
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.tanh
@@ -55,6 +56,10 @@ interface ProfileView {
 
 /** Where the appetite for repeats of a moment is kept in the explore table, next to its discoveries. */
 private const val REPEAT_BUCKET_OFFSET = 100
+
+/** Per-moment preferred energy (0..1) and normalized BPM (0..1), stored in `algo_explore` without migration. */
+private const val ENERGY_BUCKET_OFFSET = 200
+private const val BPM_BUCKET_OFFSET = 300
 
 /**
  * The taste profile in memory, mirrored to the database. Reads are lock-free from any thread;
@@ -205,17 +210,92 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
         dao.upsertExplore(rows)
     }
 
+    /** Preferred energy (0..1) learned for this moment of the week, or null if evidence is still thin. */
+    fun preferredEnergy(bucket: Int): Float? =
+        preferredNormalized(ENERGY_BUCKET_OFFSET, bucket)?.toFloat()
+
+    /** Preferred tempo (BPM) learned for this moment of the week, or null if evidence is still thin. */
+    fun preferredBpm(bucket: Int): Float? =
+        preferredNormalized(BPM_BUCKET_OFFSET, bucket)?.let { LocalAudioFeatures.denormalizeBpm(it) }
+
+    private fun preferredNormalized(offset: Int, bucket: Int): Double? {
+        val always = explore[offset + GLOBAL_BUCKET] ?: ExploreState.EMPTY
+        val moment = if (bucket == GLOBAL_BUCKET) ExploreState.EMPTY else explore[offset + bucket] ?: ExploreState.EMPTY
+        // Weight the current moment stronger than the global average once it has evidence.
+        val combined =
+            ExploreState(
+                alpha = 0.4 * always.alpha + moment.alpha,
+                beta = 0.4 * always.beta + moment.beta,
+            )
+        val total = combined.alpha + combined.beta
+        return if (total < AlgoTuning.AUDIO_PREF_MIN_WEIGHT) null else combined.mean
+    }
+
+    /** Records a positively received track's energy and/or BPM into the global and moment preferences. */
+    suspend fun addAudioPreference(bucket: Int, energy: Float?, bpm: Float?, weight: Double, now: Long) {
+        if (weight <= 0.0) return
+        val rows = ArrayList<AlgoExplore>(4)
+        if (energy != null && energy.isFinite()) {
+            val e = energy.toDouble().coerceIn(0.0, 1.0)
+            rows += updateMetricBucket(ENERGY_BUCKET_OFFSET, bucket, ExploreState(e, 1.0 - e), weight, now)
+        }
+        if (bpm != null && bpm in LocalAudioFeatures.MIN_VALID_BPM..LocalAudioFeatures.MAX_VALID_BPM) {
+            val b = LocalAudioFeatures.normalizeBpm(bpm)
+            rows += updateMetricBucket(BPM_BUCKET_OFFSET, bucket, ExploreState(b, 1.0 - b), weight, now)
+        }
+        if (rows.isNotEmpty()) dao.upsertExplore(rows)
+    }
+
+    private fun updateMetricBucket(
+        offset: Int,
+        bucket: Int,
+        evidence: ExploreState,
+        weight: Double,
+        now: Long,
+    ): List<AlgoExplore> {
+        val out = ArrayList<AlgoExplore>(2)
+        val globalKey = offset + GLOBAL_BUCKET
+        val always =
+            updateExplore(
+                explore[globalKey] ?: ExploreState.EMPTY,
+                evidence,
+                weight = weight * 0.5,
+                forget = AlgoTuning.AUDIO_PREF_FORGET,
+            )
+        explore[globalKey] = always
+        out += AlgoExplore(globalKey, always.alpha, always.beta, now)
+        if (bucket != GLOBAL_BUCKET) {
+            val key = offset + bucket
+            val moment =
+                updateExplore(
+                    explore[key] ?: ExploreState.EMPTY,
+                    evidence,
+                    weight = weight,
+                    forget = AlgoTuning.AUDIO_PREF_FORGET,
+                )
+            explore[key] = moment
+            out += AlgoExplore(key, moment.alpha, moment.beta, now)
+        }
+        return out
+    }
+
     /**
      * How far the profile can be trusted, 0..1. With few known songs "never heard" describes
      * nearly everything, so rules about discoveries are relaxed until the profile has grown.
+     *
+     * Imported library songs bootstrap familiarity up to [AlgoTuning.LIBRARY_CONFIDENCE_CAP],
+     * while full confidence requires real listening feedback so an imported library never locks
+     * out exploration on day one.
      */
     fun confidence(): Double {
         val heard = affinities.entries.count {
             it.key.kind == AffinityKind.SONG.code && it.key.bucket == GLOBAL_BUCKET && it.value.pos >= AlgoTuning.KNOWN_POSITIVE
         }
-        // A library says what the listener knows as surely as their plays do (overlap is not worth counting out).
-        val known = maxOf(heard, library.songs.size)
-        return (known / AlgoTuning.CONFIDENT_KNOWN_SONGS).coerceIn(0.0, 1.0)
+        val listeningConfidence = (heard / AlgoTuning.CONFIDENT_KNOWN_SONGS).coerceIn(0.0, 1.0)
+        val libraryConfidence =
+            (library.songs.size / AlgoTuning.CONFIDENT_LIBRARY_SONGS)
+                .coerceIn(0.0, AlgoTuning.LIBRARY_CONFIDENCE_CAP)
+        return maxOf(listeningConfidence, libraryConfidence)
     }
 
     /** Strongest entries of a kind, for the Home planner and the inspector. */
@@ -237,7 +317,12 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
     fun faded(limit: Int, now: Long): List<String> =
         affinities.entries
             .asSequence()
-            .filter { it.key.kind == AffinityKind.SONG.code && it.key.bucket == GLOBAL_BUCKET && it.value.pos >= 4.0 }
+            .filter {
+                it.key.kind == AffinityKind.SONG.code &&
+                    it.key.bucket == GLOBAL_BUCKET &&
+                    it.value.pos >= 4.0 &&
+                    plays.rest(it.key.ref, now) < 0.5
+            }
             .map { it.key.ref to decayed(it.value.score, now - it.value.updatedAt, AffinityKind.SONG.halfLifeMs) }
             .filter { it.second in 0.2..1.5 }
             .sortedByDescending { it.second }
