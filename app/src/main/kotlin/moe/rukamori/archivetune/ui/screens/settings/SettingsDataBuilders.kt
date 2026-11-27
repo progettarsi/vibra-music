@@ -25,6 +25,7 @@ fun buildSettingsGroups(
     val topics = listOf(
         Triple("account", R.drawable.account, R.string.account),
         Triple("player", R.drawable.music_note, R.string.settings_playback_audio),
+        Triple("modules", R.drawable.discover_tune, R.string.vibra_modules_title),
         Triple("storage", R.drawable.storage, R.string.settings_downloads_storage),
         Triple("lyrics", R.drawable.lyrics, R.string.lyrics),
         Triple("appearance", R.drawable.palette, R.string.appearance),

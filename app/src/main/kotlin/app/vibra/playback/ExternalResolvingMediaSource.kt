@@ -1,0 +1,314 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+package app.vibra.playback
+
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.DrmSessionManager
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.drm.ExoMediaDrm
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.MediaDrmCallback
+import androidx.media3.exoplayer.source.CompositeMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
+import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import app.vibra.modules.core.ExternalAudioStream
+import app.vibra.modules.core.ExternalResolveResult
+import app.vibra.modules.core.ExternalSourceRouter
+import app.vibra.modules.core.ExternalStreamDrm
+import app.vibra.modules.core.ExternalStreamFormat
+import app.vibra.modules.core.ExternalTrackQuery
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.db.MusicDatabase
+import moe.rukamori.archivetune.extensions.metadata
+import okhttp3.OkHttpClient
+import timber.log.Timber
+import java.io.IOException
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Wraps the native Media3 [MediaSource.Factory] with zero-overhead fast-path:
+ * when no external audio module is enabled (and the item isn't an explicit `extsrc:` item),
+ * it delegates directly to [baseFactory].
+ */
+@UnstableApi
+class ExternalAwareMediaSourceFactory(
+    private val context: android.content.Context,
+    private val baseFactory: MediaSource.Factory,
+    private val router: ExternalSourceRouter,
+    private val database: MusicDatabase,
+    private val baseOkHttpClient: OkHttpClient,
+    private val isMetered: () -> Boolean,
+) : MediaSource.Factory {
+
+    override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory =
+        apply { baseFactory.setDrmSessionManagerProvider(drmSessionManagerProvider) }
+
+    override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory =
+        apply { baseFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy) }
+
+    override fun getSupportedTypes(): IntArray = baseFactory.supportedTypes
+
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val scheme = mediaItem.localConfiguration?.uri?.scheme?.lowercase(Locale.US)
+        val isLocal = scheme == "content" || scheme == "file" || scheme == "android.resource"
+        val isPinnedExternal = mediaItem.mediaId.startsWith(EXT_PREFIX)
+        if (isLocal || (!isPinnedExternal && !router.hasActiveAudioSources())) {
+            return baseFactory.createMediaSource(mediaItem)
+        }
+        return ExternalResolvingMediaSource(
+            originalMediaItem = mediaItem,
+            baseFactory = baseFactory,
+            externalFactoryProvider = ::buildExternalFactory,
+            router = router,
+            database = database,
+            isMetered = isMetered,
+        )
+    }
+
+    private fun buildExternalFactory(
+        headers: Map<String, String>,
+        drmManager: DrmSessionManager?,
+    ): MediaSource.Factory {
+        val httpFactory = OkHttpDataSource.Factory(baseOkHttpClient).apply {
+            if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+        }
+        val dataFactory: DataSource.Factory = DefaultDataSource.Factory(context, httpFactory)
+        return DefaultMediaSourceFactory(dataFactory)
+            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
+            })
+            .apply {
+                if (drmManager != null) {
+                    setDrmSessionManagerProvider { drmManager }
+                }
+            }
+    }
+
+    companion object {
+        const val EXT_PREFIX = "extsrc:"
+    }
+}
+
+@UnstableApi
+private class ExternalResolvingMediaSource(
+    private val originalMediaItem: MediaItem,
+    private val baseFactory: MediaSource.Factory,
+    private val externalFactoryProvider: (Map<String, String>, DrmSessionManager?) -> MediaSource.Factory,
+    private val router: ExternalSourceRouter,
+    private val database: MusicDatabase,
+    private val isMetered: () -> Boolean,
+) : CompositeMediaSource<Void>() {
+
+    private var innerMediaSource: MediaSource? = null
+    private var timeline: Timeline? = null
+    @Volatile private var fetchError: IOException? = null
+    private var fetchScope = CoroutineScope(Dispatchers.IO + Job())
+    @Volatile private var playbackHandler: Handler? = null
+    private var generation = 0
+
+    override fun prepareSourceInternal(mediaTransferListener: androidx.media3.datasource.TransferListener?) {
+        super.prepareSourceInternal(mediaTransferListener)
+        playbackHandler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
+        val gen = ++generation
+        fetchScope.cancel()
+        fetchScope = CoroutineScope(Dispatchers.IO + Job())
+        fetchError = null
+
+        fetchScope.launch {
+            val mediaId = originalMediaItem.mediaId
+            if (mediaId.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)) {
+                resolvePinned(gen, mediaId)
+                return@launch
+            }
+
+            val query = buildQuery(mediaId)
+            if (query == null) {
+                prepareInner(gen, baseFactory, originalMediaItem)
+                return@launch
+            }
+
+            val route = runCatching {
+                router.routePlayback(mediaId = mediaId, query = query, isMetered = isMetered())
+            }.getOrElse {
+                Timber.w(it, "External route failed for %s", mediaId)
+                if (router.isYouTubeEnabled()) ExternalSourceRouter.Route.YouTube else ExternalSourceRouter.Route.Exhausted
+            }
+
+            when (route) {
+                is ExternalSourceRouter.Route.External -> prepareExternalStream(gen, mediaId, route.stream)
+                ExternalSourceRouter.Route.YouTube -> prepareInner(gen, baseFactory, originalMediaItem)
+                ExternalSourceRouter.Route.Exhausted -> {
+                    fetchError = IOException("No external or YouTube source available")
+                }
+            }
+        }
+    }
+
+    private suspend fun resolvePinned(gen: Int, mediaId: String) {
+        val rest = mediaId.removePrefix(ExternalAwareMediaSourceFactory.EXT_PREFIX)
+        val sep = rest.indexOf(':')
+        if (sep <= 0) {
+            fetchError = IOException("Invalid external track id")
+            return
+        }
+        val moduleId = rest.substring(0, sep)
+        val trackId = rest.substring(sep + 1)
+        val directUrl = originalMediaItem.localConfiguration?.uri?.toString()
+            ?.takeIf { it.startsWith("http", ignoreCase = true) }
+        when (val res = router.resolvePinned(mediaId, moduleId, trackId, directUrl, isMetered())) {
+            is ExternalResolveResult.Found -> prepareExternalStream(gen, mediaId, res.stream)
+            is ExternalResolveResult.NotFound -> fetchError = IOException(res.reason)
+            is ExternalResolveResult.Unavailable -> fetchError = IOException(res.reason)
+            ExternalResolveResult.BitChordAuthRequired -> fetchError = IOException("Requires official BitChord app")
+        }
+    }
+
+    private fun prepareExternalStream(gen: Int, mediaId: String, stream: ExternalAudioStream) {
+        val builder = originalMediaItem.buildUpon()
+            .setUri(Uri.parse(stream.url))
+            .setCustomCacheKey("ext:${stream.sourceId}:$mediaId")
+
+        val cleanUrl = stream.url.substringBefore('?')
+        when {
+            stream.format == ExternalStreamFormat.DASH || cleanUrl.endsWith(".mpd", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            stream.format == ExternalStreamFormat.HLS || cleanUrl.endsWith(".m3u8", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        val handler = playbackHandler ?: Handler(Looper.getMainLooper())
+        handler.post {
+            if (gen != generation) return@post
+            val drmManager = (stream.drm as? ExternalStreamDrm.Widevine)?.let(::buildWidevineManager)
+            val factory = externalFactoryProvider(stream.headers, drmManager)
+            val source = factory.createMediaSource(builder.build())
+            innerMediaSource = source
+            prepareChildSource(null, source)
+        }
+    }
+
+    private fun prepareInner(gen: Int, factory: MediaSource.Factory, item: MediaItem) {
+        val handler = playbackHandler ?: Handler(Looper.getMainLooper())
+        handler.post {
+            if (gen != generation) return@post
+            val source = factory.createMediaSource(item)
+            innerMediaSource = source
+            prepareChildSource(null, source)
+        }
+    }
+
+    private fun buildWidevineManager(widevine: ExternalStreamDrm.Widevine): DrmSessionManager? =
+        runCatching {
+            val callback = object : MediaDrmCallback {
+                override fun executeProvisionRequest(
+                    uuid: UUID,
+                    request: ExoMediaDrm.ProvisionRequest,
+                ): MediaDrmCallback.Response = throw UnsupportedOperationException("Widevine provisioning not supported")
+
+                override fun executeKeyRequest(
+                    uuid: UUID,
+                    request: ExoMediaDrm.KeyRequest,
+                ): MediaDrmCallback.Response =
+                    MediaDrmCallback.Response(widevine.acquireLicense(request.data))
+            }
+            DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .build(callback)
+        }.onFailure {
+            Timber.w(it, "Failed to initialize Widevine DrmSessionManager")
+        }.getOrNull()
+
+    private fun buildQuery(mediaId: String): ExternalTrackQuery? {
+        originalMediaItem.metadata?.let { itemMeta ->
+            val title = itemMeta.title.trim()
+            if (title.isNotEmpty()) {
+                return ExternalTrackQuery(
+                    title = title,
+                    artists = itemMeta.artists.map { it.name.trim() }.filter { it.isNotEmpty() },
+                    album = itemMeta.album?.title,
+                    durationMs = itemMeta.duration.takeIf { it > 0 }?.times(1000L),
+                    videoId = mediaId,
+                )
+            }
+        }
+        val meta = originalMediaItem.mediaMetadata
+        val metaTitle = meta.title?.toString()?.takeIf { it.isNotBlank() }
+        val metaArtist = meta.artist?.toString()?.takeIf { it.isNotBlank() }
+        if (metaTitle != null) {
+            val artists = metaArtist
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            return ExternalTrackQuery(
+                title = metaTitle,
+                artists = artists,
+                album = meta.albumTitle?.toString(),
+                videoId = mediaId,
+            )
+        }
+        val dbSong = runCatching { database.getSongByIdBlocking(mediaId) }.getOrNull() ?: return null
+        return ExternalTrackQuery(
+            title = dbSong.song.title,
+            artists = dbSong.artists.map { it.name },
+            album = dbSong.album?.title,
+            durationMs = dbSong.song.duration.takeIf { it > 0 }?.times(1000L),
+            videoId = mediaId,
+        )
+    }
+
+    override fun maybeThrowSourceInfoRefreshError() {
+        fetchError?.let { throw it }
+        super.maybeThrowSourceInfoRefreshError()
+    }
+
+    override fun onChildSourceInfoRefreshed(
+        childSourceId: Void?,
+        mediaSource: MediaSource,
+        newTimeline: Timeline,
+    ) {
+        timeline = newTimeline
+        refreshSourceInfo(newTimeline)
+    }
+
+    override fun createPeriod(id: MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod =
+        checkNotNull(innerMediaSource).createPeriod(id, allocator, startPositionUs)
+
+    override fun releasePeriod(mediaPeriod: MediaPeriod) {
+        innerMediaSource?.releasePeriod(mediaPeriod)
+    }
+
+    override fun releaseSourceInternal() {
+        generation++
+        fetchScope.cancel()
+        innerMediaSource = null
+        timeline = null
+        super.releaseSourceInternal()
+    }
+
+    override fun getMediaItem(): MediaItem = originalMediaItem
+}

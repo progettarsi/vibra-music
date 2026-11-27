@@ -441,6 +441,18 @@ fun NavGraphBuilder.navigationBuilder(
         PlayerSettings(navController)
             }
     }
+    // Vibra: external modules & addons (Mochy + BitChord).
+    composable("settings/modules") {
+        moe.rukamori.archivetune.ui.component.EnginePageSurface {
+            app.vibra.modules.ui.ModulesSettingsScreen(navController)
+        }
+    }
+    composable("settings/modules/{moduleId}") { backStackEntry ->
+        val moduleId = android.net.Uri.decode(backStackEntry.arguments?.getString("moduleId").orEmpty())
+        moe.rukamori.archivetune.ui.component.EnginePageSurface {
+            app.vibra.modules.ui.ModuleDetailScreen(navController, moduleId)
+        }
+    }
 
     composable("settings/storage") {
         moe.rukamori.archivetune.ui.component.EnginePageSurface {

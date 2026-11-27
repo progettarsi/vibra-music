@@ -64,6 +64,9 @@ class OnlineSearchViewModel
         savedStateHandle: SavedStateHandle,
         private val loadAiContentFilterPolicy: LoadAiContentFilterPolicyUseCase,
         private val filterAiContent: FilterAiContentUseCase,
+        // Vibra: external module catalog search.
+        private val externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
+        private val moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
     ) : ViewModel() {
         val query =
             decodeOnlineSearchQuery(
@@ -72,6 +75,18 @@ class OnlineSearchViewModel
         val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
         var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
         val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+
+        // Vibra: external catalog search state.
+        val hasExternalSearchModules: Boolean
+            get() = moduleRegistry.entries.value.any {
+                it.isActiveAudio && it.module is app.vibra.modules.core.CatalogSearchCapability
+            }
+        var externalTracks by mutableStateOf<List<app.vibra.modules.core.ExternalCatalogTrack>>(emptyList())
+            private set
+        var externalLoading by mutableStateOf(false)
+            private set
+        var externalLoaded by mutableStateOf(false)
+            private set
 
         // Vibra: what failed to load, with the message to show for it. A key absent from
         // here and from the pages above is still loading.
@@ -97,6 +112,10 @@ class OnlineSearchViewModel
         }
 
         private suspend fun load(selectedFilter: YouTube.SearchFilter?) {
+            if (selectedFilter?.value == EXTERNAL_FILTER_VALUE) {
+                loadExternalIfNeeded()
+                return
+            }
             if (selectedFilter == null) {
                 viewModelScope.launch {
                     loadSummaryIfNeeded()
@@ -127,7 +146,25 @@ class OnlineSearchViewModel
 
         fun retry() {
             failedLoads.clear()
+            if (filter.value?.value == EXTERNAL_FILTER_VALUE) {
+                externalLoaded = false
+            }
             viewModelScope.launch { load(filter.value) }
+        }
+
+        private suspend fun loadExternalIfNeeded() {
+            if (externalLoaded || externalLoading) return
+            externalLoading = true
+            try {
+                externalTracks = externalSourceRouter.searchCatalogs(query)
+                externalLoaded = true
+            } finally {
+                externalLoading = false
+            }
+        }
+
+        companion object {
+            const val EXTERNAL_FILTER_VALUE = "VIBRA_EXTERNAL"
         }
 
         private fun recordFailure(

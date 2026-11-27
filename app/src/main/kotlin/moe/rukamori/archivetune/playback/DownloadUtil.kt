@@ -99,6 +99,8 @@ class DownloadUtil
         private val resolveAudioStream: ResolveAudioStreamUseCase,
         private val downloadFallback: app.vibra.playback.DownloadFallbackResolver,
         private val networkMonitor: moe.rukamori.archivetune.network.NetworkMonitor,
+        // Vibra: external module/addon download router.
+        private val externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
     ) {
         private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
         private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -395,6 +397,28 @@ class DownloadUtil
 
         private fun resolveDownloadDataSpec(dataSpec: DataSpec): DataSpec {
             val mediaId = dataSpec.key ?: throw IOException("Download has no media id")
+            // Vibra: prefer eligible external download modules when enabled before YouTube.
+            if (externalSourceRouter.hasActiveAudioSources() && recoveryPlans[mediaId] == null) {
+                val dbSong = runCatching { database.getSongByIdBlocking(mediaId) }.getOrNull()
+                if (dbSong != null) {
+                    val query = app.vibra.modules.core.ExternalTrackQuery(
+                        title = dbSong.song.title,
+                        artists = dbSong.artists.map { it.name },
+                        album = dbSong.album?.title,
+                        durationMs = dbSong.song.duration.takeIf { it > 0 }?.times(1000L),
+                        videoId = mediaId,
+                    )
+                    val route = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                        runCatching { externalSourceRouter.routeDownload(query) }.getOrNull()
+                    }
+                    if (route is app.vibra.modules.core.ExternalSourceRouter.Route.External) {
+                        return dataSpec.buildUpon()
+                            .setUri(route.stream.url.toUri())
+                            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + route.stream.headers)
+                            .build()
+                    }
+                }
+            }
             val request = createDownloadStreamRequest(mediaId)
             val resolved =
                 try {

@@ -392,6 +392,7 @@ dependencies {
 
     implementation(libs.media3)
     implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
+    implementation("androidx.media3:media3-exoplayer-dash:${libs.versions.media3.get()}")
     implementation(libs.media3.session)
     implementation(libs.car.app)
     implementation(libs.media3.okhttp)
@@ -425,6 +426,8 @@ dependencies {
     implementation(project(":shazamkit"))
     implementation(project(":spotifycore"))
     implementation(project(":morideobfuscator"))
+    implementation(project(":module-bridge"))
+    implementation(libs.quickjs.kt)
     implementation("com.materialkolor:material-kolor:5.0.1")
 
     implementation(libs.webkit)

@@ -61,7 +61,12 @@ class LyricsHelper
     constructor(
         @ApplicationContext private val context: Context,
         private val networkConnectivity: NetworkConnectivityObserver,
+        // Vibra: dynamic lyrics providers from enabled external modules.
+        private val moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
     ) {
+        init {
+            moduleRegistry.onLyricsChanged = { clearCache() }
+        }
         private val baseProviders =
             listOf(
                 BetterLyricsProvider,
@@ -409,12 +414,38 @@ class LyricsHelper
             val rest = baseProviders.filterNot { it in userOrdered }
             val paxsenixEnabled = preferences[EnablePaxsenixLyricsKey] ?: true
             val paxsenixApiKeyConfigured = !preferences[PaxsenixApiKeyKey].isNullOrBlank()
-            return (userOrdered + rest).distinct().filter { provider ->
+            val baseOrdered = (userOrdered + rest).distinct().filter { provider ->
                 val providerEnabled = providerPreferenceKeys[provider]?.let { preferences[it] } ?: true
                 val paxsenixProviderEnabled =
                     provider !in paxsenixProviders || (paxsenixEnabled && paxsenixApiKeyConfigured)
                 providerEnabled && paxsenixProviderEnabled
             }
+            // Vibra: include active external module lyrics providers.
+            val moduleProviders = moduleRegistry.activeLyricsModules().map { (modName, cap) ->
+                object : LyricsProvider {
+                    override val name: String = modName
+                    override fun isEnabled(context: Context): Boolean = true
+                    override suspend fun getLyrics(
+                        id: String,
+                        title: String,
+                        artist: String,
+                        album: String?,
+                        duration: Int,
+                    ): Result<String> = runCatching {
+                        val text = cap.lyrics(
+                            app.vibra.modules.core.ExternalTrackQuery(
+                                title = title,
+                                artists = artist.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                                album = album,
+                                durationMs = duration.takeIf { it > 0 }?.times(1000L),
+                                videoId = id,
+                            ),
+                        ) ?: throw NoSuchElementException("No lyrics from $modName")
+                        text
+                    }
+                }
+            }
+            return (moduleProviders + baseOrdered)
         }
 
         fun clearCache() {

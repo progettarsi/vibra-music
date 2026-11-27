@@ -477,6 +477,8 @@ class MusicService :
     @Inject lateinit var algo: app.vibra.algo.AlgoEngine
     private var algoAudioAnalysisJob: Job? = null
     private var algoLastLocalUri: Uri? = null
+    // Vibra: external module/addon source router (Mochy + BitChord).
+    @Inject lateinit var externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter
     private var playbackErrorRecoveryJob: Job? = null
     private var nextHistorySessionToken = 0L
     private var currentHistorySessionToken = 0L
@@ -4789,6 +4791,35 @@ class MusicService :
         return false
     }
 
+    override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+        super.onTracksChanged(tracks)
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        if (mediaId !in externalSourceRouter.activeStreamInfo.value) return
+        val audioFormat = tracks.groups
+            .asSequence()
+            .filter { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            .flatMap { group ->
+                (0 until group.length).asSequence()
+                    .filter { group.isTrackSelected(it) }
+                    .map { group.getTrackFormat(it) }
+            }
+            .firstOrNull() ?: return
+        val bitDepth = when (audioFormat.pcmEncoding) {
+            C.ENCODING_PCM_16BIT -> 16
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+            else -> null
+        }
+        externalSourceRouter.updateDecodedFormat(
+            mediaId = mediaId,
+            mimeType = audioFormat.sampleMimeType ?: audioFormat.containerMimeType,
+            codecs = audioFormat.codecs,
+            sampleRateHz = audioFormat.sampleRate.takeIf { it > 0 },
+            bitrateBps = audioFormat.bitrate.takeIf { it > 0 },
+            bitDepth = bitDepth,
+        )
+    }
+
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
         reason: Int,
@@ -5825,13 +5856,23 @@ class MusicService :
             }
         }.getOrDefault(false)
 
-    private fun createMediaSourceFactory() =
-        DefaultMediaSourceFactory(
+    private fun createMediaSourceFactory(): androidx.media3.exoplayer.source.MediaSource.Factory {
+        val baseFactory = DefaultMediaSourceFactory(
             createDataSourceFactory(),
             DefaultExtractorsFactory(),
         ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
             override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
         })
+        // Vibra: route eligible items through enabled external audio modules before YouTube.
+        return app.vibra.playback.ExternalAwareMediaSourceFactory(
+            context = this,
+            baseFactory = baseFactory,
+            router = externalSourceRouter,
+            database = database,
+            baseOkHttpClient = mediaOkHttpClient,
+            isMetered = ::isLowDataModeActive,
+        )
+    }
 
     private class SchemeRoutingDataSource(
         private val selectFactory: (DataSpec) -> DataSource.Factory,

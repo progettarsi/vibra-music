@@ -357,17 +357,24 @@ private fun AudioCard(
         detail.value?.let { detail.labelRes to it }
     }.toMap()
     val itag = fields[R.string.media_info_itag]
+    val externalSource = fields[R.string.vibra_modules_audio_source]
+    val badgeText = externalSource ?: itag?.let { "itag $it" }
+    val badgeLabel = if (externalSource != null) {
+        stringResource(R.string.vibra_modules_audio_source)
+    } else {
+        stringResource(R.string.media_info_itag)
+    }
     InfoCard(
         title = stringResource(R.string.vibra_media_info_audio),
         grouped = state !is MediaInfoState.Success || fields.size > 1,
-        trailing = itag?.let { value ->
+        trailing = badgeText?.let { value ->
             {
                 InfoPill(
-                    text = "itag $value",
+                    text = value,
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     textColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     height = 24.dp,
-                    modifier = Modifier.copyValue(stringResource(R.string.media_info_itag), value, onCopy),
+                    modifier = Modifier.copyValue(badgeLabel, externalSource ?: itag, onCopy),
                 )
             }
         },
