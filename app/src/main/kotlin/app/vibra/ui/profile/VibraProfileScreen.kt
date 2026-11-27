@@ -19,7 +19,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,12 +68,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -86,11 +87,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraModalHost
 import app.vibra.ui.components.MediaCardKind
@@ -98,8 +101,8 @@ import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurredHeader
+import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraElevation
-import app.vibra.ui.components.VibraFloatingTopBar
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGridLinkCard
@@ -107,6 +110,9 @@ import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraModalEntry
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
+import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
+import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -228,14 +234,29 @@ fun VibraProfileScreen(
 
     val backdropHaze = rememberHazeState()
     val scrollFeedHaze = rememberHazeState()
+    val morphDistance = 176.dp
+    val headerState =
+        rememberVibraCollapsibleHeaderState(
+            listState = listState,
+            morphDistance = morphDistance,
+            enabled = !editing,
+        )
     val contentDimAlpha by animateFloatAsState(
         targetValue = if (editing) 0.28f else 1f,
         animationSpec = VibraMotion.dialog(),
         label = "profileEditDim",
     )
 
-    Box(modifier = Modifier.fillMaxSize().background(VibraNoir.Back)) {
-        // Layer 0 + Layer 1 (source for floating topbar & edge fade)
+    BoxWithConstraints(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(VibraNoir.Back)
+                .vibraCollapsibleHeaderPointerWatcher(headerState),
+    ) {
+        val viewportWidth = maxWidth
+
+        // Layer 0 + Layer 1 (source for morphing topbar & edge fade)
         Box(
             modifier =
                 Modifier
@@ -275,9 +296,13 @@ fun VibraProfileScreen(
                                 bottom = bottomPadding + 20.dp,
                             ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = travel.fillMaxSize(),
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .nestedScroll(headerState.nestedScrollConnection)
+                                .then(travel),
                     ) {
-                        // 1. Profile Header (switches smoothly between Profile Page & Profile · edit)
+                        // 1. Dynamic header spacer in view mode (0 recompositions!), or inline Profile · edit
                         item(key = "profile_header") {
                             AnimatedContent(
                                 targetState = editing,
@@ -293,13 +318,14 @@ fun VibraProfileScreen(
                                         onSaved = { editing = false },
                                     )
                                 } else {
-                                    ProfileViewHeaderSection(
-                                        style = style,
-                                        effectiveName = effectiveName,
-                                        effectiveAvatar = effectiveAvatar,
-                                        signedIn = signedIn,
-                                        onConnectClick = { showConnectModal = true },
-                                        onEditClick = { editing = true },
+                                    Spacer(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .vibraCollapsibleHeaderSpacer(
+                                                state = headerState,
+                                                compactHeight = 72.dp,
+                                                morphDistance = morphDistance,
+                                            ),
                                     )
                                 }
                             }
@@ -361,26 +387,21 @@ fun VibraProfileScreen(
             }
         }
 
-        // Layer 2: Floating < Back TopBar (hidden in edit mode where Cancel / Save take over)
+        // Layer 2: Choreographed Morphing Profile Header (avatar + username glide into 3-slot 48 dp TopBar)
         if (!editing) {
-            val density = LocalDensity.current
-            val triggerPx = with(density) { 80.dp.toPx() }
             CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
-                VibraFloatingTopBar(
+                MorphingProfileHeader(
+                    viewportWidth = viewportWidth,
+                    topPadding = topPadding,
+                    style = style,
+                    effectiveName = effectiveName,
+                    effectiveAvatar = effectiveAvatar,
+                    signedIn = signedIn,
+                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
                     onBack = { navController.navigateUp() },
-                    title = effectiveName,
-                    artworkUrl = effectiveAvatar,
-                    artworkShape = style.shape.polygon.toShape(),
-                    scrollProgress = {
-                        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                        if (first == null) {
-                            0f
-                        } else if (first.index > 0) {
-                            1f
-                        } else {
-                            (-first.offset / triggerPx).coerceIn(0f, 1f)
-                        }
-                    },
+                    onExpandToHero = { headerState.expandToHero() },
+                    onConnectClick = { showConnectModal = true },
+                    onEditClick = { editing = true },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -389,66 +410,185 @@ fun VibraProfileScreen(
 }
 
 @Composable
-private fun ProfileViewHeaderSection(
+private fun MorphingProfileHeader(
+    viewportWidth: Dp,
+    topPadding: Dp,
     style: ProfileStyleState,
     effectiveName: String,
     effectiveAvatar: String?,
     signedIn: Boolean,
+    scrollProgress: () -> Float,
+    onBack: () -> Unit,
+    onExpandToHero: () -> Unit,
     onConnectClick: () -> Unit,
     onEditClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+    val density = LocalDensity.current
+    val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+    val viewportWidthPx = with(density) { viewportWidth.toPx() }
+    val statusTopPx = with(density) { topPadding.toPx() }
+
+    val avatarSize = 107.dp
+    val avatarSizePx = with(density) { avatarSize.toPx() }
+    val collapsedAvatarSizePx = with(density) { 28.dp.toPx() }
+    val endAvatarScale = collapsedAvatarSizePx / avatarSizePx
+
+    // Structured 48 dp TopBar rail midline (statusTop + 10 dp + 24 dp = statusTop + 34 dp)
+    val railTopPx = statusTopPx + with(density) { 10.dp.toPx() }
+    val railCenterY = railTopPx + with(density) { (VibraDimens.TopBarButtonHeight * 0.5f).toPx() }
+
+    var backWidthPx by remember { mutableIntStateOf(0) }
+    var titleWidthPx by remember { mutableIntStateOf(0) }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+
+    val endTitleScale = 18f / 26f // 26 sp Bold in hero -> 18 sp in structured TopBar rail
+    val collapsedGapPx = with(density) { 8.dp.toPx() }
+    val minSlotGapPx = with(density) { 12.dp.toPx() }
+
+    // Computed exact 3-slot horizontal coordinates on the TopBar rail (centered when room allows,
+    // strictly cleared by 12 dp from `< Back` and right gutter for longer usernames).
+    val collapsedGroupW = collapsedAvatarSizePx + collapsedGapPx + titleWidthPx * endTitleScale
+    val minGroupX = gutterPx + backWidthPx + minSlotGapPx
+    val maxGroupX = (viewportWidthPx - gutterPx - collapsedGroupW).coerceAtLeast(minGroupX)
+    val avatarEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(minGroupX, maxGroupX)
+    val titleEndX = avatarEndX + collapsedAvatarSizePx + collapsedGapPx
+
+    val avatarStartX = gutterPx
+    val avatarStartY = statusTopPx + with(density) { 68.dp.toPx() }
+    val avatarEndY = railCenterY - avatarSizePx * 0.5f
+
+    val titleStartX = gutterPx + avatarSizePx + with(density) { 18.dp.toPx() }
+    val titleMaxWidth = (viewportWidth - VibraDimens.Gutter * 2 - avatarSize - 18.dp).coerceAtLeast(120.dp)
+    val titleStartY = avatarStartY + (avatarSizePx - titleHeightPx) * 0.5f
+    val titleEndY = railCenterY - titleHeightPx * 0.5f
+
+    val outline = rememberLiquidMorphShape(target = style.shape.polygon, speed = LiquidSpeed.Slow)
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        // Progressive top edge blur & 6-stop smooth fade dissolving scrolled cards behind TopBar
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = topPadding + 132.dp,
+            modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
+        )
+
+        // Slot 1 (Left): `< Back` glass pill on structured 48 dp rail
+        Box(
+            modifier =
+                Modifier
+                    .onSizeChanged { backWidthPx = it.width }
+                    .graphicsLayer {
+                        translationX = gutterPx
+                        translationY = railTopPx
+                    },
         ) {
-            val outline = rememberLiquidMorphShape(target = style.shape.polygon, speed = LiquidSpeed.Slow)
-            Box(
-                modifier =
-                    Modifier
-                        .size(107.dp)
-                        .avatarFlightSource(url = effectiveAvatar, shape = style.shape.polygon)
-                        .clip(outline)
-                        .background(Color(0xFF26262A)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (effectiveAvatar != null) {
-                    VibraArtwork(
-                        url = effectiveAvatar,
-                        shape = RectangleShape,
-                        sizePx = 360,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(R.drawable.person),
-                        contentDescription = null,
-                        tint = VibraNoir.Accent,
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-            }
-            Text(
-                text = effectiveName,
-                style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, fontWeight = FontWeight.Bold),
-                color = VibraNoir.Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).semantics { heading() },
+            VibraGlassPillButton(
+                text = stringResource(R.string.vibra_back),
+                icon = VibraIcons.Back,
+                onClick = onBack,
+                height = VibraDimens.TopBarButtonHeight,
+                iconSize = 18.dp,
+                useRealBlur = true,
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Morphing Avatar: 107 dp hero -> 28 dp on TopBar rail beside username
+        Box(
+            modifier =
+                Modifier
+                    .size(avatarSize)
+                    .graphicsLayer {
+                        val t = scrollProgress().coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        translationX = lerpFloat(avatarStartX, avatarEndX, t)
+                        translationY = lerpFloat(avatarStartY, avatarEndY, t)
+                        val s = lerpFloat(1f, endAvatarScale, t)
+                        scaleX = s
+                        scaleY = s
+                    }.avatarFlightSource(url = effectiveAvatar, shape = style.shape.polygon)
+                    .clip(outline)
+                    .background(Color(0xFF26262A))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = scrollProgress() > 0.5f,
+                        onClick = onExpandToHero,
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (effectiveAvatar != null) {
+                VibraArtwork(
+                    url = effectiveAvatar,
+                    shape = RectangleShape,
+                    sizePx = 360,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    painter = painterResource(R.drawable.person),
+                    contentDescription = null,
+                    tint = VibraNoir.Accent,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+        }
+
+        // Morphing Username: 26 sp Bold (compact enough for longer names) -> 18 sp in TopBar rail
+        Text(
+            text = effectiveName,
+            style =
+                MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 30.sp,
+                ),
+            color = VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+                Modifier
+                    .widthIn(max = titleMaxWidth)
+                    .onSizeChanged {
+                        titleWidthPx = it.width
+                        titleHeightPx = it.height
+                    }.graphicsLayer {
+                        val t = scrollProgress().coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        translationX = lerpFloat(titleStartX, titleEndX, t)
+                        translationY = lerpFloat(titleStartY, titleEndY, t)
+                        val s = lerpFloat(1f, endTitleScale, t)
+                        scaleX = s
+                        scaleY = s
+                    }.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = scrollProgress() > 0.5f,
+                        onClick = onExpandToHero,
+                    ).semantics { heading() },
+        )
+
+        // Hero Action Row (`Connect/Account` + `Edit`): glides upward & fades out cleanly on collapse
+        val actionsStartY = statusTopPx + with(density) { 187.dp.toPx() }
+        val actionsEndY = statusTopPx + with(density) { 136.dp.toPx() }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier =
+                Modifier.graphicsLayer {
+                    val t = scrollProgress().coerceIn(0f, 1f)
+                    translationX = gutterPx
+                    translationY = lerpFloat(actionsStartY, actionsEndY, t)
+                    alpha = (1f - t * 3.8f).coerceIn(0f, 1f)
+                },
+        ) {
+            val actionsInteractive = scrollProgress() < 0.25f
             VibraGlassPillButton(
                 text = if (signedIn) stringResource(R.string.account) else stringResource(R.string.vibra_connect),
                 icon = VibraIcons.Login,
                 height = 53.dp,
                 iconSize = 20.dp,
                 useRealBlur = true,
+                enabled = actionsInteractive,
                 onClick = onConnectClick,
             )
             VibraGlassIconButton(
@@ -457,11 +597,18 @@ private fun ProfileViewHeaderSection(
                 size = 53.dp,
                 iconSize = 20.dp,
                 useRealBlur = true,
+                enabled = actionsInteractive,
                 onClick = onEditClick,
             )
         }
     }
 }
+
+private fun lerpFloat(
+    start: Float,
+    end: Float,
+    fraction: Float,
+): Float = start + (end - start) * fraction
 
 @Composable
 private fun ProfileEditHeaderSection(
@@ -721,19 +868,9 @@ private fun QuickStatisticsBento(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
-                    modifier = Modifier.size(102.dp),
+                    modifier = Modifier.size(94.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            brush =
-                                Brush.radialGradient(
-                                    colors = listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
-                                    center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                    radius = size.minDimension * 0.54f,
-                                ),
-                        )
-                    }
                     if (topArtistThumb != null) {
                         VibraArtwork(
                             url = topArtistThumb,

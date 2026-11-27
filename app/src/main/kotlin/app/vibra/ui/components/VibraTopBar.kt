@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -75,101 +77,127 @@ fun VibraFloatingTopBar(
         if (showTopFadeOnScroll) {
             VibraEdgeFade(
                 edge = EdgePosition.Top,
-                height = statusTop + 116.dp,
+                height = statusTop + 132.dp,
                 modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
             )
         }
-        Box(
+        // Structured 3-slot TopBar rail (48 dp height, 12 dp minimum inter-slot clearance,
+        // optically centered title+cover clamped strictly inside available left/right bounds).
+        Layout(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
                     .height(VibraDimens.TopBarButtonHeight),
-        ) {
-            // Left slot
-            Box(modifier = Modifier.align(Alignment.CenterStart)) {
-                when {
-                    leadingContent != null -> leadingContent()
-                    onBack != null && showBackLabel ->
-                        VibraGlassPillButton(
-                            text = stringResource(R.string.vibra_back),
-                            icon = VibraIcons.Back,
-                            onClick = onBack,
-                            height = VibraDimens.TopBarButtonHeight,
-                            iconSize = 18.dp,
-                            useRealBlur = true,
-                        )
-                    onBack != null ->
-                        VibraGlassIconButton(
-                            icon = VibraIcons.Back,
-                            contentDescription = stringResource(R.string.vibra_back),
-                            onClick = onBack,
-                            size = VibraDimens.TopBarButtonHeight,
-                            iconSize = 20.dp,
-                            useRealBlur = true,
-                        )
-                }
-            }
-
-            // Center slot: naked cover + title (no glass pill around title, matching Figma 1:1)
-            if (title.isNotEmpty()) {
-                Row(
-                    modifier =
-                        Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 96.dp)
-                            .graphicsLayer {
-                                val p = scrollProgress().coerceIn(0f, 1f)
-                                alpha = p
-                                translationY = (1f - p) * 6.dp.toPx()
-                            },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            content = {
+                Box(modifier = Modifier.layoutId("left")) {
                     when {
-                        artworkUrl != null -> {
-                            VibraArtwork(
-                                url = artworkUrl,
-                                shape = artworkShape,
-                                sizePx = SmallArtworkPx,
-                                modifier = Modifier.size(28.dp),
+                        leadingContent != null -> leadingContent()
+                        onBack != null && showBackLabel ->
+                            VibraGlassPillButton(
+                                text = stringResource(R.string.vibra_back),
+                                icon = VibraIcons.Back,
+                                onClick = onBack,
+                                height = VibraDimens.TopBarButtonHeight,
+                                iconSize = 18.dp,
+                                useRealBlur = true,
                             )
-                        }
+                        onBack != null ->
+                            VibraGlassIconButton(
+                                icon = VibraIcons.Back,
+                                contentDescription = stringResource(R.string.vibra_back),
+                                onClick = onBack,
+                                size = VibraDimens.TopBarButtonHeight,
+                                iconSize = 20.dp,
+                                useRealBlur = true,
+                            )
+                    }
+                }
 
-                        leadingGlyphRes != null -> {
-                            androidx.compose.material3.Icon(
-                                painter = androidx.compose.ui.res.painterResource(leadingGlyphRes),
-                                contentDescription = null,
-                                tint = VibraNoir.Accent,
-                                modifier = Modifier.size(20.dp),
+                Box(modifier = Modifier.layoutId("center")) {
+                    if (title.isNotEmpty()) {
+                        Row(
+                            modifier =
+                                Modifier.graphicsLayer {
+                                    val p = scrollProgress().coerceIn(0f, 1f)
+                                    alpha = p
+                                    translationY = (1f - p) * 6.dp.toPx()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            when {
+                                artworkUrl != null -> {
+                                    VibraArtwork(
+                                        url = artworkUrl,
+                                        shape = artworkShape,
+                                        sizePx = SmallArtworkPx,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+
+                                leadingGlyphRes != null -> {
+                                    androidx.compose.material3.Icon(
+                                        painter = androidx.compose.ui.res.painterResource(leadingGlyphRes),
+                                        contentDescription = null,
+                                        tint = VibraNoir.Accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = title,
+                                style = titleStyle,
+                                color = VibraNoir.Accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() },
                             )
                         }
                     }
-                    Text(
-                        text = title,
-                        style = titleStyle,
-                        color = VibraNoir.Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
                 }
-            }
 
-            // Right slot: contextual action
-            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                when {
-                    trailingContent != null -> trailingContent()
-                    onMoreClick != null ->
-                        VibraGlassIconButton(
-                            icon = VibraIcons.MenuDots,
-                            contentDescription = moreContentDescription,
-                            onClick = onMoreClick,
-                            size = VibraDimens.TopBarButtonHeight,
-                            iconSize = 20.dp,
-                            useRealBlur = true,
-                        )
+                Box(modifier = Modifier.layoutId("right")) {
+                    when {
+                        trailingContent != null -> trailingContent()
+                        onMoreClick != null ->
+                            VibraGlassIconButton(
+                                icon = VibraIcons.MenuDots,
+                                contentDescription = moreContentDescription,
+                                onClick = onMoreClick,
+                                size = VibraDimens.TopBarButtonHeight,
+                                iconSize = 20.dp,
+                                useRealBlur = true,
+                            )
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val leftPlaceable = measurables.first { it.layoutId == "left" }.measure(loose)
+            val rightPlaceable = measurables.first { it.layoutId == "right" }.measure(loose)
+
+            val gapPx = 12.dp.roundToPx()
+            val totalW = constraints.maxWidth
+            val minCenterX = if (leftPlaceable.width > 0) leftPlaceable.width + gapPx else 0
+            val maxCenterX = totalW - (if (rightPlaceable.width > 0) rightPlaceable.width + gapPx else 0)
+            val maxCenterW = (maxCenterX - minCenterX).coerceAtLeast(0)
+
+            val centerPlaceable =
+                measurables
+                    .first { it.layoutId == "center" }
+                    .measure(loose.copy(maxWidth = maxCenterW))
+
+            val barH = constraints.maxHeight
+            layout(totalW, barH) {
+                leftPlaceable.placeRelative(0, (barH - leftPlaceable.height) / 2)
+                rightPlaceable.placeRelative(totalW - rightPlaceable.width, (barH - rightPlaceable.height) / 2)
+                if (centerPlaceable.width > 0) {
+                    val idealX = (totalW - centerPlaceable.width) / 2
+                    val maxX = (maxCenterX - centerPlaceable.width).coerceAtLeast(minCenterX)
+                    val centerX = idealX.coerceIn(minCenterX, maxX)
+                    centerPlaceable.placeRelative(centerX, (barH - centerPlaceable.height) / 2)
                 }
             }
         }

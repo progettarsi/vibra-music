@@ -41,28 +41,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -74,7 +66,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -107,6 +98,9 @@ import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.isLikedSongsPlaylistId
+import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
+import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
+import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
@@ -117,7 +111,6 @@ import app.vibra.ui.theme.VibraNoir
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -338,170 +331,16 @@ fun VibraHomeScreen(
         }
 
         val density = LocalDensity.current
-        val compactHeaderPx = with(density) { 82.dp.toPx() }
-        val morphDistancePx = with(density) { 172.dp.toPx() }
-        val dragResistance = 0.72f
-        val snapThreshold = 0.34f
-
-        // ── Symmetric Two-State Interactive Header Physics (0f = Hero, 1f = Compact TopBar) ──
-        //  • Scrubbing down from 0f: follows the finger with gentle 0.72× resistance.
-        //    - Releasing past 34% (or a downward flick) completes smoothly to 1f (never stops halfway).
-        //    - Reversing back above 34% before release scrubs smoothly back to 0f with the same resistance.
-        //  • Scrubbing up from 1f (at top of feed): exact mirror behavior!
-        //    - Flings returning to top of feed stop cleanly at 1f (compact topbar).
-        //    - Deliberately dragging down from top scrubs 1f → 0f with 0.72× resistance:
-        //      releasing past 34% open (<= 0.66f) completes smoothly to 0f; reversing back above 0.66f returns to 1f.
-        // Persist headerProgress across back-stack navigation (just like rememberLazyListState)
-        // and self-heal to 1f whenever the restored LazyColumn is already scrolled below the top.
-        var headerProgress by rememberSaveable {
-            mutableFloatStateOf(
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) 1f else 0f,
+        val morphDistance = 172.dp
+        val morphDistancePx = with(density) { morphDistance.toPx() }
+        val headerState =
+            rememberVibraCollapsibleHeaderState(
+                listState = listState,
+                morphDistance = morphDistance,
             )
-        }
-        LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-            if ((listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) && headerProgress < 1f) {
-                headerProgress = 1f
-            }
-        }
-        var gestureStartTarget by remember { mutableFloatStateOf(0f) }
-        var gestureActive by remember { mutableStateOf(false) }
-        var startedFromCollapsed by remember { mutableStateOf(false) }
-        var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-        val animateHeaderTo: (target: Float, velocityPerSec: Float) -> Unit = { target, velocityPerSec ->
-            settleJob?.cancel()
-            val clampedTarget = target.coerceIn(0f, 1f)
-            val startVal = headerProgress
-            if (abs(startVal - clampedTarget) < 0.001f) {
-                headerProgress = clampedTarget
-            } else {
-                settleJob =
-                    scope.launch {
-                        val anim = Animatable(startVal)
-                        anim.animateTo(
-                            targetValue = clampedTarget,
-                            animationSpec =
-                                spring(
-                                    dampingRatio = 0.90f,
-                                    stiffness = 380f,
-                                ),
-                            initialVelocity = velocityPerSec.coerceIn(-4f, 4f),
-                        ) {
-                            headerProgress = value
-                        }
-                        headerProgress = clampedTarget
-                    }
-            }
-        }
-
-        val settleHeader: (velocityY: Float) -> Unit = { velocityY ->
-            val p = headerProgress
-            if (p in 0.001f..0.999f) {
-                val target =
-                    if (gestureStartTarget < 0.5f) {
-                        // Started from Expanded Hero (0f): cross 34% or flick up-finger (negative y) -> 1f
-                        if (p >= snapThreshold || velocityY < -420f) 1f else 0f
-                    } else {
-                        // Started from Collapsed TopBar (1f): mirror! cross 66% (34% open) or flick down-finger -> 0f
-                        if (p <= (1f - snapThreshold) || velocityY > 420f) 0f else 1f
-                    }
-                val normalizedVel = (-velocityY * dragResistance) / morphDistancePx
-                animateHeaderTo(target, normalizedVel)
-            }
-            gestureActive = false
-            startedFromCollapsed = false
-        }
-
-        val expandToHero: () -> Unit = {
-            gestureActive = false
-            startedFromCollapsed = false
-            scope.launch {
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                    listState.animateScrollToItem(0, 0)
-                }
-                animateHeaderTo(0f, 0f)
-            }
-        }
-
-        val symmetricHeaderNestedScroll =
-            remember(listState, morphDistancePx) {
-                object : NestedScrollConnection {
-                    override fun onPreScroll(
-                        available: Offset,
-                        source: NestedScrollSource,
-                    ): Offset {
-                        if (available.y == 0f) return Offset.Zero
-                        val atFeedTop =
-                            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-
-                        // Ignore fling momentum on the header so scrolling back to top lands cleanly on topbar
-                        if (source != NestedScrollSource.UserInput) {
-                            return Offset.Zero
-                        }
-
-                        if (!gestureActive) {
-                            settleJob?.cancel()
-                            gestureActive = true
-                            gestureStartTarget = if (headerProgress >= 0.5f) 1f else 0f
-                            startedFromCollapsed = gestureStartTarget >= 0.5f
-                        }
-
-                        // Scrolling DOWN (finger moving UP, available.y < 0): scrub 0f -> 1f with gentle resistance
-                        if (available.y < 0f && headerProgress < 1f) {
-                            val deltaP = (-available.y * dragResistance) / morphDistancePx
-                            val nextP = (headerProgress + deltaP).coerceIn(0f, 1f)
-                            val consumedY = -((nextP - headerProgress) * morphDistancePx / dragResistance)
-                            headerProgress = nextP
-                            return Offset(0f, consumedY)
-                        }
-
-                        // Scrolling UP (finger moving DOWN, available.y > 0) at top of feed: mirror scrub 1f -> 0f
-                        if (available.y > 0f && atFeedTop) {
-                            if (headerProgress > 0f) {
-                                val deltaP = (available.y * dragResistance) / morphDistancePx
-                                val nextP = (headerProgress - deltaP).coerceIn(0f, 1f)
-                                val consumedY = ((headerProgress - nextP) * morphDistancePx / dragResistance)
-                                headerProgress = nextP
-                                // If gesture started collapsed and reached 0f, absorb excess on THIS swipe
-                                // so opening the hero doesn't accidentally fire pull-to-refresh on the same drag.
-                                return if (startedFromCollapsed && nextP <= 0.001f) {
-                                    Offset(0f, available.y)
-                                } else {
-                                    Offset(0f, consumedY)
-                                }
-                            } else if (startedFromCollapsed) {
-                                return Offset(0f, available.y)
-                            }
-                        }
-
-                        return Offset.Zero
-                    }
-
-                    override suspend fun onPreFling(available: Velocity): Velocity {
-                        val p = headerProgress
-                        if (p in 0.001f..0.999f) {
-                            settleHeader(available.y)
-                            // Consume fling during header settle so the LazyColumn doesn't jitter or overshoot
-                            return Velocity(0f, available.y)
-                        }
-                        gestureActive = false
-                        startedFromCollapsed = false
-                        return Velocity.Zero
-                    }
-                }
-            }
-
-        // Bulletproof pointer-up & scroll-idle settle: guarantees headerProgress can NEVER stay halfway
-        LaunchedEffect(listState) {
-            snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
-                if (!inProgress && headerProgress in 0.001f..0.999f && settleJob?.isActive != true) {
-                    settleHeader(0f)
-                }
-            }
-        }
-
-        val scrollProgress: () -> Float = { headerProgress.coerceIn(0f, 1f) }
-        val scrollOffsetPx: () -> Float = { -headerProgress.coerceIn(0f, 1f) * morphDistancePx }
+        val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
+        val scrollOffsetPx: () -> Float = { -headerState.progress.coerceIn(0f, 1f) * morphDistancePx }
 
         // 2-tier sibling Haze architecture (zero self-recursion):
         // - backdropHaze: background + tilted 3x3 blurred grid + edge glows -> blurs glass cards
@@ -514,24 +353,7 @@ fun VibraHomeScreen(
                 Modifier
                     .fillMaxSize()
                     .background(VibraNoir.Back)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            var wasPressed = false
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Final)
-                                val anyPressed = event.changes.any { it.pressed }
-                                if (wasPressed && !anyPressed) {
-                                    if (headerProgress in 0.001f..0.999f && settleJob?.isActive != true) {
-                                        settleHeader(0f)
-                                    } else {
-                                        gestureActive = false
-                                        startedFromCollapsed = false
-                                    }
-                                }
-                                wasPressed = anyPressed
-                            }
-                        }
-                    },
+                    .vibraCollapsibleHeaderPointerWatcher(headerState),
         ) {
             val viewportWidth = maxWidth
             val headerHeight = (maxHeight * 0.50f).coerceIn(390.dp, 460.dp)
@@ -574,7 +396,7 @@ fun VibraHomeScreen(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .nestedScroll(symmetricHeaderNestedScroll)
+                                .nestedScroll(headerState.nestedScrollConnection)
                                 .then(travel)
                                 .graphicsLayer {
                                     val r = reloadReveal.value
@@ -603,14 +425,11 @@ fun VibraHomeScreen(
                             Spacer(
                                 Modifier
                                     .fillMaxWidth()
-                                    .layout { measurable, constraints ->
-                                        val h =
-                                            (compactHeaderPx + (1f - headerProgress) * morphDistancePx)
-                                                .roundToInt()
-                                                .coerceAtLeast(0)
-                                        val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                                        layout(placeable.width, h) { placeable.place(0, 0) }
-                                    },
+                                    .vibraCollapsibleHeaderSpacer(
+                                        state = headerState,
+                                        compactHeight = 82.dp,
+                                        morphDistance = morphDistance,
+                                    ),
                             )
                         }
 
@@ -740,7 +559,7 @@ fun VibraHomeScreen(
                     topPadding = topPadding,
                     logoState = logoState,
                     scrollProgress = scrollProgress,
-                    onLogoClick = expandToHero,
+                    onLogoClick = { headerState.expandToHero() },
                     onPlayForYou = playForYou,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
@@ -768,24 +587,31 @@ private fun MorphingHomeHeader(
     val logoWidth = 62.dp
     val logoHeight = 43.dp
     val logoWidthPx = with(density) { logoWidth.toPx() }
+    val logoHeightPx = with(density) { logoHeight.toPx() }
+    val playHeightPx = with(density) { VibraDimens.PillButtonHeight.toPx() }
 
-    // Measured width of "For You" at 36 sp so we can center it mathematically at scale 0.75
+    // Structured 48 dp TopBar rail midline (statusTop + 10 dp + 24 dp = statusTop + 34 dp)
+    val railCenterY = statusTopPx + with(density) { (10.dp + VibraDimens.TopBarButtonHeight * 0.5f).toPx() }
+
+    // Measured width & height of "For You" at 36 sp so we can center it optically on the rail midline
     var titleWidthPx by remember { mutableIntStateOf(0) }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    var playWidthPx by remember { mutableIntStateOf(0) }
 
     Box(modifier = modifier.fillMaxWidth()) {
         // Progressive top edge blur & smooth 6-stop cubic fade dissolving scrolled feed behind topbar
         VibraEdgeFade(
             edge = EdgePosition.Top,
-            height = topPadding + 156.dp,
+            height = topPadding + 148.dp,
             modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
         )
 
         // 1. Official Vibra wave logo with pre-redesign liquid refresh animation:
-        //    Centered top (62×43) -> glides & scales smoothly to top-left (scale 0.74)
+        //    Centered top (62×43) -> glides & scales smoothly to top-left on the 48 dp rail midline
         val logoStartX = (viewportWidthPx - logoWidthPx) * 0.5f
         val logoEndX = gutterPx + with(density) { 4.dp.toPx() }
         val logoStartY = statusTopPx + with(density) { 36.dp.toPx() }
-        val logoEndY = statusTopPx + with(density) { 18.dp.toPx() }
+        val logoEndY = railCenterY - logoHeightPx * 0.5f
         Box(
             modifier =
                 Modifier
@@ -812,10 +638,11 @@ private fun MorphingHomeHeader(
         }
 
         // 2. "For You" title:
-        //    Hero left (36 sp Bold) -> glides & scales smoothly to centered topbar (scale 0.75 = 27 sp)
+        //    Hero left (36 sp Bold) -> glides & scales smoothly onto the structured TopBar rail midline
         val titleStartX = gutterPx
         val titleStartY = statusTopPx + with(density) { 178.dp.toPx() }
-        val titleEndY = statusTopPx + with(density) { 16.dp.toPx() }
+        val endTitleScale = 0.72f
+        val endPlayScale = 48f / 56f
         Text(
             text = stringResource(R.string.vibra_for_you),
             style =
@@ -827,15 +654,22 @@ private fun MorphingHomeHeader(
             color = VibraNoir.Accent,
             modifier =
                 Modifier
-                    .onSizeChanged { titleWidthPx = it.width }
+                    .onSizeChanged {
+                        titleWidthPx = it.width
+                        titleHeightPx = it.height
+                    }
                     .graphicsLayer {
                         val t = scrollProgress().coerceIn(0f, 1f)
                         transformOrigin = TransformOrigin(0f, 0.5f)
-                        val s = lerpFloat(1f, 0.75f, t)
+                        val s = lerpFloat(1f, endTitleScale, t)
                         val scaledTitleW = titleWidthPx * s
-                        val endX = ((viewportWidthPx - scaledTitleW) * 0.5f).coerceAtLeast(gutterPx + 54.dp.toPx())
+                        val gapPx = 12.dp.toPx()
+                        val minX = logoEndX + logoWidthPx * 0.74f + gapPx
+                        val maxX = (viewportWidthPx - gutterPx - playWidthPx * endPlayScale - gapPx - scaledTitleW).coerceAtLeast(minX)
+                        val endX = ((viewportWidthPx - scaledTitleW) * 0.5f).coerceIn(minX, maxX)
+                        val endY = railCenterY - titleHeightPx * 0.5f
                         translationX = lerpFloat(titleStartX, endX, t)
-                        translationY = lerpFloat(titleStartY, titleEndY, t)
+                        translationY = lerpFloat(titleStartY, endY, t)
                         scaleX = s
                         scaleY = s
                     }.semantics { heading() },
@@ -864,19 +698,20 @@ private fun MorphingHomeHeader(
         )
 
         // 3. Frosted glass "Play" button:
-        //    Hero right (56 dp) -> glides & scales smoothly to compact topbar right (scale 0.785 = ~44 dp)
+        //    Hero right (56 dp) -> glides & scales smoothly to 48 dp on the TopBar rail midline
         val playStartY = statusTopPx + with(density) { 186.dp.toPx() }
-        val playEndY = statusTopPx + with(density) { 10.dp.toPx() }
+        val playEndY = railCenterY - playHeightPx * 0.5f
         Box(
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = VibraDimens.Gutter)
+                    .onSizeChanged { playWidthPx = it.width }
                     .graphicsLayer {
                         val t = scrollProgress().coerceIn(0f, 1f)
                         transformOrigin = TransformOrigin(1f, 0.5f)
                         translationY = lerpFloat(playStartY, playEndY, t)
-                        val s = lerpFloat(1f, 0.785f, t)
+                        val s = lerpFloat(1f, endPlayScale, t)
                         scaleX = s
                         scaleY = s
                     },
