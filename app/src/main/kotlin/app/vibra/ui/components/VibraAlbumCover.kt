@@ -18,11 +18,15 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,9 +38,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -45,15 +52,45 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
 
+/** Distinguishes media items on square/circular covers and places a type icon before visible titles. */
+enum class MediaCardKind {
+    Song,
+    Album,
+    Playlist,
+    Artist,
+    ;
+
+    @get:DrawableRes
+    val badgeIconRes: Int
+        get() =
+            when (this) {
+                Song -> VibraIcons.MusicNote
+                Album -> R.drawable.album
+                Playlist -> VibraIcons.List
+                Artist -> R.drawable.person
+            }
+
+    @get:DrawableRes
+    val defaultFallbackIcon: Int
+        get() =
+            when (this) {
+                Song -> R.drawable.music_note
+                Album -> R.drawable.album
+                Playlist -> R.drawable.queue_music
+                Artist -> R.drawable.artist
+            }
+}
+
 /**
- * Unified 1:1 square cover component matching Figma "new album cover" (Node 59439:8363):
- * - Applies uniformly to albums, playlists, and songs wherever they appear as square tiles.
- * - [compact] = false: overlaid title + subtitle at bottom-start over a bottom-half black fade.
- * - [compact] = true: full-bleed cover + 1 dp hairline stroke only (nested Bento / QuickGrid cells).
- * - [cornerRadius] follows container nesting: 22 dp at screen level, 11–12 dp when nested inside a glass card.
+ * Unified 1:1 cover component matching Figma "new album cover" (Node 59439:8363):
+ * - Artists render with a circular cover ([CircleShape]); Albums, Playlists, and Songs use
+ *   rounded squares ([cornerRadius] = 22 dp at screen level, 11–12 dp when nested inside glass cards).
+ * - [compact] = false: bottom dark gradient + media-type icon before the title + 1-line subtitle.
+ * - [compact] = true: full-bleed cover + 1 dp hairline stroke only.
  */
 @Composable
 fun VibraAlbumCover(
@@ -63,11 +100,12 @@ fun VibraAlbumCover(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    kind: MediaCardKind = MediaCardKind.Album,
     compact: Boolean = false,
     cornerRadius: Dp = VibraDimens.GlassRadius,
     titleSize: TextUnit = 16.sp,
     titleWeight: FontWeight = FontWeight.SemiBold,
-    @DrawableRes fallbackIcon: Int = R.drawable.album,
+    @DrawableRes fallbackIcon: Int = kind.defaultFallbackIcon,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -77,7 +115,8 @@ fun VibraAlbumCover(
         animationSpec = VibraMotion.press(),
         label = "albumCoverScale",
     )
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val isArtist = kind == MediaCardKind.Artist
+    val shape: Shape = remember(isArtist, cornerRadius) { if (isArtist) CircleShape else RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier =
@@ -115,7 +154,6 @@ fun VibraAlbumCover(
         )
 
         if (!compact && title.isNotBlank()) {
-            // Bottom-half dark scrim matching Figma's multiply gradient to pure black
             Box(
                 modifier =
                     Modifier
@@ -132,23 +170,44 @@ fun VibraAlbumCover(
             Column(
                 modifier =
                     Modifier
-                        .align(Alignment.BottomStart)
+                        .align(if (isArtist) Alignment.BottomCenter else Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(
+                            horizontal = if (isArtist) 18.dp else 14.dp,
+                            vertical = if (isArtist) 14.dp else 12.dp,
+                        ),
+                horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(
-                    text = title,
-                    style =
-                        MaterialTheme.typography.titleMedium.copy(
-                            fontSize = titleSize,
-                            fontWeight = titleWeight,
-                            lineHeight = (titleSize.value + 4f).sp,
-                        ),
-                    color = VibraNoir.Accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement =
+                        if (isArtist) {
+                            Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                        } else {
+                            Arrangement.spacedBy(5.dp)
+                        },
+                ) {
+                    Icon(
+                        painter = painterResource(kind.badgeIconRes),
+                        contentDescription = null,
+                        tint = VibraNoir.Accent.copy(alpha = 0.88f),
+                        modifier = Modifier.size(if (titleSize.value >= 20f) 16.dp else 13.dp),
+                    )
+                    Text(
+                        text = title,
+                        style =
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontSize = titleSize,
+                                fontWeight = titleWeight,
+                                lineHeight = (titleSize.value + 4f).sp,
+                            ),
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
+                    )
+                }
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
@@ -156,12 +215,13 @@ fun VibraAlbumCover(
                         color = VibraNoir.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
                     )
                 }
             }
         }
 
-        // Crisp 1 dp 10% white inner perimeter stroke (always on top of image + scrim)
+        // Crisp 1 dp 10% white perimeter stroke on top of artwork + scrim
         Box(
             modifier =
                 Modifier

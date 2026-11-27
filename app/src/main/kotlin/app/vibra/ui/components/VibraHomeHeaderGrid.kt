@@ -22,17 +22,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -55,20 +58,23 @@ import kotlinx.coroutines.withContext
 @Immutable
 private data class CachedHeaderGrid(
     val bitmap: ImageBitmap,
-    val ambientTop: Color,
-    val ambientMid: Color,
+    val ambientLeft: Color,
+    val ambientRight: Color,
+    val ambientLower: Color,
 )
 
 private val HeaderGridCache = LruCache<String, CachedHeaderGrid>(6)
 
 /**
  * 1:1 Figma Homepage Header (Node 59412:6804 + background art):
- * - Spans the upper half of the screen ([headerHeight] ~ 50% viewport).
- * - Renders a tilted (-7.29 deg) 3x3 grid of up to 9 suggested covers with a smooth
- *   progressive blur from radius 10 (top) to radius 30 (bottom), pre-composited once
- *   off the UI thread and cached in [HeaderGridCache] for 0 ms GPU blur cost during scroll.
- * - Also casts a soft ambient color glow behind the feed below so glass cards pick up
- *   living cover color ("Il colore arriva dalla copertina", DESIGN.md).
+ * - Spans the upper half of the screen with a silky alpha-masked dissolve (BlendMode.DstIn)
+ *   so there is NEVER a hard horizontal cut at mid-screen.
+ * - Renders a tilted (-7.29 deg) 3x3 grid of up to 9 suggested covers with progressive
+ *   top-to-bottom blur from radius 10 to radius 30, pre-composited once in [HeaderGridCache].
+ * - Casts vibrant ambient color glows extracted from the covers across the background and
+ *   vertical edges so glass surfaces catch living color.
+ * - During pull-to-refresh ([pullProgress]), responds with a gentle elastic zoom without
+ *   ever detaching or clipping the top edge.
  */
 @Composable
 fun VibraHomeHeaderGrid(
@@ -76,6 +82,7 @@ fun VibraHomeHeaderGrid(
     headerHeight: Dp,
     scrollProgress: () -> Float,
     scrollOffsetPx: () -> Float,
+    pullProgress: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -131,9 +138,10 @@ fun VibraHomeHeaderGrid(
                         drawRoundedCoverTile(canvas, bmp, dst, corner, srcPaint)
                     }
 
-                    // Extract rich ambient tones before blurring
-                    val ambientTop = extractAmbientColor(bitmaps[0])
-                    val ambientMid = extractAmbientColor(bitmaps[bitmaps.size / 2])
+                    // Extract vibrant high-chroma ambient tones for living glow & vertical edges
+                    val ambientLeft = extractVibrantAmbient(bitmaps[0], fallback = Color(0xFF7B4DFF))
+                    val ambientRight = extractVibrantAmbient(bitmaps[bitmaps.size / 2], fallback = Color(0xFFFF4D6D))
+                    val ambientLower = extractVibrantAmbient(bitmaps.last(), fallback = Color(0xFF2F80ED))
 
                     // Progressive blur: blend radius 10 (top) smoothly into radius 30 (bottom)
                     val topBlur = base.copy(Bitmap.Config.ARGB_8888, true)
@@ -149,8 +157,9 @@ fun VibraHomeHeaderGrid(
 
                     CachedHeaderGrid(
                         bitmap = blended.asImageBitmap(),
-                        ambientTop = ambientTop,
-                        ambientMid = ambientMid,
+                        ambientLeft = ambientLeft,
+                        ambientRight = ambientRight,
+                        ambientLower = ambientLower,
                     )
                 }
             }
@@ -160,35 +169,93 @@ fun VibraHomeHeaderGrid(
         }
     }
 
-    val topGlow = cached?.ambientTop ?: Color(0xFF3A2A55)
-    val midGlow = cached?.ambientMid ?: Color(0xFF23324D)
+    val leftGlow = cached?.ambientLeft ?: Color(0xFF6B3FA0)
+    val rightGlow = cached?.ambientRight ?: Color(0xFFB33B5E)
+    val lowerGlow = cached?.ambientLower ?: Color(0xFF28588A)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Subtle living ambient backdrop behind the entire feed ("background art" in Figma)
+        // Living ambient glows behind the feed and along left/right vertical edges
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to topGlow.copy(alpha = 0.24f),
-                            0.38f to midGlow.copy(alpha = 0.16f),
-                            0.72f to topGlow.copy(alpha = 0.08f),
-                            1.0f to VibraNoir.Back,
-                        ),
-                    ),
+                    .drawWithContent {
+                        drawContent()
+                        // Upper-left radial bloom
+                        drawRect(
+                            brush =
+                                Brush.radialGradient(
+                                    colors = listOf(leftGlow.copy(alpha = 0.34f), Color.Transparent),
+                                    center = Offset(size.width * 0.08f, size.height * 0.24f),
+                                    radius = size.width * 0.95f,
+                                ),
+                        )
+                        // Upper-right radial bloom
+                        drawRect(
+                            brush =
+                                Brush.radialGradient(
+                                    colors = listOf(rightGlow.copy(alpha = 0.30f), Color.Transparent),
+                                    center = Offset(size.width * 0.94f, size.height * 0.38f),
+                                    radius = size.width * 0.90f,
+                                ),
+                        )
+                        // Mid-lower left edge glow so cards & edges keep living color while scrolling
+                        drawRect(
+                            brush =
+                                Brush.radialGradient(
+                                    colors = listOf(lowerGlow.copy(alpha = 0.24f), Color.Transparent),
+                                    center = Offset(size.width * 0.05f, size.height * 0.72f),
+                                    radius = size.width * 0.85f,
+                                ),
+                        )
+                        // Subtle right vertical edge aura
+                        drawRect(
+                            brush =
+                                Brush.radialGradient(
+                                    colors = listOf(leftGlow.copy(alpha = 0.20f), Color.Transparent),
+                                    center = Offset(size.width * 0.98f, size.height * 0.84f),
+                                    radius = size.width * 0.78f,
+                                ),
+                        )
+                    },
         )
 
-        // Upper half-screen tilted (-7.29 deg) 3x3 progressive-blurred cover grid
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(headerHeight)
-                    .clipToBounds(),
-        ) {
-            val img = cached?.bitmap
-            if (img != null) {
+        // Upper half-screen tilted (-7.29 deg) 3x3 grid dissolved via true DstIn alpha mask (ZERO hard cut!)
+        val img = cached?.bitmap
+        if (img != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(headerHeight + 130.dp)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                            val p = scrollProgress().coerceIn(0f, 1f)
+                            val pull = pullProgress().coerceIn(0f, 1.5f)
+                            // Gentle breathing zoom on pull-to-refresh (never cuts the top edge!)
+                            val s = 1f + pull * 0.045f
+                            scaleX = s
+                            scaleY = s
+                            translationY = (scrollOffsetPx() * 0.24f).coerceAtMost(0f) + pull * 10.dp.toPx()
+                            alpha = (0.58f - 0.42f * p).coerceIn(0.12f, 0.65f)
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // Multi-stop smooth fade to 0% alpha well before the bottom boundary
+                            drawRect(
+                                brush =
+                                    Brush.verticalGradient(
+                                        0.0f to Color.White,
+                                        0.30f to Color.White,
+                                        0.52f to Color.White.copy(alpha = 0.68f),
+                                        0.72f to Color.White.copy(alpha = 0.26f),
+                                        0.88f to Color.White.copy(alpha = 0.05f),
+                                        1.0f to Color.Transparent,
+                                    ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+            ) {
                 Image(
                     bitmap = img,
                     contentDescription = null,
@@ -196,32 +263,13 @@ fun VibraHomeHeaderGrid(
                     modifier =
                         Modifier
                             .align(Alignment.TopCenter)
-                            .requiredSize(540.dp)
-                            .offset(y = (-96).dp)
+                            .requiredSize(580.dp)
+                            .offset(y = (-90).dp)
                             .graphicsLayer {
                                 rotationZ = -7.29f
-                                val p = scrollProgress().coerceIn(0f, 1f)
-                                translationY = (scrollOffsetPx() * 0.30f).coerceAtMost(0f)
-                                // Matches Figma: opacity 0.45 at top -> 0.12 when scrolled
-                                alpha = 0.48f - 0.36f * p
                             },
                 )
             }
-
-            // Soft bottom dissolve into #171717 so no hard edge ever appears
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0x26171717),
-                                0.45f to Color(0x55171717),
-                                0.78f to Color(0xCC171717),
-                                1.0f to VibraNoir.Back,
-                            ),
-                        ),
-            )
         }
     }
 }
@@ -250,7 +298,7 @@ private fun centerCropRect(w: Int, h: Int): Rect {
     return Rect(x, y, x + side, y + side)
 }
 
-/** Smoothly blends [topBmp] (radius 10) into [bottomBmp] (radius 30) from y=15% to y=85%. */
+/** Smoothly blends [topBmp] (radius 10) into [bottomBmp] (radius 30) from y=12% to y=82%. */
 private fun blendProgressiveVertical(
     topBmp: Bitmap,
     bottomBmp: Bitmap,
@@ -263,8 +311,8 @@ private fun blendProgressiveVertical(
     topBmp.getPixels(topPixels, 0, w, 0, 0, w, h)
     bottomBmp.getPixels(botPixels, 0, w, 0, 0, w, h)
 
-    val startY = (h * 0.15f).toInt()
-    val endY = (h * 0.85f).toInt().coerceAtLeast(startY + 1)
+    val startY = (h * 0.12f).toInt()
+    val endY = (h * 0.82f).toInt().coerceAtLeast(startY + 1)
     val span = (endY - startY).toFloat()
 
     for (y in 0 until h) {
@@ -286,37 +334,39 @@ private fun blendProgressiveVertical(
     }
 }
 
-private fun extractAmbientColor(bitmap: Bitmap): Color {
-    var rSum = 0L
-    var gSum = 0L
-    var bSum = 0L
-    var count = 0L
-    val stepX = (bitmap.width / 8).coerceAtLeast(1)
-    val stepY = (bitmap.height / 8).coerceAtLeast(1)
+/** Extracts a vibrant, high-chroma accent color from a cover bitmap (ignoring muddy grays). */
+private fun extractVibrantAmbient(
+    bitmap: Bitmap,
+    fallback: Color,
+): Color {
+    val hsv = FloatArray(3)
+    var bestScore = -1f
+    var bestColor = fallback
+    val stepX = (bitmap.width / 10).coerceAtLeast(1)
+    val stepY = (bitmap.height / 10).coerceAtLeast(1)
     var y = 0
     while (y < bitmap.height) {
         var x = 0
         while (x < bitmap.width) {
             val p = bitmap.getPixel(x, y)
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            if (r + g + b > 45) {
-                rSum += r
-                gSum += g
-                bSum += b
-                count++
+            android.graphics.Color.colorToHSV(p, hsv)
+            val sat = hsv[1]
+            val value = hsv[2]
+            if (sat > 0.28f && value > 0.25f && value < 0.95f) {
+                val score = sat * 1.4f + (1f - abs(value - 0.62f))
+                if (score > bestScore) {
+                    bestScore = score
+                    // Boost slightly for luminous ambient glow on dark #171717
+                    hsv[1] = (sat * 1.15f).coerceIn(0.45f, 0.90f)
+                    hsv[2] = value.coerceIn(0.55f, 0.88f)
+                    bestColor = Color(android.graphics.Color.HSVToColor(hsv))
+                }
             }
             x += stepX
         }
         y += stepY
     }
-    if (count == 0L) return Color(0xFF2B2340)
-    return Color(
-        red = (rSum / count).toInt().coerceIn(30, 220),
-        green = (gSum / count).toInt().coerceIn(30, 220),
-        blue = (bSum / count).toInt().coerceIn(30, 220),
-    )
+    return bestColor
 }
 
 /** Fast Mario Klingemann StackBlur on an ARGB_8888 mutable bitmap. */

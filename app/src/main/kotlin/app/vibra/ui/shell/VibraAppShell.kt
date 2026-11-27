@@ -222,7 +222,9 @@ fun VibraAppShell(
 
     val appHazeState = LocalVibraHazeState.current
     val queueFlight = LocalQueueFlight.current
-    val chromeBlurEnabled = !playerSheet.isExpanded && playerSheet.progress < 0.95f
+    // Keep scroll-fade and chrome blur alive throughout the player open/close transition;
+    // only pause GPU blur once the full player completely occludes the screen.
+    val chromeBlurEnabled = !(playerSheet.isExpanded && playerSheet.progress >= 0.999f)
 
     CompositionLocalProvider(
         LocalPlaybackSpin provides spin,
@@ -294,9 +296,10 @@ fun VibraAppShell(
                     dock.closeSearch()
                 }
             }
-            val realBlur = rememberRealBlurEnabled() && appHazeState != null
+            val realBlurEnabled = rememberRealBlurEnabled()
+            val realBlur = realBlurEnabled && appHazeState != null
             val searchBlurMod =
-                if (realBlur && appHazeState != null) {
+                if (realBlurEnabled && appHazeState != null) {
                     val style =
                         remember {
                             HazeBlurStyle {

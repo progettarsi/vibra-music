@@ -9,6 +9,7 @@ package app.vibra.ui.home
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -44,8 +44,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
@@ -70,7 +77,8 @@ data class HomeMediaCard(
     val title: String,
     val subtitle: String?,
     val artworkUrl: String?,
-    @DrawableRes val fallbackIcon: Int = R.drawable.album,
+    val kind: MediaCardKind = MediaCardKind.Album,
+    @DrawableRes val fallbackIcon: Int = kind.defaultFallbackIcon,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
 )
@@ -93,15 +101,39 @@ data class HomeMixEntry(
     val color: Color,
     val shapeKind: MixShapeKind,
     val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)? = null,
 )
 
-enum class MixShapeKind { Cookie, Sunny, Burst }
+enum class MixShapeKind {
+    Cookie,
+    Sunny,
+    Burst,
+    Clover,
+    Flower,
+    Gem,
+    Puffy,
+}
+
+/** Curated vibrant palette for procedural Mix covers (distinct color per tile). */
+val MixVibrantPalette: List<Color> =
+    listOf(
+        Color(0xFFFF4D63), // Coral Red
+        Color(0xFF1DD960), // Emerald
+        Color(0xFF8A38F5), // Violet
+        Color(0xFF2F80ED), // Electric Blue
+        Color(0xFFFF7A2F), // Sunset Orange
+        Color(0xFFE91E8C), // Magenta
+        Color(0xFF00BFA5), // Teal
+        Color(0xFFF5A623), // Amber Gold
+        Color(0xFF6C5CE7), // Indigo
+        Color(0xFF00B8D4), // Cyan
+    )
 
 /**
  * 1:1 Figma "Large Grid" (Node 59499:7328):
  * Frosted glass container (radius 22 dp, padding 11 dp, gap 8 dp) containing:
- * - Left: 1 square VibraAlbumCover (compact = false, radius 11 dp, overlaid title 22 sp + artist 12 sp)
- * - Right: 2x2 square VibraAlbumCover tiles (compact = true, radius 11 dp)
+ * - Left: 1 square VibraAlbumCover (compact = false, radius 11 dp, overlaid icon+title+artist)
+ * - Right: 2x2 square/circular VibraAlbumCover tiles (compact = true, radius 11 dp)
  */
 @Composable
 fun HomeLargeGridCard(
@@ -117,7 +149,7 @@ fun HomeLargeGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 16.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
                 .padding(11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -128,9 +160,10 @@ fun HomeLargeGridCard(
             artworkUrl = hero.artworkUrl,
             onClick = hero.onClick,
             onLongClick = hero.onLongClick,
+            kind = hero.kind,
             compact = false,
             cornerRadius = 11.dp,
-            titleSize = 22.sp,
+            titleSize = 21.sp,
             titleWeight = FontWeight.Medium,
             fallbackIcon = hero.fallbackIcon,
             modifier = Modifier.weight(1f),
@@ -172,6 +205,7 @@ private fun GridSlot(
             artworkUrl = item.artworkUrl,
             onClick = item.onClick,
             onLongClick = item.onLongClick,
+            kind = item.kind,
             compact = true,
             cornerRadius = 11.dp,
             fallbackIcon = item.fallbackIcon,
@@ -184,10 +218,7 @@ private fun GridSlot(
 
 /**
  * 1:1 Figma "+songs" (Node 58783:1250):
- * Unified frosted glass card (radius 22 dp, padding 7 dp) holding rows of 63 dp height:
- * - 42 dp cover (radius 12 dp)
- * - 16 sp SemiBold white title + 12 sp Medium 50% white artist
- * - 12 sp Medium white duration at trailing end (long-press opens song menu)
+ * Unified frosted glass card (radius 22 dp, padding 7 dp) holding rows of 63 dp height.
  */
 @Composable
 fun HomeSongsCard(
@@ -202,7 +233,7 @@ fun HomeSongsCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 16.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
                 .padding(7.dp),
     ) {
         songs.forEach { song ->
@@ -282,8 +313,7 @@ fun HomeSongsCard(
 }
 
 /**
- * 1:1 Figma "Quick Grid" (Node 59439:16419):
- * Square 3x3 frosted glass card (radius 22 dp, padding 10 dp, gap 10 dp) of 9 quick-pick covers.
+ * 1:1 Figma "Quick Grid" (Node 59439:16419) — Speed Dial mixing songs, albums, playlists & artists.
  */
 @Composable
 fun HomeQuickGridCard(
@@ -299,7 +329,7 @@ fun HomeQuickGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 16.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
                 .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -317,6 +347,7 @@ fun HomeQuickGridCard(
                             artworkUrl = item.artworkUrl,
                             onClick = item.onClick,
                             onLongClick = item.onLongClick,
+                            kind = item.kind,
                             compact = true,
                             cornerRadius = 12.dp,
                             fallbackIcon = item.fallbackIcon,
@@ -332,8 +363,10 @@ fun HomeQuickGridCard(
 }
 
 /**
- * 1:1 Figma "Mix Grid" (Node 59518:8157):
- * Bento 1 + 2x2 frosted glass card (radius 22 dp, padding 11 dp, gap 8 dp) for Your Mix + personalized mixes.
+ * Procedural Mix Grid (1 + 2x2):
+ * - Distinct vibrant background color per mix tile
+ * - Pair of MD3 geometric shapes on left & right sides drawn with thin STROKE ONLY at 40% white opacity
+ * - Centered crisp title; tap opens the playlist (long-press plays immediately)
  */
 @Composable
 fun HomeMixGridCard(
@@ -347,7 +380,7 @@ fun HomeMixGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 16.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
                 .padding(11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -405,6 +438,10 @@ private fun MixTile(
             MixShapeKind.Cookie -> MaterialShapes.Cookie9Sided.toShape()
             MixShapeKind.Sunny -> MaterialShapes.Sunny.toShape()
             MixShapeKind.Burst -> MaterialShapes.SoftBurst.toShape()
+            MixShapeKind.Clover -> MaterialShapes.Clover4Leaf.toShape()
+            MixShapeKind.Flower -> MaterialShapes.Flower.toShape()
+            MixShapeKind.Gem -> MaterialShapes.Gem.toShape()
+            MixShapeKind.Puffy -> MaterialShapes.Puffy.toShape()
         }
 
     Box(
@@ -417,52 +454,74 @@ private fun MixTile(
                 }
                 .clip(tileShape)
                 .background(entry.color)
-                .clickable(
+                .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
-                ) {
-                    haptics.press()
-                    entry.onClick()
-                },
+                    onClick = {
+                        haptics.press()
+                        entry.onClick()
+                    },
+                    onLongClick =
+                        entry.onLongClick?.let { long ->
+                            {
+                                haptics.longPress()
+                                long()
+                            }
+                        },
+                ),
         contentAlignment = Alignment.Center,
     ) {
-        // 40% dark glaze matching Figma Mix Grid tiles
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.36f)))
+        // Subtle atmospheric depth glaze so white outlines & centered text pop vibrantly
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.44f)),
+                        ),
+                    ),
+        )
 
-        // Decorative clipped geometric shapes matching Figma Mix Grid motifs
-        Box(
-            modifier =
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = if (large) 26.dp else 14.dp, y = if (large) (-26).dp else (-14).dp)
-                    .size(if (large) 120.dp else 58.dp)
-                    .clip(motifShape)
-                    .background(Color.White.copy(alpha = 0.16f)),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .offset(x = if (large) (-28).dp else (-14).dp, y = if (large) 28.dp else 14.dp)
-                    .size(if (large) 110.dp else 52.dp)
-                    .clip(motifShape)
-                    .background(Color.White.copy(alpha = 0.12f)),
-        )
+        // Pair of MD3 shapes on left & right sides: STROKE ONLY (thin crisp outline) at 40% opacity
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val shapeDiam = size.minDimension * if (large) 0.78f else 0.84f
+            val strokePx = (if (large) 2.2.dp else 1.6.dp).toPx()
+            val outline = motifShape.createOutline(Size(shapeDiam, shapeDiam), layoutDirection, this)
+            val strokeColor = Color.White.copy(alpha = 0.40f)
+            val strokeStyle = Stroke(width = strokePx)
+
+            // Left-side paired shape
+            withTransform({
+                translate(left = -shapeDiam * 0.44f, top = (size.height - shapeDiam) * 0.5f - size.height * 0.12f)
+                rotate(degrees = -14f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
+            }) {
+                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
+            }
+
+            // Right-side paired shape
+            withTransform({
+                translate(left = size.width - shapeDiam * 0.56f, top = (size.height - shapeDiam) * 0.5f + size.height * 0.12f)
+                rotate(degrees = 18f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
+            }) {
+                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
+            }
+        }
 
         Text(
             text = entry.label,
             style =
                 if (large) {
-                    MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 } else {
-                    MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 17.sp)
                 },
             color = VibraNoir.Accent,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = if (large) 12.dp else 6.dp),
+            modifier = Modifier.padding(horizontal = if (large) 14.dp else 8.dp),
         )
 
         Box(modifier = Modifier.fillMaxSize().border(1.dp, VibraNoir.SurfaceStroke, tileShape))
@@ -470,7 +529,7 @@ private fun MixTile(
 }
 
 /**
- * Uniform section header + horizontal carousel of 140 dp [VibraAlbumCover] cards (radius 22 dp).
+ * Uniform section header + horizontal carousel of 144 dp [VibraAlbumCover] cards (radius 22 dp).
  */
 @Composable
 fun HomeAlbumCarouselSection(
@@ -497,6 +556,7 @@ fun HomeAlbumCarouselSection(
                     artworkUrl = card.artworkUrl,
                     onClick = card.onClick,
                     onLongClick = card.onLongClick,
+                    kind = card.kind,
                     compact = false,
                     cornerRadius = VibraDimens.GlassRadius,
                     titleSize = 16.sp,

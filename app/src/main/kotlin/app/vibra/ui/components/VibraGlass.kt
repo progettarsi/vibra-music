@@ -343,7 +343,7 @@ fun Modifier.vibraOuterShadow(
                 if (canUseBlurMask) {
                     android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = shadowColor.toArgb()
-                        maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.OUTER)
+                        maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
                     }
                 } else {
                     null
@@ -376,10 +376,19 @@ fun Modifier.vibraOuterShadow(
             onDrawWithContent {
                 if (nativePaint != null && outlinePath != null) {
                     drawIntoCanvas { canvas ->
-                        canvas.nativeCanvas.save()
-                        canvas.nativeCanvas.translate(0f, offsetYPx)
-                        canvas.nativeCanvas.drawPath(outlinePath, nativePaint)
-                        canvas.nativeCanvas.restore()
+                        val native = canvas.nativeCanvas
+                        native.save()
+                        // Clip out ONLY the unshifted glass interior so the shadow never bleeds
+                        // through translucent glass AND never leaves a bright gap at offsetY.
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            native.clipOutPath(outlinePath)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            native.clipPath(outlinePath, android.graphics.Region.Op.DIFFERENCE)
+                        }
+                        native.translate(0f, offsetYPx)
+                        native.drawPath(outlinePath, nativePaint)
+                        native.restore()
                     }
                 } else {
                     drawSoftAmbientFallback(outline, offsetYPx, blurPx, spec.alpha * 0.45f)

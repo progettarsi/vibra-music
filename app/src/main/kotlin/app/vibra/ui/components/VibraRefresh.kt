@@ -58,6 +58,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
@@ -317,14 +318,17 @@ fun VibraLogoMark(
     state: RefreshLogoState?,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onBackground,
+    width: Dp = LogoWidth,
+    height: Dp = LogoHeight,
 ) {
     val logo = remember { logoPath() }
-    // The liquid takes the app's colour. On a light background a white flash would vanish:
-    // there the flash is the accent itself.
-    val accent = MaterialTheme.colorScheme.primary
+    // On Noir monochrome (primary == White), give the liquid surge a vivid iris-violet hue
+    // so the pre-redesign liquid fill stands out crisply inside the white wave mark.
+    val schemePrimary = MaterialTheme.colorScheme.primary
+    val accent = if (schemePrimary == Color.White) Color(0xFF9E7BFF) else schemePrimary
     val palette = remember(accent) { LiquidLogo.palette(accent) }
     val flashColor = if (color.luminance() > 0.5f) Color.White else accent
-    Canvas(modifier = modifier.size(LogoWidth, LogoHeight)) {
+    Canvas(modifier = modifier.size(width, height)) {
         if (state == null) {
             drawPath(logo.scaledTo(size), color)
             return@Canvas
