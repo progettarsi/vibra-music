@@ -410,32 +410,16 @@ private fun WelcomeScene(reducedMotion: Boolean) {
     ) {
         Spacer(Modifier.weight(1f))
 
-        // Self-drawing Vibra wave mark via PathMeasure
-        Canvas(modifier = Modifier.size(136.dp)) {
-            val w = size.width
-            val h = size.height
-            val fullPath =
-                Path().apply {
-                    moveTo(w * 0.14f, h * 0.62f)
-                    cubicTo(w * 0.24f, h * 0.18f, w * 0.34f, h * 0.18f, w * 0.42f, h * 0.60f)
-                    cubicTo(w * 0.48f, h * 0.90f, w * 0.54f, h * 0.88f, w * 0.60f, h * 0.46f)
-                    cubicTo(w * 0.66f, h * 0.14f, w * 0.74f, h * 0.16f, w * 0.80f, h * 0.56f)
-                    cubicTo(w * 0.83f, h * 0.70f, w * 0.86f, h * 0.66f, w * 0.88f, h * 0.50f)
-                }
-            val measure = PathMeasure().apply { setPath(fullPath, false) }
-            val segment = Path()
-            measure.getSegment(0f, measure.length * drawProgress.value, segment, true)
-            drawPath(
-                path = segment,
-                color = VibraNoir.Accent,
-                style =
-                    Stroke(
-                        width = w * 0.085f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-            )
-        }
+        // Official Vibra wave logo (design-assets/logo.svg -> ic_vibra_wave_logo) with smooth reveal
+        Icon(
+            painter = painterResource(VibraIcons.VibraLogo),
+            contentDescription = stringResource(R.string.app_name),
+            tint = VibraNoir.Accent,
+            modifier =
+                Modifier
+                    .size(width = 116.dp, height = 80.dp)
+                    .alpha(drawProgress.value),
+        )
 
         Spacer(Modifier.height(28.dp))
 

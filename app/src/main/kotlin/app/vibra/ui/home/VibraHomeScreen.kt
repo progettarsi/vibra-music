@@ -3,20 +3,19 @@
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, FlowPreview::class)
 
 package app.vibra.ui.home
 
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.domain.playback.LocalPlaybackFacade
-
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -26,108 +25,109 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import app.vibra.ui.motion.VibraFilledTonalButton as FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import app.vibra.ui.blocks.BlockSize
-import app.vibra.ui.blocks.CoverBlock
-import app.vibra.ui.blocks.ForYouBlock
-import app.vibra.ui.blocks.MoodEntry
-import app.vibra.ui.blocks.MosaicBlock
-import app.vibra.ui.blocks.PlaylistBlock
-import app.vibra.ui.blocks.SongEntry
-import app.vibra.ui.blocks.SongsBlock
-import app.vibra.ui.blocks.SpotlightBlock
-import app.vibra.ui.blocks.VibraBlock
-import app.vibra.ui.blocks.blockColumnsFor
-import app.vibra.ui.blocks.blockGrid
-import app.vibra.ui.components.ArtworkSkeleton
+import app.vibra.algo.home.AlgoHomePlan
+import app.vibra.algo.home.AlgoHomeSection
+import app.vibra.domain.playback.LocalPlaybackFacade
+import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.home.ForYouMixCandidate
+import app.vibra.home.HomeFeedBlender
+import app.vibra.home.HomeShelf
+import app.vibra.home.HomeShelfItem
+import app.vibra.home.HomeShelfSource
+import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.RefreshLogoState
-import app.vibra.ui.components.VibraLogoMark
+import app.vibra.ui.components.ShelfEntry
+import app.vibra.ui.components.VibraElevation
+import app.vibra.ui.components.VibraFloatingTopBar
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraHomeHeaderGrid
+import app.vibra.ui.components.VibraHomeVibraSkeleton
+import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.VibraMessageCard
+import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraEmotionalShapes
-import app.vibra.ui.theme.VibraShapes
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
-import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
-import app.vibra.domain.settings.rememberVibraSetting
-import app.vibra.ui.components.EdgePosition
-import app.vibra.ui.components.VibraBlurredHeader
-import app.vibra.ui.components.VibraEdgeFade
-import app.vibra.ui.components.VibraGlassPillButton
-import app.vibra.ui.components.VibraHomeVibraSkeleton
-import app.vibra.ui.components.VibraPrimaryWhiteButton
-import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
+import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
-import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.db.entities.Album
+import moe.rukamori.archivetune.db.entities.Artist
+import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
+import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.home.HomeAction
 import moe.rukamori.archivetune.home.HomeScreenState
 import moe.rukamori.archivetune.home.HomeUiState
+import moe.rukamori.archivetune.innertube.models.AlbumItem
+import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
-import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.pages.HomePage
-import moe.rukamori.archivetune.ui.screens.Screens
+import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
+import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 import moe.rukamori.archivetune.utils.makeTimeString
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
- *  HOME (Figma "main-homepage", 1:2) — built from blocks
+ *  HOME (Figma 02a · Homepage & Homepage - scrolled, 1:1)
  * ─────────────────────────────────────────────────────────────────────────────────────
- *   wave logo, then blocks sized by relevance (see blocks/VibraBlocks.kt):
- *     For You (moods + blob) ......... always first, large
- *     Quick picks (songsCard) ........ large when personalised, medium otherwise
- *     Keep listening (coverCard) ..... small, pairs with your playlist
- *     Your playlist (playlistCard) .... small/medium
- *     Shelves (feed + "similar to") .. a fixed rhythm of sizes all the way down
- *                                      (FeedRhythm): a spotlight, a pair of small
- *                                      tiles, a medium and a large mosaic…; shelves
- *                                      that are mostly songs become song lists
- *   No long horizontal shelves: each section shows a few covers and its title opens the
- *   full section (engine browse screen) when YouTube provides one. A shelf named after
- *   its seed (an artist or song it is "similar to") shows no title: the name would
- *   describe someone else's music (see contentTitle).
- *
- *  Data: HomeViewModel (the engine's home pipeline). Nothing is mocked; blocks without
- *  data are simply not emitted, and the grid re-packs the rest.
+ *   1. Upper half-screen tilted (-7.29°) 3×3 progressive-blur (10→30) cover grid
+ *   2. Centered official Vibra wave logo (design-assets/logo.svg)
+ *   3. Hero row: "For You" (36 sp Bold) + "Let the vibe flow" (20 sp Medium white) +
+ *      frosted glass Play pill (56 dp, real Haze blur over backdropHaze)
+ *   4. Dynamic deduplicated Noir feed (zero legacy blocks, zero duplicate For You/Mixes):
+ *        LargeGrid (1 + 2×2) → +songs (4 rows) → QuickGrid (3×3) → MixGrid (1 + 2×2)
+ *        → dynamic continuation shelves (algo-v2 + Spotify + YouTube paginated)
+ *   5. Scrolled TopBar (sibling over scrollFeedHaze): [Logo | naked "For You" | Play pill]
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
-@OptIn(FlowPreview::class)
 @Composable
 fun VibraHomeScreen(
     navController: NavController,
@@ -142,10 +142,10 @@ fun VibraHomeScreen(
     val downloaded by forYou.hasDownloads.collectAsStateWithLifecycle()
     val state by viewModel.screenState.collectAsStateWithLifecycle()
     val showingCache by viewModel.showingCachedHome.collectAsStateWithLifecycle()
+
     androidx.activity.compose.ReportDrawnWhen { state != HomeScreenState.Loading }
     LaunchedEffect(state is HomeScreenState.Success) {
         if (state is HomeScreenState.Success) {
-            // Read once: the fresh feed arriving must not restart the wait or change the label.
             val source = if (showingCache) "cache" else "content"
             androidx.compose.runtime.withFrameNanos { }
             androidx.compose.runtime.withFrameNanos { }
@@ -155,15 +155,18 @@ fun VibraHomeScreen(
 
     val actions = rememberVibraItemActions(navController)
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val success = state as? HomeScreenState.Success
-    val playForYou = { forYou.play(success?.uiState, connection) { Toast.makeText(context, R.string.vibra_for_you_unavailable, Toast.LENGTH_SHORT).show() } }
+    val playForYou = {
+        forYou.play(success?.uiState, connection) {
+            Toast.makeText(context, R.string.vibra_for_you_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
     val feedSections by rememberUpdatedState(success?.uiState?.homePage?.sections.orEmpty())
 
-    // The engine blends and ranks the first page of YouTube + Spotify shelves once per feed load;
-    // scrolling adds paginated YouTube shelves without re-ranking, and late Spotify responses merge
-    // strictly below the fold so the page never moves under the finger.
+    // Algo v2 + Spotify Home feed blending pipeline (preserved intact)
     val homeUi = success?.uiState
     val feedId = homeUi?.homePage?.sections?.firstOrNull()?.blockKey()
     LaunchedEffect(
@@ -188,9 +191,7 @@ fun VibraHomeScreen(
         )
     }
 
-    // Endless home: tell the feed which recommendations were really on
-    // screen — rows the user lingered on, not prefetched pages — so it does not offer
-    // them again for a while.
+    // Track lingered recommendations so endless home avoids repeating them
     LaunchedEffect(listState) {
         val reported = mutableSetOf<String>()
         snapshotFlow {
@@ -223,7 +224,7 @@ fun VibraHomeScreen(
             viewModel.onAction(HomeAction.Refresh)
             algoHome.refreshSpotifyHome(force = true)
         },
-    ) { travel, logo ->
+    ) { travel, logoState ->
         if (homeStyle == HomeStyle.CLASSIC) {
             VibraClassicHome(
                 state = state,
@@ -241,429 +242,477 @@ fun VibraHomeScreen(
             return@VibraPullToRefresh
         }
 
-        // ── vibra For You Home (Figma 02a · Homepage) ────────────────────────────
+        // ── 1:1 Figma Homepage ───────────────────────────────────────────────────
         val headerCoverUrls =
-            androidx.compose.runtime.remember(homeUi, algoPlan) {
-                (homeUi?.quickPicks.orEmpty().mapNotNull { it.thumbnailUrl } +
-                    homeUi?.keepListening.orEmpty().mapNotNull { it.thumbnailUrl })
-                    .distinct()
-                    .take(4)
+            remember(homeUi, algoPlan) {
+                buildList {
+                    homeUi?.quickPicks.orEmpty().mapNotNullTo(this) { it.thumbnailUrl }
+                    homeUi?.remoteQuickPicks?.items.orEmpty().mapNotNullTo(this) { it.thumbnail }
+                    homeUi?.keepListening.orEmpty().mapNotNullTo(this) { it.thumbnailUrl }
+                    homeUi?.homePage?.sections.orEmpty().flatMap { it.items }.mapNotNullTo(this) { it.thumbnail }
+                }.distinct().take(9)
             }
 
-        BoxWithConstraints(modifier = travel.fillMaxSize()) {
-            val columns = blockColumnsFor(maxWidth - VibraDimens.Gutter * 2)
-            val blocks =
-                success?.let {
-                    homeBlocks(
-                        ui = it.uiState,
-                        feedId = feedId,
-                        plan = algoPlan,
-                        spotifyFeed = spotifyFeed,
-                        onForYou = playForYou,
-                        onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
-                        onPlaySpotifyMix = { playlist -> algoHome.playSpotifyMix(playlist, connection) },
-                        actions = actions,
-                        navController = navController,
-                    )
-                }.orEmpty()
-
-            // Pre-blurred 4-cover mosaic header scrolling away with the feed
-            VibraBlurredHeader(
-                imageUrls = headerCoverUrls,
-                height = 340.dp,
-                modifier =
-                    Modifier.graphicsLayer {
-                        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                        val offset =
-                            if (first != null && first.index == 0) {
-                                first.offset.toFloat()
-                            } else {
-                                -1000f
-                            }
-                        translationY = offset.coerceAtMost(0f)
-                        alpha = (1f + offset / 300f).coerceIn(0f, 1f)
-                    },
-            )
-
-            // Centered wave logo at top (fades out as compact topbar fades in)
-            VibraLogo(state = logo, listState = listState, top = topPadding + 16.dp)
-
-            LazyColumn(
-                state = listState,
-                contentPadding =
-                    PaddingValues(
-                        start = VibraDimens.Gutter,
-                        end = VibraDimens.Gutter,
-                        top = topPadding + 16.dp,
-                        bottom = bottomPadding + 16.dp,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(VibraDimens.CardGap),
-                modifier = Modifier.fillMaxSize()
-                    .testTag(if (success != null) "home_content" else "home_loading")
-                    .semantics { testTagsAsResourceId = true },
-            ) {
-                item(key = LogoKey) { Spacer(Modifier.fillMaxWidth().height(LogoRowHeight)) }
-
-                // Hero row: "For You" + "Let the vibe flow" + 56 dp glass Play pill
-                item(key = "for_you_hero_header") {
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        androidx.compose.foundation.layout.Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.vibra_for_you),
-                                style = androidx.compose.material3.MaterialTheme.typography.displaySmall,
-                                color = VibraNoir.Accent,
-                                modifier = Modifier.semantics { heading() },
-                            )
-                            Text(
-                                text = stringResource(R.string.vibra_let_the_vibe_flow),
-                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                color = VibraNoir.Secondary,
-                            )
-                        }
-                        VibraGlassPillButton(
-                            text = stringResource(R.string.play),
-                            icon = VibraIcons.Play,
-                            onClick = playForYou,
-                            height = VibraDimens.PillButtonHeight,
-                        )
-                    }
-                }
-
-                if (success == null && downloaded) item(key = "offline_for_you") {
-                    ForYouBlock(null, stringResource(R.string.vibra_for_you), stringResource(R.string.vibra_for_you_downloads), emptyList(), playForYou)
-                }
-                when (val current = state) {
-                    HomeScreenState.Loading -> item(key = "vibra_skeleton") { VibraHomeVibraSkeleton() }
-                    HomeScreenState.Empty ->
-                        item(key = "empty") {
-                            VibraMessageCard(
-                                title = stringResource(R.string.vibra_home_empty_title),
-                                body = stringResource(R.string.vibra_home_empty_body),
-                                action = {
-                                    VibraPrimaryWhiteButton(
-                                        text = stringResource(R.string.vibra_open_profile),
-                                        onClick = { navController.navigate(VibraRoutes.Profile) },
-                                    )
-                                },
-                            )
-                        }
-
-                    is HomeScreenState.Error ->
-                        item(key = "error") {
-                            VibraMessageCard(
-                                title = stringResource(R.string.vibra_home_error_title),
-                                body = stringResource(current.messageResId),
-                                action = {
-                                    VibraPrimaryWhiteButton(
-                                        text = stringResource(R.string.retry),
-                                        onClick = { viewModel.onAction(HomeAction.Refresh) },
-                                    )
-                                },
-                            )
-                        }
-
-                    is HomeScreenState.Success -> {
-                        val ui = current.uiState
-                        blockGrid(
-                            blocks = blocks,
-                            columns = columns,
-                            onReachEnd = { viewModel.onAction(HomeAction.LoadMore(ui.homePage?.continuation)) },
-                        )
-                        if (ui.isLoadingMore) {
-                            item(key = "loading_more") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { VibraLoadingIndicator() }
-                            }
-                        }
-                    }
-                }
+        val dynamicFeed =
+            success?.let {
+                buildDynamicHomeFeed(
+                    ui = it.uiState,
+                    feedId = feedId,
+                    plan = algoPlan,
+                    spotifyFeed = spotifyFeed,
+                    onForYou = playForYou,
+                    onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
+                    onPlaySpotifyMix = { playlist -> algoHome.playSpotifyMix(playlist, connection) },
+                    actions = actions,
+                    navController = navController,
+                )
             }
 
-            // Compact scrolled floating topbar: [Logo | "For You" | Play glass pill]
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val triggerPx = with(density) { 140.dp.toPx() }
-            HomeScrolledTopBar(
-                progress = {
-                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                    if (first == null) 0f
-                    else if (first.index > 1) 1f
-                    else if (first.index == 0) (-first.offset / triggerPx).coerceIn(0f, 1f)
-                    else 1f
-                },
-                onPlayForYou = playForYou,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
+        val density = LocalDensity.current
+        val collapseTriggerPx = with(density) { 180.dp.toPx() }
+        val scrollOffsetPx: () -> Float = {
+            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+            when {
+                first == null -> 0f
+                first.index == 0 -> first.offset.toFloat()
+                else -> -collapseTriggerPx * 2f
+            }
         }
-    }
-}
+        val scrollProgress: () -> Float = {
+            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+            when {
+                first == null -> 0f
+                first.index > 1 -> 1f
+                first.index == 1 -> 1f
+                else -> ((-first.offset - with(density) { 72.dp.toPx() }) / collapseTriggerPx).coerceIn(0f, 1f)
+            }
+        }
 
-@Composable
-private fun HomeScrolledTopBar(
-    progress: () -> Float,
-    onPlayForYou: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .graphicsLayer { alpha = progress() },
-    ) {
-        VibraEdgeFade(edge = EdgePosition.Top, height = statusTop + 68.dp)
-        androidx.compose.foundation.layout.Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = statusTop + 8.dp, start = VibraDimens.Gutter, end = VibraDimens.Gutter)
-                    .height(VibraDimens.TopBarButtonHeight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // 2-tier sibling Haze architecture (zero self-recursion!):
+        // - backdropHaze: captures background + tilted 3x3 blurred header for Hero Play & glass cards
+        // - scrollFeedHaze: captures backdrop + LazyColumn for the sibling Scrolled TopBar & top fade
+        val backdropHaze = rememberHazeState()
+        val scrollFeedHaze = rememberHazeState()
+
+        BoxWithConstraints(
+            modifier = travel.fillMaxSize().background(VibraNoir.Back),
         ) {
-            androidx.compose.foundation.layout.Row(
+            val headerHeight = (maxHeight * 0.50f).coerceIn(390.dp, 460.dp)
+
+            // ── Layer 0 + Layer 1 (source for Scrolled TopBar) ──────────────────
+            Box(
                 modifier =
                     Modifier
-                        .height(VibraDimens.TopBarButtonHeight)
-                        .vibraGlassSurface(androidx.compose.foundation.shape.CircleShape, blurRadius = 20.dp)
-                        .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .fillMaxSize()
+                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
             ) {
-                androidx.compose.material3.Icon(
-                    painter = androidx.compose.ui.res.painterResource(VibraIcons.VibraLogo),
-                    contentDescription = null,
-                    tint = VibraNoir.Accent,
-                    modifier = Modifier.size(20.dp),
+                // Layer 0: Half-screen tilted 3x3 progressive-blur (10->30) header + ambient backdrop
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .hazeSource(state = backdropHaze, zIndex = 0f),
+                ) {
+                    VibraHomeHeaderGrid(
+                        coverUrls = headerCoverUrls,
+                        headerHeight = headerHeight,
+                        scrollProgress = scrollProgress,
+                        scrollOffsetPx = scrollOffsetPx,
+                    )
+                }
+
+                // Centered official wave logo in upper half-screen header (fades out as scrolled topbar appears)
+                HomeHeaderWaveLogo(
+                    state = logoState,
+                    topPadding = topPadding,
+                    scrollOffsetPx = scrollOffsetPx,
+                    scrollProgress = scrollProgress,
                 )
-                Text(
-                    text = stringResource(R.string.vibra_for_you),
-                    style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                    color = VibraNoir.Accent,
+
+                // Layer 1: Scrolling dynamic feed (receives backdropHaze so Hero Play & cards blur live!)
+                CompositionLocalProvider(LocalVibraHazeState provides backdropHaze) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding =
+                            PaddingValues(
+                                top = topPadding,
+                                bottom = bottomPadding + 24.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(15.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .testTag(if (success != null) "home_content" else "home_loading")
+                                .semantics { testTagsAsResourceId = true },
+                    ) {
+                        // Upper header breathing room so the 3x3 blurred grid fills ~half screen above the feed
+                        item(key = LogoSpacerKey) {
+                            Spacer(Modifier.fillMaxWidth().height(172.dp))
+                        }
+
+                        // Hero Row: "For You" (36 sp Bold) + "Let the vibe flow" (20 sp Medium white) + blurred Play pill
+                        item(key = "for_you_hero") {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = VibraDimens.Gutter)
+                                        .graphicsLayer {
+                                            alpha = (1f - scrollProgress() * 1.4f).coerceIn(0f, 1f)
+                                        },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.vibra_for_you),
+                                        style =
+                                            MaterialTheme.typography.displaySmall.copy(
+                                                fontSize = 36.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                lineHeight = 40.sp,
+                                            ),
+                                        color = VibraNoir.Accent,
+                                        modifier = Modifier.semantics { heading() },
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.vibra_let_the_vibe_flow),
+                                        style =
+                                            MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                lineHeight = 24.sp,
+                                            ),
+                                        color = VibraNoir.Accent,
+                                    )
+                                }
+
+                                VibraGlassPillButton(
+                                    text = stringResource(R.string.play),
+                                    icon = VibraIcons.Play,
+                                    onClick = playForYou,
+                                    height = VibraDimens.PillButtonHeight,
+                                    iconSize = 20.dp,
+                                    useRealBlur = true,
+                                    shadowElevation = VibraElevation.Level3,
+                                )
+                            }
+                        }
+
+                        when (val current = state) {
+                            HomeScreenState.Loading ->
+                                item(key = "vibra_skeleton") {
+                                    Box(Modifier.padding(horizontal = VibraDimens.Gutter)) {
+                                        VibraHomeVibraSkeleton()
+                                    }
+                                }
+
+                            HomeScreenState.Empty ->
+                                item(key = "empty") {
+                                    Box(Modifier.padding(horizontal = VibraDimens.Gutter)) {
+                                        VibraMessageCard(
+                                            title = stringResource(R.string.vibra_home_empty_title),
+                                            body =
+                                                stringResource(
+                                                    if (downloaded) R.string.vibra_for_you_downloads else R.string.vibra_home_empty_body,
+                                                ),
+                                            action = {
+                                                VibraPrimaryWhiteButton(
+                                                    text =
+                                                        stringResource(
+                                                            if (downloaded) R.string.play else R.string.vibra_open_profile,
+                                                        ),
+                                                    onClick = {
+                                                        if (downloaded) playForYou() else navController.navigate(VibraRoutes.Profile)
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+
+                            is HomeScreenState.Error ->
+                                item(key = "error") {
+                                    Box(Modifier.padding(horizontal = VibraDimens.Gutter)) {
+                                        VibraMessageCard(
+                                            title = stringResource(R.string.vibra_home_error_title),
+                                            body = stringResource(current.messageResId),
+                                            action = {
+                                                VibraPrimaryWhiteButton(
+                                                    text = stringResource(R.string.retry),
+                                                    onClick = { viewModel.onAction(HomeAction.Refresh) },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+
+                            is HomeScreenState.Success -> {
+                                val feed = dynamicFeed ?: return@LazyColumn
+                                val ui = current.uiState
+
+                                // 1. Hero Album/Playlist Bento (1 + 2x2)
+                                if (feed.heroAlbums.isNotEmpty()) {
+                                    item(key = "home_large_grid") {
+                                        HomeLargeGridCard(
+                                            items = feed.heroAlbums,
+                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                        )
+                                    }
+                                }
+
+                                // 2. +songs grouped glass card (4 tracks)
+                                if (feed.heroSongs.isNotEmpty()) {
+                                    item(key = "home_songs_card") {
+                                        HomeSongsCard(
+                                            songs = feed.heroSongs,
+                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                        )
+                                    }
+                                }
+
+                                // 3. Quick Grid (3x3 quick picks)
+                                if (feed.quickGridItems.size >= 3) {
+                                    item(key = "home_quick_grid") {
+                                        HomeQuickGridCard(
+                                            items = feed.quickGridItems,
+                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                        )
+                                    }
+                                }
+
+                                // 4. Mix Grid (1 + 2x2 stylized mixes — emitted ONCE)
+                                feed.mixGrid?.let { mixes ->
+                                    item(key = "home_mix_grid") {
+                                        HomeMixGridCard(
+                                            primary = mixes.primary,
+                                            secondary = mixes.secondary,
+                                            modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                        )
+                                    }
+                                }
+
+                                // 5. Dynamic continuation shelves (deduplicated, uniform Figma cards)
+                                feed.continuationShelves.forEach { module ->
+                                    when (module) {
+                                        is DynamicHomeModule.SongsShelf -> {
+                                            item(key = module.key) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    if (!module.title.isNullOrBlank()) {
+                                                        HomeSectionHeaderRow(
+                                                            title = module.title,
+                                                            onSeeAll = module.onSeeAll,
+                                                        )
+                                                    }
+                                                    HomeSongsCard(
+                                                        songs = module.songs,
+                                                        modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        is DynamicHomeModule.LargeGridShelf -> {
+                                            item(key = module.key) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    if (!module.title.isNullOrBlank()) {
+                                                        HomeSectionHeaderRow(
+                                                            title = module.title,
+                                                            onSeeAll = module.onSeeAll,
+                                                        )
+                                                    }
+                                                    HomeLargeGridCard(
+                                                        items = module.items,
+                                                        modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        is DynamicHomeModule.CarouselShelf -> {
+                                            item(key = module.key) {
+                                                HomeAlbumCarouselSection(
+                                                    title = module.title.orEmpty(),
+                                                    items = module.items,
+                                                    onSeeAll = module.onSeeAll,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Pagination trigger for endless home
+                                val continuation = ui.homePage?.continuation
+                                if (continuation != null) {
+                                    item(key = "load_more_$continuation") {
+                                        LaunchedEffect(continuation) {
+                                            viewModel.onAction(HomeAction.LoadMore(continuation))
+                                        }
+                                        if (ui.isLoadingMore) {
+                                            Box(
+                                                Modifier.fillMaxWidth().padding(16.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                VibraLoadingIndicator()
+                                            }
+                                        }
+                                    }
+                                } else if (ui.isLoadingMore) {
+                                    item(key = "loading_more") {
+                                        Box(
+                                            Modifier.fillMaxWidth().padding(16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            VibraLoadingIndicator()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Layer 2: Sibling Scrolled TopBar (blurred over scrollFeedHaze) ──
+            CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
+                VibraFloatingTopBar(
+                    onBack = null,
+                    title = stringResource(R.string.vibra_for_you),
+                    titleStyle =
+                        MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 27.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    scrollProgress = scrollProgress,
+                    showTopFadeOnScroll = true,
+                    leadingContent = {
+                        Icon(
+                            painter = painterResource(VibraIcons.VibraLogo),
+                            contentDescription = stringResource(R.string.app_name),
+                            tint = VibraNoir.Accent.copy(alpha = 0.78f),
+                            modifier =
+                                Modifier
+                                    .size(width = 46.dp, height = 32.dp)
+                                    .graphicsLayer { alpha = scrollProgress() }
+                                    .clickable {
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    },
+                        )
+                    },
+                    trailingContent = {
+                        Box(modifier = Modifier.graphicsLayer { alpha = scrollProgress() }) {
+                            VibraGlassPillButton(
+                                text = stringResource(R.string.play),
+                                icon = VibraIcons.Play,
+                                onClick = playForYou,
+                                height = 44.dp,
+                                iconSize = 16.dp,
+                                useRealBlur = true,
+                                shadowElevation = VibraElevation.Level2,
+                            )
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            VibraGlassPillButton(
-                text = stringResource(R.string.play),
-                icon = VibraIcons.Play,
-                onClick = onPlayForYou,
-                height = VibraDimens.TopBarButtonHeight,
-                iconSize = 18.dp,
-                useRealBlur = true,
-            )
         }
     }
 }
 
-/**
- * Figma 63:354 — the Vibra wave, centred above the first block; it is also the refresh
- * indicator. It sits on the list's first row ([LogoKey]) and scrolls with it,
- * but is not part of the list, so pulling the feed down leaves it in place.
- *
- * @param top where the list's content starts (its top padding).
- */
 @Composable
-private fun VibraLogo(
+private fun HomeHeaderWaveLogo(
     state: RefreshLogoState,
-    listState: LazyListState,
-    top: Dp,
+    topPadding: androidx.compose.ui.unit.Dp,
+    scrollOffsetPx: () -> Float,
+    scrollProgress: () -> Float,
 ) {
     val appName = stringResource(R.string.app_name)
-    VibraLogoMark(
-        state = state,
+    Box(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(top = top + LogoTopGap)
-                .wrapContentWidth(Alignment.CenterHorizontally)
+                .padding(top = topPadding + 34.dp)
                 .graphicsLayer {
-                    // Read in the layer: follows the scroll without recomposing.
-                    val info = listState.layoutInfo
-                    val row = info.visibleItemsInfo.firstOrNull { it.key == LogoKey }
-                    if (row == null) {
-                        alpha = 0f
-                    } else {
-                        alpha = 1f
-                        translationY = row.offset - info.viewportStartOffset - top.toPx()
-                    }
-                }.semantics { contentDescription = appName },
-    )
+                    val p = scrollProgress()
+                    val pull = state.pull()
+                    alpha = ((1f - p * 1.35f) * (0.76f + pull * 0.24f)).coerceIn(0f, 1f)
+                    translationY = (scrollOffsetPx() * 0.45f).coerceAtMost(0f)
+                    val s = 1f + pull * 0.12f
+                    scaleX = s
+                    scaleY = s
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(VibraIcons.VibraLogo),
+            contentDescription = appName,
+            tint = VibraNoir.Accent,
+            modifier = Modifier.size(width = 62.dp, height = 43.dp),
+        )
+    }
 }
 
-private const val LogoKey = "logo"
+// ── Dynamic Feed Data Assembly (Strict Global Deduplication) ────────────────────
 
-/** Space above the logo, inside its row. */
-private val LogoTopGap = 2.dp
+private data class DynamicMixGrid(
+    val primary: HomeMixEntry,
+    val secondary: List<HomeMixEntry>,
+)
 
-/** The logo's row: gap above, the wave, gap below. */
-private val LogoRowHeight = LogoTopGap + 35.dp + 18.dp
+private sealed interface DynamicHomeModule {
+    val key: String
 
-/** Turns the home pipeline's data into relevance-weighted blocks. */
+    data class SongsShelf(
+        override val key: String,
+        val title: String?,
+        val songs: List<HomeSongEntry>,
+        val onSeeAll: (() -> Unit)?,
+    ) : DynamicHomeModule
+
+    data class LargeGridShelf(
+        override val key: String,
+        val title: String?,
+        val items: List<HomeMediaCard>,
+        val onSeeAll: (() -> Unit)?,
+    ) : DynamicHomeModule
+
+    data class CarouselShelf(
+        override val key: String,
+        val title: String?,
+        val items: List<HomeMediaCard>,
+        val onSeeAll: (() -> Unit)?,
+    ) : DynamicHomeModule
+}
+
+private data class DynamicHomeFeed(
+    val heroAlbums: List<HomeMediaCard>,
+    val heroSongs: List<HomeSongEntry>,
+    val quickGridItems: List<HomeMediaCard>,
+    val mixGrid: DynamicMixGrid?,
+    val continuationShelves: List<DynamicHomeModule>,
+)
+
 @Composable
-private fun homeBlocks(
+private fun buildDynamicHomeFeed(
     ui: HomeUiState,
     feedId: String?,
-    plan: app.vibra.algo.home.AlgoHomePlan,
-    spotifyFeed: moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed?,
+    plan: AlgoHomePlan,
+    spotifyFeed: SpotifyHomeFeed?,
     onForYou: () -> Unit,
-    onOpenSpotify: (moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem) -> Unit,
-    onPlaySpotifyMix: (moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist) -> Unit,
+    onOpenSpotify: (SpotifyHomeFeedItem) -> Unit,
+    onPlaySpotifyMix: (SpotifyHomeFeedItem.Playlist) -> Unit,
     actions: VibraItemActions,
     navController: NavController,
-): List<VibraBlock> {
-    val blocks = mutableListOf<VibraBlock>()
-    // Local quick picks are personalised from listening history; YouTube's otherwise.
-    val localPicks = ui.quickPicks
-    val remotePicks = ui.remoteQuickPicks?.items.orEmpty().filterIsInstance<SongItem>()
-    val hasPicks = localPicks.isNotEmpty() || remotePicks.isNotEmpty()
+): DynamicHomeFeed {
+    val seenIds = HashSet<String>()
 
-    // ── For You ────────────────────────────────────────────────────────────────────
-    // The cookies beside For You are dedicated mixes: real "Mix" playlists from YouTube
-    // Music and Spotify (My Supermix, Daily Mix, daylist, Discover Weekly…), started with
-    // one tap. With no mix available the For You blob takes the whole card.
-    val ytMixes =
-        (ui.homePage?.sections.orEmpty().flatMap { it.items } + ui.accountPlaylists)
-            .filterIsInstance<PlaylistItem>()
-            .filter { it.title.contains(MixMarker, ignoreCase = true) }
-            .distinctBy { it.id }
-    val moods =
-        app.vibra.home.HomeFeedBlender
-            .selectForYouMixes(youtubeMixes = ytMixes, spotifyFeed = spotifyFeed, limit = 2)
-            .map { mix ->
-                MoodEntry(
-                    label = mix.label,
-                    selected = false,
-                    onClick = {
-                        when (mix) {
-                            is app.vibra.home.ForYouMixCandidate.YouTube -> actions.play(mix.item)
-                            is app.vibra.home.ForYouMixCandidate.Spotify -> onPlaySpotifyMix(mix.item)
-                        }
-                    },
-                )
-            }
-    val forYouTitle = stringResource(R.string.vibra_for_you)
-    val forYouSubtitle = stringResource(if (hasPicks) R.string.vibra_for_you_subtitle else R.string.vibra_for_you_explore)
-    blocks +=
-        VibraBlock(key = "for_you", relevance = 1f, minSize = BlockSize.Large) { _, modifier ->
-            ForYouBlock(
-                artworkUrl = localPicks.firstOrNull()?.song?.thumbnailUrl ?: remotePicks.firstOrNull()?.thumbnail,
-                title = forYouTitle,
-                subtitle = forYouSubtitle,
-                moods = moods,
-                // The covers of what For You will play, for its mosaic when it is alone.
-                mosaicUrls =
-                    (localPicks.mapNotNull { it.song.thumbnailUrl } + remotePicks.mapNotNull { it.thumbnail })
-                        .distinct()
-                        .take(6),
-                onClick = onForYou,
-                modifier = modifier,
-            )
-        }
+    fun HomeMediaCard.takeIfFresh(): HomeMediaCard? = if (seenIds.add(id)) this else null
 
-    // ── Quick picks ────────────────────────────────────────────────────────────────
-    if (hasPicks) {
-        val songs =
-            if (localPicks.isNotEmpty()) {
-                localPicks.mapIndexed { index, song ->
-                    SongEntry(
-                        key = song.id,
-                        title = song.song.title,
-                        subtitle = song.artists.joinToString { it.name },
-                        thumbnailUrl = song.song.thumbnailUrl,
-                        duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                        onClick = { actions.playSongs(localPicks, index) },
-                        onLongClick = { actions.showMenu(song) },
-                    )
-                }
-            } else {
-                remotePicks.map { item ->
-                    SongEntry(
-                        key = item.id,
-                        title = item.title,
-                        subtitle = item.artists.joinToString { it.name },
-                        thumbnailUrl = item.thumbnail,
-                        duration = item.duration?.let { makeTimeString(it * 1000L) },
-                        onClick = { actions.open(item) },
-                        onLongClick = { actions.showMenu(item) },
-                    )
-                }
-            }
-        blocks +=
-            VibraBlock(
-                key = "quick_picks",
-                relevance = if (localPicks.isNotEmpty()) 0.85f else 0.7f,
-                minSize = BlockSize.Medium,
-            ) { size, modifier -> SongsBlock(songs = songs, size = size, modifier = modifier) }
-    }
+    fun HomeSongEntry.takeIfFresh(): HomeSongEntry? = if (seenIds.add(id)) this else null
 
-    // ── The engine's own blocks: what fits this moment, then what it found ─────────
-    val engineTitles =
-        mapOf(
-            app.vibra.algo.home.AlgoHomeSection.Kind.MOMENT to stringResource(R.string.vibra_algo_moment),
-            app.vibra.algo.home.AlgoHomeSection.Kind.DISCOVERIES to stringResource(R.string.vibra_algo_discoveries),
-            app.vibra.algo.home.AlgoHomeSection.Kind.ROTATION to stringResource(R.string.vibra_algo_rotation),
-        )
-
-    fun engineBlock(kind: app.vibra.algo.home.AlgoHomeSection.Kind, relevance: Float): VibraBlock? {
-        val section = plan.section(kind) ?: return null
-        val title = engineTitles.getValue(kind)
-        val rows =
-            section.songs.map { song ->
-                SongEntry(
-                    key = song.id,
-                    title = song.title,
-                    subtitle = song.artists.joinToString { it.name },
-                    thumbnailUrl = song.thumbnailUrl,
-                    duration = song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                    onClick = { actions.playPick(song) },
-                )
-            }
-        return VibraBlock(key = section.key, relevance = relevance, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { size, modifier ->
-            SongsBlock(songs = rows, size = size, title = title, modifier = modifier)
-        }
-    }
-    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.MOMENT, 0.8f)?.let { blocks += it }
-
-    // ── Keep listening + your playlist ─────────────────────────────────────────────
-    val keepListening = ui.keepListening.firstOrNull { it !is Playlist }
-    if (keepListening != null) {
-        val entry = keepListening.toShelfEntry(actions)
-        val label = stringResource(R.string.vibra_keep_listening)
-        blocks +=
-            VibraBlock(key = "keep_listening", relevance = 0.5f, maxSize = BlockSize.Small) { _, modifier ->
-                CoverBlock(entry = entry, onPlay = { actions.play(keepListening) }, label = label, modifier = modifier)
-            }
-    }
-    val localPlaylist = (ui.speedDialItems + ui.keepListening).filterIsInstance<Playlist>().firstOrNull()
-    val accountPlaylist = ui.accountPlaylists.firstOrNull()
-    if (localPlaylist != null || accountPlaylist != null) {
-        val byYou = stringResource(R.string.vibra_by_you)
-        blocks +=
-            VibraBlock(key = "your_playlist", relevance = 0.5f, maxSize = BlockSize.Medium) { size, modifier ->
-                PlaylistBlock(
-                    title = localPlaylist?.title ?: accountPlaylist?.title.orEmpty(),
-                    subtitle = byYou,
-                    shape = app.vibra.ui.components.rememberPlaylistCoverShape(localPlaylist?.id ?: accountPlaylist?.id.orEmpty()),
-                    thumbnailUrl = localPlaylist?.coverUrl ?: accountPlaylist?.thumbnail,
-                    size = size,
-                    onOpen = { localPlaylist?.let(actions::open) ?: accountPlaylist?.let(actions::open) },
-                    onPlay = { localPlaylist?.let(actions::play) ?: accountPlaylist?.let(actions::play) },
-                    onMore = { localPlaylist?.let(actions::showMenu) ?: accountPlaylist?.let(actions::showMenu) },
-                    modifier = modifier,
-                )
-            }
-    }
-
-    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.DISCOVERIES, 0.7f)?.let { blocks += it }
-
-    // ── Shelves: intelligently blended YouTube Music + Spotify shelves ─────────────
-    // "Similar to" shelves are named after the artist or song they start from, not after
-    // what they hold, so they go untitled. Paginated YouTube shelves that arrive later are
-    // appended cleanly after the frozen blended first page without re-ranking.
     val allYoutubeShelves = ui.toSimilarFeedShelves() + ui.toYouTubeFeedShelves()
     val blendedShelves =
         if (plan.feedId == feedId && plan.blendedShelves.isNotEmpty()) {
@@ -673,167 +722,374 @@ private fun homeBlocks(
         } else {
             plan.order(allYoutubeShelves) { it.key }
         }
-    var step = 0
-    // The engine puts the shelves closest to the listener's taste first; the sizes still follow
-    // the rhythm, so the best shelf is the one that gets the spotlight.
-    blendedShelves.forEach { shelf ->
-        val onTitleClick = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
-        val songs =
-            shelf.items
-                .mapNotNull { (it as? app.vibra.home.HomeShelfItem.YouTube)?.item as? SongItem }
-        if (songs.size >= SongListMin && songs.size * 10 >= shelf.items.size * 6) {
-            // Mostly songs: a list reads better than a wall of covers.
-            val rows =
-                songs.map { item ->
-                    SongEntry(
-                        key = item.id,
-                        title = item.title,
-                        subtitle = item.artists.joinToString { it.name },
-                        thumbnailUrl = item.thumbnail,
-                        duration = item.duration?.let { makeTimeString(it * 1000L) },
-                        onClick = { actions.open(item) },
-                        onLongClick = { actions.showMenu(item) },
-                    )
-                }
-            blocks +=
-                VibraBlock(key = shelf.key, relevance = 0.7f, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { size, modifier ->
-                    SongsBlock(songs = rows, size = size, title = shelf.title, onTitleClick = onTitleClick, modifier = modifier)
-                }
-            return@forEach
-        }
-        val entries =
-            shelf.items.map { item ->
-                when (item) {
-                    is app.vibra.home.HomeShelfItem.YouTube -> item.item.toShelfEntry(actions)
-                    is app.vibra.home.HomeShelfItem.Spotify ->
-                        item.item.toShelfEntry(onClick = { onOpenSpotify(item.item) })
-                }
-            }
-        val shape = FeedRhythm[step++ % FeedRhythm.size]
-        blocks +=
-            if (shape == FeedShape.Spotlight) {
-                VibraBlock(key = shelf.key, relevance = 1f, minSize = BlockSize.Large) { _, modifier ->
-                    SpotlightBlock(entries = entries, title = shelf.title, onTitleClick = onTitleClick, modifier = modifier)
-                }
-            } else {
-                // A small tile left without a partner is promoted to the medium mosaic by the grid.
-                VibraBlock(key = shelf.key, relevance = shape.relevance, minSize = shape.size, maxSize = maxOf(shape.size, BlockSize.Medium)) { size, modifier ->
-                    MosaicBlock(title = shelf.title, entries = entries, size = size, onTitleClick = onTitleClick, modifier = modifier)
-                }
-            }
-    }
 
-    // ── Where the feed runs out: favourites from long ago ──────────────────────────
-    // The endless feed never repeats recent recommendations; past its end, songs the
-    // user loved but has not played for a long time keep the page going.
-    val forgotten = ui.forgottenFavorites
-    if (forgotten.isNotEmpty()) {
-        val title = stringResource(R.string.forgotten_favorites)
-        val songs =
-            forgotten.mapIndexed { index, song ->
-                SongEntry(
-                    key = song.id,
-                    title = song.song.title,
-                    subtitle = song.artists.joinToString { it.name },
-                    thumbnailUrl = song.song.thumbnailUrl,
-                    duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
-                    onClick = { actions.playSongs(forgotten, index, title) },
-                    onLongClick = { actions.showMenu(song) },
+    // 1. Hero LargeGrid (1 + 2x2): prefer albums/playlists from keepListening & top shelves
+    val albumCandidates =
+        buildList {
+            ui.keepListening.filter { it !is Song }.forEach { add(it.toHomeMediaCard(actions)) }
+            blendedShelves
+                .filterNot { it.isPersonalMixShelf }
+                .flatMap { it.items }
+                .forEach { shelfItem ->
+                    val isCollection =
+                        when (shelfItem) {
+                            is HomeShelfItem.YouTube -> shelfItem.item is AlbumItem || shelfItem.item is PlaylistItem
+                            is HomeShelfItem.Spotify -> true
+                        }
+                    if (isCollection) add(shelfItem.toHomeMediaCard(actions, onOpenSpotify))
+                }
+            // Fallback to keepListening songs or quickPicks if user has fewer than 5 collections
+            ui.keepListening.filterIsInstance<Song>().forEach { add(it.toHomeMediaCard(actions)) }
+            ui.quickPicks.forEach { add(it.toHomeMediaCard(actions)) }
+            ui.remoteQuickPicks?.items.orEmpty().forEach { add(it.toShelfEntry(actions).toHomeMediaCard()) }
+        }
+    val heroAlbums = albumCandidates.mapNotNull { it.takeIfFresh() }.take(5)
+
+    // 2. Hero +songs (4 tracks): prefer algo MOMENT / local quickPicks / remote quickPicks
+    val localPicks = ui.quickPicks
+    val remoteSongs = ui.remoteQuickPicks?.items.orEmpty().filterIsInstance<SongItem>()
+    val songCandidates =
+        buildList {
+            plan.section(AlgoHomeSection.Kind.MOMENT)?.songs.orEmpty().forEach { meta ->
+                add(
+                    HomeSongEntry(
+                        id = meta.id,
+                        title = meta.title,
+                        artist = meta.artists.joinToString { it.name },
+                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = meta.thumbnailUrl,
+                        onClick = { actions.playPick(meta) },
+                        onLongClick = null,
+                    ),
                 )
             }
-        blocks +=
-            VibraBlock(key = "forgotten_favorites", relevance = 0.6f, minSize = BlockSize.Medium) { size, modifier ->
-                SongsBlock(songs = songs, size = size, title = title, modifier = modifier)
+            localPicks.forEachIndexed { idx, song ->
+                add(
+                    HomeSongEntry(
+                        id = song.id,
+                        title = song.song.title,
+                        artist = song.artists.joinToString { it.name },
+                        duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = song.song.thumbnailUrl,
+                        onClick = { actions.playSongs(localPicks, idx) },
+                        onLongClick = { actions.showMenu(song) },
+                    ),
+                )
+            }
+            remoteSongs.forEach { item ->
+                add(
+                    HomeSongEntry(
+                        id = item.id,
+                        title = item.title,
+                        artist = item.artists.joinToString { it.name },
+                        duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = item.thumbnail,
+                        onClick = { actions.open(item) },
+                        onLongClick = { actions.showMenu(item) },
+                    ),
+                )
+            }
+        }
+    val heroSongs = songCandidates.mapNotNull { it.takeIfFresh() }.take(4)
+
+    // 3. Quick Grid (3x3 = 9 square covers)
+    val quickGridCandidates =
+        buildList {
+            localPicks.forEach { add(it.toHomeMediaCard(actions)) }
+            remoteSongs.forEach { add(it.toShelfEntry(actions).toHomeMediaCard()) }
+            ui.keepListening.forEach { add(it.toHomeMediaCard(actions)) }
+            blendedShelves
+                .filterNot { it.isPersonalMixShelf }
+                .flatMap { it.items }
+                .forEach { add(it.toHomeMediaCard(actions, onOpenSpotify)) }
+        }
+    val quickGridItems = quickGridCandidates.mapNotNull { it.takeIfFresh() }.take(9)
+
+    // 4. Mix Grid (1 + 2x2): Your Mix + up to 4 real YouTube/Spotify mixes (ONCE, no duplicates)
+    val ytMixes =
+        (ui.homePage?.sections.orEmpty().flatMap { it.items } + ui.accountPlaylists)
+            .filterIsInstance<PlaylistItem>()
+            .filter { it.title.contains(MixMarker, ignoreCase = true) }
+            .distinctBy { it.id }
+    val mixCandidates =
+        HomeFeedBlender.selectForYouMixes(youtubeMixes = ytMixes, spotifyFeed = spotifyFeed, limit = 4)
+    val secondaryPalette =
+        listOf(
+            VibraNoir.MixGreen to MixShapeKind.Sunny,
+            VibraNoir.MixPurple to MixShapeKind.Burst,
+            VibraNoir.MixPurple to MixShapeKind.Burst,
+            VibraNoir.MixGreen to MixShapeKind.Sunny,
+        )
+    val secondaryMixes =
+        mixCandidates.mapIndexed { idx, candidate ->
+            val (color, shape) = secondaryPalette[idx % secondaryPalette.size]
+            val mixId =
+                when (candidate) {
+                    is ForYouMixCandidate.YouTube -> candidate.item.id
+                    is ForYouMixCandidate.Spotify -> "sp_mix_${candidate.item.id}"
+                }
+            seenIds.add(mixId)
+            HomeMixEntry(
+                id = mixId,
+                label = candidate.label,
+                color = color,
+                shapeKind = shape,
+                onClick = {
+                    when (candidate) {
+                        is ForYouMixCandidate.YouTube -> actions.play(candidate.item)
+                        is ForYouMixCandidate.Spotify -> onPlaySpotifyMix(candidate.item)
+                    }
+                },
+            )
+        }
+    val mixGrid =
+        DynamicMixGrid(
+            primary =
+                HomeMixEntry(
+                    id = "your_mix_primary",
+                    label = stringResource(R.string.vibra_for_you),
+                    color = VibraNoir.MixRed,
+                    shapeKind = MixShapeKind.Cookie,
+                    onClick = onForYou,
+                ),
+            secondary = secondaryMixes,
+        )
+
+    // 5. Dynamic Continuation Shelves (algo-v2 Discoveries/Rotation + blended YT/Spotify shelves + Forgotten)
+    val continuation = mutableListOf<DynamicHomeModule>()
+
+    val algoTitles =
+        mapOf(
+            AlgoHomeSection.Kind.DISCOVERIES to stringResource(R.string.vibra_algo_discoveries),
+            AlgoHomeSection.Kind.ROTATION to stringResource(R.string.vibra_algo_rotation),
+        )
+    listOf(AlgoHomeSection.Kind.DISCOVERIES, AlgoHomeSection.Kind.ROTATION).forEach { kind ->
+        val section = plan.section(kind) ?: return@forEach
+        val freshSongs =
+            section.songs
+                .map { meta ->
+                    HomeSongEntry(
+                        id = meta.id,
+                        title = meta.title,
+                        artist = meta.artists.joinToString { it.name },
+                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                        artworkUrl = meta.thumbnailUrl,
+                        onClick = { actions.playPick(meta) },
+                        onLongClick = null,
+                    )
+                }.mapNotNull { it.takeIfFresh() }
+                .take(4)
+        if (freshSongs.isNotEmpty()) {
+            continuation +=
+                DynamicHomeModule.SongsShelf(
+                    key = "algo_${section.key}",
+                    title = algoTitles[kind],
+                    songs = freshSongs,
+                    onSeeAll = null,
+                )
+        }
+    }
+
+    var visualToggle = 0
+    blendedShelves.forEach { shelf ->
+        // Avoid duplicating personal mixes already featured in MixGrid
+        if (shelf.isPersonalMixShelf && secondaryMixes.isNotEmpty()) return@forEach
+        val onSeeAll = shelf.browseId?.let { id -> { navController.navigate("browse/$id") } }
+
+        val ytSongs = shelf.items.mapNotNull { (it as? HomeShelfItem.YouTube)?.item as? SongItem }
+        if (ytSongs.size >= SongListMin && ytSongs.size * 10 >= shelf.items.size * 6) {
+            val freshSongs =
+                ytSongs
+                    .map { item ->
+                        HomeSongEntry(
+                            id = item.id,
+                            title = item.title,
+                            artist = item.artists.joinToString { it.name },
+                            duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                            artworkUrl = item.thumbnail,
+                            onClick = { actions.open(item) },
+                            onLongClick = { actions.showMenu(item) },
+                        )
+                    }.mapNotNull { it.takeIfFresh() }
+                    .take(4)
+            if (freshSongs.isNotEmpty()) {
+                continuation +=
+                    DynamicHomeModule.SongsShelf(
+                        key = "shelf_songs_${shelf.key}",
+                        title = shelf.title,
+                        songs = freshSongs,
+                        onSeeAll = onSeeAll,
+                    )
+            }
+            return@forEach
+        }
+
+        val freshCards =
+            shelf.items
+                .map { it.toHomeMediaCard(actions, onOpenSpotify) }
+                .mapNotNull { it.takeIfFresh() }
+        if (freshCards.isEmpty()) return@forEach
+
+        val useLargeGrid = freshCards.size >= 5 && (visualToggle++ % 2 == 1)
+        continuation +=
+            if (useLargeGrid) {
+                DynamicHomeModule.LargeGridShelf(
+                    key = "shelf_grid_${shelf.key}",
+                    title = shelf.title,
+                    items = freshCards.take(5),
+                    onSeeAll = onSeeAll,
+                )
+            } else {
+                DynamicHomeModule.CarouselShelf(
+                    key = "shelf_carousel_${shelf.key}",
+                    title = shelf.title,
+                    items = freshCards.take(10),
+                    onSeeAll = onSeeAll,
+                )
             }
     }
-    engineBlock(app.vibra.algo.home.AlgoHomeSection.Kind.ROTATION, 0.6f)?.let { blocks += it }
-    return blocks
+
+    // Forgotten favorites at tail
+    val forgottenTitle = stringResource(R.string.forgotten_favorites)
+    val forgottenSongs =
+        ui.forgottenFavorites
+            .mapIndexed { idx, song ->
+                HomeSongEntry(
+                    id = song.id,
+                    title = song.song.title,
+                    artist = song.artists.joinToString { it.name },
+                    duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+                    artworkUrl = song.song.thumbnailUrl,
+                    onClick = { actions.playSongs(ui.forgottenFavorites, idx, forgottenTitle) },
+                    onLongClick = { actions.showMenu(song) },
+                )
+            }.mapNotNull { it.takeIfFresh() }
+            .take(4)
+    if (forgottenSongs.isNotEmpty()) {
+        continuation +=
+            DynamicHomeModule.SongsShelf(
+                key = "forgotten_favorites",
+                title = forgottenTitle,
+                songs = forgottenSongs,
+                onSeeAll = null,
+            )
+    }
+
+    return DynamicHomeFeed(
+        heroAlbums = heroAlbums,
+        heroSongs = heroSongs,
+        quickGridItems = quickGridItems,
+        mixGrid = mixGrid,
+        continuationShelves = continuation,
+    )
 }
 
-/** Calm skeleton (no flashing) matching the real block geometry. */
-private fun LazyListScope.homeSkeleton() {
-    item(key = "skeleton_for_you") { ArtworkSkeleton(VibraShapes.Card, Modifier.fillMaxWidth().height(244.dp)) }
-    item(key = "skeleton_songs") { ArtworkSkeleton(VibraShapes.Card, Modifier.fillMaxWidth().height(258.dp)) }
-    item(key = "skeleton_row") { ArtworkSkeleton(VibraShapes.Card, Modifier.fillMaxWidth().height(180.dp)) }
+private fun ShelfEntry.toHomeMediaCard(): HomeMediaCard =
+    HomeMediaCard(
+        id = key,
+        title = title,
+        subtitle = subtitle,
+        artworkUrl = thumbnailUrl,
+        onClick = onClick,
+        onLongClick = onLongClick,
+    )
+
+private fun LocalItem.toHomeMediaCard(actions: VibraItemActions): HomeMediaCard {
+    val entry = toShelfEntry(actions)
+    val icon =
+        when (this) {
+            is Song -> R.drawable.music_note
+            is Album -> R.drawable.album
+            is Artist -> R.drawable.artist
+            is Playlist -> R.drawable.queue_music
+        }
+    return HomeMediaCard(
+        id = id,
+        title = entry.title,
+        subtitle = entry.subtitle,
+        artworkUrl = entry.thumbnailUrl,
+        fallbackIcon = icon,
+        onClick = entry.onClick,
+        onLongClick = entry.onLongClick,
+    )
 }
 
-/** Stable block key of a feed section (also used to tell which sections were seen). */
+private fun HomeShelfItem.toHomeMediaCard(
+    actions: VibraItemActions,
+    onOpenSpotify: (SpotifyHomeFeedItem) -> Unit,
+): HomeMediaCard =
+    when (this) {
+        is HomeShelfItem.YouTube -> {
+            val entry = item.toShelfEntry(actions)
+            val icon =
+                when (item) {
+                    is SongItem -> R.drawable.music_note
+                    is AlbumItem -> R.drawable.album
+                    is ArtistItem -> R.drawable.artist
+                    is PlaylistItem -> R.drawable.queue_music
+                    else -> R.drawable.album
+                }
+            HomeMediaCard(
+                id = item.id,
+                title = entry.title,
+                subtitle = entry.subtitle,
+                artworkUrl = entry.thumbnailUrl,
+                fallbackIcon = icon,
+                onClick = entry.onClick,
+                onLongClick = entry.onLongClick,
+            )
+        }
+
+        is HomeShelfItem.Spotify -> {
+            val entry = item.toShelfEntry(onClick = { onOpenSpotify(item) })
+            HomeMediaCard(
+                id = "sp_${entry.key}",
+                title = entry.title,
+                subtitle = entry.subtitle,
+                artworkUrl = entry.thumbnailUrl,
+                fallbackIcon = R.drawable.queue_music,
+                onClick = entry.onClick,
+                onLongClick = null,
+            )
+        }
+    }
+
 private fun HomePage.Section.blockKey(): String = "section_${title}_${items.firstOrNull()?.id.orEmpty()}"
 
-/**
- * The section's title when it describes its content, else null. YouTube heads its "similar
- * to" shelves with a strapline ("Similar to") over the seed's name and picture: the title
- * alone is then an artist or song whose music the shelf does not hold.
- */
 private fun HomePage.Section.contentTitle(): String? = title.takeIf { label.isNullOrBlank() && thumbnail == null }
 
-/** Converts YouTube "similar to" recommendations into unified [app.vibra.home.HomeShelf] entries. */
-private fun HomeUiState.toSimilarFeedShelves(): List<app.vibra.home.HomeShelf> =
+private fun HomeUiState.toSimilarFeedShelves(): List<HomeShelf> =
     similarRecommendations.mapIndexed { idx, recommendation ->
-        app.vibra.home.HomeShelf(
+        HomeShelf(
             key = "similar_${recommendation.title.id}",
             title = null,
-            source = app.vibra.home.HomeShelfSource.YOUTUBE,
-            items = recommendation.items.map { app.vibra.home.HomeShelfItem.YouTube(it) },
+            source = HomeShelfSource.YOUTUBE,
+            items = recommendation.items.map { HomeShelfItem.YouTube(it) },
             browseId = null,
             isPersonalMixShelf = false,
             originalIndex = idx,
         )
     }
 
-/** Converts YouTube Home sections into unified [app.vibra.home.HomeShelf] entries. */
-private fun HomeUiState.toYouTubeFeedShelves(): List<app.vibra.home.HomeShelf> =
+private fun HomeUiState.toYouTubeFeedShelves(): List<HomeShelf> =
     homePage
         ?.sections
         .orEmpty()
         .filter { it.items.isNotEmpty() && !VibraEmotionalShapes.isExcludedCategory(it.title) }
         .mapIndexed { idx, section ->
-            app.vibra.home.HomeShelf(
+            HomeShelf(
                 key = section.blockKey(),
                 title = section.contentTitle(),
-                source = app.vibra.home.HomeShelfSource.YOUTUBE,
-                items = section.items.map { app.vibra.home.HomeShelfItem.YouTube(it) },
+                source = HomeShelfSource.YOUTUBE,
+                items = section.items.map { HomeShelfItem.YouTube(it) },
                 browseId = section.endpoint?.browseId,
                 isPersonalMixShelf = section.title.contains(MixMarker, ignoreCase = true),
                 originalIndex = idx,
             )
         }
 
-/** How a shelf is drawn: one step of [FeedRhythm]. */
-private enum class FeedShape(
-    val size: BlockSize,
-    val relevance: Float,
-) {
-    Spotlight(BlockSize.Large, 1f),
-    Large(BlockSize.Large, 0.9f),
-    Medium(BlockSize.Medium, 0.7f),
-    Small(BlockSize.Small, 0.4f),
-}
-
-/**
- * The sizes shelves take, in turn, all the way down the endless feed: big moments
- * between pairs of small tiles, so the page never settles into a run of equal blocks.
- */
-private val FeedRhythm =
-    listOf(
-        FeedShape.Spotlight,
-        FeedShape.Small,
-        FeedShape.Small,
-        FeedShape.Medium,
-        FeedShape.Large,
-        FeedShape.Small,
-        FeedShape.Small,
-        FeedShape.Medium,
-    )
-
-/** Songs a shelf needs (and share of its items, 60 %) to be drawn as a song list. */
+private const val LogoSpacerKey = "logo_spacer"
 private const val SongListMin = 4
-
-/** A feed row counts as seen once it has stayed on screen this long. */
 private const val SeenAfterMillis = 800L
-
-/** Items of a seen section that were actually visible (a mosaic shows at most five). */
 private const val SeenItemsPerSection = 5
-
-/** Word YouTube Music puts in the titles of its personal mixes. */
 private const val MixMarker = "mix"

@@ -28,18 +28,17 @@ private fun variableFont(
     variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight), *extraAxes),
 )
 
-/** Google Sans Flex — display family with rounded terminals for hero & player titles. */
+/** Google Sans Flex — display family matching Figma 06 Tipografia (ROND=0, GRAD=0, wdth=100). */
 val VibraDisplay: FontFamily =
     FontFamily(
         listOf(FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map {
-            variableFont(R.font.vibra_google_sans_flex, it, FontStyle.Normal, FontVariation.Setting("ROND", 40f))
+            variableFont(R.font.vibra_google_sans_flex, it, FontStyle.Normal)
         } +
             listOf(FontWeight.Bold, FontWeight.ExtraBold).map {
                 variableFont(
                     R.font.vibra_google_sans_flex,
                     it,
                     FontStyle.Italic,
-                    FontVariation.Setting("ROND", 40f),
                     FontVariation.Setting("slnt", -10f),
                 )
             },

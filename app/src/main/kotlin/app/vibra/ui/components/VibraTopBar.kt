@@ -45,11 +45,13 @@ import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppBarHeight
 
 /**
- * Floating Noir glass topbar (shadowless, Figma "topbar"):
- * - Left: 48 dp glass `< Back` pill
- * - Center: compact pill (28 dp cover/logo + 16 sp SemiBold title) revealed on scroll via
- *   [scrollProgress] in graphicsLayer (0 recompositions per scroll frame)
- * - Right: optional 48 dp glass `⋯` menu circle
+ * Floating Noir glass topbar aligned 1:1 to Figma "topbar" (Node 59121:3769):
+ * - Left: optional 48 dp glass `< Back` pill (or icon-only circle when [showBackLabel] is false),
+ *   or custom [leadingContent] (e.g. official Vibra logo on Homepage scrolled)
+ * - Center: naked centered title (+ optional 28 dp cover, NO pill wrapper!), smoothly revealed
+ *   via [scrollProgress] in graphicsLayer (0 recompositions per scroll frame)
+ * - Right: optional contextual glass button ([trailingContent] or 48 dp glass `⋯` circle)
+ * - Backed by progressive top fade ([VibraEdgeFade]) controlled by [scrollProgress]
  */
 @Composable
 fun VibraFloatingTopBar(
@@ -59,92 +61,117 @@ fun VibraFloatingTopBar(
     artworkUrl: String? = null,
     @DrawableRes leadingGlyphRes: Int? = null,
     artworkShape: Shape = RoundedCornerShape(8.dp),
+    showBackLabel: Boolean = true,
+    titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium,
     scrollProgress: () -> Float = { 0f },
     onMoreClick: (() -> Unit)? = null,
     moreContentDescription: String = stringResource(R.string.vibra_more),
+    leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+    showTopFadeOnScroll: Boolean = true,
 ) {
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
-                .height(VibraDimens.TopBarButtonHeight),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (onBack != null) {
-            VibraGlassPillButton(
-                text = stringResource(R.string.vibra_back),
-                icon = VibraIcons.Back,
-                onClick = onBack,
-                height = VibraDimens.TopBarButtonHeight,
-                iconSize = 18.dp,
-                useRealBlur = true,
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(modifier = modifier.fillMaxWidth()) {
+        if (showTopFadeOnScroll) {
+            VibraEdgeFade(
+                edge = EdgePosition.Top,
+                height = statusTop + 116.dp,
+                modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
             )
-        } else {
-            Spacer(Modifier.width(48.dp))
         }
-
-        if (title.isNotEmpty()) {
-            Row(
-                modifier =
-                    Modifier
-                        .weight(1f, fill = false)
-                        .padding(horizontal = 8.dp)
-                        .graphicsLayer {
-                            val p = scrollProgress().coerceIn(0f, 1f)
-                            alpha = p
-                            translationY = (1f - p) * 8.dp.toPx()
-                        }.height(VibraDimens.TopBarButtonHeight)
-                        .vibraGlassSurface(shape = CircleShape, blurRadius = 20.dp)
-                        .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
+                    .height(VibraDimens.TopBarButtonHeight),
+        ) {
+            // Left slot
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
                 when {
-                    artworkUrl != null -> {
-                        VibraArtwork(
-                            url = artworkUrl,
-                            shape = artworkShape,
-                            sizePx = SmallArtworkPx,
-                            modifier = Modifier.size(28.dp),
+                    leadingContent != null -> leadingContent()
+                    onBack != null && showBackLabel ->
+                        VibraGlassPillButton(
+                            text = stringResource(R.string.vibra_back),
+                            icon = VibraIcons.Back,
+                            onClick = onBack,
+                            height = VibraDimens.TopBarButtonHeight,
+                            iconSize = 18.dp,
+                            useRealBlur = true,
                         )
-                    }
-
-                    leadingGlyphRes != null -> {
-                        androidx.compose.material3.Icon(
-                            painter = androidx.compose.ui.res.painterResource(leadingGlyphRes),
-                            contentDescription = null,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(20.dp),
+                    onBack != null ->
+                        VibraGlassIconButton(
+                            icon = VibraIcons.Back,
+                            contentDescription = stringResource(R.string.vibra_back),
+                            onClick = onBack,
+                            size = VibraDimens.TopBarButtonHeight,
+                            iconSize = 20.dp,
+                            useRealBlur = true,
                         )
-                    }
                 }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = VibraNoir.Accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
             }
-        } else {
-            Spacer(Modifier.weight(1f))
-        }
 
-        if (onMoreClick != null) {
-            VibraGlassIconButton(
-                icon = VibraIcons.MenuDots,
-                contentDescription = moreContentDescription,
-                onClick = onMoreClick,
-                size = VibraDimens.TopBarButtonHeight,
-                iconSize = 20.dp,
-                useRealBlur = true,
-            )
-        } else {
-            Spacer(Modifier.width(48.dp))
+            // Center slot: naked cover + title (no glass pill around title, matching Figma 1:1)
+            if (title.isNotEmpty()) {
+                Row(
+                    modifier =
+                        Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 96.dp)
+                            .graphicsLayer {
+                                val p = scrollProgress().coerceIn(0f, 1f)
+                                alpha = p
+                                translationY = (1f - p) * 6.dp.toPx()
+                            },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        artworkUrl != null -> {
+                            VibraArtwork(
+                                url = artworkUrl,
+                                shape = artworkShape,
+                                sizePx = SmallArtworkPx,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+
+                        leadingGlyphRes != null -> {
+                            androidx.compose.material3.Icon(
+                                painter = androidx.compose.ui.res.painterResource(leadingGlyphRes),
+                                contentDescription = null,
+                                tint = VibraNoir.Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = title,
+                        style = titleStyle,
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+            }
+
+            // Right slot: contextual action
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                when {
+                    trailingContent != null -> trailingContent()
+                    onMoreClick != null ->
+                        VibraGlassIconButton(
+                            icon = VibraIcons.MenuDots,
+                            contentDescription = moreContentDescription,
+                            onClick = onMoreClick,
+                            size = VibraDimens.TopBarButtonHeight,
+                            iconSize = 20.dp,
+                            useRealBlur = true,
+                        )
+                }
+            }
         }
     }
 }

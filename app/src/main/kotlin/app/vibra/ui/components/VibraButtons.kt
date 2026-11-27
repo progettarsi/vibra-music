@@ -353,7 +353,8 @@ fun VibraGlassPillButton(
     height: Dp = VibraDimens.PillButtonHeight,
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
-    useRealBlur: Boolean = false,
+    useRealBlur: Boolean = true,
+    shadowElevation: VibraElevation = VibraElevation.None,
     contentColor: Color = app.vibra.ui.theme.VibraNoir.Accent,
 ) {
     val haptics = rememberVibraHaptics()
@@ -380,6 +381,7 @@ fun VibraGlassPillButton(
                     scaleX = pressScale
                     scaleY = pressScale
                 }
+                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = pressed)
                 .then(surfaceMod)
                 .playbackClickable(
                     interactionSource = interactionSource,
@@ -424,7 +426,7 @@ fun VibraGlassIconButton(
     size: Dp = VibraDimens.PillButtonHeight,
     iconSize: Dp = 22.dp,
     enabled: Boolean = true,
-    useRealBlur: Boolean = false,
+    useRealBlur: Boolean = true,
     tint: Color = app.vibra.ui.theme.VibraNoir.Accent,
 ) {
     val haptics = rememberVibraHaptics()

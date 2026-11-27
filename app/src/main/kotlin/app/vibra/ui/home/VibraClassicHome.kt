@@ -382,56 +382,33 @@ private fun ClassicHorizontalCarousel(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(entries, key = { it.key }) { entry ->
-                Box(
-                    modifier =
-                        Modifier
-                            .size(164.dp)
-                            .clip(if (entry.circular) CircleShape else radii.glassCardShape)
-                            .border(
-                                1.dp,
-                                VibraNoir.SurfaceStroke,
-                                if (entry.circular) CircleShape else radii.glassCardShape,
-                            ).combinedClickable(onClick = entry.onClick, onLongClick = entry.onLongClick),
-                ) {
-                    VibraArtwork(
-                        url = entry.thumbnailUrl,
-                        shape = if (entry.circular) CircleShape else radii.glassCardShape,
-                        sizePx = 480,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (!entry.circular) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0.4f to Color.Transparent,
-                                            1f to Color.Black.copy(alpha = 0.82f),
-                                        ),
-                                    ).padding(12.dp),
-                            contentAlignment = Alignment.BottomStart,
-                        ) {
-                            Column {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = VibraNoir.Accent,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                entry.subtitle?.let { sub ->
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VibraNoir.Muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                if (entry.circular) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(140.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+                                .combinedClickable(onClick = entry.onClick, onLongClick = entry.onLongClick),
+                    ) {
+                        VibraArtwork(
+                            url = entry.thumbnailUrl,
+                            shape = CircleShape,
+                            sizePx = 480,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
+                } else {
+                    app.vibra.ui.components.VibraAlbumCover(
+                        title = entry.title,
+                        subtitle = entry.subtitle,
+                        artworkUrl = entry.thumbnailUrl,
+                        onClick = entry.onClick,
+                        onLongClick = entry.onLongClick,
+                        compact = false,
+                        cornerRadius = VibraDimens.GlassRadius,
+                        modifier = Modifier.size(140.dp),
+                    )
                 }
             }
         }
