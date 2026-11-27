@@ -190,6 +190,9 @@ class VibraFacadesTest {
         override fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> = mostPlayedAlbumsFlow
         override fun albumsPreview(): Flow<List<Album>> = albumsFlow
         override fun artistsPreview(): Flow<List<Artist>> = artistsFlow
+        override fun distinctListeningEpochDays(): Flow<List<Long>> = MutableStateFlow(emptyList())
+        override fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>> = MutableStateFlow(emptyList())
+        override fun songFirstSeenMap(): Flow<Map<String, Long>> = MutableStateFlow(emptyMap())
 
         override suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs? = null
         override suspend fun getPlaylistSongs(playlistId: String): List<Song> = emptyList()
@@ -271,5 +274,8 @@ class VibraFacadesTest {
         override fun removeQueueEntries(entries: List<QueueEntry>): QueueRemoval? = null
         override fun restoreQueueItems(removal: QueueRemoval): Boolean = false
         override fun discardQueueRemoval(removal: QueueRemoval) = Unit
+        override fun addToQueue(items: List<androidx.media3.common.MediaItem>, onInserted: (List<Long>) -> Unit) = Unit
+        override fun playNext(items: List<androidx.media3.common.MediaItem>, onInserted: (List<Long>) -> Unit) = Unit
+        override fun undoQueueInsertion(uids: List<Long>): Boolean = false
     }
 }
