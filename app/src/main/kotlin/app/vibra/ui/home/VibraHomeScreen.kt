@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -78,6 +79,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
+import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.VibraBlurredHeader
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraHomeVibraSkeleton
+import app.vibra.ui.components.VibraPrimaryWhiteButton
+import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
+import moe.rukamori.archivetune.constants.HomeStyle
+import moe.rukamori.archivetune.constants.HomeStyleKey
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.home.HomeAction
@@ -201,6 +214,9 @@ fun VibraHomeScreen(
             }
     }
 
+    val homeStyleName by rememberVibraSetting(HomeStyleKey, defaultValue = HomeStyle.VIBRA.name)
+    val homeStyle = HomeStyle.entries.firstOrNull { it.name == homeStyleName } ?: HomeStyle.VIBRA
+
     VibraPullToRefresh(
         isRefreshing = success?.uiState?.isRefreshing == true,
         onRefresh = {
@@ -208,9 +224,32 @@ fun VibraHomeScreen(
             algoHome.refreshSpotifyHome(force = true)
         },
     ) { travel, logo ->
-        // The logo heads the feed and scrolls away with it, but a pull lowers the feed only:
-        // the logo stays where it is and shows the refresh.
-        VibraLogo(state = logo, listState = listState, top = topPadding + 16.dp)
+        if (homeStyle == HomeStyle.CLASSIC) {
+            VibraClassicHome(
+                state = state,
+                algoPlan = algoPlan,
+                spotifyFeed = spotifyFeed,
+                listState = listState,
+                navController = navController,
+                actions = actions,
+                onToggleChip = { chip -> viewModel.onAction(HomeAction.SelectChip(chip)) },
+                onRefresh = { viewModel.onAction(HomeAction.Refresh) },
+                onLoadMore = { cont -> viewModel.onAction(HomeAction.LoadMore(cont)) },
+                onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
+                modifier = travel,
+            )
+            return@VibraPullToRefresh
+        }
+
+        // ── vibra For You Home (Figma 02a · Homepage) ────────────────────────────
+        val headerCoverUrls =
+            androidx.compose.runtime.remember(homeUi, algoPlan) {
+                (homeUi?.quickPicks.orEmpty().mapNotNull { it.thumbnailUrl } +
+                    homeUi?.keepListening.orEmpty().mapNotNull { it.thumbnailUrl })
+                    .distinct()
+                    .take(4)
+            }
+
         BoxWithConstraints(modifier = travel.fillMaxSize()) {
             val columns = blockColumnsFor(maxWidth - VibraDimens.Gutter * 2)
             val blocks =
@@ -227,6 +266,28 @@ fun VibraHomeScreen(
                         navController = navController,
                     )
                 }.orEmpty()
+
+            // Pre-blurred 4-cover mosaic header scrolling away with the feed
+            VibraBlurredHeader(
+                imageUrls = headerCoverUrls,
+                height = 340.dp,
+                modifier =
+                    Modifier.graphicsLayer {
+                        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                        val offset =
+                            if (first != null && first.index == 0) {
+                                first.offset.toFloat()
+                            } else {
+                                -1000f
+                            }
+                        translationY = offset.coerceAtMost(0f)
+                        alpha = (1f + offset / 300f).coerceIn(0f, 1f)
+                    },
+            )
+
+            // Centered wave logo at top (fades out as compact topbar fades in)
+            VibraLogo(state = logo, listState = listState, top = topPadding + 16.dp)
+
             LazyColumn(
                 state = listState,
                 contentPadding =
@@ -241,23 +302,55 @@ fun VibraHomeScreen(
                     .testTag(if (success != null) "home_content" else "home_loading")
                     .semantics { testTagsAsResourceId = true },
             ) {
-                // Room for the logo, which is drawn outside the list (see above).
                 item(key = LogoKey) { Spacer(Modifier.fillMaxWidth().height(LogoRowHeight)) }
+
+                // Hero row: "For You" + "Let the vibe flow" + 56 dp glass Play pill
+                item(key = "for_you_hero_header") {
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        androidx.compose.foundation.layout.Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vibra_for_you),
+                                style = androidx.compose.material3.MaterialTheme.typography.displaySmall,
+                                color = VibraNoir.Accent,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Text(
+                                text = stringResource(R.string.vibra_let_the_vibe_flow),
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                color = VibraNoir.Secondary,
+                            )
+                        }
+                        VibraGlassPillButton(
+                            text = stringResource(R.string.play),
+                            icon = VibraIcons.Play,
+                            onClick = playForYou,
+                            height = VibraDimens.PillButtonHeight,
+                        )
+                    }
+                }
 
                 if (success == null && downloaded) item(key = "offline_for_you") {
                     ForYouBlock(null, stringResource(R.string.vibra_for_you), stringResource(R.string.vibra_for_you_downloads), emptyList(), playForYou)
                 }
                 when (val current = state) {
-                    HomeScreenState.Loading -> homeSkeleton()
+                    HomeScreenState.Loading -> item(key = "vibra_skeleton") { VibraHomeVibraSkeleton() }
                     HomeScreenState.Empty ->
                         item(key = "empty") {
                             VibraMessageCard(
                                 title = stringResource(R.string.vibra_home_empty_title),
                                 body = stringResource(R.string.vibra_home_empty_body),
                                 action = {
-                                    FilledTonalButton(onClick = { navController.navigate(VibraRoutes.Profile) }) {
-                                        Text(stringResource(R.string.vibra_open_profile))
-                                    }
+                                    VibraPrimaryWhiteButton(
+                                        text = stringResource(R.string.vibra_open_profile),
+                                        onClick = { navController.navigate(VibraRoutes.Profile) },
+                                    )
                                 },
                             )
                         }
@@ -268,9 +361,10 @@ fun VibraHomeScreen(
                                 title = stringResource(R.string.vibra_home_error_title),
                                 body = stringResource(current.messageResId),
                                 action = {
-                                    FilledTonalButton(onClick = { viewModel.onAction(HomeAction.Refresh) }) {
-                                        Text(stringResource(R.string.retry))
-                                    }
+                                    VibraPrimaryWhiteButton(
+                                        text = stringResource(R.string.retry),
+                                        onClick = { viewModel.onAction(HomeAction.Refresh) },
+                                    )
                                 },
                             )
                         }
@@ -290,6 +384,77 @@ fun VibraHomeScreen(
                     }
                 }
             }
+
+            // Compact scrolled floating topbar: [Logo | "For You" | Play glass pill]
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val triggerPx = with(density) { 140.dp.toPx() }
+            HomeScrolledTopBar(
+                progress = {
+                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                    if (first == null) 0f
+                    else if (first.index > 1) 1f
+                    else if (first.index == 0) (-first.offset / triggerPx).coerceIn(0f, 1f)
+                    else 1f
+                },
+                onPlayForYou = playForYou,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeScrolledTopBar(
+    progress: () -> Float,
+    onPlayForYou: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = progress() },
+    ) {
+        VibraEdgeFade(edge = EdgePosition.Top, height = statusTop + 68.dp)
+        androidx.compose.foundation.layout.Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = statusTop + 8.dp, start = VibraDimens.Gutter, end = VibraDimens.Gutter)
+                    .height(VibraDimens.TopBarButtonHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            androidx.compose.foundation.layout.Row(
+                modifier =
+                    Modifier
+                        .height(VibraDimens.TopBarButtonHeight)
+                        .vibraGlassSurface(androidx.compose.foundation.shape.CircleShape, blurRadius = 20.dp)
+                        .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.compose.material3.Icon(
+                    painter = androidx.compose.ui.res.painterResource(VibraIcons.VibraLogo),
+                    contentDescription = null,
+                    tint = VibraNoir.Accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.vibra_for_you),
+                    style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                    color = VibraNoir.Accent,
+                )
+            }
+            VibraGlassPillButton(
+                text = stringResource(R.string.play),
+                icon = VibraIcons.Play,
+                onClick = onPlayForYou,
+                height = VibraDimens.TopBarButtonHeight,
+                iconSize = 18.dp,
+                useRealBlur = true,
+            )
         }
     }
 }

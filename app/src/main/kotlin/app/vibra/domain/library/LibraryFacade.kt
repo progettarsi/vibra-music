@@ -14,6 +14,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -41,6 +42,9 @@ interface LibraryFacade {
     fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>>
     fun albumsPreview(): Flow<List<Album>>
     fun artistsPreview(): Flow<List<Artist>>
+    fun distinctListeningEpochDays(): Flow<List<Long>>
+    fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>>
+    fun songFirstSeenMap(): Flow<Map<String, Long>>
 
     suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs?
     suspend fun getPlaylistSongs(playlistId: String): List<Song>
@@ -84,6 +88,17 @@ class RoomLibraryFacade
 
         override fun artistsPreview(): Flow<List<Artist>> =
             database.artistsPreview()
+
+        override fun distinctListeningEpochDays(): Flow<List<Long>> =
+            database.distinctListeningEpochDays()
+
+        override fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>> =
+            database.listeningEventsSince(fromTimeStamp)
+
+        override fun songFirstSeenMap(): Flow<Map<String, Long>> =
+            database.songFirstSeenTimestamps().map { rows ->
+                rows.associate { it.songId to it.firstTimestampUtcMillis }
+            }
 
         override suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs? =
             withContext(Dispatchers.IO) {

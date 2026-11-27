@@ -68,10 +68,14 @@ class OnlineSearchViewModel
         private val externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
         private val moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
     ) : ViewModel() {
-        val query =
+        var query by mutableStateOf(
             decodeOnlineSearchQuery(
                 savedStateHandle.get<String>(OnlineSearchResultArgument).orEmpty(),
-            )
+            ),
+        )
+            private set
+
+        private var activeLoadJob: kotlinx.coroutines.Job? = null
         val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
         var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
         val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
@@ -107,11 +111,39 @@ class OnlineSearchViewModel
 
         init {
             viewModelScope.launch {
-                filter.collect { selectedFilter -> load(selectedFilter) }
+                filter.collect { selectedFilter ->
+                    activeLoadJob?.cancel()
+                    activeLoadJob = viewModelScope.launch { load(selectedFilter) }
+                }
+            }
+        }
+
+        // Vibra: allows reusing the Search layer without pushing a new NavHost page.
+        fun submitQuery(rawQuery: String) {
+            val trimmed = rawQuery.trim()
+            if (trimmed.isEmpty()) return
+            if (trimmed == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty())) {
+                return
+            }
+            activeLoadJob?.cancel()
+            query = trimmed
+            summaryPage = null
+            viewStateMap.clear()
+            failedLoads.clear()
+            externalTracks = emptyList()
+            externalLoaded = false
+            externalLoading = false
+            isSummaryLoading = false
+            loadingFilters.clear()
+            if (filter.value != null) {
+                filter.value = null
+            } else {
+                activeLoadJob = viewModelScope.launch { load(null) }
             }
         }
 
         private suspend fun load(selectedFilter: YouTube.SearchFilter?) {
+            if (query.isBlank()) return
             if (selectedFilter?.value == EXTERNAL_FILTER_VALUE) {
                 loadExternalIfNeeded()
                 return

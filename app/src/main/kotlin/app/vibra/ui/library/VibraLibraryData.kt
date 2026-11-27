@@ -22,8 +22,15 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import app.vibra.ui.profile.PeriodCounters
+import app.vibra.ui.profile.VibraStatsAnalytics
+import app.vibra.ui.profile.WeeklyRhythm
+import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 
 /*
@@ -67,6 +74,7 @@ class VibraLibraryViewModel
         /** The week's most played artist (a list of at most one). */
         val weekTopArtist = library.mostPlayedArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())
         val weekSongs = library.mostPlayedSongsStats(weekAgo, limit = 500).retainIn(this, scope, emptyList())
+        val streakDays = library.distinctListeningEpochDays().map { VibraStatsAnalytics.computeStreakDays(it) }.retainIn(this, scope, 0)
     }
 
 /** Listening stats for the selected [StatsPeriod]. */
@@ -87,11 +95,32 @@ class VibraStatsViewModel
         val period: StateFlow<StatsPeriod> = savedState.getStateFlow(PeriodKey, StatsPeriod.Week)
 
         private val from = period.map { it.days?.let(::daysAgoMillis) ?: 0L }
+        private val weekStartUtcMillis =
+            LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
 
         val artists = from.flatMapLatest { library.mostPlayedArtists(it, limit = 8) }.retainIn(this, scope, emptyList())
         val songs = from.flatMapLatest { library.mostPlayedSongs(it, limit = 10) }.retainIn(this, scope, emptyList())
         val songStats = from.flatMapLatest { library.mostPlayedSongsStats(it, limit = 1000) }.retainIn(this, scope, emptyList())
         val albums = from.flatMapLatest { library.mostPlayedAlbums(it, limit = 6) }.retainIn(this, scope, emptyList())
+
+        val streakDays =
+            library.distinctListeningEpochDays()
+                .map { VibraStatsAnalytics.computeStreakDays(it) }
+                .retainIn(this, scope, 0)
+
+        val weeklyRhythm =
+            library.listeningEventsSince(weekStartUtcMillis)
+                .map { VibraStatsAnalytics.computeWeeklyRhythm(it) }
+                .retainIn(this, scope, WeeklyRhythm(List(7) { 0 }, -1, 0))
+
+        val periodCounters =
+            combine(
+                from.flatMapLatest { start -> library.listeningEventsSince(start).map { start to it } },
+                library.songFirstSeenMap(),
+            ) { (start, events), firstSeen ->
+                VibraStatsAnalytics.computePeriodCounters(events, firstSeen, start)
+            }.retainIn(this, scope, PeriodCounters(0, 0, 0))
 
         fun select(period: StatsPeriod) {
             savedState[PeriodKey] = period

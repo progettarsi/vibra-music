@@ -61,6 +61,18 @@ import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraShapes
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
+import app.vibra.ui.components.vibraGlassCard
+import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.components.vibraGroupedGlassItem
+import app.vibra.ui.motion.combinedClickable
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.LibraryFilter
@@ -265,35 +277,420 @@ private fun List<Song>.toSongEntries(actions: VibraItemActions): List<SongEntry>
  * the lists that have no block of their own (songs, downloads, history, device files).
  */
 @Composable
-fun VibraLibraryScreen(navController: NavController) {
+fun VibraLibraryScreen(
+    navController: NavController,
+    homeViewModel: moe.rukamori.archivetune.viewmodels.HomeViewModel = hiltViewModel(),
+) {
     val actions = rememberVibraItemActions(navController)
     val data = rememberLibraryData()
-    val openList = rememberOpenLibraryList(navController)
+    val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
-    val blocks = libraryBlocks(data, actions, navController, openList, compact = false)
-    val shortcuts = libraryShortcutBlocks(navController, openList)
+    val topPadding = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
+    val listState = rememberLazyListState()
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    var selectedTab by remember { mutableStateOf<LibraryFilter?>(null) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
 
-    WithVibraTopBar(
-        title = stringResource(R.string.filter_library),
-        onBack = if (navController.previousBackStackEntry != null) ({ navController.navigateUp() }) else null,
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = blockColumnsFor(maxWidth - VibraDimens.Gutter * 2)
-            val top = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
+    if (showCreatePlaylist) {
+        moe.rukamori.archivetune.ui.component.CreatePlaylistDialog(
+            onDismiss = { showCreatePlaylist = false },
+        )
+    }
+
+    val totalItems = data.playlists.size + data.albums.size + data.artists.size + data.likedCount
+    val headerUrls =
+        remember(data.playlists, data.likedSongs, data.albums) {
+            (data.playlists.flatMap { it.thumbnails } +
+                data.likedSongs.mapNotNull { it.song.thumbnailUrl } +
+                data.albums.mapNotNull { it.album.thumbnailUrl })
+                .distinct()
+                .take(2)
+        }
+
+    val playLibrary: (Boolean) -> Unit = { shuffle ->
+        val pool = (data.likedSongs + data.onRepeat).distinctBy { it.id }
+        if (pool.isNotEmpty()) {
+            val ordered = if (shuffle) pool.shuffled() else pool
+            actions.playSongs(ordered, 0, null)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Pre-blurred 2-cover header (computed once, 0 live GPU blur during scroll)
+        app.vibra.ui.components.VibraBlurredHeader(
+            imageUrls = headerUrls,
+            height = 300.dp,
+            modifier =
+                Modifier.graphicsLayer {
+                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                    val offset = if (first != null && first.index == 0) first.offset.toFloat() else -1000f
+                    translationY = offset.coerceAtMost(0f)
+                    alpha = (1f + offset / 260f).coerceIn(0f, 1f)
+                },
+        )
+
+        if (!data.isLoaded && data.isEmpty) {
+            app.vibra.ui.components.VibraLibrarySkeleton(modifier = Modifier.padding(top = topPadding))
+        } else {
             LazyColumn(
+                state = listState,
                 contentPadding =
                     PaddingValues(
                         start = VibraDimens.Gutter,
                         end = VibraDimens.Gutter,
-                        top = top + AppBarHeight + 8.dp,
-                        bottom = bottomPadding + 16.dp,
+                        top = topPadding + AppBarHeight + 12.dp,
+                        bottom = bottomPadding + 68.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(VibraDimens.CardGap),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                blockGrid(blocks = shortcuts + blocks, columns = columns)
+                item(key = "lib_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(R.string.vibra_your_library),
+                                style = MaterialTheme.typography.displaySmall,
+                                color = app.vibra.ui.theme.VibraNoir.Accent,
+                            )
+                            val displayName = accountName.ifBlank { stringResource(R.string.vibra_guest) }
+                            Text(
+                                text = stringResource(R.string.vibra_library_items_count, displayName, totalItems),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = app.vibra.ui.theme.VibraNoir.Secondary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            app.vibra.ui.components.VibraGlassPillButton(
+                                text = stringResource(R.string.play),
+                                icon = app.vibra.ui.theme.VibraIcons.Play,
+                                onClick = { playLibrary(false) },
+                            )
+                            app.vibra.ui.components.VibraGlassIconButton(
+                                icon = app.vibra.ui.theme.VibraIcons.Shuffle,
+                                contentDescription = stringResource(R.string.shuffle),
+                                onClick = { playLibrary(true) },
+                            )
+                            Spacer(Modifier.weight(1f))
+                            app.vibra.ui.components.VibraGlassPillButton(
+                                text = stringResource(R.string.vibra_menu_create),
+                                icon = app.vibra.ui.theme.VibraIcons.AddCircle,
+                                onClick = { showCreatePlaylist = true },
+                            )
+                        }
+                    }
+                }
+
+                if (data.isEmpty) {
+                    item(key = "lib_empty") {
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(20.dp))
+                        app.vibra.ui.components.VibraMessageCard(
+                            title = stringResource(R.string.vibra_your_library),
+                            body = stringResource(R.string.vibra_library_empty),
+                            action = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    app.vibra.ui.components.VibraGlassPillButton(
+                                        text = stringResource(R.string.vibra_open_profile),
+                                        icon = null,
+                                        onClick = { navController.navigate(app.vibra.ui.shell.VibraRoutes.Profile) },
+                                    )
+                                    app.vibra.ui.components.VibraPrimaryWhiteButton(
+                                        text = stringResource(R.string.vibra_menu_create),
+                                        onClick = { showCreatePlaylist = true },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    if (selectedTab == null) {
+                        item(key = "lib_collections_hdr") {
+                            Spacer(Modifier.size(24.dp))
+                            app.vibra.ui.components.VibraSectionHeader(
+                                title = stringResource(R.string.vibra_collections),
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
+                        }
+                        item(key = "lib_collections_bento") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                // Tall left: Liked songs
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .height(134.dp)
+                                            .vibraGlassCard(radii.glassCardShape)
+                                            .clickable { navController.navigate("auto_playlist/liked") }
+                                            .padding(14.dp),
+                                ) {
+                                    app.vibra.ui.components.VibraArtwork(
+                                        url = data.likedSongs.firstOrNull()?.song?.thumbnailUrl,
+                                        shape = radii.glassTileShape,
+                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                        fallbackIcon = app.vibra.ui.theme.VibraIcons.HeartFilled,
+                                        modifier = Modifier.size(48.dp).align(Alignment.TopStart),
+                                    )
+                                    Column(modifier = Modifier.align(Alignment.BottomStart)) {
+                                        Text(
+                                            text = stringResource(R.string.liked_songs),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = app.vibra.ui.theme.VibraNoir.Accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${data.likedCount}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = app.vibra.ui.theme.VibraNoir.Secondary,
+                                        )
+                                    }
+                                }
+                                // Stacked right: Offline + History
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    LibraryCollectionTile(
+                                        icon = app.vibra.ui.theme.VibraIcons.Download,
+                                        title = stringResource(R.string.vibra_downloaded),
+                                        onClick = { navController.navigate("auto_playlist/downloaded") },
+                                        modifier = Modifier.fillMaxWidth().height(62.dp),
+                                    )
+                                    LibraryCollectionTile(
+                                        icon = app.vibra.ui.theme.VibraIcons.History,
+                                        title = stringResource(R.string.history),
+                                        onClick = { navController.navigate("history") },
+                                        modifier = Modifier.fillMaxWidth().height(62.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if ((selectedTab == null || selectedTab == LibraryFilter.PLAYLISTS) && data.playlists.isNotEmpty()) {
+                        item(key = "lib_pl_hdr") {
+                            Spacer(Modifier.size(22.dp))
+                            app.vibra.ui.components.VibraSectionHeader(
+                                title = stringResource(R.string.playlists),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                        }
+                        vibraGlassItems(
+                            items = data.playlists,
+                            key = { _, p -> "lib_pl_${p.id}" },
+                        ) { _, playlist, pos ->
+                            app.vibra.ui.components.VibraRow(
+                                title = playlist.playlist.name,
+                                background = app.vibra.ui.components.RowBackground.None,
+                                thumbnail = {
+                                    app.vibra.ui.components.VibraArtwork(
+                                        url = playlist.thumbnails.firstOrNull(),
+                                        shape = radii.glassThumbShape,
+                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                        fallbackIcon = R.drawable.queue_music,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                                subtitle = {
+                                    app.vibra.ui.components.RowSubtitleText(
+                                        androidx.compose.ui.res.pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
+                                    )
+                                },
+                                interactionModifier =
+                                    Modifier.combinedClickable(
+                                        onClick = { navController.navigate("local_playlist/${playlist.id}") },
+                                        onLongClick = { actions.showMenu(playlist) },
+                                    ),
+                                modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
+                            )
+                        }
+                    }
+
+                    if ((selectedTab == null || selectedTab == LibraryFilter.ALBUMS) && data.albums.isNotEmpty()) {
+                        item(key = "lib_al_hdr") {
+                            Spacer(Modifier.size(22.dp))
+                            app.vibra.ui.components.VibraSectionHeader(
+                                title = stringResource(R.string.albums),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                        }
+                        vibraGlassItems(
+                            items = data.albums,
+                            key = { _, a -> "lib_al_${a.id}" },
+                        ) { _, album, pos ->
+                            app.vibra.ui.components.VibraRow(
+                                title = album.album.title,
+                                background = app.vibra.ui.components.RowBackground.None,
+                                thumbnail = {
+                                    app.vibra.ui.components.VibraArtwork(
+                                        url = album.album.thumbnailUrl,
+                                        shape = radii.glassThumbShape,
+                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                        fallbackIcon = R.drawable.album,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                                subtitle = {
+                                    app.vibra.ui.components.RowSubtitleText(
+                                        album.artists.joinToString { it.name },
+                                    )
+                                },
+                                interactionModifier =
+                                    Modifier.combinedClickable(
+                                        onClick = { navController.navigate("album/${album.id}") },
+                                        onLongClick = { actions.showMenu(album) },
+                                    ),
+                                modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
+                            )
+                        }
+                    }
+
+                    if ((selectedTab == null || selectedTab == LibraryFilter.ARTISTS) && data.artists.isNotEmpty()) {
+                        item(key = "lib_ar_hdr") {
+                            Spacer(Modifier.size(22.dp))
+                            app.vibra.ui.components.VibraSectionHeader(
+                                title = stringResource(R.string.artists),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                        }
+                        vibraGlassItems(
+                            items = data.artists,
+                            key = { _, a -> "lib_ar_${a.id}" },
+                        ) { _, artist, pos ->
+                            app.vibra.ui.components.VibraRow(
+                                title = artist.artist.name,
+                                background = app.vibra.ui.components.RowBackground.None,
+                                thumbnail = {
+                                    app.vibra.ui.components.VibraArtwork(
+                                        url = artist.artist.thumbnailUrl,
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                        fallbackIcon = R.drawable.person,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                                interactionModifier =
+                                    Modifier.combinedClickable(
+                                        onClick = { navController.navigate("artist/${artist.id}") },
+                                        onLongClick = { actions.showMenu(artist) },
+                                    ),
+                                modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
+                            )
+                        }
+                    }
+
+                    if (selectedTab == null) {
+                        item(key = "lib_local_files") {
+                            Spacer(Modifier.size(22.dp))
+                            app.vibra.ui.components.VibraSectionHeader(
+                                title = stringResource(R.string.vibra_local_files),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                            LibraryCollectionTile(
+                                icon = app.vibra.ui.theme.VibraIcons.Folder,
+                                title = stringResource(R.string.vibra_device_music),
+                                onClick = { navController.navigate("local_songs") },
+                                modifier = Modifier.fillMaxWidth().height(60.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        // Floating < Back topbar (NO ⋯ on Library, per spec / library)
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val triggerPx = with(density) { 100.dp.toPx() }
+        app.vibra.ui.components.VibraFloatingTopBar(
+            onBack = if (navController.previousBackStackEntry != null) ({ navController.navigateUp() }) else null,
+            title = stringResource(R.string.vibra_your_library),
+            scrollProgress = {
+                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                if (first == null) 0f
+                else if (first.index > 0) 1f
+                else (-first.offset / triggerPx).coerceIn(0f, 1f)
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        // Pinned filter chips row directly above dock (thumb zone!)
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPadding + 10.dp),
+        ) {
+            item(key = "lib_f_all") {
+                app.vibra.ui.components.VibraChip(
+                    label = stringResource(R.string.vibra_filter_all),
+                    selected = selectedTab == null,
+                    onClick = { selectedTab = null },
+                    useRealBlur = true,
+                )
+            }
+            val tabs =
+                listOf(
+                    LibraryFilter.PLAYLISTS to R.string.playlists,
+                    LibraryFilter.ALBUMS to R.string.albums,
+                    LibraryFilter.ARTISTS to R.string.artists,
+                )
+            items(tabs.size, key = { tabs[it].first.name }) { idx ->
+                val (filter, labelRes) = tabs[idx]
+                app.vibra.ui.components.VibraChip(
+                    label = stringResource(labelRes),
+                    selected = selectedTab == filter,
+                    onClick = { selectedTab = filter },
+                    useRealBlur = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryCollectionTile(
+    icon: Int,
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    Row(
+        modifier =
+            modifier
+                .vibraGlassCard(radii.glassCardShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = app.vibra.ui.theme.VibraNoir.Accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = app.vibra.ui.theme.VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            painter = painterResource(app.vibra.ui.theme.VibraIcons.ChevronRight),
+            contentDescription = null,
+            tint = app.vibra.ui.theme.VibraNoir.Secondary,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 

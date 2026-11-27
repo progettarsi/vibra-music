@@ -3,30 +3,27 @@
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 
 package app.vibra.ui.profile
 
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import app.vibra.ui.motion.clickable
-import app.vibra.ui.motion.combinedClickable
-import app.vibra.ui.motion.expansionElement
-import app.vibra.ui.motion.interactiveSurface
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,24 +34,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,35 +61,30 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.ui.components.RowBackground
+import app.vibra.ui.components.RowDurationText
 import app.vibra.ui.components.RowSubtitleText
+import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
-import app.vibra.ui.components.VibraCard
-import app.vibra.ui.components.VibraGlyphButton
+import app.vibra.ui.components.VibraChip
+import app.vibra.ui.components.VibraFloatingTopBar
+import app.vibra.ui.components.VibraGlassCard
+import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraRow
-import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.components.VibraSectionHeader
+import app.vibra.ui.components.vibraGlassCard
+import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.library.VibraStatsViewModel
-import app.vibra.ui.motion.Liquid
-import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.navigation.rememberVibraItemActions
-import app.vibra.ui.theme.Star
+import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
-import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTextStyles
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
-
-/*
- * ─────────────────────────────────────────────────────────────────────────────────────
- *  STATS — opened from the profile's favourite artist
- * ─────────────────────────────────────────────────────────────────────────────────────
- *   period:  Week · Month · Year · All time   (pill selector, content cross-fades)
- *   hero:    listening time, counted up when the period changes
- *   ★ N°1:   top artist in a star, then the next artists in their own shapes
- *   top songs (ranked rows, play counts) · top albums
- *  All numbers come from the engine's play events (the same data as ArchiveTune's stats
- *  screen); the profile's shape and colour drive the look, so stats feel like *yours*.
- * ─────────────────────────────────────────────────────────────────────────────────────
- */
 
 /** Selectable time ranges. */
 enum class StatsPeriod(
@@ -104,320 +97,402 @@ enum class StatsPeriod(
     AllTime(R.string.vibra_period_all, null),
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VibraStatsScreen(navController: NavController) {
     val actions = rememberVibraItemActions(navController)
-    val style = rememberProfileStyle()
-    // Rows and the chosen period live in the page's ViewModel (see VibraLibraryData.kt).
     val stats: VibraStatsViewModel = hiltViewModel()
     val period by stats.period.collectAsStateWithLifecycle()
     val artists by stats.artists.collectAsStateWithLifecycle()
     val songs by stats.songs.collectAsStateWithLifecycle()
     val songStats by stats.songStats.collectAsStateWithLifecycle()
     val albums by stats.albums.collectAsStateWithLifecycle()
+    val streakDays by stats.streakDays.collectAsStateWithLifecycle()
+    val weeklyRhythm by stats.weeklyRhythm.collectAsStateWithLifecycle()
+    val periodCounters by stats.periodCounters.collectAsStateWithLifecycle()
+
     val playCounts = remember(songStats) { songStats.associate { it.id to it.songCountListened } }
     val totalMinutes = (songStats.sumOf { it.timeListened ?: 0L } / 60_000L).toInt()
-    val shownMinutes by animateIntAsState(totalMinutes, animationSpec = Liquid.effects(LiquidSpeed.Slow), label = "statsMinutes")
+    val shownMinutes by animateIntAsState(totalMinutes, animationSpec = VibraMotion.screen(), label = "statsMinutes")
+    val shownStreak by animateIntAsState(streakDays, animationSpec = VibraMotion.screen(), label = "statsStreak")
+
     val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    val radii = LocalVibraRadii.current
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // Charge color progression (DESIGN.md §9 #2)
+    val listenChargeColor by animateColorAsState(
+        targetValue = VibraStatsAnalytics.chargeColor((totalMinutes / 1000f).coerceIn(0f, 1f)),
+        animationSpec = VibraMotion.screen(),
+        label = "listenCharge",
+    )
+    val streakChargeColor by animateColorAsState(
+        targetValue = VibraStatsAnalytics.chargeColor((streakDays / 14f).coerceIn(0f, 1f)),
+        animationSpec = VibraMotion.screen(),
+        label = "streakCharge",
+    )
+
+    Box(Modifier.fillMaxSize().background(VibraNoir.Back)) {
         LazyColumn(
-            contentPadding = PaddingValues(start = VibraDimens.Gutter, end = VibraDimens.Gutter, top = topPadding + 64.dp, bottom = bottomPadding + 16.dp),
-            verticalArrangement = Arrangement.spacedBy(VibraDimens.CardGap),
+            state = listState,
+            contentPadding =
+                PaddingValues(
+                    start = VibraDimens.Gutter,
+                    end = VibraDimens.Gutter,
+                    top = topPadding + 76.dp,
+                    bottom = bottomPadding + 20.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item(key = "period") { PeriodSelector(selected = period, onSelect = stats::select) }
-
-            item(key = "hero") {
-                VibraCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier.size(84.dp).clip(style.shape.polygon.toShape()).background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(painterResource(R.drawable.vibra_schedule), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(34.dp))
-                        }
-                        Column(modifier = Modifier.padding(start = 18.dp)) {
-                            Text(
-                                text = shownMinutes.toString(),
-                                style = MaterialTheme.typography.displayMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = pluralStringResource(R.plurals.vibra_minutes_listened, songStats.size, songStats.size),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+            item(key = "stats_title") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.vibra_your_stats),
+                        style = MaterialTheme.typography.displaySmall,
+                        color = VibraNoir.Accent,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = stringResource(period.label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VibraNoir.Secondary,
+                    )
                 }
             }
 
-            if (songStats.isEmpty()) {
-                item(key = "empty") {
-                    VibraCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = stringResource(R.string.vibra_stats_empty),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            item(key = "stats_period") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(StatsPeriod.entries, key = { it.name }) { item ->
+                        VibraChip(
+                            label = stringResource(item.label),
+                            selected = item == period,
+                            onClick = { stats.select(item) },
                         )
                     }
                 }
             }
 
-            artists.firstOrNull()?.let { top ->
-                item(key = "number_one") {
-                    VibraCard(modifier = Modifier.fillMaxWidth(), onClick = { navController.navigateToArtist(top.id) }) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            VibraArtwork(
-                                url = top.thumbnailUrl,
-                                shape = VibraShapes.Star,
-                                sizePx = 480,
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(180.dp),
+            // 2-up Listening & Streak glass cards
+            item(key = "stats_bento_top") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    VibraGlassCard(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vibra_listening_summary),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VibraNoir.Muted,
                             )
-                            Row(modifier = Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(painterResource(R.drawable.star), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "$shownMinutes",
+                                style = VibraTextStyles.StatNumber,
+                                color = listenChargeColor,
+                            )
+                            Text(
+                                text = pluralStringResource(R.plurals.vibra_minutes_total, totalMinutes, totalMinutes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VibraNoir.Secondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    VibraGlassCard(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Fire),
+                                    contentDescription = null,
+                                    tint = streakChargeColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Text(
-                                    text = stringResource(R.string.vibra_your_number_one),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 6.dp),
+                                    text = "Streak",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VibraNoir.Muted,
                                 )
                             }
                             Text(
-                                text = top.title,
-                                modifier = Modifier.expansionElement(top.title, "title"),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
+                                text = "$shownStreak",
+                                style = VibraTextStyles.StatNumber,
+                                color = streakChargeColor,
                             )
                             Text(
-                                text = (top.timeListened ?: 0).div(60_000).let { pluralStringResource(R.plurals.vibra_minutes_total, it, it) },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = stringResource(R.string.vibra_days_in_a_row),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VibraNoir.Secondary,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
             }
 
-            if (artists.size > 1) {
-                item(key = "artists") {
-                    VibraCard(modifier = Modifier.fillMaxWidth()) {
-                        SectionTitle(stringResource(R.string.vibra_top_artists))
-                        LazyRow(
-                            contentPadding = PaddingValues(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            itemsIndexed(artists.drop(1), key = { _, it -> it.id }) { index, artist ->
-                                Column(
-                                    modifier = Modifier.width(96.dp).clickable(role = Role.Button) { navController.navigateToArtist(artist.id) },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+            if (songStats.isEmpty() && weeklyRhythm.totalMinutes == 0) {
+                item(key = "stats_empty") {
+                    VibraMessageCard(
+                        title = stringResource(R.string.vibra_your_stats),
+                        body = stringResource(R.string.vibra_stats_empty),
+                    )
+                }
+            } else {
+                // WEEKLY RHYTHM 7-bar card + 3 counters
+                item(key = "stats_weekly_rhythm") {
+                    WeeklyRhythmCard(
+                        rhythm = weeklyRhythm,
+                        tracksCount = periodCounters.tracksPlayed.takeIf { it > 0 } ?: songStats.size,
+                        artistsCount = artists.size,
+                        discoveriesCount = periodCounters.newDiscoveries,
+                    )
+                }
+
+                if (songs.isNotEmpty()) {
+                    item(key = "stats_songs_hdr") {
+                        VibraSectionHeader(title = stringResource(R.string.vibra_top_songs))
+                    }
+                    vibraGlassItems(
+                        items = songs,
+                        key = { _, s -> "st_song_${s.id}" },
+                    ) { index, song, pos ->
+                        val plays = playCounts[song.id] ?: 0
+                        VibraRow(
+                            title = song.song.title,
+                            background = RowBackground.None,
+                            thumbnail = {
+                                VibraArtwork(
+                                    url = song.song.thumbnailUrl,
+                                    shape = radii.glassThumbShape,
+                                    sizePx = SmallArtworkPx,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            },
+                            subtitle = {
+                                RowSubtitleText(
+                                    song.artists.joinToString { it.name },
+                                )
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(contentAlignment = Alignment.TopStart) {
-                                        VibraArtwork(
-                                            url = artist.thumbnailUrl,
-                                            shape = RankShapes[index % RankShapes.size].toShape(),
-                                            sizePx = 240,
-                                            modifier = Modifier.size(88.dp),
-                                        )
-                                        RankBadge(rank = index + 2)
+                                    if (plays > 0) {
+                                        RowDurationText(pluralStringResource(R.plurals.vibra_play_count, plays, plays))
                                     }
                                     Text(
-                                        text = artist.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 6.dp),
+                                        text = "%02d".format(index + 1),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (index == 0) VibraNoir.Accent else VibraNoir.Secondary,
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (songs.isNotEmpty()) {
-                item(key = "songs") {
-                    VibraCard(modifier = Modifier.fillMaxWidth()) {
-                        SectionTitle(stringResource(R.string.vibra_top_songs))
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            songs.forEachIndexed { index, song ->
-                                VibraRow(
-                    containerInset = 10.dp,
-                                    title = song.song.title,
-                                    background = RowBackground.None,
-                                    thumbnail = {
-                                        Box {
-                                            VibraArtwork(url = song.song.thumbnailUrl, shape = VibraShapes.RowThumbnail, sizePx = 160, modifier = Modifier.fillMaxSize())
-                                        }
-                                    },
-                                    subtitle = { RowSubtitleText(song.artists.joinToString { it.name }) },
-                                    trailing = {
-                                        Text(
-                                            text = "#${index + 1}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (index < 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    },
-                                    bounceOnTap = true,
-                                    interactionModifier =
-                                        Modifier.combinedClickable(
-                                            onClick = { actions.playSongs(songs, index) },
-                                            onLongClick = { actions.showMenu(song) },
-                                        ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                playCounts[song.id]?.let { count ->
-                                    Text(
-                                        text = pluralStringResource(R.plurals.vibra_play_count, count, count),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = 72.dp, bottom = 4.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (albums.isNotEmpty()) {
-                item(key = "albums") {
-                    VibraCard(modifier = Modifier.fillMaxWidth()) {
-                        SectionTitle(stringResource(R.string.vibra_top_albums))
-                        LazyRow(
-                            contentPadding = PaddingValues(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(albums, key = { it.id }) { album ->
-                                Column(modifier = Modifier.width(132.dp).clickable(role = Role.Button) { actions.open(album) }) {
-                                    VibraArtwork(url = album.thumbnailUrl, shape = app.vibra.ui.theme.concentricRoundedCornerShape(32.dp, 14.dp), sizePx = 320, modifier = Modifier.size(132.dp))
-                                    Text(
-                                        text = album.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        app.vibra.ui.components.TopScrim()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = topPadding + 4.dp, start = 8.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            VibraGlyphButton(
-                icon = R.drawable.arrow_back,
-                contentDescription = stringResource(R.string.vibra_back),
-                onClick = { navController.navigateUp() },
-            )
-            Text(
-                text = stringResource(R.string.vibra_your_stats),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-    }
-}
-
-/** Pill selector; the selected pill fills with the primary colour (cross-faded). */
-@Composable
-private fun PeriodSelector(
-    selected: StatsPeriod,
-    onSelect: (StatsPeriod) -> Unit,
-) {
-    val haptics = rememberVibraHaptics()
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        StatsPeriod.entries.forEach { option ->
-            val active = option == selected
-            val container by animateColorAsState(
-                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
-                Liquid.effects(),
-                label = "periodContainer",
-            )
-            val content by animateColorAsState(
-                if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                Liquid.effects(),
-                label = "periodContent",
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .interactiveSurface(
-                            shape = CircleShape,
-                            containerColor = container,
-                            role = Role.Tab,
-                            onClick = {
-                                haptics.tick()
-                                onSelect(option)
                             },
-                        ),
-                contentAlignment = Alignment.Center,
-            ) {
-                AnimatedContent(targetState = option, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "periodLabel") {
-                    Text(stringResource(it.label), style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1)
+                            bounceOnTap = true,
+                            interactionModifier =
+                                Modifier.combinedClickable(
+                                    onClick = { actions.playSongs(songs, index, null) },
+                                    onLongClick = { actions.showMenu(song) },
+                                ),
+                            modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
+                        )
+                    }
                 }
+
+                if (artists.isNotEmpty()) {
+                    item(key = "stats_artists_hdr") {
+                        VibraSectionHeader(title = stringResource(R.string.vibra_top_artists))
+                    }
+                    item(key = "stats_artists_row") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(artists, key = { "st_ar_${it.id}" }) { artist ->
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .width(92.dp)
+                                            .clip(radii.glassCardShape)
+                                            .clickable { navController.navigateToArtist(artist.id) }
+                                            .padding(4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    VibraArtwork(
+                                        url = artist.thumbnailUrl,
+                                        shape = CircleShape,
+                                        sizePx = SmallArtworkPx,
+                                        fallbackIcon = R.drawable.person,
+                                        modifier = Modifier.size(76.dp),
+                                    )
+                                    Text(
+                                        text = artist.artist.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = VibraNoir.Accent,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (albums.isNotEmpty()) {
+                    item(key = "stats_albums_hdr") {
+                        VibraSectionHeader(title = stringResource(R.string.vibra_top_albums))
+                    }
+                    item(key = "stats_albums_row") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(albums, key = { "st_al_${it.id}" }) { album ->
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .width(132.dp)
+                                            .vibraGlassCard(radii.glassCardShape)
+                                            .clickable { navController.navigate("album/${album.id}") }
+                                            .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    VibraArtwork(
+                                        url = album.album.thumbnailUrl,
+                                        shape = radii.glassTileShape,
+                                        sizePx = SmallArtworkPx,
+                                        fallbackIcon = R.drawable.album,
+                                        modifier = Modifier.size(112.dp),
+                                    )
+                                    Text(
+                                        text = album.album.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = VibraNoir.Accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val triggerPx = with(density) { 80.dp.toPx() }
+        VibraFloatingTopBar(
+            onBack = { navController.navigateUp() },
+            title = stringResource(R.string.vibra_your_stats),
+            scrollProgress = {
+                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                if (first == null) 0f
+                else if (first.index > 0) 1f
+                else (-first.offset / triggerPx).coerceIn(0f, 1f)
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+    }
+}
+
+@Composable
+private fun WeeklyRhythmCard(
+    rhythm: WeeklyRhythm,
+    tracksCount: Int,
+    artistsCount: Int,
+    discoveriesCount: Int,
+) {
+    val maxMin = (rhythm.minutesByDay.maxOrNull() ?: 0).coerceAtLeast(1)
+    val dayLabels = listOf("M", "T", "W", "T", "F", "S", "S")
+    VibraGlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.vibra_weekly_rhythm),
+                style = VibraTextStyles.Eyebrow,
+                color = VibraNoir.Secondary,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(92.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                rhythm.minutesByDay.forEachIndexed { idx, minutes ->
+                    val targetFraction = if (minutes <= 0) 0.08f else (minutes.toFloat() / maxMin).coerceIn(0.14f, 1f)
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = targetFraction,
+                        animationSpec = VibraMotion.screen(),
+                        label = "bar_$idx",
+                    )
+                    val isPeak = idx == rhythm.peakDayIndex
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom,
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth(0.55f)
+                                        .fillMaxHeight(animatedFraction)
+                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                        .background(if (isPeak) VibraNoir.Accent else Color(0x40FFFFFF)),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = dayLabels[idx],
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPeak) VibraNoir.Accent else VibraNoir.Secondary,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                CounterColumn(label = stringResource(R.string.vibra_stat_tracks), value = tracksCount)
+                CounterColumn(label = stringResource(R.string.vibra_stat_artists), value = artistsCount)
+                CounterColumn(label = stringResource(R.string.vibra_stat_discoveries), value = discoveriesCount)
             }
         }
     }
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleLarge,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(start = 18.dp, top = 16.dp),
-    )
-}
-
-@Composable
-private fun RankBadge(rank: Int) {
-    Box(
-        modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text = rank.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+private fun CounterColumn(
+    label: String,
+    value: Int,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = "$value",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = VibraNoir.Accent,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = VibraNoir.Secondary,
+        )
     }
 }
-
-/** Shapes for ranks 2…n: each artist gets its own expressive silhouette. */
-private val RankShapes =
-    listOf(
-        MaterialShapes.Cookie9Sided,
-        MaterialShapes.Clover4Leaf,
-        MaterialShapes.Sunny,
-        MaterialShapes.Gem,
-        MaterialShapes.Puffy,
-        MaterialShapes.Flower,
-        MaterialShapes.SoftBurst,
-    )

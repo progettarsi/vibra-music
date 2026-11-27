@@ -1752,6 +1752,16 @@ interface DatabaseDao {
     @Query("SELECT songId FROM event ORDER BY rowId DESC LIMIT 1")
     fun lastEventSongId(): Flow<String?>
 
+    // Vibra: timezone-safe stats queries (timestamps are LocalDateTime stored at ZoneOffset.UTC).
+    @Query("SELECT DISTINCT timestamp / 86400000 AS epochDay FROM event ORDER BY epochDay DESC LIMIT 400")
+    fun distinctListeningEpochDays(): Flow<List<Long>>
+
+    @Query("SELECT songId, timestamp AS timestampUtcMillis, playTime AS playTimeMs FROM event WHERE timestamp >= :fromTimeStamp ORDER BY timestamp ASC")
+    fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>>
+
+    @Query("SELECT songId, MIN(timestamp) AS firstTimestampUtcMillis FROM event GROUP BY songId")
+    fun songFirstSeenTimestamps(): Flow<List<SongFirstSeenRow>>
+
     @Transaction
     @Query("DELETE FROM event")
     fun clearListenHistory()
@@ -1773,6 +1783,12 @@ interface DatabaseDao {
     @Transaction
     @Query("DELETE FROM search_history")
     fun clearSearchHistory()
+
+    // Vibra: projection for first-seen song timestamps (New discoveries counter).
+    data class SongFirstSeenRow(
+        val songId: String,
+        val firstTimestampUtcMillis: Long,
+    )
 
     @Query("UPDATE song SET totalPlayTime = totalPlayTime + :playTime WHERE id = :songId")
     fun incrementTotalPlayTime(

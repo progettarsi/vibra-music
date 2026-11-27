@@ -702,6 +702,14 @@ val CanaryReleasesFingerprintKey = stringPreferencesKey("daily_nightly_releases_
 
 val RedownloadOnRestoreKey = booleanPreferencesKey("redownloadOnRestore")
 
+// Vibra: dual home layout mode (vibra For You default vs Classic).
+enum class HomeStyle {
+    VIBRA,
+    CLASSIC,
+}
+
+val HomeStyleKey = stringPreferencesKey("vibraHomeStyle")
+
 enum class UpdateChannel {
     STABLE,
     ARTIFACT,

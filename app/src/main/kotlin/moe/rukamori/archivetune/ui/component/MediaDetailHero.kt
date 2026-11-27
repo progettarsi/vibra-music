@@ -71,11 +71,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.components.ArtworkGlow
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurredHeader
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraDropdownMenu
-import app.vibra.ui.components.VibraPrimaryButton
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppBarHeight
@@ -113,63 +117,69 @@ public fun MediaDetailHero(
     // used by the playlist screen's "Shape Set".
     val coverShape: Shape = if (playlistId != null) app.vibra.ui.components.rememberPlaylistCoverShape(playlistId) else if (fallbackIcon == R.drawable.album) VibraShapes.AlbumCover else VibraShapes.Pentagon
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(top = systemBarsTopPadding + AppBarHeight - 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Cover + coloured glow (Figma "glow": blurred copy at reduced opacity).
-        Box(
-            modifier =
-                Modifier
-                    .widthIn(max = MediaDetailCoverMaxSize)
-                    .fillMaxWidth(MediaDetailCoverWidthFraction)
-                    .aspectRatio(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            ArtworkGlow(
-                url = thumbnailUrl,
-                modifier = Modifier.fillMaxSize(),
-                visibility = {
-                    val progress = flight?.progress() ?: 1f
-                    ((progress - 0.70f) / 0.26f).coerceIn(0f, 1f)
-                },
-            )
-            VibraArtwork(
-                url = thumbnailUrl,
-                shape = coverShape,
-                fallbackIcon = fallbackIcon,
-                sizePx = artworkSizePx,
-                placeholderSizePx = openingPreview?.takeIf { it.thumbnailUrl == thumbnailUrl && it.sizePx != artworkSizePx }?.sizePx,
-                primaryArtwork = true,
-                retainedPainter = retainedArtwork,
-                contentDescription = title,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
+    Box(modifier = modifier.fillMaxWidth()) {
+        // Pre-blurred cached cover wash melting into #171717
+        VibraBlurredHeader(
+            imageUrls = listOf(thumbnailUrl),
+            height = 360.dp,
+        )
         Column(
             modifier =
                 Modifier
-                    .widthIn(max = MediaDetailContentMaxWidth)
                     .fillMaxWidth()
-                    .padding(horizontal = VibraDimens.Gutter),
+                    .padding(top = systemBarsTopPadding + AppBarHeight - 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            // Cover + subtle glow
+            Box(
                 modifier =
-                    Modifier.padding(top = 16.dp)
-                        .expansionElement(title, "title", primary = true)
-                        .semantics { heading() },
-            )
+                    Modifier
+                        .widthIn(max = MediaDetailCoverMaxSize)
+                        .fillMaxWidth(MediaDetailCoverWidthFraction)
+                        .aspectRatio(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                ArtworkGlow(
+                    url = thumbnailUrl,
+                    modifier = Modifier.fillMaxSize(),
+                    visibility = {
+                        val progress = flight?.progress() ?: 1f
+                        ((progress - 0.70f) / 0.26f).coerceIn(0f, 1f)
+                    },
+                )
+                VibraArtwork(
+                    url = thumbnailUrl,
+                    shape = coverShape,
+                    fallbackIcon = fallbackIcon,
+                    sizePx = artworkSizePx,
+                    placeholderSizePx = openingPreview?.takeIf { it.thumbnailUrl == thumbnailUrl && it.sizePx != artworkSizePx }?.sizePx,
+                    primaryArtwork = true,
+                    retainedPainter = retainedArtwork,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Column(
+                modifier =
+                    Modifier
+                        .widthIn(max = MediaDetailContentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = VibraDimens.Gutter),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = VibraNoir.Accent,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier =
+                        Modifier.padding(top = 16.dp)
+                            .expansionElement(title, "title", primary = true)
+                            .semantics { heading() },
+                )
 
             subtitle?.let {
                 Text(
@@ -243,6 +253,7 @@ public fun MediaDetailHero(
                 isToggleAddEnabled = isToggleAddEnabled,
                 modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
             )
+        }
         }
     }
 }
@@ -331,9 +342,9 @@ public fun MediaDetailPrimaryActions(
                 ) {
                     onShuffle?.let { shuffle ->
                         MediaDetailIconAction(
-                            icon = R.drawable.shuffle,
+                            icon = VibraIcons.Shuffle,
                             contentDescription = R.string.shuffle,
-                            contentColor = onPrimary,
+                            contentColor = VibraNoir.Accent,
                             onClick = shuffle,
                         )
                     }
@@ -364,13 +375,11 @@ public fun MediaDetailPrimaryActions(
                 emptyList()
             } else {
                 subcompose(MediaDetailActionSlot.Play) {
-                    VibraPrimaryButton(
+                    VibraGlassPillButton(
                         text = if (compactPlay) "" else stringResource(R.string.play),
-                        icon = R.drawable.play,
+                        icon = VibraIcons.Play,
                         onClick = onPlay,
-                        // Same height as the round actions beside it.
                         height = MediaDetailActionSize,
-                        contentDescription = stringResource(R.string.play),
                     )
                 }.map { it.measure(Constraints(minWidth = playWidth, maxWidth = playWidth)) }
             }
@@ -468,13 +477,13 @@ public fun MediaDetailAction(
     val colors =
         if (isDestructive) {
             IconButtonDefaults.filledIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                containerColor = VibraNoir.DangerContainer,
+                contentColor = VibraNoir.Danger,
             )
         } else {
             IconButtonDefaults.filledIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                containerColor = VibraNoir.Surface,
+                contentColor = VibraNoir.Accent,
             )
         }
 
@@ -489,7 +498,11 @@ public fun MediaDetailAction(
         modifier =
             modifier
                 .size(MediaDetailActionSize)
-                .semantics { this.contentDescription = actionDescription },
+                .vibraGlassCard(
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    fill = Color.Transparent,
+                    stroke = if (isDestructive) VibraNoir.Danger.copy(alpha = 0.35f) else VibraNoir.SurfaceStroke,
+                ).semantics { this.contentDescription = actionDescription },
     ) {
         content()
     }
