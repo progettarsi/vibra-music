@@ -435,6 +435,8 @@ private fun VibraDockHost(
 ) {
     val nowPlaying = connection?.collectMiniNowPlaying() ?: MiniNowPlaying.Empty
     val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
+    val profileStyle = app.vibra.ui.profile.rememberProfileStyle()
+    val effectiveAvatarUrl = profileStyle.customAvatarUri.ifBlank { accountImageUrl }
     VibraDock(
         state = dock,
         nowPlaying = nowPlaying,
@@ -442,7 +444,7 @@ private fun VibraDockHost(
             if (route == VibraRoutes.Profile) {
                 DockLeading.Settings
             } else {
-                DockLeading.Profile(accountImageUrl)
+                DockLeading.Profile(effectiveAvatarUrl)
             },
         playerSheet = playerSheet,
         playerProgress = { playerSheet.progress },

@@ -36,6 +36,8 @@ enum class ProfileShape(
 ) {
     Flower(R.string.vibra_shape_flower),
     Cookie(R.string.vibra_shape_cookie),
+    Cookie6(R.string.vibra_shape_cookie6),
+    Square(R.string.vibra_shape_square),
     Sunny(R.string.vibra_shape_sunny),
     Clover(R.string.vibra_shape_clover),
     Puffy(R.string.vibra_shape_puffy),
@@ -51,7 +53,9 @@ enum class ProfileShape(
             when (this) {
                 Flower -> MaterialShapes.Flower
                 Cookie -> MaterialShapes.Cookie9Sided
-                Sunny -> MaterialShapes.Sunny
+                Cookie6 -> MaterialShapes.Cookie6Sided
+                Square -> MaterialShapes.Square
+                Sunny -> MaterialShapes.VerySunny
                 Clover -> MaterialShapes.Clover4Leaf
                 Puffy -> MaterialShapes.Puffy
                 Gem -> MaterialShapes.Gem
@@ -61,6 +65,17 @@ enum class ProfileShape(
                 Circle -> MaterialShapes.Circle
             }
 }
+
+/** Exact 6 shapes shown in Figma "Profile · edit" (Node 59320:5772), in reference order. */
+val FigmaEditProfileShapes: List<ProfileShape> =
+    listOf(
+        ProfileShape.Circle,
+        ProfileShape.Flower,
+        ProfileShape.Cookie,
+        ProfileShape.Cookie6,
+        ProfileShape.Square,
+        ProfileShape.Sunny,
+    )
 
 /** Main-colour choices: Vibra's own violet first, then a balanced set of seeds. */
 val ProfileColors: List<Color> =
@@ -75,19 +90,25 @@ val ProfileColors: List<Color> =
         Color(0xFF8E24AA), // purple
     )
 
-/** Persisted profile style with setters. */
+/** Persisted profile style with setters (shape, accent color, optional custom display name & avatar URI). */
 class ProfileStyleState(
     val shape: ProfileShape,
     val color: Color,
+    val customName: String,
+    val customAvatarUri: String,
     val setShape: (ProfileShape) -> Unit,
     val setColor: (Color) -> Unit,
+    val setCustomName: (String) -> Unit,
+    val setCustomAvatarUri: (String) -> Unit,
 )
 
 @Composable
 fun rememberProfileStyle(): ProfileStyleState {
-    var shapeName by rememberMutableVibraSetting(ProfileShapeKey, defaultValue = ProfileShape.Flower.name)
+    var shapeName by rememberMutableVibraSetting(ProfileShapeKey, defaultValue = ProfileShape.Circle.name)
     var themeColor by rememberMutableVibraSetting(CustomThemeColorKey, defaultValue = "default")
-    val shape = ProfileShape.entries.firstOrNull { it.name == shapeName } ?: ProfileShape.Flower
+    var customName by rememberMutableVibraSetting(ProfileCustomNameKey, defaultValue = "")
+    var customAvatarUri by rememberMutableVibraSetting(ProfileCustomAvatarKey, defaultValue = "")
+    val shape = ProfileShape.entries.firstOrNull { it.name == shapeName } ?: ProfileShape.Circle
     val color =
         themeColor
             .takeIf { it.startsWith("#") }
@@ -96,12 +117,18 @@ fun rememberProfileStyle(): ProfileStyleState {
     return ProfileStyleState(
         shape = shape,
         color = color,
+        customName = customName,
+        customAvatarUri = customAvatarUri,
         setShape = { shapeName = it.name },
         setColor = { picked ->
             // The Vibra seed means "the designed default scheme", stored as "default".
             themeColor = if (picked == VibraPalette.Seed) "default" else "#%06X".format(picked.toArgb() and 0xFFFFFF)
         },
+        setCustomName = { customName = it.trim() },
+        setCustomAvatarUri = { customAvatarUri = it },
     )
 }
 
 private val ProfileShapeKey = stringPreferencesKey("vibraProfileShape")
+private val ProfileCustomNameKey = stringPreferencesKey("vibraProfileCustomName")
+private val ProfileCustomAvatarKey = stringPreferencesKey("vibraProfileCustomAvatarUri")

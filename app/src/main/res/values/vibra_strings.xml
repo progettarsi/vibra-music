@@ -382,4 +382,28 @@
     <string name="vibra_onboarding_how_body">One tap to start flowing, and everything you need stays in the dock.</string>
     <string name="vibra_onboarding_home_title">Choose your home</string>
     <string name="vibra_onboarding_home_body">Pick the layout you prefer. You can switch anytime in Settings › Appearance.</string>
+
+    <!-- Profile 1:1 -->
+    <string name="vibra_profile_your_number_one">Your #1</string>
+    <string name="vibra_profile_min_total">%1$s min total</string>
+    <string name="vibra_profile_streak">Streak</string>
+    <string name="vibra_profile_avatar_shape">Avatar shape</string>
+    <string name="vibra_profile_name_label">Name</string>
+    <string name="vibra_profile_connect_title">Connect your music</string>
+    <string name="vibra_profile_connect_subtitle">Pick where your music lives. You can add the others later.</string>
+    <string name="vibra_profile_ytm_title">YouTube Music</string>
+    <string name="vibra_profile_ytm_subtitle">Sign in with Google · full sync</string>
+    <string name="vibra_profile_spotify_title">Spotify</string>
+    <string name="vibra_profile_spotify_subtitle">Import playlists and liked songs</string>
+    <string name="vibra_profile_backup_title">Backup</string>
+    <string name="vibra_profile_backup_subtitle">Restore from a vibra backup file</string>
+    <string name="vibra_profile_connected_ytm">Connected to YouTube Music</string>
+    <string name="vibra_profile_switch_account">Switch account</string>
+    <string name="vibra_profile_import_spotify">Import from Spotify</string>
+    <string name="vibra_profile_import_spotify_sub">Playlists and liked songs</string>
+    <string name="vibra_profile_restore_backup">Restore from backup</string>
+    <string name="vibra_profile_restore_backup_sub">From a vibra backup file</string>
+    <string name="vibra_profile_disconnect">Disconnect</string>
+    <string name="vibra_shape_cookie6">6-sided cookie</string>
+    <string name="vibra_shape_square">Square</string>
 </resources>
