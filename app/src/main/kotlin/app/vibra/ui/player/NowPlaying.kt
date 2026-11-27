@@ -56,6 +56,8 @@ data class MiniNowPlaying(
     val metadata: MediaMetadata?,
     val isPlaying: Boolean,
     val isBuffering: Boolean,
+    val hasError: Boolean = false,
+    val isOfflineUnavailable: Boolean = false,
 ) {
     val hasMedia: Boolean get() = metadata != null
 
@@ -80,6 +82,7 @@ internal fun PlaybackFacade.snapshotMiniNowPlaying(): MiniNowPlaying =
                 attemptIsLoading = playbackAttempt.value.isLoading,
                 playWhenReady = playWhenReady.value,
             ),
+        hasError = error.value != null,
     )
 
 /** Collects only the flows the dock mini-player needs (lifecycle-aware). */
@@ -90,10 +93,12 @@ fun PlaybackFacade.collectMiniNowPlaying(): MiniNowPlaying {
     val state by playbackState.collectAsStateWithLifecycle()
     val attempt by playbackAttempt.collectAsStateWithLifecycle()
     val wantPlay by playWhenReady.collectAsStateWithLifecycle()
+    val err by error.collectAsStateWithLifecycle()
     return MiniNowPlaying(
         metadata = metadata,
         isPlaying = playing,
         isBuffering = computeIsBuffering(state, attempt.isLoading, wantPlay),
+        hasError = err != null,
     )
 }
 

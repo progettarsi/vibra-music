@@ -423,9 +423,14 @@ class ProgressivePlayer(
         return metadata
     }
 
-    fun insertUser(items: List<MediaItem>, next: Boolean) = edit {
+    fun insertUser(
+        items: List<MediaItem>,
+        next: Boolean,
+        onInserted: (List<Long>) -> Unit = {},
+    ) = edit {
         val metadata = editMetadata(items)
-        queue.insertUser(metadata, next)
+        val uids = queue.insertUser(metadata, next)
+        withContext(Dispatchers.Main.immediate) { onInserted(uids) }
     }
 
     override fun addMediaItems(index: Int, items: List<MediaItem>) = edit {

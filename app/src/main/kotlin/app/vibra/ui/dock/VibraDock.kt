@@ -5,12 +5,14 @@
 
 package app.vibra.ui.dock
 
-import app.vibra.ui.player.artworkInMiniPlayer
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -18,11 +20,15 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,10 +46,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -60,44 +68,57 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import app.vibra.ui.shell.DockAvatarSize
-import app.vibra.ui.shell.LocalAvatarFlight
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.PlayerArtworkPx
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
+import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.VibraHaptics
 import app.vibra.ui.haptics.rememberVibraHaptics
-import app.vibra.ui.motion.GooSurface
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidScope
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.player.MiniNowPlaying
+import app.vibra.ui.player.artworkInMiniPlayer
+import app.vibra.ui.shell.DockAvatarSize
+import app.vibra.ui.shell.LocalAvatarFlight
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -107,48 +128,31 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.utils.resize
 
-/*
- * ─────────────────────────────────────────────────────────────────────────────────────
- *  THE DOCK (Figma "dock", 362 × 55.5, pinned 20 dp above the navigation bar)
- * ─────────────────────────────────────────────────────────────────────────────────────
- *
- *   BROWSE   ( ☺ )  ( ✿ Title / Artist          )  ( 🔍 )
- *   SEARCH   ( ☺ )  ( ✿ )  ( Search songs, artists…   ✕ )
- *
- *  The dock is one liquid surface: its three pills are blobs of a GooSurface, laid out in
- *  a LiquidScope. Switching modes only changes the Row's widths; the liquid physics
- *  springs every pill to its new bounds and the goo renderer lets neighbours melt into
- *  each other while they travel.
- *
- *  Search choreography (designed so nothing appears to "jump"):
- *   • the profile pill never moves and stays usable;
- *   • the search button is anchored to the pill's right edge, so the pill grows *leftwards
- *     out of it* while the button itself stays still and morphs 🔍 → ✕;
- *   • the field is revealed by the growth itself: its opacity is a function of how far
- *     the pill has opened (not a separate timeline), and the hint is clipped, never
- *     re-ellipsized, while the width animates;
- *   • the mini-player contracts into its artwork cookie.
- * ─────────────────────────────────────────────────────────────────────────────────────
- */
-
 enum class DockMode { Browse, Search }
+
+enum class SearchPhase { Idle, Typing, Results }
 
 /** What the leading (left) dock button shows. */
 sealed interface DockLeading {
-    /** The account avatar (Figma "profileIcon"); opens the profile screen. */
-    data class Profile(
-        val avatarUrl: String?,
-    ) : DockLeading
-
-    /** On the profile screen the slot turns into the settings gear (Figma "newdock"). */
+    data class Profile(val avatarUrl: String?) : DockLeading
     data object Settings : DockLeading
 }
+
+@Immutable
+data class DockConfirmation(
+    val id: Int,
+    val message: String,
+    val undoLabel: String?,
+    val announcement: String,
+    val onUndo: (() -> Unit)?,
+)
 
 /** Hoisted dock state, owned by the app shell. */
 @Stable
@@ -158,45 +162,95 @@ class VibraDockState {
 
     var query by mutableStateOf(TextFieldValue())
 
+    var searchPhase by mutableStateOf(SearchPhase.Idle)
+        private set
+
+    var submittedQuery by mutableStateOf("")
+        private set
+
+    internal var confirmation by mutableStateOf<DockConfirmation?>(null)
+        private set
+
+    internal var impactNonce by mutableIntStateOf(0)
+        private set
+
+    private var confirmationCounter = 0
+
     fun openSearch(initialQuery: String = "") {
         query = TextFieldValue(initialQuery, TextRange(initialQuery.length))
+        searchPhase = if (initialQuery.isBlank()) SearchPhase.Idle else SearchPhase.Typing
         mode = DockMode.Search
+    }
+
+    fun onQueryChanged(newValue: TextFieldValue) {
+        query = newValue
+        if (mode == DockMode.Search) {
+            searchPhase = if (newValue.text.isBlank()) SearchPhase.Idle else SearchPhase.Typing
+        }
+    }
+
+    fun submitSearch(rawQuery: String = query.text) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return
+        query = TextFieldValue(trimmed, TextRange(trimmed.length))
+        submittedQuery = trimmed
+        searchPhase = SearchPhase.Results
     }
 
     fun closeSearch() {
         mode = DockMode.Browse
+        query = TextFieldValue()
+        submittedQuery = ""
+        searchPhase = SearchPhase.Idle
+    }
+
+    fun triggerLandingImpact() {
+        impactNonce += 1
+    }
+
+    fun showUndoConfirmation(
+        message: String,
+        undoLabel: String?,
+        announcement: String,
+        onUndo: (() -> Unit)?,
+    ) {
+        confirmationCounter += 1
+        confirmation =
+            DockConfirmation(
+                id = confirmationCounter,
+                message = message,
+                undoLabel = undoLabel,
+                announcement = announcement,
+                onUndo = onUndo,
+            )
+    }
+
+    internal fun clearConfirmation(id: Int) {
+        if (confirmation?.id == id) confirmation = null
     }
 }
 
-/** Geometry of the cookie inside the mini-player pill; the player's cover flies from it. */
+val LocalVibraDockState = androidx.compose.runtime.staticCompositionLocalOf<VibraDockState?> { null }
+
+/** Geometry of the cookie inside the 70 dp mini-player pill; the player's cover flies from it. */
 object MiniPlayerGeometry {
-    val CookieInset = 6.dp
-    val CookieSize = 44.dp
+    val CookieInset = 7.dp
+    val CookieSize = 56.dp
 
-    /** Gap between the cookie and the track text, and the text's end padding. */
     val TextStart = 12.dp
-    val TextEnd = 14.dp
+    val TextEnd = 16.dp
 
-    /** The cookie's rect for a mini-player pill at [pill] (root px). */
     fun cookieIn(
         pill: Rect,
         insetPx: Float,
         sizePx: Float,
     ): Rect = Rect(pill.left + insetPx, pill.top + insetPx, pill.left + insetPx + sizePx, pill.top + insetPx + sizePx)
 
-    /** Player progress at which the title, flying to the player, starts cross-fading into the player's. */
     const val TitleCrossfadeStart = 0.12f
 
-    /** How far (0‥1) the scrolling title is drawn back to its start at player [progress]: all
-     *  the way by the time it starts cross-fading into the player's title (which rests there). */
     fun titleHome(progress: Float): Float = (progress / TitleCrossfadeStart).coerceIn(0f, 1f)
 }
 
-/**
- * Title + artists exactly as the mini-player draws them. The full player draws the same
- * composable at the same spot when it starts opening, so the text can fly to its place in
- * the player without a blink.
- */
 @Composable
 fun MiniPlayerTrackText(
     track: MediaMetadata,
@@ -210,7 +264,7 @@ fun MiniPlayerTrackText(
         VibraMarquee(
             text = track.title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = VibraNoir.Accent,
             scroll = scroll,
             follow = followScroll,
             paused = scrollPaused,
@@ -219,7 +273,7 @@ fun MiniPlayerTrackText(
         Text(
             text = track.artists.joinToString { it.name },
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = VibraNoir.Secondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -227,14 +281,11 @@ fun MiniPlayerTrackText(
 }
 
 /**
- * The floating dock.
- *
- * @param playerProgress 0‥1 expansion of the full player; the mini-player content fades as
- *        the player surface grows out of it.
- * @param onMiniPlayerBounds reports where the mini-player pill sits (root coordinates);
- *        the player uses it as the origin of its morph.
- * @param miniTitleScroll the mini-player title's scroll, shared with the copy of it that the
- *        full player flies to its own title.
+ * Universal 70 dp Noir glass dock (Figma "dock" 58770:1007):
+ * - Browse:   [Avatar 70dp] [Miniplayer pill] [Search 70dp]
+ * - Profile:  [Settings 70dp] [Miniplayer pill] [Search 70dp]
+ * - Search:   [× 70dp] [Miniplayer circle 70dp] [Search pill expanded leftward]
+ * - Confirm:  [Avatar 70dp] [Miniplayer widened rightward over Search: "Added to queue · Undo"]
  */
 @Composable
 fun VibraDock(
@@ -247,94 +298,158 @@ fun VibraDock(
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    onStartForYouMix: () -> Unit,
+    onRetryPlayback: () -> Unit,
     onSearch: (String) -> Unit,
     onMiniPlayerBounds: (Rect) -> Unit,
     miniTitleScroll: MarqueeScroll,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
+    val reducedMotion = rememberReducedMotion()
+    val context = LocalContext.current
+    val view = LocalView.current
     val searching = state.mode == DockMode.Search
-    val hasMedia = nowPlaying.hasMedia
+    val confirming = state.confirmation != null && !searching
     val swipe = remember { MiniPlayerSwipe() }
+
+    // Impact squash (0.93 -> 1) + 5 dp outward nudge on siblings (read only in graphicsLayer)
+    val impactAnim = remember { Animatable(0f) }
+    LaunchedEffect(state.impactNonce) {
+        if (state.impactNonce > 0 && !reducedMotion) {
+            impactAnim.snapTo(1f)
+            impactAnim.animateTo(0f, VibraMotion.landSpec(false))
+        }
+    }
+
+    // Confirmation timeout (1600 ms, or TalkBack recommended timeout)
+    val activeConfirmation = state.confirmation
+    LaunchedEffect(activeConfirmation?.id) {
+        val conf = activeConfirmation ?: return@LaunchedEffect
+        view.announceForAccessibility(conf.announcement)
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val timeoutMs =
+            if (am?.isTouchExplorationEnabled == true && android.os.Build.VERSION.SDK_INT >= 29) {
+                am.getRecommendedTimeoutMillis(1600, AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_TEXT)
+                    .toLong()
+            } else {
+                1600L
+            }
+        delay(timeoutMs)
+        state.clearConfirmation(conf.id)
+    }
+
+    val expandSpec = VibraMotion.expand<Float>()
+    val isMorphing = searching || confirming || impactAnim.value > 0.01f
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val density = LocalDensity.current
-        // Width the search pill reaches when fully open; its live width / this = reveal.
-        val pillCount = if (hasMedia) 2 else 1
         val openSearchWidthPx =
-            with(density) { (maxWidth - (VibraDimens.DockHeight + VibraDimens.DockGap) * pillCount).toPx() }
+            with(density) { (maxWidth - (VibraDimens.DockHeight + VibraDimens.DockGap) * 2).toPx() }
         val closedSearchWidthPx = with(density) { VibraDimens.DockHeight.toPx() }
 
-        GooSurface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            gooRadius = 7.dp,
-            shadowRadius = 22.dp,
-            shadowOffsetY = 6.dp,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(VibraDimens.DockHeight),
-        ) {
-            LiquidScope {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically,
+        LiquidScope {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(VibraDimens.DockHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // ── Leading pill: Profile / Settings in Browse, × in Search ───────────
+                Box(
+                    modifier =
+                        Modifier
+                            .graphicsLayer {
+                                translationX = -5.dp.toPx() * impactAnim.value
+                            }.fillMaxHeight()
+                            .width(VibraDimens.DockHeight)
+                            .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            .vibraGlassSurface(CircleShape, blurRadius = 20.dp),
                 ) {
-                    // ── Leading: profile avatar / settings (always present) ──────────────
-                    Box(
-                        modifier =
-                            Modifier
-                                .liquid(DockMorphSpeed)
-                                .gooBlob("leading")
-                                .fillMaxHeight()
-                                .width(VibraDimens.DockHeight),
-                    ) {
-                        DockLeadingButton(leading = leading, haptics = haptics, onClick = onLeadingClick)
-                    }
-
-                    Spacer(Modifier.width(VibraDimens.DockGap))
-
-                    // ── Mini-player (fills in Browse, contracts to its cookie in Search) ──
-                    if (hasMedia) {
+                    if (searching) {
+                        val closeSearchDesc = stringResource(R.string.vibra_close_search)
                         Box(
                             modifier =
                                 Modifier
-                                    .liquid(DockMorphSpeed)
-                                    .offset { IntOffset(swipe.offsetPx.roundToInt(), 0) }
-                                    .gooBlob("player")
-                                    .fillMaxHeight()
-                                    .then(if (searching) Modifier.width(VibraDimens.DockHeight) else Modifier.weight(1f))
-                                    .onPlaced { onMiniPlayerBounds(it.boundsInRoot()) },
+                                    .fillMaxSize()
+                                    .interactiveSurface(CircleShape) {
+                                        haptics.press()
+                                        state.closeSearch()
+                                    }.semantics { contentDescription = closeSearchDesc },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            MiniPlayer(
-                                nowPlaying = nowPlaying,
-                                compact = searching,
-                                swipe = swipe,
-                                playerSheet = playerSheet,
-                                playerProgress = playerProgress,
-                                titleScroll = miniTitleScroll,
-                                haptics = haptics,
-                                onPlayPause = onPlayPause,
-                                onSkipNext = onSkipNext,
-                                onSkipPrevious = onSkipPrevious,
+                            Icon(
+                                painter = painterResource(VibraIcons.Close),
+                                contentDescription = null,
+                                tint = VibraNoir.Accent,
+                                modifier = Modifier.size(24.dp),
                             )
                         }
-                        Spacer(Modifier.width(VibraDimens.DockGap))
-                    } else if (!searching) {
-                        // Nothing is playing: the two buttons sit at the edges; the player pill
-                        // will grow out of this space when playback starts.
-                        Spacer(Modifier.weight(1f))
+                    } else {
+                        DockLeadingButton(leading = leading, haptics = haptics, onClick = onLeadingClick)
                     }
+                }
 
-                    // ── Search: a round button in Browse, the search field in Search ───────
+                Spacer(Modifier.width(VibraDimens.DockGap))
+
+                // ── Mini-player pill (expands over Search during Undo confirmation) ───
+                Box(
+                    modifier =
+                        Modifier
+                            .liquid(LiquidSpeed.Default)
+                            .graphicsLayer {
+                                val s = 1f - 0.07f * impactAnim.value
+                                scaleX = s
+                                scaleY = s
+                            }.offset { IntOffset(swipe.offsetPx.roundToInt(), 0) }
+                            .fillMaxHeight()
+                            .then(
+                                when {
+                                    searching -> Modifier.width(VibraDimens.DockHeight)
+                                    else -> Modifier.weight(1f)
+                                },
+                            ).vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            .vibraGlassSurface(CircleShape, blurRadius = 20.dp)
+                            .onPlaced { onMiniPlayerBounds(it.boundsInRoot()) },
+                ) {
+                    if (confirming && activeConfirmation != null) {
+                        DockUndoPillContent(
+                            confirmation = activeConfirmation,
+                            onUndo = {
+                                activeConfirmation.onUndo?.invoke()
+                                state.clearConfirmation(activeConfirmation.id)
+                            },
+                        )
+                    } else {
+                        MiniPlayer(
+                            nowPlaying = nowPlaying,
+                            compact = searching,
+                            swipe = swipe,
+                            playerSheet = playerSheet,
+                            playerProgress = playerProgress,
+                            titleScroll = miniTitleScroll,
+                            haptics = haptics,
+                            onPlayPause = onPlayPause,
+                            onSkipNext = onSkipNext,
+                            onSkipPrevious = onSkipPrevious,
+                            onStartForYouMix = onStartForYouMix,
+                            onRetryPlayback = onRetryPlayback,
+                        )
+                    }
+                }
+
+                // ── Search pill (hidden while Undo confirmation widens miniplayer) ───
+                if (!confirming) {
+                    Spacer(Modifier.width(VibraDimens.DockGap))
                     var searchWidthPx by remember { mutableIntStateOf(0) }
                     Box(
                         modifier =
                             Modifier
-                                .liquid(DockMorphSpeed)
-                                .gooBlob("search")
-                                .fillMaxHeight()
+                                .liquid(LiquidSpeed.Default)
+                                .graphicsLayer {
+                                    translationX = 5.dp.toPx() * impactAnim.value
+                                }.fillMaxHeight()
                                 .then(if (searching) Modifier.weight(1f) else Modifier.width(VibraDimens.DockHeight))
+                                .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                                .vibraGlassSurface(CircleShape, blurRadius = 20.dp)
                                 .onSizeChanged { searchWidthPx = it.width },
                     ) {
                         DockSearch(
@@ -342,13 +457,47 @@ fun VibraDock(
                             haptics = haptics,
                             onSearch = onSearch,
                             reveal = {
-                                ((searchWidthPx - closedSearchWidthPx) / (openSearchWidthPx - closedSearchWidthPx))
+                                ((searchWidthPx - closedSearchWidthPx) / (openSearchWidthPx - closedSearchWidthPx).coerceAtLeast(1f))
                                     .coerceIn(0f, 1f)
                             },
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DockUndoPillContent(
+    confirmation: DockConfirmation,
+    onUndo: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = confirmation.message,
+            style = MaterialTheme.typography.titleSmall,
+            color = VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (confirmation.undoLabel != null && confirmation.onUndo != null) {
+            Text(
+                text = confirmation.undoLabel,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = VibraNoir.Accent,
+                modifier =
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onUndo)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }
@@ -373,11 +522,12 @@ private fun DockLeadingButton(
                 }.semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        val swap = rememberGlyphSwapSpecs()
         AnimatedContent(
             targetState = leading,
             contentKey = { it is DockLeading.Settings },
-            transitionSpec = { swap.transform(0.6f) },
+            transitionSpec = {
+                fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+            },
             label = "dockLeading",
         ) { slot ->
             when (slot) {
@@ -386,41 +536,37 @@ private fun DockLeadingButton(
                         VibraArtwork(
                             url = slot.avatarUrl,
                             shape = CircleShape,
-                            sizePx = 160,
+                            sizePx = 180,
                             fallbackIcon = R.drawable.person,
-                            // Hidden while the profile's avatar flies into (or out of) this
-                            // button: the flying picture takes its place (AvatarFlight).
                             modifier =
-                                Modifier.size(DockAvatarSize).graphicsLayer {
-                                    alpha = if (avatarFlight?.flying() == true) 0f else 1f
-                                },
+                                Modifier
+                                    .size(DockAvatarSize)
+                                    .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+                                    .graphicsLayer {
+                                        alpha = if (avatarFlight?.flying() == true) 0f else 1f
+                                    },
                         )
                     } else {
                         Icon(
                             painter = painterResource(R.drawable.person),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = VibraNoir.Accent,
                             modifier = Modifier.size(26.dp),
                         )
                     }
 
                 DockLeading.Settings ->
                     Icon(
-                        painter = painterResource(R.drawable.settings),
+                        painter = painterResource(VibraIcons.Settings),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(28.dp),
+                        tint = VibraNoir.Accent,
+                        modifier = Modifier.size(26.dp),
                     )
             }
         }
     }
 }
 
-/**
- * Horizontal swipe state of the mini-player pill. The whole pill follows the finger with
- * rubber-band resistance (it can never be pulled further than [MaxPull]), and the next
- * track's text slides in from the side the gesture came from.
- */
 @Stable
 private class MiniPlayerSwipe {
     var offsetPx by mutableFloatStateOf(0f)
@@ -428,11 +574,7 @@ private class MiniPlayerSwipe {
 
     private val anim = Animatable(0f)
     private var settleJob: Job? = null
-
-    /** -1 = last skip went forward (content enters from the right), +1 = backward. */
     var lastDirection by mutableIntStateOf(-1)
-
-    /** Raw finger travel accumulated during the current drag (gesture-only, not UI state). */
     var raw = 0f
 
     fun startDrag() {
@@ -459,22 +601,11 @@ private class MiniPlayerSwipe {
         settleJob =
             scope.launch {
                 anim.snapTo(offsetPx)
-                anim.animateTo(0f, spec, initialVelocity = initialVelocity) {
-                    offsetPx = value
-                }
+                anim.animateTo(0f, spec, initialVelocity = initialVelocity) { offsetPx = value }
             }
     }
 }
 
-/**
- * Mini-player pill content (Figma "miniPlayer": artwork cookie, title, artist).
- *
- * Gestures:
- *  - tap ............... open the full player
- *  - drag up ........... drags the full player open (progress follows the finger)
- *  - swipe sideways .... the pill is pulled along with resistance; past the threshold a
- *                        haptic marks the commit point, releasing skips
- */
 @Composable
 private fun MiniPlayer(
     nowPlaying: MiniNowPlaying,
@@ -487,33 +618,54 @@ private fun MiniPlayer(
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    onStartForYouMix: () -> Unit,
+    onRetryPlayback: () -> Unit,
 ) {
-    val metadata = nowPlaying.metadata ?: return
+    val hasMedia = nowPlaying.hasMedia
+    val metadata = nowPlaying.metadata
+
+    // Buffering indicator only appears after 300 ms so fast connections never flash
+    var showBuffering by remember { mutableStateOf(false) }
+    LaunchedEffect(nowPlaying.isBuffering, metadata?.id) {
+        if (nowPlaying.isBuffering) {
+            delay(300L)
+            showBuffering = true
+        } else {
+            showBuffering = false
+        }
+    }
+
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val maxPullPx = with(density) { MaxPull.toPx() }
     val swipeSpring = Liquid.spatial<Float>(LiquidSpeed.Default)
     val latestOnSkipNext by androidx.compose.runtime.rememberUpdatedState(onSkipNext)
     val latestOnSkipPrevious by androidx.compose.runtime.rememberUpdatedState(onSkipPrevious)
-    // Reset any in-flight horizontal offset if the dock contracts into search mode mid-drag.
+
     LaunchedEffect(compact) {
         if (compact && swipe.offsetPx != 0f) swipe.reset()
     }
-    // Text dissolves while the pill contracts into the compact cookie.
+
     val detailsAlpha by animateFloatAsState(
         targetValue = if (compact) 0f else 1f,
         animationSpec = Liquid.effects(LiquidSpeed.Fast),
         label = "miniPlayerDetails",
     )
-    val openDescription = stringResource(R.string.vibra_open_player)
-    // Warm the full player's cover while the pill shows the track, so opening never waits.
+
     val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
     val platformContext = LocalPlatformContext.current
-    LaunchedEffect(metadata.thumbnailUrl) {
-        metadata.thumbnailUrl?.let { url ->
+    LaunchedEffect(metadata?.thumbnailUrl) {
+        metadata?.thumbnailUrl?.let { url ->
             imageLoader.enqueue(ImageRequest.Builder(platformContext).data(url.resize(PlayerArtworkPx, PlayerArtworkPx)).build())
         }
     }
+
+    val openDescription =
+        when {
+            !hasMedia -> stringResource(R.string.vibra_tap_to_play)
+            nowPlaying.hasError -> stringResource(R.string.vibra_tap_to_retry)
+            else -> stringResource(R.string.vibra_open_player)
+        }
 
     Row(
         modifier =
@@ -521,10 +673,14 @@ private fun MiniPlayer(
                 .fillMaxSize()
                 .interactiveSurface(CircleShape) {
                     haptics.press()
-                    playerSheet.expand()
+                    when {
+                        !hasMedia -> onStartForYouMix()
+                        nowPlaying.hasError -> onRetryPlayback()
+                        else -> playerSheet.expand()
+                    }
                 }.semantics { contentDescription = openDescription }
-                .pointerInput(compact) {
-                    if (compact) return@pointerInput
+                .pointerInput(compact, hasMedia) {
+                    if (compact || !hasMedia) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var horizontal = false
@@ -543,8 +699,6 @@ private fun MiniPlayer(
                             change.consume()
                             if (horizontal) {
                                 swipe.raw += delta.x
-                                // Rubber band: travel grows ever slower and asymptotically
-                                // approaches MaxPull, so the pill feels tethered to the dock.
                                 val pulled = sign(swipe.raw) * maxPullPx * (1f - exp(-abs(swipe.raw) / maxPullPx))
                                 swipe.dragTo(pulled)
                                 val beyond = abs(pulled) > maxPullPx * CommitFraction
@@ -574,15 +728,105 @@ private fun MiniPlayer(
                 }.padding(MiniPlayerGeometry.CookieInset),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VibraPlayButton(
-            isPlaying = nowPlaying.isPlaying,
-            isBuffering = nowPlaying.isBuffering,
-            onClick = onPlayPause,
-            artworkUrl = metadata.thumbnailUrl,
-            size = MiniPlayerGeometry.CookieSize,
-            // The full player's cover takes over from this cookie as soon as it starts opening.
-            modifier = Modifier.graphicsLayer { alpha = if (artworkInMiniPlayer(playerProgress())) 1f else 0f },
-        )
+        if (!hasMedia || metadata == null) {
+            // Empty state: #1F1F21 circle + Vibra wave logo
+            Box(
+                modifier =
+                    Modifier
+                        .size(MiniPlayerGeometry.CookieSize)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1F1F21)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.VibraLogo),
+                    contentDescription = null,
+                    tint = VibraNoir.Accent,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            if (detailsAlpha > 0.01f) {
+                Column(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .padding(start = MiniPlayerGeometry.TextStart, end = MiniPlayerGeometry.TextEnd)
+                            .graphicsLayer { alpha = detailsAlpha },
+                ) {
+                    Text(
+                        text = stringResource(R.string.vibra_tap_to_play),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(R.string.vibra_start_for_you_mix),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VibraNoir.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            return@Row
+        }
+
+        // Active media cover: keeps VibraPlayButton (Cookie12Sided) so untouched ArtworkFlightScene has 0 snap!
+        Box(
+            modifier =
+                Modifier
+                    .size(MiniPlayerGeometry.CookieSize)
+                    .graphicsLayer { alpha = if (artworkInMiniPlayer(playerProgress())) 1f else 0f },
+            contentAlignment = Alignment.Center,
+        ) {
+            VibraPlayButton(
+                isPlaying = nowPlaying.isPlaying,
+                isBuffering = showBuffering,
+                onClick = if (nowPlaying.hasError) onRetryPlayback else onPlayPause,
+                artworkUrl = metadata.thumbnailUrl,
+                size = MiniPlayerGeometry.CookieSize,
+                modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
+            )
+            when {
+                nowPlaying.hasError -> {
+                    Box(
+                        modifier = Modifier.matchParentSize().clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "!",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VibraNoir.Accent,
+                        )
+                    }
+                }
+
+                nowPlaying.isOfflineUnavailable -> {
+                    Icon(
+                        painter = painterResource(VibraIcons.Offline),
+                        contentDescription = null,
+                        tint = VibraNoir.Accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                showBuffering -> {
+                    Box(
+                        modifier = Modifier.matchParentSize().clip(CircleShape).background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(26.dp),
+                            color = VibraNoir.Accent,
+                            strokeWidth = 2.5.dp,
+                        )
+                    }
+                }
+            }
+        }
+
         if (detailsAlpha > 0.01f) {
             val slide = Liquid.spatial<IntOffset>()
             val fadeInSpec = Liquid.effects<Float>()
@@ -601,31 +845,38 @@ private fun MiniPlayer(
                         .weight(1f)
                         .padding(start = MiniPlayerGeometry.TextStart, end = MiniPlayerGeometry.TextEnd)
                         .graphicsLayer {
-                            // The full player draws this text at the same spot and flies it
-                            // to its title, so ours hands over in the very first frame.
                             alpha = if (playerProgress() > 0.001f) 0f else detailsAlpha
                         },
             ) { track ->
-                // Only the current track drives the shared scroll (the outgoing one keeps its
-                // own). It holds while the player is open or opening, and is drawn back to its
-                // start as the player grows, home where the player's title begins to show.
-                MiniPlayerTrackText(
-                    track = track,
-                    scroll = titleScroll.takeIf { track.id == metadata.id },
-                    scrollPaused = { playerSheet.isOpenOrOpening },
-                    scrollHome = { MiniPlayerGeometry.titleHome(playerProgress()) },
-                )
+                Column {
+                    VibraMarquee(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = VibraNoir.Accent.copy(alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f),
+                        scroll = titleScroll.takeIf { track.id == metadata.id },
+                        paused = { playerSheet.isOpenOrOpening },
+                        home = { MiniPlayerGeometry.titleHome(playerProgress()) },
+                    )
+                    val subtitle =
+                        when {
+                            nowPlaying.hasError -> stringResource(R.string.vibra_tap_to_retry)
+                            nowPlaying.isOfflineUnavailable -> stringResource(R.string.vibra_not_available_offline)
+                            showBuffering -> stringResource(R.string.vibra_loading)
+                            else -> track.artists.joinToString { it.name }
+                        }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VibraNoir.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * Search slot: a round 🔍 button in Browse; in Search the pill grows leftwards out of the
- * (unmoving) button, which turns into ✕, and the field is revealed by that growth.
- *
- * @param reveal 0‥1 how far the pill has opened (read in draw only).
- */
 @Composable
 private fun DockSearch(
     state: VibraDockState,
@@ -639,8 +890,6 @@ private fun DockSearch(
 
     LaunchedEffect(searching) {
         if (searching) {
-            // Let the pill grow first: the keyboard lifts the whole dock, and doing both at
-            // once read as a jump rather than a morph.
             snapshotFlow { reveal() }.first { it > KeyboardAfterReveal }
             focusRequester.requestFocus()
             keyboard?.show()
@@ -653,29 +902,32 @@ private fun DockSearch(
         if (searching) {
             BasicTextField(
                 value = state.query,
-                // Capped: an endless query (e.g. a stuck key) made every key event slow.
-                onValueChange = { if (it.text.length <= MaxQueryLength) state.query = it },
+                onValueChange = { if (it.text.length <= MaxQueryLength) state.onQueryChanged(it) },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = VibraNoir.Accent),
+                cursorBrush = SolidColor(VibraNoir.Accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(state.query.text) }),
+                keyboardActions =
+                    KeyboardActions(
+                        onSearch = {
+                            keyboard?.hide()
+                            onSearch(state.query.text)
+                        },
+                    ),
                 modifier =
                     Modifier
                         .weight(1f)
-                        .padding(start = 20.dp)
+                        .padding(start = 22.dp)
                         .graphicsLayer {
-                            // Fade in over the last 45 % of the growth, so the text never
-                            // appears inside a pill that is still too narrow for it.
                             alpha = ((reveal() - 0.55f) / 0.45f).coerceIn(0f, 1f)
                         }.focusRequester(focusRequester),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (state.query.text.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.vibra_search_hint),
+                                text = stringResource(R.string.vibra_search_short_hint),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = VibraNoir.Secondary,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Clip,
@@ -688,11 +940,18 @@ private fun DockSearch(
         } else {
             Spacer(Modifier.weight(1f))
         }
-        val closeOrClear =
-            if (state.query.text.isEmpty()) R.string.close else R.string.vibra_clear_search
+
+        val actionDesc =
+            stringResource(
+                when {
+                    !searching -> R.string.search
+                    state.query.text.isNotEmpty() -> R.string.vibra_clear_search
+                    else -> R.string.search
+                },
+            )
         DockIcon(
-            icon = if (searching) R.drawable.close else R.drawable.search,
-            description = stringResource(if (searching) closeOrClear else R.string.search),
+            icon = if (searching && state.query.text.isNotEmpty()) VibraIcons.Close else VibraIcons.Search,
+            description = actionDesc,
             haptics = haptics,
             size = VibraDimens.DockHeight,
             onClick = {
@@ -701,8 +960,12 @@ private fun DockSearch(
                         haptics.toggle(on = true)
                         state.openSearch()
                     }
-                    state.query.text.isNotEmpty() -> state.query = TextFieldValue()
-                    else -> state.closeSearch()
+
+                    state.query.text.isNotEmpty() -> state.onQueryChanged(TextFieldValue())
+                    else -> {
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    }
                 }
             },
             hapticOnClick = searching,
@@ -710,7 +973,6 @@ private fun DockSearch(
     }
 }
 
-/** Borderless icon used inside dock pills, with press squish, haptic and glyph morph. */
 @Composable
 private fun DockIcon(
     icon: Int,
@@ -741,14 +1003,13 @@ private fun DockIcon(
             Icon(
                 painter = painterResource(glyph),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(26.dp),
+                tint = VibraNoir.Accent,
+                modifier = Modifier.size(24.dp),
             )
         }
     }
 }
 
-/** Springs for swapping one glyph for another (scale + fade), resolved once per call site. */
 private class GlyphSwapSpecs(
     private val enterScale: FiniteAnimationSpec<Float>,
     private val fadeInSpec: FiniteAnimationSpec<Float>,
@@ -771,23 +1032,8 @@ private fun rememberGlyphSwapSpecs(): GlyphSwapSpecs {
     }
 }
 
-/** Furthest the pill can be pulled sideways (asymptote of the rubber band). */
 private val MaxPull = 40.dp
-
-/** Fraction of [MaxPull] past which releasing skips. */
 private const val CommitFraction = 0.62f
-
-/** A quick flick skips even before the threshold (px/s). */
 private const val SkipFlingVelocity = 1400f
-
-/**
- * The dock's Browse ⇄ Search morph uses the slow spatial spring: on the default one the
- * three pills swapped places too fast to be read as one liquid movement.
- */
-private val DockMorphSpeed = LiquidSpeed.Slow
-
-/** Share of the search pill's growth after which the keyboard is requested. */
 private const val KeyboardAfterReveal = 0.55f
-
-/** Longest search query the dock accepts. */
 private const val MaxQueryLength = 200

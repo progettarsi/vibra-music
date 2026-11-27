@@ -61,6 +61,9 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
@@ -72,7 +75,12 @@ import androidx.navigation.compose.NavHost
 import app.vibra.domain.library.currentLibraryFacade
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalChromeBlurEnabled
+import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.MarqueeScroll
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.dock.DockLeading
 import app.vibra.ui.dock.DockMode
 import app.vibra.ui.dock.VibraDock
@@ -81,6 +89,7 @@ import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.LocalPlaybackSpin
+import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberLiquidSheetState
 import app.vibra.ui.motion.rememberPlaybackSpin
 import app.vibra.ui.player.MiniNowPlaying
@@ -88,6 +97,12 @@ import app.vibra.ui.player.VibraPlayerSheet
 import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraNoir
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
@@ -200,13 +215,21 @@ fun VibraAppShell(
         val query = raw.trim()
         if (query.isNotEmpty()) {
             if (!pauseSearchHistory) library.recordSearchQuery(query)
-            dock.closeSearch()
             playerSheet.collapse()
-            navController.navigate(onlineSearchResultRoute(query))
+            dock.submitSearch(query)
         }
     }
 
-    CompositionLocalProvider(LocalPlaybackSpin provides spin, LocalAvatarFlight provides avatarFlight) {
+    val appHazeState = LocalVibraHazeState.current
+    val queueFlight = LocalQueueFlight.current
+    val chromeBlurEnabled = !playerSheet.isExpanded && playerSheet.progress < 0.95f
+
+    CompositionLocalProvider(
+        LocalPlaybackSpin provides spin,
+        LocalAvatarFlight provides avatarFlight,
+        LocalChromeBlurEnabled provides chromeBlurEnabled,
+        app.vibra.ui.dock.LocalVibraDockState provides dock,
+    ) {
     Box(
         modifier =
             modifier
@@ -230,58 +253,96 @@ fun VibraAppShell(
                         } while (event.changes.any { it.pressed })
                         pageMotion.onRelease(SystemClock.uptimeMillis())
                     }
-                }.background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.background),
+                }.background(if (pureBlack) Color.Black else VibraNoir.Back),
     ) {
-        // ── Content ────────────────────────────────────────────────────────────────
-        CompositionLocalProvider(
-            LocalPlayerAwareWindowInsets provides contentInsets,
-            LocalPageMotion provides pageMotion,
+        // ── Content (hazeSource zIndex = 0f; NavHost itself keeps NO fillMaxSize()) ──
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .then(appHazeState?.let { Modifier.hazeSource(state = it, zIndex = 0f) } ?: Modifier),
         ) {
-            VibraNavHost(
-                navController = navController,
-                homeViewModel = homeViewModel,
-                startDestination = startDestination,
-                pageMotion = pageMotion.takeUnless { disableAnimations },
-            )
+            CompositionLocalProvider(
+                LocalPlayerAwareWindowInsets provides contentInsets,
+                LocalPageMotion provides pageMotion,
+            ) {
+                VibraNavHost(
+                    navController = navController,
+                    homeViewModel = homeViewModel,
+                    startDestination = startDestination,
+                    pageMotion = pageMotion.takeUnless { disableAnimations },
+                )
+            }
         }
 
         // The flight belongs to the page and stays below search, the dock and the player.
         app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset.value })
 
-        // ── Search overlay: rises from the dock while the search pill is open ──────────
+        // ── Search overlay: 20 dp real Haze blur + dim layer over the active screen ───
         AnimatedVisibility(
             visible = dock.mode == DockMode.Search,
-            // Calm entrance: the dock pill does the travelling; the page only settles in.
-            enter = fadeIn(Liquid.effects(LiquidSpeed.Slow)) + slideInVertically(Liquid.spatial()) { it / 24 },
-            exit = fadeOut(Liquid.effects(LiquidSpeed.Fast)) + slideOutVertically(Liquid.effects()) { it / 32 },
+            enter = fadeIn(VibraMotion.expand()) + slideInVertically(VibraMotion.expand()) { it / 28 },
+            exit = fadeOut(VibraMotion.expand()) + slideOutVertically(VibraMotion.expand()) { it / 32 },
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Registered when the overlay appears, so it comes after the NavHost's own back
-            // handling and wins: back closes the search, not the page beneath it.
-            BackHandler(enabled = dock.mode == DockMode.Search) { dock.closeSearch() }
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-                OnlineSearchScreen(
-                    query = dock.query.text,
-                    viewModel = liveSearch,
-                    onQueryChange = { dock.query = it },
+            val imeVisible = WindowInsets.isImeVisible
+            val keyboard = LocalSoftwareKeyboardController.current
+            BackHandler(enabled = dock.mode == DockMode.Search) {
+                if (imeVisible) {
+                    keyboard?.hide()
+                } else {
+                    dock.closeSearch()
+                }
+            }
+            val realBlur = rememberRealBlurEnabled() && appHazeState != null
+            val searchBlurMod =
+                if (realBlur && appHazeState != null) {
+                    val style =
+                        remember {
+                            HazeBlurStyle {
+                                blurEnabled(true)
+                                blurRadius(20.dp)
+                                noiseFactor(0f)
+                            }
+                        }
+                    Modifier.hazeBlur(
+                        input = HazeInput.Sources(appHazeState),
+                        style = style,
+                        performanceMode = HazePerformanceMode.Balanced,
+                    )
+                } else {
+                    Modifier
+                }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(searchBlurMod)
+                    .background(Color.Black.copy(alpha = if (realBlur) 0.55f else 0.90f)),
+            ) {
+                app.vibra.ui.search.VibraSearchLayer(
+                    dock = dock,
                     navController = navController,
-                    onSearch = submitSearch,
+                    onSubmitQuery = submitSearch,
                     onDismiss = dock::closeSearch,
-                    pureBlack = pureBlack,
-                    bottomContentPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin * 2,
+                    bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin + 8.dp,
+                    suggestionViewModel = liveSearch,
                 )
             }
         }
 
-        // ── Dock shadow: a soft scrim rising from below the dock to just above it, so the
-        //    dock always stands out from the content scrolling underneath ─────────────
+        // ── Bottom edge fade (15 dp progressive blur + #171717 gradient) ─────────────
         AnimatedVisibility(
             visible = dockVisible,
             enter = fadeIn(Liquid.effects()),
             exit = fadeOut(Liquid.effects()),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            DockScrim(color = if (pureBlack) Color.Black else MaterialTheme.colorScheme.background)
+            val navBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            VibraEdgeFade(
+                edge = EdgePosition.Bottom,
+                height = navBarHeight + VibraDimens.DockBottomMargin + VibraDimens.DockHeight + 28.dp,
+                backColor = if (pureBlack) Color.Black else VibraNoir.Back,
+            )
         }
 
         // ── Dock ──────────────────────────────────────────────────────────────────
@@ -313,18 +374,40 @@ fun VibraAppShell(
             )
         }
 
+        // ── Add-to-Queue cover flight (above pages & dock, below full player) ─────────
+        if (queueFlight != null) {
+            val density = LocalDensity.current
+            val insetPx = with(density) { app.vibra.ui.dock.MiniPlayerGeometry.CookieInset.toPx() }
+            val sizePx = with(density) { app.vibra.ui.dock.MiniPlayerGeometry.CookieSize.toPx() }
+            QueueFlightOverlay(
+                controller = queueFlight,
+                miniPlayerCoverBounds = {
+                    miniPlayerBounds.value?.let { pill ->
+                        app.vibra.ui.dock.MiniPlayerGeometry.cookieIn(pill, insetPx, sizePx)
+                    }
+                },
+                shellOffset = { shellOffset.value },
+            )
+        }
+
         // ── Profile picture in flight (above pages and dock, below the player) ───────────
         AvatarFlightOverlay(flight = avatarFlight, shellOffset = { shellOffset.value })
 
-        // ── Full player (on top of everything while open) ─────────────────────────────
+        // ── Full player (zIndex = 2f; acts as hazeSource only when open for ModalHost) ─
         if (connection != null) {
+            val playerHazeMod =
+                if (appHazeState != null && playerSheet.isOpenOrOpening) {
+                    Modifier.hazeSource(state = appHazeState, zIndex = 2f)
+                } else {
+                    Modifier
+                }
             VibraPlayerSheet(
                 sheet = playerSheet,
                 collapsedBounds = { miniPlayerBounds.value },
                 miniTitleScroll = miniTitleScroll,
                 connection = connection,
                 navController = navController,
-                modifier = Modifier.zIndex(2f),
+                modifier = Modifier.zIndex(2f).then(playerHazeMod),
             )
         }
 
@@ -372,6 +455,8 @@ private fun VibraDockHost(
         onPlayPause = { connection?.togglePlayPause() },
         onSkipNext = { connection?.seekToNext() },
         onSkipPrevious = { connection?.seekToPrevious() },
+        onStartForYouMix = { connection?.startRadioSeamlessly() },
+        onRetryPlayback = { connection?.retryPlayback() },
         onSearch = onSearch,
         onMiniPlayerBounds = onMiniPlayerBounds,
         miniTitleScroll = miniTitleScroll,

@@ -70,6 +70,9 @@ interface PlaybackFacade {
     fun removeQueueEntries(entries: List<QueueEntry>): QueueRemoval?
     fun restoreQueueItems(removal: QueueRemoval): Boolean
     fun discardQueueRemoval(removal: QueueRemoval)
+    fun addToQueue(items: List<androidx.media3.common.MediaItem>, onInserted: (List<Long>) -> Unit = {})
+    fun playNext(items: List<androidx.media3.common.MediaItem>, onInserted: (List<Long>) -> Unit = {})
+    fun undoQueueInsertion(uids: List<Long>): Boolean
 }
 
 /** Adapter wrapping an active [PlayerConnection] as a [PlaybackFacade]. */
@@ -209,6 +212,30 @@ class PlayerConnectionPlaybackFacade(
 
     override fun discardQueueRemoval(removal: QueueRemoval) {
         connection.discardQueueRemoval(removal)
+    }
+
+    override fun addToQueue(
+        items: List<androidx.media3.common.MediaItem>,
+        onInserted: (List<Long>) -> Unit,
+    ) {
+        connection.addToQueue(items, onInserted)
+    }
+
+    override fun playNext(
+        items: List<androidx.media3.common.MediaItem>,
+        onInserted: (List<Long>) -> Unit,
+    ) {
+        connection.playNext(items, onInserted)
+    }
+
+    override fun undoQueueInsertion(uids: List<Long>): Boolean {
+        if (uids.isEmpty()) return false
+        val targetSet = uids.toSet()
+        val entries = connection.queueRows.value.filter { it.uid in targetSet }
+        if (entries.isEmpty()) return false
+        val removal = connection.removeQueueEntries(entries) ?: return false
+        connection.discardQueueRemoval(removal)
+        return true
     }
 
     override fun equals(other: Any?): Boolean =

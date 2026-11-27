@@ -340,7 +340,10 @@ class PlayerConnection(
 
     fun playNext(item: MediaItem) = playNext(listOf(item))
 
-    fun playNext(items: List<MediaItem>) = session.runIfActive { service.playNext(items) }
+    fun playNext(
+        items: List<MediaItem>,
+        onInserted: (List<Long>) -> Unit = {},
+    ) = session.runIfActive { service.playNext(items, onInserted) }
 
     fun moveQueueItemToNext(mediaItemIndex: Int) = session.runIfActive { service.moveQueueItemToNext(mediaItemIndex) }
 
@@ -354,7 +357,10 @@ class PlayerConnection(
 
     fun addToQueue(item: MediaItem) = addToQueue(listOf(item))
 
-    fun addToQueue(items: List<MediaItem>) = session.runIfActive { service.addToQueue(items) }
+    fun addToQueue(
+        items: List<MediaItem>,
+        onInserted: (List<Long>) -> Unit = {},
+    ) = session.runIfActive { service.addToQueue(items, onInserted) }
 
     fun playFromVoiceSearch(query: String) = session.runIfActive { service.playFromVoiceSearch(query) }
 

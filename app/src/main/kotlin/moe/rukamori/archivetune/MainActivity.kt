@@ -9,7 +9,14 @@
 
 package moe.rukamori.archivetune
 
+import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraModalHost
+import app.vibra.ui.components.VibraModalHost
+import app.vibra.ui.components.rememberVibraModalHostState
 import app.vibra.ui.motion.vibraControlFeedback
+import app.vibra.ui.shell.LocalQueueFlight
+import app.vibra.ui.shell.QueueFlightController
+import dev.chrisbanes.haze.rememberHazeState
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
@@ -443,11 +450,7 @@ class MainActivity : ComponentActivity() {
             val fontPreference by rememberEnumPreference(FontPreferenceKey, defaultValue = AppFontPreference.DEFAULT)
             val customFontUri by rememberPreference(CustomFontUriKey, defaultValue = "")
             val legacyUseSystemFont by rememberPreference(UseSystemFontKey, defaultValue = false)
-            val isSystemInDarkTheme = isSystemInDarkTheme()
-            val useDarkTheme =
-                remember(darkTheme, isSystemInDarkTheme) {
-                    if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
-                }
+            val useDarkTheme = true
             val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
             val pureBlack = pureBlackEnabled && useDarkTheme
             // Vibra: the main colour picked in the profile's edit mode seeds the theme.
@@ -504,6 +507,20 @@ class MainActivity : ComponentActivity() {
                     // place while open; its state lives in an activity-scoped ViewModel, so it
                     // resumes where it was when they close.
                     val vibraOnboarding: VibraOnboardingViewModel = hiltViewModel()
+                    val backupRestoreViewModel: moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel = hiltViewModel()
+                    val restoreBackupLauncher =
+                        androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                        ) { uri ->
+                            if (uri != null) {
+                                vibraOnboarding.onBackupRestoreStarted()
+                                backupRestoreViewModel.restore(
+                                    this@MainActivity,
+                                    uri,
+                                    moe.rukamori.archivetune.viewmodels.BackupCategory.entries.toSet(),
+                                )
+                            }
+                        }
                     var showOnboardingSpotify by rememberSaveable { mutableStateOf(false) }
                     if (showOnboardingLogin) {
                         CompositionLocalProvider(
@@ -523,6 +540,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = vibraOnboarding,
                             onSignInYouTube = { showOnboardingLogin = true },
                             onSignInSpotify = { showOnboardingSpotify = true },
+                            onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
                             onFinished = onboardingViewModel::complete,
                         )
                         // Spotify imports artists and playlists: its sign-in sheet opens over
@@ -605,7 +623,14 @@ class MainActivity : ComponentActivity() {
                         playerConnection?.let { app.vibra.domain.playback.PlayerConnectionPlaybackFacade(it) }
                     }
 
+                val appHazeState = rememberHazeState()
+                val modalHostState = rememberVibraModalHostState()
+                val queueFlight = remember { QueueFlightController() }
+
                 CompositionLocalProvider(
+                    LocalVibraHazeState provides appHazeState,
+                    LocalVibraModalHost provides modalHostState,
+                    LocalQueueFlight provides queueFlight,
                     LocalHapticFeedback provides customHaptic,
                     LocalAnimationsDisabled provides disableAnimations,
                     LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),
@@ -650,6 +675,8 @@ class MainActivity : ComponentActivity() {
                                     .padding(top = 8.dp, start = 16.dp, end = 16.dp)
                                     .zIndex(10f),
                         )
+
+                        VibraModalHost(state = modalHostState)
                     }
                 }
 

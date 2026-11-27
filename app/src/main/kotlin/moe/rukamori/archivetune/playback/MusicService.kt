@@ -4072,12 +4072,19 @@ class MusicService :
         }
     }
 
-    fun playNext(items: List<MediaItem>) = insertUserQueue(items, playNext = true)
+    fun playNext(
+        items: List<MediaItem>,
+        onInserted: (List<Long>) -> Unit = {},
+    ) = insertUserQueue(items, playNext = true, onInserted = onInserted)
 
     // Vibra: finds the position in play order before the timeline changes (see UserQueue).
-    private fun insertUserQueue(items: List<MediaItem>, playNext: Boolean) {
+    private fun insertUserQueue(
+        items: List<MediaItem>,
+        playNext: Boolean,
+        onInserted: (List<Long>) -> Unit = {},
+    ) {
         (player as? ProgressivePlayer)?.let { logical ->
-            logical.insertUser(items.filterBlockedArtists(blockedArtistIds).filterVideo(hideMusicVideos), playNext)
+            logical.insertUser(items.filterBlockedArtists(blockedArtistIds).filterVideo(hideMusicVideos), playNext, onInserted)
             return
         }
         val allowedItems = items.filterBlockedArtists(blockedArtistIds).filterVideo(hideMusicVideos)
@@ -4222,7 +4229,10 @@ class MusicService :
         }
     }
 
-    fun addToQueue(items: List<MediaItem>) = insertUserQueue(items, playNext = false)
+    fun addToQueue(
+        items: List<MediaItem>,
+        onInserted: (List<Long>) -> Unit = {},
+    ) = insertUserQueue(items, playNext = false, onInserted = onInserted)
 
     fun playFromVoiceSearch(query: String) {
         val trimmed = query.trim()

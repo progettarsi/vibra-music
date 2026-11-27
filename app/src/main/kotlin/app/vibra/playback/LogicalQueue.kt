@@ -178,8 +178,8 @@ class LogicalQueue {
         return true
     }
 
-    fun insert(metadata: List<MediaMetadata>, at: Int, userQueued: Boolean = false) {
-        if (metadata.isEmpty()) return
+    fun insert(metadata: List<MediaMetadata>, at: Int, userQueued: Boolean = false): List<Long> {
+        if (metadata.isEmpty()) return emptyList()
         val added =
             metadata.map {
                 QueueEntry(
@@ -188,7 +188,8 @@ class LogicalQueue {
                 )
             }
         val index = at.coerceIn(0, size)
-        val order = content.order.take(index) + added.map { it.uid } + content.order.drop(index)
+        val uids = added.map { it.uid }
+        val order = content.order.take(index) + uids + content.order.drop(index)
         val canonicalAt =
             content.order.getOrNull(index)?.let { uid ->
                 content.canonical.indexOfFirst { it.uid == uid }
@@ -197,11 +198,12 @@ class LogicalQueue {
             content.canonical.take(canonicalAt) + added + content.canonical.drop(canonicalAt)
         publish(content.copy(revision = content.revision + 1, canonical = canonical, order = order))
         if (currentUid == null) select(0)
+        return uids
     }
 
-    fun insertUser(metadata: List<MediaMetadata>, next: Boolean) {
+    fun insertUser(metadata: List<MediaMetadata>, next: Boolean): List<Long> {
         val at = if (size == 0) 0 else index + 1 + if (next) 0 else userCount()
-        insert(metadata, at, true)
+        return insert(metadata, at, true)
     }
 
     fun userCount(): Int =
