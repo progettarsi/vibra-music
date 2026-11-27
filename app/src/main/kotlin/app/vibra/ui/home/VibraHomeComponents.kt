@@ -8,15 +8,10 @@
 package app.vibra.ui.home
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -605,8 +600,6 @@ fun HomeQuadGridCard(
 @Composable
 fun HomeBlockPagerDeck(
     pageCount: Int,
-    pageTitle: (Int) -> String?,
-    pageSeeAll: (Int) -> (() -> Unit)?,
     modifier: Modifier = Modifier,
     pageContent: @Composable (page: Int) -> Unit,
 ) {
@@ -637,31 +630,10 @@ fun HomeBlockPagerDeck(
             snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
         )
 
-    val currentTitle = pageTitle(pagerState.currentPage)
-    val anyTitle = remember(pageCount, currentTitle) { (0 until pageCount).any { !pageTitle(it).isNullOrBlank() } }
-
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        if (anyTitle) {
-            AnimatedContent(
-                targetState = pagerState.currentPage,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                label = "blockDeckHeader",
-            ) { page ->
-                val title = pageTitle(page)
-                if (!title.isNullOrBlank()) {
-                    HomeSectionHeaderRow(
-                        title = title,
-                        onSeeAll = pageSeeAll(page),
-                    )
-                } else {
-                    Spacer(Modifier.height(24.dp))
-                }
-            }
-        }
-
         HorizontalPager(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),

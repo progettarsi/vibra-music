@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -106,7 +107,6 @@ import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.isLikedSongsPlaylistId
-import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
@@ -277,7 +277,6 @@ fun VibraHomeScreen(
         }
 
         // ── 1:1 Figma Homepage ───────────────────────────────────────────────────
-        val haptics = rememberVibraHaptics()
         val isRefreshing = success?.uiState?.isRefreshing == true
         var refreshGeneration by remember { mutableIntStateOf(0) }
         var wasRefreshing by remember { mutableStateOf(false) }
@@ -352,7 +351,18 @@ fun VibraHomeScreen(
         //    - Flings returning to top of feed stop cleanly at 1f (compact topbar).
         //    - Deliberately dragging down from top scrubs 1f → 0f with 0.72× resistance:
         //      releasing past 34% open (<= 0.66f) completes smoothly to 0f; reversing back above 0.66f returns to 1f.
-        var headerProgress by remember { mutableFloatStateOf(0f) }
+        // Persist headerProgress across back-stack navigation (just like rememberLazyListState)
+        // and self-heal to 1f whenever the restored LazyColumn is already scrolled below the top.
+        var headerProgress by rememberSaveable {
+            mutableFloatStateOf(
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) 1f else 0f,
+            )
+        }
+        LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
+            if ((listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) && headerProgress < 1f) {
+                headerProgress = 1f
+            }
+        }
         var gestureStartTarget by remember { mutableFloatStateOf(0f) }
         var gestureActive by remember { mutableStateOf(false) }
         var startedFromCollapsed by remember { mutableStateOf(false) }
@@ -395,9 +405,6 @@ fun VibraHomeScreen(
                         // Started from Collapsed TopBar (1f): mirror! cross 66% (34% open) or flick down-finger -> 0f
                         if (p <= (1f - snapThreshold) || velocityY > 420f) 0f else 1f
                     }
-                if (target != gestureStartTarget) {
-                    haptics.press()
-                }
                 val normalizedVel = (-velocityY * dragResistance) / morphDistancePx
                 animateHeaderTo(target, normalizedVel)
             }
@@ -672,13 +679,10 @@ fun VibraHomeScreen(
                                             is DynamicHomeModule.BlockDeck -> {
                                                 HomeBlockPagerDeck(
                                                     pageCount = module.pages.size,
-                                                    pageTitle = { page -> module.pages[page].headerTitle },
-                                                    pageSeeAll = { page -> module.pages[page].headerSeeAll },
                                                     modifier = animMod,
                                                 ) { page ->
                                                     RenderSingleHomeBlock(
                                                         block = module.pages[page],
-                                                        showHeader = false,
                                                         horizontalPadding = false,
                                                     )
                                                 }
@@ -687,7 +691,6 @@ fun VibraHomeScreen(
                                             else -> {
                                                 RenderSingleHomeBlock(
                                                     block = module,
-                                                    showHeader = true,
                                                     horizontalPadding = true,
                                                     modifier = animMod,
                                                 )
@@ -900,7 +903,6 @@ private fun lerpFloat(
 @Composable
 private fun RenderSingleHomeBlock(
     block: DynamicHomeModule,
-    showHeader: Boolean,
     horizontalPadding: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -922,39 +924,24 @@ private fun RenderSingleHomeBlock(
         }
 
         is DynamicHomeModule.SongsShelf -> {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = modifier,
-            ) {
-                if (showHeader && !block.title.isNullOrBlank()) {
-                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
-                }
-                HomeSongsCard(songs = block.songs, modifier = cardMod)
-            }
+            HomeSongsCard(
+                songs = block.songs,
+                modifier = modifier.then(cardMod),
+            )
         }
 
         is DynamicHomeModule.LargeGridShelf -> {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = modifier,
-            ) {
-                if (showHeader && !block.title.isNullOrBlank()) {
-                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
-                }
-                HomeLargeGridCard(items = block.items, modifier = cardMod)
-            }
+            HomeLargeGridCard(
+                items = block.items,
+                modifier = modifier.then(cardMod),
+            )
         }
 
         is DynamicHomeModule.QuadGridShelf -> {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = modifier,
-            ) {
-                if (showHeader && !block.title.isNullOrBlank()) {
-                    HomeSectionHeaderRow(title = block.title, onSeeAll = block.onSeeAll)
-                }
-                HomeQuadGridCard(items = block.items, modifier = cardMod)
-            }
+            HomeQuadGridCard(
+                items = block.items,
+                modifier = modifier.then(cardMod),
+            )
         }
 
         is DynamicHomeModule.BlockDeck -> Unit
@@ -1287,19 +1274,23 @@ private fun buildDynamicHomeFeed(
             secondary = secondaryMixes,
         )
 
-    // ── Dynamic Algorithmic Pool (ZERO fixed slots — Quick Picks prioritized near top) ──
+    // ── Dynamic Algorithmic Pool (ZERO fixed slots · ZERO sparse/single-item blocks!) ──
     val pool = mutableListOf<ScoredHomeModule>()
+    val looseCards = mutableListOf<HomeMediaCard>()
+    val looseSongs = mutableListOf<HomeSongEntry>()
 
     // Quick Picks gets top algorithmic priority (lands at index 0 most often, or index 1)
-    if (quickGridItems.size >= 3) {
+    if (quickGridItems.size >= 6) {
         pool +=
             ScoredHomeModule(
                 module = DynamicHomeModule.QuickGrid(key = "home_quick_grid", items = quickGridItems),
                 score = rng.nextFloat() * 0.95f,
             )
+    } else {
+        looseCards += quickGridItems
     }
     // Featured albums, songs & mixes compete organically alongside algo/blended shelves (no fixed positions!)
-    if (featuredAlbums.isNotEmpty()) {
+    if (featuredAlbums.size >= 5) {
         pool +=
             ScoredHomeModule(
                 module =
@@ -1311,8 +1302,10 @@ private fun buildDynamicHomeFeed(
                     ),
                 score = 0.65f + rng.nextFloat() * 3.4f,
             )
+    } else {
+        looseCards += featuredAlbums
     }
-    if (featuredSongs.isNotEmpty()) {
+    if (featuredSongs.size >= 3) {
         pool +=
             ScoredHomeModule(
                 module =
@@ -1324,8 +1317,10 @@ private fun buildDynamicHomeFeed(
                     ),
                 score = 0.65f + rng.nextFloat() * 3.4f,
             )
+    } else {
+        looseSongs += featuredSongs
     }
-    if (secondaryMixes.isNotEmpty() || ui.quickPicks.isNotEmpty()) {
+    if (secondaryMixes.size >= 2) {
         pool +=
             ScoredHomeModule(
                 module = mixModule,
@@ -1355,7 +1350,7 @@ private fun buildDynamicHomeFeed(
                     )
                 }.mapNotNull { it.takeIfFresh() }
                 .take(4)
-        if (freshSongs.isNotEmpty()) {
+        if (freshSongs.size >= 3) {
             pool +=
                 ScoredHomeModule(
                     module =
@@ -1367,6 +1362,8 @@ private fun buildDynamicHomeFeed(
                         ),
                     score = 1.4f + idx * 1.1f + rng.nextFloat() * 2.8f,
                 )
+        } else {
+            looseSongs += freshSongs
         }
     }
 
@@ -1392,7 +1389,7 @@ private fun buildDynamicHomeFeed(
                         )
                     }.mapNotNull { it.takeIfFresh() }
                     .take(4)
-            if (freshSongs.isNotEmpty()) {
+            if (freshSongs.size >= 3) {
                 pool +=
                     ScoredHomeModule(
                         module =
@@ -1404,6 +1401,8 @@ private fun buildDynamicHomeFeed(
                             ),
                         score = baseScore,
                     )
+            } else {
+                looseSongs += freshSongs
             }
             return@forEachIndexed
         }
@@ -1414,50 +1413,71 @@ private fun buildDynamicHomeFeed(
                 .mapNotNull { it.takeIfFresh() }
         if (freshCards.isEmpty()) return@forEachIndexed
 
-        // Zero flat carousels in Vibra Home: every media shelf becomes a real Vibra Glass Block
-        // (1+2×2 LargeGrid for 5+ items, 2×2 QuadGrid for 2–4 items; 10+ items can split into a 2-page deck!)
-        val module =
-            when {
-                freshCards.size >= 10 -> {
-                    val pageA =
-                        DynamicHomeModule.LargeGridShelf(
-                            key = "shelf_grid_${shelf.key}_a",
-                            title = shelf.title,
-                            items = freshCards.take(5),
-                            onSeeAll = onSeeAll,
-                        )
-                    val pageB =
-                        DynamicHomeModule.LargeGridShelf(
-                            key = "shelf_grid_${shelf.key}_b",
-                            title = shelf.title,
-                            items = freshCards.drop(5).take(5),
-                            onSeeAll = onSeeAll,
-                        )
-                    DynamicHomeModule.BlockDeck(
-                        key = "deck_split_${shelf.key}",
-                        pages = listOf(pageA, pageB),
-                    )
-                }
-
-                freshCards.size >= 5 -> {
+        // Zero flat carousels & ZERO sparse/single-item blocks:
+        //  - 10+ items -> 2-page LargeGrid BlockDeck
+        //  - 5..9 items -> full 1+2×2 LargeGrid (leftovers go to looseCards)
+        //  - 4 items -> full 2×2 QuadGrid
+        //  - 1..3 items -> folded into looseCards to form full blocks (never wasted as single-item blocks!)
+        when {
+            freshCards.size >= 10 -> {
+                val pageA =
                     DynamicHomeModule.LargeGridShelf(
-                        key = "shelf_grid_${shelf.key}",
+                        key = "shelf_grid_${shelf.key}_a",
                         title = shelf.title,
                         items = freshCards.take(5),
                         onSeeAll = onSeeAll,
                     )
-                }
-
-                else -> {
-                    DynamicHomeModule.QuadGridShelf(
-                        key = "shelf_quad_${shelf.key}",
+                val pageB =
+                    DynamicHomeModule.LargeGridShelf(
+                        key = "shelf_grid_${shelf.key}_b",
                         title = shelf.title,
-                        items = freshCards.take(4),
+                        items = freshCards.drop(5).take(5),
                         onSeeAll = onSeeAll,
                     )
-                }
+                pool +=
+                    ScoredHomeModule(
+                        module =
+                            DynamicHomeModule.BlockDeck(
+                                key = "deck_split_${shelf.key}",
+                                pages = listOf(pageA, pageB),
+                            ),
+                        score = baseScore,
+                    )
             }
-        pool += ScoredHomeModule(module = module, score = baseScore)
+
+            freshCards.size >= 5 -> {
+                pool +=
+                    ScoredHomeModule(
+                        module =
+                            DynamicHomeModule.LargeGridShelf(
+                                key = "shelf_grid_${shelf.key}",
+                                title = shelf.title,
+                                items = freshCards.take(5),
+                                onSeeAll = onSeeAll,
+                            ),
+                        score = baseScore,
+                    )
+                looseCards += freshCards.drop(5)
+            }
+
+            freshCards.size == 4 -> {
+                pool +=
+                    ScoredHomeModule(
+                        module =
+                            DynamicHomeModule.QuadGridShelf(
+                                key = "shelf_quad_${shelf.key}",
+                                title = shelf.title,
+                                items = freshCards,
+                                onSeeAll = onSeeAll,
+                            ),
+                        score = baseScore,
+                    )
+            }
+
+            else -> {
+                looseCards += freshCards
+            }
+        }
     }
 
     // Forgotten favorites dynamically scored in the lower half
@@ -1476,7 +1496,7 @@ private fun buildDynamicHomeFeed(
                 )
             }.mapNotNull { it.takeIfFresh() }
             .take(4)
-    if (forgottenSongs.isNotEmpty()) {
+    if (forgottenSongs.size >= 3) {
         pool +=
             ScoredHomeModule(
                 module =
@@ -1488,6 +1508,53 @@ private fun buildDynamicHomeFeed(
                     ),
                 score = 3.5f + rng.nextFloat() * 3.0f,
             )
+    } else {
+        looseSongs += forgottenSongs
+    }
+
+    // Consolidate leftover cards & songs into full, dense blocks (discard any <4 / <3 orphans)
+    var consolidatedIdx = 0
+    var cardCursor = 0
+    while (looseCards.size - cardCursor >= 4) {
+        val remaining = looseCards.size - cardCursor
+        val chunk =
+            if (remaining >= 5) {
+                looseCards.subList(cardCursor, cardCursor + 5).toList().also { cardCursor += 5 }
+            } else {
+                looseCards.subList(cardCursor, cardCursor + 4).toList().also { cardCursor += 4 }
+            }
+        val consolidatedModule =
+            if (chunk.size >= 5) {
+                DynamicHomeModule.LargeGridShelf(
+                    key = "consolidated_grid_${consolidatedIdx++}",
+                    title = null,
+                    items = chunk,
+                    onSeeAll = null,
+                )
+            } else {
+                DynamicHomeModule.QuadGridShelf(
+                    key = "consolidated_quad_${consolidatedIdx++}",
+                    title = null,
+                    items = chunk,
+                    onSeeAll = null,
+                )
+            }
+        pool += ScoredHomeModule(module = consolidatedModule, score = 2.6f + rng.nextFloat() * 3.5f)
+    }
+    looseSongs.chunked(4).forEachIndexed { idx, chunk ->
+        if (chunk.size >= 3) {
+            pool +=
+                ScoredHomeModule(
+                    module =
+                        DynamicHomeModule.SongsShelf(
+                            key = "consolidated_songs_$idx",
+                            title = null,
+                            songs = chunk,
+                            onSeeAll = null,
+                        ),
+                    score = 2.6f + rng.nextFloat() * 3.5f,
+                )
+        }
     }
 
     // Sort by algorithmic score, then pair selected height-matched blocks into horizontal weighted
