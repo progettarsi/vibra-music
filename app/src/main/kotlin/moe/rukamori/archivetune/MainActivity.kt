@@ -132,6 +132,7 @@ import moe.rukamori.archivetune.constants.UseSystemLanguageKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.musicrecognition.ACTION_MUSIC_RECOGNITION
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
 import moe.rukamori.archivetune.musicrecognition.openMusicRecognition
@@ -173,7 +174,7 @@ import moe.rukamori.archivetune.utils.isLowRamDevice
 import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.utils.reportException
-import moe.rukamori.archivetune.utils.setAppLocale
+import moe.rukamori.archivetune.settings.AppLocaleApplier
 import moe.rukamori.archivetune.viewmodels.BackupCategory
 import moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
@@ -283,8 +284,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-
         val shouldStopOnTaskClear =
             if (!isFinishing) {
                 false
@@ -302,6 +301,8 @@ class MainActivity : ComponentActivity() {
         playerConnection?.dispose()
         safeUnbindMusicService()
         playerConnection = null
+
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -309,6 +310,10 @@ class MainActivity : ComponentActivity() {
         if (hasFocus && immersiveStatusBarsHidden) {
             setStatusBarsHidden(true)
         }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleApplier.wrap(newBase))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -328,28 +333,19 @@ class MainActivity : ComponentActivity() {
         app.vibra.startup.SplashExit.install(this)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
-
-        val initialLocale =
-            if (PreferenceStore.get(UseSystemLanguageKey) ?: true) {
-                Locale.getDefault()
-            } else {
-                Locale.ENGLISH
-            }
-        setAppLocale(this, initialLocale)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 dataStore.data.first().let { prefs ->
-                    if (prefs[UseSystemLanguageKey] ?: true) {
-                        Locale.getDefault()
-                    } else {
-                        Locale.ENGLISH
-                    }
+                    val useSystemLanguage = prefs[UseSystemLanguageKey] ?: true
+                    if (useSystemLanguage) null else "en"
                 }
-            }.onSuccess { targetLocale ->
-                if (targetLocale != initialLocale) {
-                    withContext(Dispatchers.Main) {
-                        setAppLocale(this@MainActivity, targetLocale)
+            }.onSuccess { languageTag ->
+                withContext(Dispatchers.Main) {
+                    if (AppLocaleApplier.apply(this@MainActivity, languageTag)) {
                         recreate()
                     }
                 }
@@ -419,6 +415,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     moe.rukamori.archivetune.utils.reportException(e)
                 }
@@ -833,7 +831,9 @@ class MainActivity : ComponentActivity() {
         intent: Intent,
         navController: NavHostController,
     ) {
-        val uri = intent.data ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.toUri() ?: return
+        val rawUri = intent.data ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink()?.toUri() ?: return
+        val uri = rawUri.normalizeYouTubeAppUri() ?: return
+        if (!uri.isHierarchical) return
         val coroutineScope = lifecycleScope
 
         val authority = uri.authority?.lowercase()
@@ -877,36 +877,34 @@ class MainActivity : ComponentActivity() {
                 val videoId =
                     when {
                         path == "watch" -> uri.getQueryParameter("v")
-                        uri.host == "youtu.be" -> uri.pathSegments.firstOrNull()
+                        path == "embed" || path == "v" -> uri.pathSegments.getOrNull(1)
+                        uri.host.equals("youtu.be", ignoreCase = true) -> path
                         else -> null
-                    }
-                val playlistId = uri.getQueryParameter("list")
+                    }?.trim()?.takeIf { it.isNotEmpty() }
+                val playlistId = uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }
                 val shouldShufflePlaylist = uri.requestsShuffledPlayback()
 
                 videoId?.let { vid ->
+                    if (playlistId != null) {
+                        pendingDeepLinkQueue = YouTubeQueue(WatchEndpoint(videoId = vid, playlistId = playlistId))
+                        startMusicServiceSafely()
+                        playPendingDeepLinkQueueIfReady()
+                        return
+                    }
                     coroutineScope.launch {
-                        val result =
+                        val resolvedSong =
                             withContext(Dispatchers.IO) {
-                                YouTube.queue(listOf(vid), playlistId)
-                            }
-
-                        result
-                            .onSuccess { queued ->
-                                val mediaItem =
-                                    queued.firstOrNull { it.id == vid }?.toMediaItem()
-                                        ?: queued.firstOrNull()?.toMediaItem()
-                                        ?: MediaItem
-                                            .Builder()
-                                            .setMediaId(vid)
-                                            .setUri(vid)
-                                            .setCustomCacheKey(vid)
-                                            .build()
-                                pendingDeepLinkQueue = ListQueue(items = listOf(mediaItem))
-                                startMusicServiceSafely()
-                                playPendingDeepLinkQueueIfReady()
+                                YouTube.queue(listOf(vid))
                             }.onFailure {
                                 reportException(it)
-                            }
+                            }.getOrNull()
+                                ?.let { queued -> queued.firstOrNull { it.id == vid } ?: queued.firstOrNull() }
+
+                        pendingDeepLinkQueue =
+                            resolvedSong?.let { song -> ListQueue(items = listOf(song.toMediaItem())) }
+                                ?: YouTubeQueue(WatchEndpoint(videoId = vid))
+                        startMusicServiceSafely()
+                        playPendingDeepLinkQueueIfReady()
                     }
                     return
                 }
@@ -949,6 +947,43 @@ class MainActivity : ComponentActivity() {
 
     private fun isAllowedInternalNavigationRoute(route: String): Boolean =
         route.startsWith("music_recognition/details/")
+
+    private fun String.firstWebLink(): String? =
+        split(WhitespaceRegex).firstOrNull { token ->
+            token.startsWith("https://", ignoreCase = true) || token.startsWith("http://", ignoreCase = true)
+        } ?: trim().takeIf { it.isNotEmpty() }
+
+    private fun Uri.normalizeYouTubeAppUri(): Uri? {
+        val isYouTubeAppScheme =
+            scheme.equals("vnd.youtube", ignoreCase = true) || scheme.equals("vnd.youtube.launch", ignoreCase = true)
+        if (!isYouTubeAppScheme) return this
+        val videoId =
+            schemeSpecificPart
+                ?.removePrefix("//")
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+                ?.substringBefore('/')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+        val playlistId =
+            schemeSpecificPart
+                ?.substringAfter('?', "")
+                ?.substringBefore('#')
+                ?.split('&')
+                ?.firstNotNullOfOrNull { param ->
+                    val key = param.substringBefore('=')
+                    if (key == "list") param.substringAfter('=', "").takeIf { it.isNotBlank() } else null
+                }
+        return Uri
+            .Builder()
+            .scheme("https")
+            .authority("www.youtube.com")
+            .path("watch")
+            .appendQueryParameter("v", videoId)
+            .apply { if (playlistId != null) appendQueryParameter("list", playlistId) }
+            .build()
+    }
 
     private fun android.net.Uri.requestsShuffledPlayback(): Boolean {
         val value = getQueryParameter("shuffle")?.trim()?.lowercase(Locale.US) ?: return false
@@ -1091,6 +1126,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
+        private val WhitespaceRegex = Regex("\\s+")
     }
 }
 

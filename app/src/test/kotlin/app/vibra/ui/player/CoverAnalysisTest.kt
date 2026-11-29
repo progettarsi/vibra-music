@@ -173,20 +173,36 @@ class CoverAnalysisTest {
     }
 
     @Test
-    fun whiteCover_isDarkenedOnlyBehindTheText_asMuchAsItNeeds() {
+    fun whiteCover_usesLightBackdropWithSoftVeilInsteadOfHeavyDarkScrim() {
         val white = analyze { _, _ -> white }
-        assertEquals(MaxTopScrim, white.topScrim, 0.001f)
-        assertTrue(white.bottomScrim in 0.5f..MaxBottomScrim)
+        assertTrue(white.lightTop)
+        assertTrue(white.lightBottom)
+        assertEquals(MinLightTopScrim, white.topScrim, 0.001f)
+        assertEquals(MinLightBottomScrim, white.bottomScrim, 0.001f)
+        assertTrue(white.dim > 0.5f)
         val darkCover = analyze { _, _ -> dark }
+        assertTrue(!darkCover.lightTop)
+        assertTrue(!darkCover.lightBottom)
         assertEquals(MinTopScrim, darkCover.topScrim, 0.001f)
         assertEquals(MinBottomScrim, darkCover.bottomScrim, 0.001f)
         assertEquals(0f, darkCover.dim)
     }
 
     @Test
-    fun darkCoverWithWhiteBottom_isDarkenedBehindTheControlsOnly() {
+    fun darkCoverWithWhiteBottom_switchesOnlyTheBottomToLightBackdrop() {
         val crop = analyze { _, y -> if (y >= 80) white else dark }
-        assertTrue(crop.bottomScrim > 0.4f)
+        assertTrue(!crop.lightTop)
+        assertTrue(crop.lightBottom)
         assertEquals(MinTopScrim, crop.topScrim, 0.001f)
+        assertEquals(MinLightBottomScrim, crop.bottomScrim, 0.001f)
+    }
+
+    @Test
+    fun midGreyCover_staysDarkBackdropWithDarkeningScrim() {
+        val midGrey = 0xFF989898.toInt()
+        val crop = analyze { _, _ -> midGrey }
+        assertTrue(!crop.lightTop)
+        assertTrue(!crop.lightBottom)
+        assertTrue(crop.bottomScrim > MinBottomScrim)
     }
 }

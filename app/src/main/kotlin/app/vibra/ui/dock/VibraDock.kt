@@ -6,11 +6,15 @@
 package app.vibra.ui.dock
 
 import android.content.Context
+import android.graphics.BlurMaskFilter
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,6 +24,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,16 +72,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -98,9 +113,11 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.PlayerArtworkPx
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
+import app.vibra.ui.components.rememberArtworkColors
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.VibraHaptics
@@ -129,8 +146,11 @@ import kotlin.math.sign
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.withFrameNanos
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.utils.resize
@@ -232,13 +252,13 @@ class VibraDockState {
 
 val LocalVibraDockState = androidx.compose.runtime.staticCompositionLocalOf<VibraDockState?> { null }
 
-/** Geometry of the cookie inside the 70 dp mini-player pill; the player's cover flies from it. */
+/** Geometry of the cookie inside the 60 dp mini-player pill; the player's cover flies from it. */
 object MiniPlayerGeometry {
-    val CookieInset = 7.dp
-    val CookieSize = 56.dp
+    val CookieInset = 6.dp
+    val CookieSize = 48.dp
 
-    val TextStart = 12.dp
-    val TextEnd = 16.dp
+    val TextStart = 10.dp
+    val TextEnd = 14.dp
 
     fun cookieIn(
         pill: Rect,
@@ -304,6 +324,9 @@ fun VibraDock(
     onMiniPlayerBounds: (Rect) -> Unit,
     miniTitleScroll: MarqueeScroll,
     modifier: Modifier = Modifier,
+    playbackProgress: () -> Float = { 0f },
+    canSeek: Boolean = false,
+    onSeekToFraction: (Float) -> Unit = {},
 ) {
     val haptics = rememberVibraHaptics()
     val reducedMotion = rememberReducedMotion()
@@ -312,6 +335,25 @@ fun VibraDock(
     val searching = state.mode == DockMode.Search
     val confirming = state.confirmation != null && !searching
     val swipe = remember { MiniPlayerSwipe() }
+    val scrub = remember { MiniPlayerScrub() }
+    val scrubbing = scrub.active && !searching && !confirming
+
+    LaunchedEffect(searching, confirming, nowPlaying.hasMedia) {
+        if ((searching || confirming || !nowPlaying.hasMedia) && scrub.active) {
+            scrub.end()
+        }
+    }
+
+    val scrubExpand by animateFloatAsState(
+        targetValue = if (scrubbing) 1f else 0f,
+        animationSpec = Liquid.spatial(LiquidSpeed.Default),
+        label = "dockScrubExpand",
+    )
+    val sideAlpha by animateFloatAsState(
+        targetValue = if (scrubbing) 0f else 1f,
+        animationSpec = Liquid.effects(LiquidSpeed.Fast),
+        label = "dockSideAlpha",
+    )
 
     // Impact squash (0.93 -> 1) + 5 dp outward nudge on siblings (read only in graphicsLayer)
     val impactAnim = remember { Animatable(0f) }
@@ -339,14 +381,15 @@ fun VibraDock(
         state.clearConfirmation(conf.id)
     }
 
-    val expandSpec = VibraMotion.expand<Float>()
-    val isMorphing = searching || confirming || impactAnim.value > 0.01f
+    val isMorphing = searching || confirming || scrubbing || scrubExpand > 0.01f || impactAnim.value > 0.01f
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val density = LocalDensity.current
+        val dockWidthPx = with(density) { maxWidth.toPx() }
         val openSearchWidthPx =
             with(density) { (maxWidth - (VibraDimens.DockHeight + VibraDimens.DockGap) * 2).toPx() }
         val closedSearchWidthPx = with(density) { VibraDimens.DockHeight.toPx() }
+        var miniPlayerOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
         LiquidScope {
             Row(
@@ -354,51 +397,72 @@ fun VibraDock(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // ── Leading pill: Profile / Settings in Browse, × in Search ───────────
+                // Slides smoothly out to the left while the mini-player expands for scrubbing.
                 Box(
                     modifier =
                         Modifier
-                            .graphicsLayer {
-                                translationX = -5.dp.toPx() * impactAnim.value
-                            }.fillMaxHeight()
-                            .width(VibraDimens.DockHeight)
-                            .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                            .vibraGlassSurface(CircleShape, blurRadius = 20.dp),
+                            .fillMaxHeight()
+                            .layout { measurable, constraints ->
+                                val pillSizePx = VibraDimens.DockHeight.roundToPx()
+                                val gapPx = VibraDimens.DockGap.roundToPx()
+                                val placeable =
+                                    measurable.measure(
+                                        constraints.copy(minWidth = pillSizePx, maxWidth = pillSizePx),
+                                    )
+                                val reportedWidth = if (scrubbing) 0 else pillSizePx + gapPx
+                                layout(reportedWidth, placeable.height) {
+                                    val x = if (scrubbing) -(pillSizePx + gapPx) else 0
+                                    placeable.placeRelative(x, 0)
+                                }
+                            },
                 ) {
-                    if (searching) {
-                        val closeSearchDesc = stringResource(R.string.vibra_close_search)
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .interactiveSurface(CircleShape) {
-                                        haptics.press()
-                                        state.closeSearch()
-                                    }.semantics { contentDescription = closeSearchDesc },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(VibraIcons.Close),
-                                contentDescription = null,
-                                tint = VibraNoir.Accent,
-                                modifier = Modifier.size(24.dp),
-                            )
+                    Box(
+                        modifier =
+                            Modifier
+                                .liquid(LiquidSpeed.Default)
+                                .graphicsLayer {
+                                    translationX = -5.dp.toPx() * impactAnim.value
+                                    alpha = sideAlpha
+                                }.fillMaxSize()
+                                .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                                .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur),
+                    ) {
+                        if (searching) {
+                            val closeSearchDesc = stringResource(R.string.vibra_close_search)
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .interactiveSurface(CircleShape) {
+                                            haptics.press()
+                                            state.closeSearch()
+                                        }.semantics { contentDescription = closeSearchDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Close),
+                                    contentDescription = null,
+                                    tint = VibraNoir.Accent,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        } else {
+                            DockLeadingButton(leading = leading, haptics = haptics, onClick = onLeadingClick)
                         }
-                    } else {
-                        DockLeadingButton(leading = leading, haptics = haptics, onClick = onLeadingClick)
                     }
                 }
 
-                Spacer(Modifier.width(VibraDimens.DockGap))
-
-                // ── Mini-player pill (expands over Search during Undo confirmation) ───
+                // ── Mini-player pill (expands over Search during Undo confirmation,
+                //    or across the full dock during hold-and-slide scrubbing) ──────────
                 Box(
                     modifier =
                         Modifier
+                            .zIndex(if (scrubbing || scrubExpand > 0.01f) 1f else 0f)
                             .liquid(LiquidSpeed.Default)
                             .graphicsLayer {
-                                val s = 1f - 0.07f * impactAnim.value
-                                scaleX = s
-                                scaleY = s
+                                val impactScale = 1f - 0.07f * impactAnim.value
+                                scaleX = impactScale
+                                scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpand)
                             }.offset { IntOffset(swipe.offsetPx.roundToInt(), 0) }
                             .fillMaxHeight()
                             .then(
@@ -407,8 +471,13 @@ fun VibraDock(
                                     else -> Modifier.weight(1f)
                                 },
                             ).vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                            .vibraGlassSurface(CircleShape, blurRadius = 20.dp)
-                            .onPlaced { onMiniPlayerBounds(it.boundsInRoot()) },
+                            .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                            .onPlaced { coords ->
+                                miniPlayerOriginInRoot = coords.positionInRoot()
+                                if (!scrubbing && scrubExpand < 0.01f) {
+                                    onMiniPlayerBounds(coords.boundsInRoot())
+                                }
+                            },
                 ) {
                     if (confirming && activeConfirmation != null) {
                         DockUndoPillContent(
@@ -423,44 +492,74 @@ fun VibraDock(
                             nowPlaying = nowPlaying,
                             compact = searching,
                             swipe = swipe,
+                            scrub = scrub,
+                            canSeek = canSeek,
+                            dockWidthPx = { dockWidthPx },
+                            pillOriginInRoot = { miniPlayerOriginInRoot },
                             playerSheet = playerSheet,
                             playerProgress = playerProgress,
+                            playbackProgress = playbackProgress,
                             titleScroll = miniTitleScroll,
                             haptics = haptics,
                             onPlayPause = onPlayPause,
                             onSkipNext = onSkipNext,
                             onSkipPrevious = onSkipPrevious,
+                            onSeekToFraction = onSeekToFraction,
                             onStartForYouMix = onStartForYouMix,
                             onRetryPlayback = onRetryPlayback,
                         )
                     }
                 }
 
-                // ── Search pill (hidden while Undo confirmation widens miniplayer) ───
+                // ── Search pill (hidden while Undo confirmation widens miniplayer;
+                //    slides smoothly out to the right while scrubbing) ────────────────
                 if (!confirming) {
-                    Spacer(Modifier.width(VibraDimens.DockGap))
                     var searchWidthPx by remember { mutableIntStateOf(0) }
                     Box(
                         modifier =
                             Modifier
-                                .liquid(LiquidSpeed.Default)
-                                .graphicsLayer {
-                                    translationX = 5.dp.toPx() * impactAnim.value
-                                }.fillMaxHeight()
-                                .then(if (searching) Modifier.weight(1f) else Modifier.width(VibraDimens.DockHeight))
-                                .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                                .vibraGlassSurface(CircleShape, blurRadius = 20.dp)
-                                .onSizeChanged { searchWidthPx = it.width },
+                                .fillMaxHeight()
+                                .then(
+                                    if (searching) {
+                                        Modifier.weight(1f).padding(start = VibraDimens.DockGap)
+                                    } else {
+                                        Modifier.layout { measurable, constraints ->
+                                            val pillSizePx = VibraDimens.DockHeight.roundToPx()
+                                            val gapPx = VibraDimens.DockGap.roundToPx()
+                                            val placeable =
+                                                measurable.measure(
+                                                    constraints.copy(minWidth = pillSizePx, maxWidth = pillSizePx),
+                                                )
+                                            val reportedWidth = if (scrubbing) 0 else pillSizePx + gapPx
+                                            layout(reportedWidth, placeable.height) {
+                                                placeable.placeRelative(gapPx, 0)
+                                            }
+                                        }
+                                    },
+                                ),
                     ) {
-                        DockSearch(
-                            state = state,
-                            haptics = haptics,
-                            onSearch = onSearch,
-                            reveal = {
-                                ((searchWidthPx - closedSearchWidthPx) / (openSearchWidthPx - closedSearchWidthPx).coerceAtLeast(1f))
-                                    .coerceIn(0f, 1f)
-                            },
-                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .liquid(LiquidSpeed.Default)
+                                    .graphicsLayer {
+                                        translationX = 5.dp.toPx() * impactAnim.value
+                                        alpha = if (searching) 1f else sideAlpha
+                                    }.fillMaxSize()
+                                    .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                                    .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                                    .onSizeChanged { searchWidthPx = it.width },
+                        ) {
+                            DockSearch(
+                                state = state,
+                                haptics = haptics,
+                                onSearch = onSearch,
+                                reveal = {
+                                    ((searchWidthPx - closedSearchWidthPx) / (openSearchWidthPx - closedSearchWidthPx).coerceAtLeast(1f))
+                                        .coerceIn(0f, 1f)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -606,23 +705,61 @@ private class MiniPlayerSwipe {
     }
 }
 
+@Stable
+private class MiniPlayerScrub {
+    var active by mutableStateOf(false)
+        private set
+
+    var cancelled by mutableStateOf(false)
+        private set
+
+    var fraction by mutableFloatStateOf(0f)
+        private set
+
+    fun begin(initialFraction: Float) {
+        fraction = initialFraction.coerceIn(0f, 1f)
+        cancelled = false
+        active = true
+    }
+
+    fun update(targetFraction: Float) {
+        fraction = targetFraction.coerceIn(0f, 1f)
+    }
+
+    fun markCancelled(value: Boolean) {
+        cancelled = value
+    }
+
+    fun end() {
+        active = false
+        cancelled = false
+    }
+}
+
 @Composable
 private fun MiniPlayer(
     nowPlaying: MiniNowPlaying,
     compact: Boolean,
     swipe: MiniPlayerSwipe,
+    scrub: MiniPlayerScrub,
+    canSeek: Boolean,
+    dockWidthPx: () -> Float,
+    pillOriginInRoot: () -> Offset,
     playerSheet: LiquidSheetState,
     playerProgress: () -> Float,
+    playbackProgress: () -> Float,
     titleScroll: MarqueeScroll,
     haptics: VibraHaptics,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    onSeekToFraction: (Float) -> Unit,
     onStartForYouMix: () -> Unit,
     onRetryPlayback: () -> Unit,
 ) {
     val hasMedia = nowPlaying.hasMedia
     val metadata = nowPlaying.metadata
+    val seekEnabled = canSeek && hasMedia && !compact && !nowPlaying.hasError && !nowPlaying.isOfflineUnavailable
 
     // Buffering indicator only appears after 300 ms so fast connections never flash
     var showBuffering by remember { mutableStateOf(false) }
@@ -638,9 +775,14 @@ private fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val maxPullPx = with(density) { MaxPull.toPx() }
+    val cancelVerticalPx = with(density) { ScrubCancelDistance.toPx() }
     val swipeSpring = Liquid.spatial<Float>(LiquidSpeed.Default)
     val latestOnSkipNext by androidx.compose.runtime.rememberUpdatedState(onSkipNext)
     val latestOnSkipPrevious by androidx.compose.runtime.rememberUpdatedState(onSkipPrevious)
+    val latestOnSeekToFraction by androidx.compose.runtime.rememberUpdatedState(onSeekToFraction)
+    val latestPlaybackProgress by androidx.compose.runtime.rememberUpdatedState(playbackProgress)
+    val latestDockWidthPx by androidx.compose.runtime.rememberUpdatedState(dockWidthPx)
+    val latestPillOriginInRoot by androidx.compose.runtime.rememberUpdatedState(pillOriginInRoot)
 
     LaunchedEffect(compact) {
         if (compact && swipe.offsetPx != 0f) swipe.reset()
@@ -667,11 +809,13 @@ private fun MiniPlayer(
             else -> stringResource(R.string.vibra_open_player)
         }
 
-    Row(
+    Box(
         modifier =
             Modifier
                 .fillMaxSize()
+                .clip(CircleShape)
                 .interactiveSurface(CircleShape) {
+                    if (scrub.active) return@interactiveSurface
                     haptics.press()
                     when {
                         !hasMedia -> onStartForYouMix()
@@ -679,21 +823,102 @@ private fun MiniPlayer(
                         else -> playerSheet.expand()
                     }
                 }.semantics { contentDescription = openDescription }
-                .pointerInput(compact, hasMedia) {
+                .pointerInput(compact, hasMedia, seekEnabled) {
                     if (compact || !hasMedia) return@pointerInput
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var horizontal = false
-                        val slop =
-                            awaitTouchSlopOrCancellation(down.id) { change, over ->
-                                horizontal = abs(over.x) > abs(over.y)
-                                change.consume()
-                            } ?: return@awaitEachGesture
+                        var enteredScrub = false
+                        var slop: PointerInputChange? = null
+
+                        if (seekEnabled) {
+                            val result =
+                                withTimeoutOrNull(ScrubHoldTimeoutMs) {
+                                    awaitTouchSlopOrCancellation(down.id) { change, over ->
+                                        horizontal = abs(over.x) > abs(over.y)
+                                        change.consume()
+                                    }
+                                }
+                            if (result != null) {
+                                slop = result
+                            } else {
+                                val stillDown = currentEvent.changes.any { it.id == down.id && it.pressed }
+                                if (!stillDown) return@awaitEachGesture
+                                enteredScrub = true
+                            }
+                        } else {
+                            slop =
+                                awaitTouchSlopOrCancellation(down.id) { change, over ->
+                                    horizontal = abs(over.x) > abs(over.y)
+                                    change.consume()
+                                } ?: return@awaitEachGesture
+                        }
+
+                        if (enteredScrub) {
+                            val startFraction = latestPlaybackProgress().coerceIn(0f, 1f)
+                            val initialLocal =
+                                currentEvent.changes.firstOrNull { it.id == down.id }?.position ?: down.position
+                            val anchorRoot = latestPillOriginInRoot() + initialLocal
+                            scrub.begin(startFraction)
+                            haptics.longPress()
+
+                            var movedEnough = false
+                            var cancelled = false
+                            var lastHapticBucket = (startFraction * ScrubHapticSteps).roundToInt()
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    if (!change.pressed) break
+
+                                    val fingerRoot = latestPillOriginInRoot() + change.position
+                                    val dx = fingerRoot.x - anchorRoot.x
+                                    val dy = fingerRoot.y - anchorRoot.y
+                                    if (abs(dx) > touchSlop * 0.5f) movedEnough = true
+
+                                    val nowCancelled = dy < -cancelVerticalPx
+                                    if (nowCancelled != cancelled) {
+                                        cancelled = nowCancelled
+                                        scrub.markCancelled(cancelled)
+                                        if (cancelled) {
+                                            haptics.reject()
+                                        } else {
+                                            haptics.threshold()
+                                        }
+                                    }
+
+                                    if (!cancelled) {
+                                        val widthPx = latestDockWidthPx().coerceAtLeast(1f)
+                                        val target = (startFraction + dx / widthPx).coerceIn(0f, 1f)
+                                        scrub.update(target)
+                                        val bucket = (target * ScrubHapticSteps).roundToInt()
+                                        if (bucket != lastHapticBucket) {
+                                            lastHapticBucket = bucket
+                                            haptics.tick()
+                                        }
+                                    }
+                                }
+                            } finally {
+                                val shouldCommit = !cancelled && movedEnough
+                                val commitFraction = scrub.fraction
+                                scrub.end()
+                                if (shouldCommit) {
+                                    haptics.gestureEnd()
+                                    latestOnSeekToFraction(commitFraction)
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        val dragStart = slop ?: return@awaitEachGesture
                         val tracker = VelocityTracker()
                         var crossed = false
                         swipe.raw = 0f
                         if (horizontal) swipe.startDrag()
-                        drag(slop.id) { change ->
+                        drag(dragStart.id) { change ->
                             tracker.addPosition(change.uptimeMillis, change.position)
                             val delta = change.positionChange()
                             change.consume()
@@ -725,9 +950,26 @@ private fun MiniPlayer(
                             playerSheet.settle(tracker.calculateVelocity().y)
                         }
                     }
-                }.padding(MiniPlayerGeometry.CookieInset),
-        verticalAlignment = Alignment.CenterVertically,
+                },
     ) {
+        if (hasMedia && metadata != null && detailsAlpha > 0.01f) {
+            val showingScrub = scrub.active && !scrub.cancelled
+            MiniPlayerProgressBar(
+                trackId = metadata.id,
+                artworkUrl = metadata.thumbnailUrl,
+                progress = { if (showingScrub) scrub.fraction else playbackProgress() },
+                scrubbing = showingScrub,
+                alpha = { if (playerProgress() > 0.001f) 0f else detailsAlpha },
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = MiniPlayerGeometry.CookieInset),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         if (!hasMedia || metadata == null) {
             // Empty state: #1F1F21 circle + Vibra wave logo
             Box(
@@ -783,7 +1025,11 @@ private fun MiniPlayer(
             VibraPlayButton(
                 isPlaying = nowPlaying.isPlaying,
                 isBuffering = showBuffering,
-                onClick = if (nowPlaying.hasError) onRetryPlayback else onPlayPause,
+                onClick = {
+                    if (!scrub.active) {
+                        if (nowPlaying.hasError) onRetryPlayback() else onPlayPause()
+                    }
+                },
                 artworkUrl = metadata.thumbnailUrl,
                 size = MiniPlayerGeometry.CookieSize,
                 modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
@@ -874,7 +1120,113 @@ private fun MiniPlayer(
                 }
             }
         }
+        }
     }
+}
+
+/**
+ * Soft cover-coloured progress glow hugging the bottom edge of the mini-player pill.
+ *
+ * Uses a single Gaussian-blurred gradient ribbon bleeding past the bottom/left edges so the
+ * parent pill's stadium clip forms the outer edge while the top and leading tip feather
+ * organically with zero rectangular contour. Position updates are read only in the draw phase.
+ */
+@Composable
+private fun MiniPlayerProgressBar(
+    trackId: String,
+    artworkUrl: String?,
+    progress: () -> Float,
+    scrubbing: Boolean,
+    alpha: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val rawColors = rememberArtworkColors(url = artworkUrl, fallback = MaterialTheme.colorScheme.primary)
+    val glowIntColors =
+        remember(rawColors) {
+            val lifted = rawColors.map { liftForProgressGlow(it).toArgb() }
+            when (lifted.size) {
+                0 -> intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
+                1 -> intArrayOf(lifted[0], lifted[0])
+                else -> lifted.toIntArray()
+            }
+        }
+    val animated = remember(trackId) { Animatable(progress().coerceIn(0f, 1f)) }
+    val seekSpec = Liquid.spatial<Float>(LiquidSpeed.Fast)
+    val scrubEmphasis by animateFloatAsState(
+        targetValue = if (scrubbing) 1f else 0f,
+        animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+        label = "miniProgressScrubEmphasis",
+    )
+    val density = LocalDensity.current
+    val blurPx = with(density) { ProgressGlowBlur.toPx() }
+    val baseBarHeightPx = with(density) { ProgressGlowThickness.toPx() }
+    val scrubBarHeightPx = with(density) { ScrubProgressGlowThickness.toPx() }
+    val paint =
+        remember(blurPx) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                maskFilter = BlurMaskFilter(blurPx.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+            }
+        }
+
+    LaunchedEffect(trackId, scrubbing) {
+        snapshotFlow { progress().coerceIn(0f, 1f) }.collectLatest { target ->
+            if (scrubbing) {
+                animated.snapTo(target)
+                return@collectLatest
+            }
+            val delta = abs(target - animated.value)
+            when {
+                delta < 0.0005f -> Unit
+                delta < 0.05f -> animated.animateTo(target, tween(durationMillis = 250, easing = LinearEasing))
+                else -> animated.animateTo(target, seekSpec)
+            }
+        }
+    }
+
+    Canvas(
+        modifier = modifier.graphicsLayer { this.alpha = alpha() },
+    ) {
+        val fraction = animated.value.coerceIn(0f, 1f)
+        if (fraction <= 0.001f || size.width <= 0f || size.height <= 0f) return@Canvas
+
+        val emphasis = scrubEmphasis.coerceIn(0f, 1.15f)
+        val barHeightPx = baseBarHeightPx + (scrubBarHeightPx - baseBarHeightPx) * emphasis
+        val progressWidth = size.width * fraction
+        val startBleed = blurPx * (fraction / 0.05f).coerceIn(0f, 1f)
+        val endBleed = blurPx * ((fraction - 0.95f) / 0.05f).coerceIn(0f, 1f)
+        val edgeAlpha = (fraction / 0.02f).coerceIn(0f, 1f)
+        val peakAlpha = (0.85f + 0.15f * emphasis).coerceIn(0f, 1f)
+
+        paint.alpha = (255f * peakAlpha * edgeAlpha).roundToInt().coerceIn(0, 255)
+        paint.shader =
+            LinearGradient(
+                0f,
+                0f,
+                progressWidth.coerceAtLeast(1f),
+                0f,
+                glowIntColors,
+                null,
+                Shader.TileMode.CLAMP,
+            )
+
+        drawIntoCanvas { canvas ->
+            canvas.nativeCanvas.drawRect(
+                -startBleed,
+                size.height - barHeightPx,
+                progressWidth + endBleed,
+                size.height + blurPx,
+                paint,
+            )
+        }
+    }
+}
+
+/** Keeps very dark (e.g. near-black) cover swatches legible against the dark dock pill. */
+private fun liftForProgressGlow(color: Color): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    if (hsl[2] < 0.34f) hsl[2] = 0.34f + (hsl[2] / 0.34f) * 0.10f
+    return Color(ColorUtils.HSLToColor(hsl))
 }
 
 @Composable
@@ -885,13 +1237,19 @@ private fun DockSearch(
     reveal: () -> Float,
 ) {
     val searching = state.mode == DockMode.Search
+    val reducedMotion = rememberReducedMotion()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(searching) {
         if (searching) {
-            snapshotFlow { reveal() }.first { it > KeyboardAfterReveal }
-            focusRequester.requestFocus()
+            if (!reducedMotion) {
+                withTimeoutOrNull(220L) {
+                    snapshotFlow { reveal() }.first { it > KeyboardAfterReveal }
+                }
+            }
+            withFrameNanos {}
+            runCatching { focusRequester.requestFocus() }
             keyboard?.show()
         } else {
             keyboard?.hide()
@@ -904,7 +1262,7 @@ private fun DockSearch(
                 value = state.query,
                 onValueChange = { if (it.text.length <= MaxQueryLength) state.onQueryChanged(it) },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = VibraNoir.Accent),
+                textStyle = MaterialTheme.typography.titleMedium.copy(color = VibraNoir.Accent),
                 cursorBrush = SolidColor(VibraNoir.Accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions =
@@ -917,9 +1275,9 @@ private fun DockSearch(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .padding(start = 22.dp)
+                        .padding(start = 20.dp, end = 4.dp)
                         .graphicsLayer {
-                            alpha = ((reveal() - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                            alpha = if (reducedMotion) 1f else ((reveal() - 0.50f) / 0.50f).coerceIn(0f, 1f)
                         }.focusRequester(focusRequester),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
@@ -941,19 +1299,13 @@ private fun DockSearch(
             Spacer(Modifier.weight(1f))
         }
 
-        val actionDesc =
-            stringResource(
-                when {
-                    !searching -> R.string.search
-                    state.query.text.isNotEmpty() -> R.string.vibra_clear_search
-                    else -> R.string.search
-                },
-            )
+        val actionDesc = stringResource(R.string.search)
         DockIcon(
-            icon = if (searching && state.query.text.isNotEmpty()) VibraIcons.Close else VibraIcons.Search,
+            icon = VibraIcons.Search,
             description = actionDesc,
             haptics = haptics,
-            size = VibraDimens.DockHeight,
+            width = if (searching) 58.dp else VibraDimens.DockHeight,
+            height = VibraDimens.DockHeight,
             onClick = {
                 when {
                     !searching -> {
@@ -961,9 +1313,13 @@ private fun DockSearch(
                         state.openSearch()
                     }
 
-                    state.query.text.isNotEmpty() -> state.onQueryChanged(TextFieldValue())
+                    state.query.text.isNotBlank() -> {
+                        keyboard?.hide()
+                        onSearch(state.query.text)
+                    }
+
                     else -> {
-                        focusRequester.requestFocus()
+                        runCatching { focusRequester.requestFocus() }
                         keyboard?.show()
                     }
                 }
@@ -980,14 +1336,15 @@ private fun DockIcon(
     haptics: VibraHaptics,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
+    width: Dp = 44.dp,
+    height: Dp = width,
     hapticOnClick: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier =
             modifier
-                .size(size)
+                .size(width = width, height = height)
                 .interactiveSurface(CircleShape, interactionSource = interactionSource) {
                     if (hapticOnClick) haptics.press()
                     onClick()
@@ -1037,3 +1394,10 @@ private const val CommitFraction = 0.62f
 private const val SkipFlingVelocity = 1400f
 private const val KeyboardAfterReveal = 0.55f
 private const val MaxQueryLength = 200
+private val ProgressGlowBlur = 7.dp
+private val ProgressGlowThickness = 3.dp
+private val ScrubProgressGlowThickness = 6.dp
+private const val ScrubHoldTimeoutMs = 280L
+private const val ScrubHapticSteps = 40
+private const val ScrubVerticalScaleBoost = 0.06f
+private val ScrubCancelDistance = 68.dp

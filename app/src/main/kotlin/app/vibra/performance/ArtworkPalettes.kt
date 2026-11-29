@@ -19,6 +19,17 @@ object ArtworkPalettes {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cache = SharedResultCache<String, Palette>(64, 2, scope)
 
+    private fun cacheKey(fetchUrl: String, revision: String): String =
+        "$fetchUrl|$revision|${PlayerColorExtractor.Config.IMAGE_SIZE}|${PlayerColorExtractor.Config.MAX_COLOR_COUNT}|${PlayerColorExtractor.Config.BITMAP_AREA}"
+
+    /** Synchronous in-memory cache lookup for remote artwork URLs (zero frame-1 background flash). */
+    fun peek(url: String): Palette? {
+        val scheme = Uri.parse(url).scheme
+        if (scheme == "file" || scheme == "content") return null
+        val fetchUrl = url.resize(SmallArtworkPx, SmallArtworkPx)
+        return cache.peek(cacheKey(fetchUrl, ""))
+    }
+
     suspend fun load(context: Context, url: String): Palette? {
         val application = context.applicationContext
         val uri = Uri.parse(url)
@@ -45,8 +56,7 @@ object ArtworkPalettes {
                 else -> ""
             }
         val fetchUrl = url.resize(SmallArtworkPx, SmallArtworkPx)
-        val key =
-            "$fetchUrl|$revision|${PlayerColorExtractor.Config.IMAGE_SIZE}|${PlayerColorExtractor.Config.MAX_COLOR_COUNT}|${PlayerColorExtractor.Config.BITMAP_AREA}"
+        val key = cacheKey(fetchUrl, revision)
         return cache.get(key) {
             try {
                 // Share Coil's default disk cache key (fetchUrl) with VibraArtwork(SmallArtworkPx)

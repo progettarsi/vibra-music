@@ -108,8 +108,25 @@ internal fun LiveCoverExtension(
         val coverWeight = 1f - videoMix().coerceIn(0f, 1f)
         val plainTop = crop?.plainTop?.let { it.copy(weight = it.weight * coverWeight) }
         val plainBottom = crop?.plainBottom?.let { it.copy(weight = it.weight * coverWeight) }
+        val lightTop = crop?.lightTop == true
+        val lightBottom = crop?.lightBottom == true
         surface.record(small) {
-            drawBackdrop(pictureLayer, slot, canvas, LiveScale, blur, plainTop, plainBottom, top, bottom, titleY ?: (slot.bottom + slot.height * 0.06f), crop?.topSpread ?: 0.2f, crop?.bottomSpread ?: 0.2f) { rect, source -> drawCoverContent(content, rect, source) }
+            drawBackdrop(
+                pictureLayer = pictureLayer,
+                slot = slot,
+                canvas = canvas,
+                surfaceScale = LiveScale,
+                blur = blur,
+                plainTop = plainTop,
+                plainBottom = plainBottom,
+                topScrim = top,
+                bottomScrim = bottom,
+                titleY = titleY ?: (slot.bottom + slot.height * 0.06f),
+                topSpread = crop?.topSpread ?: 0.2f,
+                bottomSpread = crop?.bottomSpread ?: 0.2f,
+                lightTop = lightTop,
+                lightBottom = lightBottom,
+            ) { rect, source -> drawCoverContent(content, rect, source) }
         }
         scale(1f / LiveScale, Offset.Zero) { drawLayer(surface) }
     }

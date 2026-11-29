@@ -49,6 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +66,7 @@ import moe.rukamori.archivetune.di.DownloadCache
 import moe.rukamori.archivetune.di.PlayerCache
 import moe.rukamori.archivetune.downloads.DownloadedArtworkRepository
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.stream.AudioStreamRequest
 import moe.rukamori.archivetune.playback.stream.PlaybackHttpClient
 import moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase
@@ -580,8 +582,13 @@ class DownloadUtil
             if (persistedMetadata.put(mediaId, signature) == signature) return
             downloadScope.launch {
                 try {
+                    restoreDownloadMetadata(listOf(mediaId))
                     val artworkUrls =
                         database.withTransaction {
+                            val download = downloads.value[mediaId]
+                            if (download == null || download.state == Download.STATE_REMOVING) {
+                                return@withTransaction emptyList<String?>()
+                            }
                             val existingFormat = getFormatByIdBlocking(mediaId)
                             upsert(
                                 FormatEntity(
@@ -602,37 +609,68 @@ class DownloadUtil
                                 ),
                             )
 
-                        val now = LocalDateTime.now()
-                        val existing = getSongByIdBlocking(mediaId)?.song
-                        val resolvedThumbnailUrl =
-                            resolved.thumbnailUrl?.takeIf { it.isNotBlank() }
-
-                        val updatedSong =
-                            if (existing != null) {
-                                existing.copy(
-                                    thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: resolvedThumbnailUrl,
-                                    dateDownload = existing.dateDownload ?: now,
-                                )
-                            } else {
-                                SongEntity(
-                                    id = mediaId,
-                                    title = resolved.title ?: mediaId,
-                                    duration = resolved.durationSeconds ?: 0,
-                                    thumbnailUrl = resolvedThumbnailUrl,
-                                    dateDownload = now,
-                                )
-                            }
+                            val existing = getSongByIdBlocking(mediaId)?.song
+                            val now = LocalDateTime.now()
+                            val resolvedThumbnailUrl = resolved.thumbnailUrl?.takeIf { it.isNotBlank() }
+                            val updatedSong =
+                                if (existing != null) {
+                                    existing.copy(
+                                        duration =
+                                            resolved.durationSeconds?.takeIf { existing.duration <= 0 && it > 0 }
+                                                ?: existing.duration,
+                                        thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: resolvedThumbnailUrl,
+                                        dateDownload = existing.dateDownload ?: now,
+                                    )
+                                } else {
+                                    SongEntity(
+                                        id = mediaId,
+                                        title = resolved.title ?: mediaId,
+                                        duration = resolved.durationSeconds ?: 0,
+                                        thumbnailUrl = resolvedThumbnailUrl,
+                                        dateDownload = now,
+                                    )
+                                }
 
                             upsert(updatedSong)
                             listOf(updatedSong.thumbnailUrl, resolvedThumbnailUrl)
                         }
-                    scheduleDownloadedArtwork(mediaId, artworkUrls)
+                    if (artworkUrls.isNotEmpty()) scheduleDownloadedArtwork(mediaId, artworkUrls)
                 } catch (exception: CancellationException) {
                     persistedMetadata.remove(mediaId, signature)
                     throw exception
                 } catch (exception: Exception) {
                     persistedMetadata.remove(mediaId, signature)
                     Timber.w(exception, "Failed to persist download metadata")
+                }
+            }
+        }
+
+        private suspend fun restoreDownloadMetadata(mediaIds: Collection<String>) {
+            for (batch in mediaIds.chunked(DOWNLOAD_METADATA_BATCH_SIZE)) {
+                val songs = database.getSongsByIds(batch).associateBy { it.id }
+                val missingIds =
+                    batch.filter { mediaId ->
+                        val download = downloads.value[mediaId]
+                        val song = songs[mediaId]
+                        download != null && download.state != Download.STATE_REMOVING &&
+                            song?.song?.isLocal != true &&
+                            (song == null || song.artists.none { it.name.isNotBlank() })
+                    }
+                if (missingIds.isEmpty()) continue
+
+                val metadata =
+                    runCatching { YouTube.queue(missingIds).getOrThrow() }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                        ?: continue
+                currentCoroutineContext().ensureActive()
+                database.withTransaction {
+                    for (item in metadata) {
+                        if (item.id !in missingIds) continue
+                        val download = downloads.value[item.id]
+                        if (download == null || download.state == Download.STATE_REMOVING) continue
+                        insert(item.toMediaMetadata())
+                    }
                 }
             }
         }
@@ -869,6 +907,7 @@ class DownloadUtil
             private const val MAX_DOWNLOAD_HTTP_REQUESTS = MAX_PARALLEL_DOWNLOADS
             private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 30L
             private const val DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS = 1_000L
+            private const val DOWNLOAD_METADATA_BATCH_SIZE = 100
             private const val DOWNLOAD_CONNECTION_KEEP_ALIVE_MINUTES = 5L
             private const val DOWNLOAD_WRITE_BUFFER_SIZE = 256 * 1024
             private const val MAX_LOGGED_CAUSE_DEPTH = 6

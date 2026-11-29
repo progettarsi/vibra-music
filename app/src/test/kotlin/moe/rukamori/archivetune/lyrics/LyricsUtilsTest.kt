@@ -7,8 +7,11 @@
 
 package moe.rukamori.archivetune.lyrics
 
+import moe.rukamori.archivetune.db.entities.LyricsEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsUtilsTest {
@@ -59,5 +62,33 @@ class LyricsUtilsTest {
         assertEquals(10000L, parsed[0].time)
         assertEquals("Original English", parsed[0].text)
         assertEquals("Spanish Translation", parsed[0].providerTranslationText)
+    }
+
+    @Test
+    fun rejectsMismatchedChineseAndPlaceholderLyrics() {
+        val chineseLrc =
+            """
+            [00:10.00] 夜空中最亮的星
+            [00:15.00] 能否听清
+            [00:20.00] 那仰望的人
+            """.trimIndent()
+        assertFalse(LyricsUtils.isValidLyricsForTrack(chineseLrc, "Blinding Lights", "The Weeknd", null))
+        assertEquals(
+            LyricsEntity.LYRICS_NOT_FOUND,
+            LyricsUtils.lyricsOrNotFoundForTrack(chineseLrc, "Blinding Lights", "The Weeknd", null),
+        )
+        // Legitimate Chinese song with CJK metadata is accepted.
+        assertTrue(LyricsUtils.isValidLyricsForTrack(chineseLrc, "夜空中最亮的星", "逃跑计划", null))
+
+        // Chinese instrumental placeholder is rejected even for a CJK title.
+        assertFalse(LyricsUtils.isValidLyricsForTrack("[00:00.00] 纯音乐，请欣赏", "夜空中最亮的星", "逃跑计划", null))
+
+        // Japanese song with romanized metadata (contains Kana) is accepted.
+        val jpLrc = "[00:10.00] 強くなれる理由を知った\n[00:15.00] 僕を連れて進め"
+        assertTrue(LyricsUtils.isValidLyricsForTrack(jpLrc, "Gurenge", "LiSA", null))
+
+        // Normal Italian/English lyrics are accepted.
+        val itLrc = "[00:10.00] Nel blu dipinto di blu\n[00:15.00] Felice di stare lassù"
+        assertTrue(LyricsUtils.isValidLyricsForTrack(itLrc, "Volare", "Domenico Modugno", null))
     }
 }

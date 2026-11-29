@@ -83,7 +83,7 @@ private const val LOGIN_CONTEXT_RETRY_DELAY_MS = 1_000L
 private const val LOGIN_CONTEXT_EXTRACTION_ATTEMPTS = 10
 
 private const val LOGIN_CONTEXT_SCRIPT =
-    "(function(){try{var c=window.ytcfg;var y=window.yt&&window.yt.config_;var s=document.querySelectorAll('script');var v=c&&c.get&&c.get('VISITOR_DATA')||y&&y.VISITOR_DATA;var d=c&&c.get&&c.get('DATASYNC_ID')||y&&y.DATASYNC_ID;for(var i=0;i<s.length&&(!v||!d);i++){var x=s[i].textContent;if(!v){var vm=x.match(/[\"']VISITOR_DATA[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(vm)v=vm[1]}if(!d){var dm=x.match(/[\"'](?:DATASYNC_ID|dataSyncId)[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(dm)d=dm[1]}}return {v:v||null,d:d||null}}catch(e){return null}})();"
+    "(function(){try{var c=window.ytcfg;var y=window.yt&&window.yt.config_;var s=document.querySelectorAll('script');var v=c&&c.get&&c.get('VISITOR_DATA')||y&&y.VISITOR_DATA;var d=c&&c.get&&c.get('DATASYNC_ID')||y&&y.DATASYNC_ID;var n=c&&c.get?c.get('SESSION_INDEX'):undefined;if(n==null&&y)n=y.SESSION_INDEX;for(var i=0;i<s.length&&(!v||!d||n==null);i++){var x=s[i].textContent;if(!v){var vm=x.match(/[\"']VISITOR_DATA[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(vm)v=vm[1]}if(!d){var dm=x.match(/[\"'](?:DATASYNC_ID|dataSyncId)[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(dm)d=dm[1]}if(n==null){var nm=x.match(/[\"']SESSION_INDEX[\"']\\s*:\\s*[\"']?(\\d+)/);if(nm)n=nm[1]}}return {v:v||null,d:d||null,n:n!=null?String(n):null}}catch(e){return null}})();"
 
 private val YOUTUBE_COOKIE_URLS =
     listOf(
@@ -169,6 +169,7 @@ fun LoginScreen(
                                 onCookiesCaptured = viewModel::onCookiesCaptured,
                                 onVisitorData = viewModel::onVisitorDataExtracted,
                                 onDataSyncId = viewModel::onDataSyncIdExtracted,
+                                onAccountIndex = viewModel::onAccountIndexExtracted,
                                 onHistoryChanged = { webViewCanGoBack = it },
                                 onPageLoadingChanged = { loading ->
                                     pageLoading = loading
@@ -190,7 +191,9 @@ fun LoginScreen(
                         webView = this
                         resetAuthWebViewSession(context, this, clearCookies = true) {
                             // Vibra: this route can be reached from outside the app.
-                            loadUrl(startUrl?.takeIf(::isTrustedLoginStartUrl) ?: DEFAULT_LOGIN_URL)
+                            if (webView === this) {
+                                loadUrl(startUrl?.takeIf(::isTrustedLoginStartUrl) ?: DEFAULT_LOGIN_URL)
+                            }
                         }
                     }
                 },
@@ -268,6 +271,7 @@ private class YouTubeLoginWebViewClient(
     private val onCookiesCaptured: (String) -> Unit,
     private val onVisitorData: (String?) -> Unit,
     private val onDataSyncId: (String?) -> Unit,
+    private val onAccountIndex: (String?) -> Unit,
     private val onHistoryChanged: (Boolean) -> Unit,
     private val onPageLoadingChanged: (Boolean) -> Unit,
     private val onMainFrameError: () -> Unit,
@@ -371,6 +375,7 @@ private class YouTubeLoginWebViewClient(
                         val context = runCatching { JSONObject(result) }.getOrNull() ?: return@evaluateJavascript
                         if (!context.isNull("v")) onVisitorData(context.opt("v") as? String)
                         if (!context.isNull("d")) onDataSyncId(context.opt("d") as? String)
+                        if (!context.isNull("n")) onAccountIndex(context.opt("n") as? String)
                     }
                     captureCookies(view.url)
 
@@ -400,7 +405,10 @@ private class YouTubeLoginWebViewClient(
         if (targetUrl.isYouTubeMusicStoreListingUrl()) return true
         if (isTrustedLoginUrl(targetUrl)) return false
 
-        targetUrl.intentWebViewUrl()?.takeIf(::isTrustedLoginUrl)?.let(view::loadUrl)
+        targetUrl.intentWebViewUrl()
+            ?.takeIf(::isTrustedLoginUrl)
+            ?.takeUnless { it == view.url }
+            ?.let(view::loadUrl)
         // Vibra: a page we refuse (for example a company sign-in elsewhere) must not look like a dead button.
         if (targetUrl.isHttpUrl()) onMainFrameError()
         return true

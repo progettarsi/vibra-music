@@ -38,7 +38,10 @@ fun AdvancedAccountSettings(navController: NavController) {
     val (accountNamePref, onAccountNameChange) = rememberPreference(AccountNameKey, "")
     val (accountEmail, onAccountEmailChange) = rememberPreference(AccountEmailKey, "")
     val (accountChannelHandle, onAccountChannelHandleChange) = rememberPreference(AccountChannelHandleKey, "")
-    val (innerTubeCookie, onInnerTubeCookieChange) = rememberPreference(InnerTubeCookieKey, "")
+    val (innerTubeCookie, _) = rememberPreference(InnerTubeCookieKey, "")
+    val onInnerTubeCookieChange: (String) -> Unit = { value ->
+        PreferenceStore.launchEdit(context.dataStore) { putInnerTubeCookie(value) }
+    }
     val (visitorData, onVisitorDataChange) = rememberPreference(VisitorDataKey, "")
     val (dataSyncId, onDataSyncIdChange) = rememberPreference(DataSyncIdKey, "")
     var showTokenEditor by remember { mutableStateOf(false) }

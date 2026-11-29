@@ -214,7 +214,7 @@ private fun TimerSurface(
   val geometry = remember { TimerGeometry() }
   val surface = MaterialTheme.colorScheme.surfaceContainerHigh
   val moonColor = MaterialTheme.colorScheme.onSecondaryContainer
-  val moon = painterResource(R.drawable.bedtime)
+  val moon = painterResource(app.vibra.ui.theme.VibraIcons.Stopwatch)
   val title = stringResource(R.string.sleep_timer)
   val open = state.isOpen
   val gutter = with(density) { VibraDimens.Gutter.toPx() }

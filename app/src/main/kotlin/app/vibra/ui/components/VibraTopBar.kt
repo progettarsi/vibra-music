@@ -78,11 +78,13 @@ fun VibraFloatingTopBar(
             VibraEdgeFade(
                 edge = EdgePosition.Top,
                 height = statusTop + 132.dp,
-                modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
+                visibilityAlpha = scrollProgress,
             )
         }
         // Structured 3-slot TopBar rail (48 dp height, 12 dp minimum inter-slot clearance,
         // optically centered title+cover clamped strictly inside available left/right bounds).
+        val topEdgeBlur = if (showTopFadeOnScroll) rememberQuantizedEdgeBlur(scrollProgress) else 0.dp
+        ProvideVibraBlurStack(addedBlur = topEdgeBlur) {
         Layout(
             modifier =
                 Modifier
@@ -95,11 +97,13 @@ fun VibraFloatingTopBar(
                     when {
                         leadingContent != null -> leadingContent()
                         onBack != null && showBackLabel ->
-                            VibraGlassPillButton(
+                            VibraCollapsibleGlassPillButton(
                                 text = stringResource(R.string.vibra_back),
                                 icon = VibraIcons.Back,
                                 onClick = onBack,
-                                height = VibraDimens.TopBarButtonHeight,
+                                collapseProgress = scrollProgress,
+                                expandedHeight = VibraDimens.TopBarButtonHeight,
+                                compactSize = VibraDimens.TopBarButtonHeight,
                                 iconSize = 18.dp,
                                 useRealBlur = true,
                             )
@@ -200,6 +204,7 @@ fun VibraFloatingTopBar(
                     centerPlaceable.placeRelative(centerX, (barH - centerPlaceable.height) / 2)
                 }
             }
+        }
         }
     }
 }

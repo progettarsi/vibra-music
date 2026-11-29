@@ -38,6 +38,11 @@ class EqualizerPlaybackController
             _capabilities.value = capabilities
         }
 
+        fun ensureCapabilitiesLoaded() {
+            if (_capabilities.value != null) return
+            serviceReference.get()?.probeEqCapabilitiesIfNeeded()
+        }
+
         fun applyFlatPreset(): Boolean {
             val service = serviceReference.get() ?: return false
             service.applyEqFlatPreset()

@@ -48,11 +48,16 @@ import kotlin.math.max
 class DualDeckPlayer(
     val deckA: ExoPlayer,
     val deckB: ExoPlayer,
-    private val onStatsReady: (AnalyticsListener.EventTime, PlaybackStats) -> Unit,
-    private val onActiveDeckChanged: (activeDeckIndex: Int, activeDeck: ExoPlayer) -> Unit = { _, _ -> },
-    private val onDeckAudioSessionChanged: (deckIndex: Int, sessionId: Int) -> Unit = { _, _ -> },
-    private val onStandbyError: (PlaybackException) -> Unit = {},
+    onStatsReady: (AnalyticsListener.EventTime, PlaybackStats) -> Unit,
+    onActiveDeckChanged: (activeDeckIndex: Int, activeDeck: ExoPlayer) -> Unit = { _, _ -> },
+    onDeckAudioSessionChanged: (deckIndex: Int, sessionId: Int) -> Unit = { _, _ -> },
+    onStandbyError: (PlaybackException) -> Unit = {},
 ) : BasePlayer() {
+
+    private var onStatsReadyCallback: ((AnalyticsListener.EventTime, PlaybackStats) -> Unit)? = onStatsReady
+    private var onActiveDeckChangedCallback: ((activeDeckIndex: Int, activeDeck: ExoPlayer) -> Unit)? = onActiveDeckChanged
+    private var onDeckAudioSessionChangedCallback: ((deckIndex: Int, sessionId: Int) -> Unit)? = onDeckAudioSessionChanged
+    private var onStandbyErrorCallback: ((PlaybackException) -> Unit)? = onStandbyError
 
     val stateMachine = DualDeckStateMachine()
 
@@ -120,7 +125,7 @@ class DualDeckPlayer(
             val statsListener =
                 PlaybackStatsListener(false) { eventTime, playbackStats ->
                     if (statsAuthorizedForDeck[deckIndex] && playbackStats.totalPlayTimeMs > 0L) {
-                        onStatsReady(eventTime, playbackStats)
+                        onStatsReadyCallback?.invoke(eventTime, playbackStats)
                     }
                 }
             analyticsListeners[deckIndex] = statsListener
@@ -330,7 +335,7 @@ class DualDeckPlayer(
                 ),
             )
         }
-        onActiveDeckChanged(newActiveIdx, newActive)
+        onActiveDeckChangedCallback?.invoke(newActiveIdx, newActive)
         return true
     }
 
@@ -831,12 +836,22 @@ class DualDeckPlayer(
         stateMachine.resetToIdle()
         for (i in decks.indices) {
             deckListeners[i]?.let { decks[i].removeListener(it) }
+            deckListeners[i] = null
             analyticsListeners[i]?.let { decks[i].removeAnalyticsListener(it) }
+            analyticsListeners[i] = null
             runCatching { decks[i].stop() }
             runCatching { decks[i].clearMediaItems() }
             runCatching { decks[i].release() }
         }
         listeners.clear()
+        canonicalItems.clear()
+        cachedTimeline = Timeline.EMPTY
+        onStatsReadyCallback = null
+        onActiveDeckChangedCallback = null
+        onDeckAudioSessionChangedCallback = null
+        onStandbyErrorCallback = null
+        onTransitionAction = null
+        isNativeGaplessAllowed = { _, _ -> true }
     }
 
     override fun getCurrentTracks(): Tracks = activeDeck.currentTracks
@@ -974,7 +989,7 @@ class DualDeckPlayer(
         object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (released) return
-                onDeckAudioSessionChanged(deckIndex, audioSessionId)
+                onDeckAudioSessionChangedCallback?.invoke(deckIndex, audioSessionId)
                 if (deckIndex == activeDeckIndex) {
                     notifyListeners { it.onAudioSessionIdChanged(audioSessionId) }
                 }
@@ -984,7 +999,7 @@ class DualDeckPlayer(
                 if (released) return
                 if (deckIndex != activeDeckIndex) {
                     if (phase == DualDeckPhase.ARMED_STANDBY || phase == DualDeckPhase.PRE_COMMIT_MIX) {
-                        onStandbyError(error)
+                        onStandbyErrorCallback?.invoke(error)
                     }
                     return
                 }
@@ -1066,7 +1081,17 @@ class DualDeckPlayer(
                 // Natural ExoPlayer gapless advance (when no dual-deck mix ran)
                 if (reason == MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                     val current = canonicalItems.getOrNull(canonicalIndex)
-                    notifyListeners { it.onMediaItemTransition(current, MEDIA_ITEM_TRANSITION_REASON_REPEAT) }
+                    notifyListeners { listener ->
+                        listener.onMediaItemTransition(current, MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+                        listener.onEvents(
+                            this@DualDeckPlayer,
+                            Player.Events(
+                                FlagSet.Builder()
+                                    .add(EVENT_MEDIA_ITEM_TRANSITION)
+                                    .build(),
+                            ),
+                        )
+                    }
                     return
                 }
                 if (reason == MEDIA_ITEM_TRANSITION_REASON_AUTO && decks[deckIndex].currentMediaItemIndex > 0) {
@@ -1092,6 +1117,16 @@ class DualDeckPlayer(
                     notifyListeners { listener ->
                         listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_AUTO_TRANSITION)
                         listener.onMediaItemTransition(newItem, MEDIA_ITEM_TRANSITION_REASON_AUTO)
+                        listener.onEvents(
+                            this@DualDeckPlayer,
+                            Player.Events(
+                                FlagSet.Builder()
+                                    .add(EVENT_POSITION_DISCONTINUITY)
+                                    .add(EVENT_MEDIA_ITEM_TRANSITION)
+                                    .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
+                                    .build(),
+                            ),
+                        )
                     }
                 }
             }
@@ -1224,59 +1259,15 @@ class DualDeckPlayer(
 
     private fun rebuildCanonicalTimeline() {
         val snapshot = canonicalItems.toList()
-        val currentIdx = canonicalIndex
-        val activeDurUs = cachedActiveDurationUs
         cachedTimeline =
             if (snapshot.isEmpty()) {
                 Timeline.EMPTY
             } else {
-                object : Timeline() {
-                    override fun getWindowCount(): Int = snapshot.size
-
-                    override fun getPeriodCount(): Int = snapshot.size
-
-                    override fun getWindow(
-                        windowIndex: Int,
-                        window: Window,
-                        defaultPositionProjectionUs: Long,
-                    ): Window {
-                        val item = snapshot[windowIndex]
-                        val durUs = if (windowIndex == currentIdx) activeDurUs else C.TIME_UNSET
-                        return window.set(
-                            extractUid(item) ?: windowIndex,
-                            item,
-                            null,
-                            C.TIME_UNSET,
-                            C.TIME_UNSET,
-                            C.TIME_UNSET,
-                            true,
-                            false,
-                            null,
-                            0L,
-                            durUs,
-                            windowIndex,
-                            windowIndex,
-                            0L,
-                        )
-                    }
-
-                    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period {
-                        val item = snapshot[periodIndex]
-                        val uid: Any? = if (setIds) (extractUid(item) ?: periodIndex) else null
-                        val durUs = if (periodIndex == currentIdx) activeDurUs else C.TIME_UNSET
-                        return period.set(uid, uid, periodIndex, durUs, 0L)
-                    }
-
-                    override fun getIndexOfPeriod(uid: Any): Int {
-                        for (i in snapshot.indices) {
-                            if ((extractUid(snapshot[i]) ?: i) == uid) return i
-                        }
-                        return C.INDEX_UNSET
-                    }
-
-                    override fun getUidOfPeriod(periodIndex: Int): Any =
-                        extractUid(snapshot[periodIndex]) ?: periodIndex
-                }
+                DualDeckCanonicalTimeline(
+                    snapshot = snapshot,
+                    currentIdx = canonicalIndex,
+                    activeDurUs = cachedActiveDurationUs,
+                )
             }
     }
 
@@ -1333,6 +1324,60 @@ class DualDeckPlayer(
         return if (ua != null && ub != null) ua == ub else a.mediaId == b.mediaId
     }
 
-    private fun extractUid(item: MediaItem?): Long? =
-        item?.mediaMetadata?.extras?.getLong(app.vibra.playback.ProgressivePlayer.ENTRY_UID, -1L)?.takeIf { it != -1L }
+    private fun extractUid(item: MediaItem?): Long? = extractEntryUid(item)
+}
+
+internal fun extractEntryUid(item: MediaItem?): Long? =
+    item?.mediaMetadata?.extras?.getLong(app.vibra.playback.ProgressivePlayer.ENTRY_UID, -1L)?.takeIf { it != -1L }
+
+internal class DualDeckCanonicalTimeline(
+    private val snapshot: List<MediaItem>,
+    private val currentIdx: Int,
+    private val activeDurUs: Long,
+) : Timeline() {
+    override fun getWindowCount(): Int = snapshot.size
+
+    override fun getPeriodCount(): Int = snapshot.size
+
+    override fun getWindow(
+        windowIndex: Int,
+        window: Window,
+        defaultPositionProjectionUs: Long,
+    ): Window {
+        val item = snapshot[windowIndex]
+        val durUs = if (windowIndex == currentIdx) activeDurUs else C.TIME_UNSET
+        return window.set(
+            extractEntryUid(item) ?: windowIndex,
+            item,
+            null,
+            C.TIME_UNSET,
+            C.TIME_UNSET,
+            C.TIME_UNSET,
+            true,
+            false,
+            null,
+            0L,
+            durUs,
+            windowIndex,
+            windowIndex,
+            0L,
+        )
+    }
+
+    override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period {
+        val item = snapshot[periodIndex]
+        val uid: Any? = if (setIds) (extractEntryUid(item) ?: periodIndex) else null
+        val durUs = if (periodIndex == currentIdx) activeDurUs else C.TIME_UNSET
+        return period.set(uid, uid, periodIndex, durUs, 0L)
+    }
+
+    override fun getIndexOfPeriod(uid: Any): Int {
+        for (i in snapshot.indices) {
+            if ((extractEntryUid(snapshot[i]) ?: i) == uid) return i
+        }
+        return C.INDEX_UNSET
+    }
+
+    override fun getUidOfPeriod(periodIndex: Int): Any =
+        extractEntryUid(snapshot[periodIndex]) ?: periodIndex
 }

@@ -39,6 +39,7 @@ import moe.rukamori.archivetune.utils.SavedAccount
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.decodeSavedAccounts
 import moe.rukamori.archivetune.utils.encodeSavedAccounts
+import moe.rukamori.archivetune.utils.putAccountSessionIndex
 import moe.rukamori.archivetune.utils.toPlaybackAuthState
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -79,10 +80,12 @@ class YouTubeLoginRepository
             cookie: String,
             visitorData: String?,
             dataSyncId: String?,
+            accountIndex: Int? = null,
         ): Result<YouTubeLoginSession> =
             withContext(Dispatchers.IO) {
                 runCatchingPreservingCancellation {
-                    val previousFingerprint = YouTube.currentPlaybackAuthState().fingerprint
+                    val previousAuthState = YouTube.currentPlaybackAuthState()
+                    val previousFingerprint = previousAuthState.fingerprint
                     val normalizedCookie = cookie.trim()
                     check(hasYouTubeLoginCookie(normalizedCookie)) { "YouTube login cookie is missing" }
                     check(hasCompleteYouTubeLoginCookies(normalizedCookie)) { "YouTube login cookies are incomplete" }
@@ -92,14 +95,31 @@ class YouTubeLoginRepository
                             cookie = normalizedCookie,
                             visitorData = visitorData,
                             dataSyncId = dataSyncId,
+                            accountIndex = accountIndex,
                         ).normalized()
-                    val verificationAuthState = initialAuthState.copy(dataSyncId = null)
+                    val verificationAuthState = initialAuthState.copy(dataSyncId = null).withResolvedAccountIndex()
                     YouTube.authState = verificationAuthState
 
-                    val accountInfo = YouTube.accountInfo().getOrThrow()
+                    val accountInfo =
+                        try {
+                            YouTube.accountInfo().getOrThrow()
+                        } catch (failure: Throwable) {
+                            if (YouTube.currentPlaybackAuthState() == verificationAuthState) {
+                                YouTube.authState = previousAuthState
+                            }
+                            throw failure
+                        }
 
-                    val resolvedDataSyncId = resolveRequiredDataSyncId(initialAuthState.dataSyncId)
-                    val resolvedAuthState = initialAuthState.copy(dataSyncId = resolvedDataSyncId).normalized()
+                    val resolvedDataSyncId =
+                        try {
+                            resolveRequiredDataSyncId(initialAuthState.dataSyncId)
+                        } catch (failure: Throwable) {
+                            if (YouTube.currentPlaybackAuthState() == verificationAuthState) {
+                                YouTube.authState = previousAuthState
+                            }
+                            throw failure
+                        }
+                    val resolvedAuthState = verificationAuthState.copy(dataSyncId = resolvedDataSyncId).normalized()
                     YouTube.authState = resolvedAuthState
                     if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateSession()
 
@@ -120,7 +140,8 @@ class YouTubeLoginRepository
         suspend fun switchSavedAccount(account: SavedAccount): Result<PlaybackAuthState> =
             withContext(Dispatchers.IO) {
                 runCatchingPreservingCancellation {
-                    val previousFingerprint = YouTube.currentPlaybackAuthState().fingerprint
+                    val previousAuthState = YouTube.currentPlaybackAuthState()
+                    val previousFingerprint = previousAuthState.fingerprint
                     check(hasYouTubeLoginCookie(account.innerTubeCookie)) { "Saved account login cookie is missing" }
                     check(hasCompleteYouTubeLoginCookies(account.innerTubeCookie)) {
                         "Saved account login cookies are incomplete"
@@ -131,16 +152,26 @@ class YouTubeLoginRepository
                             cookie = account.innerTubeCookie,
                             visitorData = account.visitorData,
                             dataSyncId = account.dataSyncId,
-                        ).normalized()
+                            accountIndex = account.accountIndex,
+                        ).normalized().withResolvedAccountIndex()
                     YouTube.authState = initialAuthState
 
-                    val resolvedDataSyncId = resolveRequiredDataSyncId(initialAuthState.dataSyncId)
+                    val resolvedDataSyncId =
+                        try {
+                            resolveRequiredDataSyncId(initialAuthState.dataSyncId)
+                        } catch (failure: Throwable) {
+                            if (YouTube.currentPlaybackAuthState() == initialAuthState) {
+                                YouTube.authState = previousAuthState
+                            }
+                            throw failure
+                        }
                     val resolvedAuthState = initialAuthState.copy(dataSyncId = resolvedDataSyncId).normalized()
                     YouTube.authState = resolvedAuthState
                     if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateSession()
 
                     context.dataStore.edit { preferences ->
                         preferences[InnerTubeCookieKey] = account.innerTubeCookie
+                        preferences.putAccountSessionIndex(resolvedAuthState.accountIndex)
                         account.visitorData
                             .normalizeAuthValue()
                             ?.let { preferences[VisitorDataKey] = it }
@@ -159,8 +190,16 @@ class YouTubeLoginRepository
                         val savedAccounts = decodeSavedAccounts(preferences[SavedAccountsKey].orEmpty())
                         val repairedAccounts =
                             savedAccounts.map { savedAccount ->
-                                if (savedAccount.id == account.id && savedAccount.dataSyncId != resolvedDataSyncId) {
-                                    savedAccount.copy(dataSyncId = resolvedDataSyncId)
+                                if (savedAccount.id == account.id &&
+                                    (
+                                        savedAccount.dataSyncId != resolvedDataSyncId ||
+                                            savedAccount.accountIndex != resolvedAuthState.accountIndex
+                                    )
+                                ) {
+                                    savedAccount.copy(
+                                        dataSyncId = resolvedDataSyncId,
+                                        accountIndex = resolvedAuthState.accountIndex,
+                                    )
                                 } else {
                                     savedAccount
                                 }
@@ -202,6 +241,7 @@ class YouTubeLoginRepository
             val dataSyncId = authState.dataSyncId ?: throw MissingYouTubeDataSyncIdException()
             context.dataStore.edit { preferences ->
                 preferences[InnerTubeCookieKey] = authState.cookie.orEmpty()
+                preferences.putAccountSessionIndex(authState.accountIndex)
                 authState.visitorData
                     ?.let { preferences[VisitorDataKey] = it }
                     ?: preferences.remove(VisitorDataKey)
@@ -214,6 +254,16 @@ class YouTubeLoginRepository
                 preferences.remove(PoTokenPlayerKey)
                 preferences[WebClientPoTokenEnabledKey] = false
             }
+        }
+
+        private suspend fun PlaybackAuthState.withResolvedAccountIndex(): PlaybackAuthState {
+            if (accountIndex != null) return this
+            val resolvedAccountIndex =
+                YouTube
+                    .accountSessionIndex(this)
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+            return copy(accountIndex = resolvedAccountIndex).normalized()
         }
 
         private suspend fun resolveRequiredDataSyncId(candidate: String?): String {
@@ -239,11 +289,13 @@ class CompleteYouTubeLoginUseCase
             cookie: String,
             visitorData: String?,
             dataSyncId: String?,
+            accountIndex: Int? = null,
         ): Result<YouTubeLoginSession> =
             repository.completeLogin(
                 cookie = cookie,
                 visitorData = visitorData,
                 dataSyncId = dataSyncId,
+                accountIndex = accountIndex,
             )
     }
 

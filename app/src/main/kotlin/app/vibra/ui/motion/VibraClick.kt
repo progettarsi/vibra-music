@@ -21,18 +21,39 @@ import androidx.compose.ui.semantics.Role
  * elsewhere it scales what follows. A surface that draws its own clip and background before the
  * click should use [interactiveSurface] instead.
  */
-fun Modifier.clickable(enabled: Boolean = true, onClickLabel: String? = null, role: Role? = null, onClick: () -> Unit): Modifier = expandingClick(onClick) { click ->
+fun Modifier.clickable(
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    role: Role? = null,
+    expansionShape: Shape? = null,
+    onClick: () -> Unit,
+): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
     sharedTapBounce(enabled)
         .foundationClickable(enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
 }
 
-fun Modifier.clickable(interactionSource: MutableInteractionSource?, indication: Indication?, enabled: Boolean = true, onClickLabel: String? = null, role: Role? = null, onClick: () -> Unit): Modifier = expandingClick(onClick) { click ->
+fun Modifier.clickable(
+    interactionSource: MutableInteractionSource?,
+    indication: Indication?,
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    role: Role? = null,
+    expansionShape: Shape? = null,
+    onClick: () -> Unit,
+): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
     sharedTapBounce(enabled)
         .foundationClickable(interactionSource = interactionSource, indication = indication, enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
 }
 
-fun Modifier.clickable(interactionSource: MutableInteractionSource?, enabled: Boolean = true, onClickLabel: String? = null, role: Role? = null, onClick: () -> Unit): Modifier = composed {
-    expandingClick(onClick) { click ->
+fun Modifier.clickable(
+    interactionSource: MutableInteractionSource?,
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    role: Role? = null,
+    expansionShape: Shape? = null,
+    onClick: () -> Unit,
+): Modifier = composed {
+    expandingClick(onClick, shape = expansionShape) { click ->
     sharedTapBounce(enabled)
         .foundationClickable(interactionSource = interactionSource, indication = LocalIndication.current, enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
     }
@@ -44,8 +65,9 @@ fun Modifier.combinedClickable(
     onLongClickLabel: String? = null, onLongClick: (() -> Unit)? = null,
     onDoubleClick: (() -> Unit)? = null, hapticFeedbackEnabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null, indication: Indication?,
+    expansionShape: Shape? = null,
     onClick: () -> Unit,
-): Modifier = expandingClick(onClick) { click ->
+): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
     sharedTapBounce(enabled)
         .foundationCombinedClickable(interactionSource = interactionSource, indication = indication,
             enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,
@@ -57,9 +79,11 @@ fun Modifier.combinedClickable(
     enabled: Boolean = true, onClickLabel: String? = null, role: Role? = null,
     onLongClickLabel: String? = null, onLongClick: (() -> Unit)? = null,
     onDoubleClick: (() -> Unit)? = null, hapticFeedbackEnabled: Boolean = true,
-    interactionSource: MutableInteractionSource? = null, onClick: () -> Unit,
+    interactionSource: MutableInteractionSource? = null,
+    expansionShape: Shape? = null,
+    onClick: () -> Unit,
 ): Modifier = composed {
-    expandingClick(onClick) { click ->
+    expandingClick(onClick, shape = expansionShape) { click ->
     sharedTapBounce(enabled)
         .foundationCombinedClickable(interactionSource = interactionSource, indication = LocalIndication.current,
             enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,

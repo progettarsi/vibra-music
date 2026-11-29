@@ -9,13 +9,17 @@ import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.motion.ExpansionArtworkContent
 import app.vibra.ui.shell.LocalPageFlight
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -26,12 +30,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
+import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -79,10 +91,12 @@ fun VibraArtwork(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     sizePx: Int = 544,
+    placeholderUrl: String? = null,
     placeholderSizePx: Int? = null,
     @DrawableRes fallbackIcon: Int = R.drawable.music_note,
     containerColor: Color = Color.Transparent,
     primaryArtwork: Boolean = false,
+    participateInExpansionFlight: Boolean = true,
     ytimgResizePolicy: YtimgResizePolicy = YtimgResizePolicy.AllowAnyAspect,
     retainedPainter: MutableState<Painter?>? = null,
     onLoaded: (() -> Unit)? = null,
@@ -91,34 +105,54 @@ fun VibraArtwork(
     val previous = retainedPainter?.value
     val transferPainter = LocalPageFlight.current?.let { remember(url, sizePx) { mutableStateOf<Painter?>(previous) } }
     var failed by remember(url, sizePx) { mutableStateOf(false) }
-    if (retainedPainter != null && url.isNullOrBlank()) {
-        LaunchedEffect(retainedPainter) { retainedPainter.value = null }
-    }
+    val expansionMod =
+        if (participateInExpansionFlight) {
+            Modifier.expansionElement(
+                url,
+                "artwork",
+                url?.let { ExpansionArtworkContent(it, shape, sizePx, containerColor, contentDescription, transferPainter) },
+                primary = primaryArtwork,
+            )
+        } else {
+            Modifier
+        }
     Box(
         modifier =
             modifier
-                .expansionElement(
-                    url, "artwork",
-                    url?.let { ExpansionArtworkContent(it, shape, sizePx, containerColor, contentDescription, transferPainter) },
-                    primary = primaryArtwork,
-                )
+                .then(expansionMod)
                 .clip(shape)
                 .background(containerColor),
         contentAlignment = Alignment.Center,
     ) {
         if (isLikedSongsArtworkUrl(url)) {
-            val likedPainter = painterResource(R.drawable.vibra_liked_songs_cover)
-            Image(
-                painter = likedPainter,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+            VibraLikedSongsCover(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (contentDescription != null) {
+                                Modifier.semantics { semanticsContentDescription = contentDescription }
+                            } else {
+                                Modifier
+                            },
+                        ),
             )
-        } else if (url.isNullOrBlank() || (failed && previous == null)) {
+        } else if (url.isNullOrBlank()) {
+            if (previous != null) {
+                Image(
+                    painter = previous,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                ArtworkPlaceholder(fallbackIcon)
+            }
+        } else if (failed && previous == null) {
             ArtworkPlaceholder(fallbackIcon)
         } else {
             val model =
-                remember(context, url, sizePx, placeholderSizePx, ytimgResizePolicy, retainedPainter) {
+                remember(context, url, sizePx, placeholderUrl, placeholderSizePx, ytimgResizePolicy, retainedPainter) {
                     val resized = url.resize(sizePx, sizePx, ytimgResizePolicy = ytimgResizePolicy)
                     val isServerResized =
                         url.contains("googleusercontent.com") ||
@@ -134,9 +168,16 @@ fun VibraArtwork(
                             .apply {
                                 if (needsDecodeBound) size(sizePx, sizePx)
                                 if (placeholderSizePx != null) {
-                                    placeholderMemoryCacheKey(url.resize(placeholderSizePx, placeholderSizePx, ytimgResizePolicy = ytimgResizePolicy))
+                                    val cacheSource = placeholderUrl?.takeIf { it.isNotBlank() } ?: url
+                                    placeholderMemoryCacheKey(
+                                        cacheSource.resize(
+                                            placeholderSizePx,
+                                            placeholderSizePx,
+                                            ytimgResizePolicy = ytimgResizePolicy,
+                                        ),
+                                    )
                                 }
-                                if (retainedPainter != null) crossfade(false)
+                                if (retainedPainter != null || placeholderSizePx != null) crossfade(false)
                             }
                             .build()
                     }
@@ -210,4 +251,81 @@ private fun placeholderBrush(): Brush {
     return Brush.linearGradient(
         colors = listOf(scheme.primaryContainer, scheme.primary.copy(alpha = 0.85f), scheme.tertiaryContainer),
     )
+}
+
+/**
+ * Procedural text-free cover for Liked Songs: deep berry-magenta gradient, subtle rose bloom,
+ * organic M3 Expressive outlines, and a centered Solar heart.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun VibraLikedSongsCover(modifier: Modifier = Modifier) {
+    val cookieShape = MaterialShapes.Cookie9Sided.toShape()
+    val flowerShape = MaterialShapes.Flower.toShape()
+
+    Box(
+        modifier =
+            modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF8C145B), Color(0xFF560938), Color(0xFF2B041C)),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(
+                brush =
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x55D93282), Color.Transparent),
+                        center = Offset(size.width * 0.82f, size.height * 0.16f),
+                        radius = size.maxDimension * 0.72f,
+                    ),
+            )
+            drawRect(
+                brush =
+                    Brush.radialGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                        radius = size.maxDimension * 0.78f,
+                    ),
+            )
+
+            val strokePx = (size.minDimension * 0.028f).coerceIn(1.2.dp.toPx(), 6.dp.toPx())
+            val strokeStyle = Stroke(width = strokePx)
+
+            val cookieDiam = size.minDimension * 0.78f
+            val cookieOutline = cookieShape.createOutline(Size(cookieDiam, cookieDiam), layoutDirection, this)
+            withTransform({
+                translate(left = -cookieDiam * 0.42f, top = -cookieDiam * 0.28f)
+                rotate(degrees = -14f, pivot = Offset(cookieDiam * 0.5f, cookieDiam * 0.5f))
+            }) {
+                drawOutline(outline = cookieOutline, color = Color.White.copy(alpha = 0.22f), style = strokeStyle)
+            }
+
+            val flowerDiam = size.minDimension * 0.80f
+            val flowerOutline = flowerShape.createOutline(Size(flowerDiam, flowerDiam), layoutDirection, this)
+            withTransform({
+                translate(left = size.width - flowerDiam * 0.56f, top = size.height - flowerDiam * 0.68f)
+                rotate(degrees = 18f, pivot = Offset(flowerDiam * 0.5f, flowerDiam * 0.5f))
+            }) {
+                drawOutline(outline = flowerOutline, color = Color.White.copy(alpha = 0.18f), style = strokeStyle)
+            }
+
+            drawRect(
+                brush =
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x38FF6BA8), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                        radius = size.minDimension * 0.42f,
+                    ),
+            )
+        }
+
+        Icon(
+            painter = painterResource(app.vibra.ui.theme.VibraIcons.HeartFilled),
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.94f),
+            modifier = Modifier.fillMaxSize(0.36f),
+        )
+    }
 }

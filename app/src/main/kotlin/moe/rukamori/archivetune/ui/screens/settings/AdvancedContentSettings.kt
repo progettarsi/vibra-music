@@ -216,9 +216,16 @@ fun AdvancedContentSettings(
                     checked = useSystemLanguage,
                     onCheckedChange = { checked ->
                         onUseSystemLanguageChange(checked)
-                        val newLocale = if (checked) Locale.getDefault() else Locale.ENGLISH
-                        setAppLocale(context, newLocale)
-                        (context as? android.app.Activity)?.recreate()
+                        val languageTag = if (checked) null else "en"
+                        val activity = context as? android.app.Activity
+                        if (activity != null) {
+                            if (moe.rukamori.archivetune.settings.AppLocaleApplier.apply(activity, languageTag)) {
+                                activity.recreate()
+                            }
+                        } else {
+                            val newLocale = if (checked) Locale.getDefault() else Locale.ENGLISH
+                            setAppLocale(context, newLocale)
+                        }
                     },
                 )
             }

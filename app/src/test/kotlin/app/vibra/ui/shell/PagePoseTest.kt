@@ -43,6 +43,15 @@ class PagePoseTest {
     }
 
     @Test
+    fun originDissolveAlpha_fadesSmoothlyWithoutDarkeningMidFlight() {
+        assertEquals(0f, PagePose.originDissolveAlpha(0f))
+        assertEquals(0.5f, PagePose.originDissolveAlpha(PagePose.OriginDissolveSpan * 0.5f), 0.001f)
+        assertEquals(1f, PagePose.originDissolveAlpha(PagePose.OriginDissolveSpan))
+        assertEquals(1f, PagePose.originDissolveAlpha(0.75f))
+        assertEquals(1f, PagePose.originDissolveAlpha(1f))
+    }
+
+    @Test
     fun pushedPage_staysSolidThenDissolvesNearTheEnd() {
         assertEquals(1f, PagePose.pushAlpha(1f))
         assertEquals(1f, PagePose.pushAlpha(PagePose.PushFadeEnd))
@@ -87,5 +96,54 @@ class PagePoseTest {
         assertEquals(0f, PagePose.scrim(0f))
         assertEquals(PagePose.MaxScrim, PagePose.scrim(1f))
         assertEquals(PagePose.MaxScrim, PagePose.scrim(2f))
+    }
+
+    @Test
+    fun roundRect_preservesFullCircleOriginAndPerCornerRadii() {
+        val screen = app.vibra.ui.theme.WindowCornerPixels.uniform(110f)
+        val circleBounds = Rect(48f, 400f, 368f, 720f) // 320 x 320
+        val circleAtRest =
+            screen.roundRect(
+                rect = circleBounds,
+                from = app.vibra.ui.theme.WindowCornerPixels.uniform(160f),
+                progress = 0f,
+                fullPillOrigin = true,
+            )
+        assertEquals(160f, circleAtRest.topLeftCornerRadius.x, 0.01f)
+        assertEquals(160f, circleAtRest.bottomRightCornerRadius.x, 0.01f)
+
+        // Mid-transition, a circular origin tracks half of the shrinking rect instead of staying boxy.
+        val midRect = PagePose.originRect(circleBounds, page, 0.25f)
+        val midCircle =
+            screen.roundRect(
+                rect = midRect,
+                from = app.vibra.ui.theme.WindowCornerPixels.uniform(160f),
+                progress = 0.25f,
+                fullPillOrigin = true,
+            )
+        assertTrue(midCircle.topLeftCornerRadius.x > 160f)
+
+        // Grouped first row keeps asymmetric corners (rounded top, flat bottom) at rest.
+        val topRow = app.vibra.ui.theme.WindowCornerPixels(66f, 66f, 0f, 0f)
+        val rowAtRest = screen.roundRect(Rect(48f, 500f, 1032f, 680f), from = topRow, progress = 0f)
+        assertEquals(66f, rowAtRest.topLeftCornerRadius.x, 0.01f)
+        assertEquals(66f, rowAtRest.topRightCornerRadius.x, 0.01f)
+        assertEquals(0f, rowAtRest.bottomRightCornerRadius.x, 0.01f)
+        assertEquals(0f, rowAtRest.bottomLeftCornerRadius.x, 0.01f)
+    }
+
+    @Test
+    fun returnLanding_followsShrinkingFrameAndSettlesAtRest() {
+        val rest = app.vibra.ui.motion.ExpansionPose.returnLanding(button, page, 0f)
+        assertEquals(1f, rest.scale, 0.0001f)
+        assertEquals(0f, rest.translationX, 0.0001f)
+        assertEquals(0f, rest.translationY, 0.0001f)
+
+        val mid = app.vibra.ui.motion.ExpansionPose.returnLanding(button, page, 0.22f)
+        val nearEnd = app.vibra.ui.motion.ExpansionPose.returnLanding(button, page, 0.08f)
+        // Button sits bottom-left -> shrinking frame pulls slightly right (+X) and up (-Y), scaling down smoothly.
+        assertTrue(mid.scale > nearEnd.scale && nearEnd.scale > 1f)
+        assertTrue(mid.translationX > nearEnd.translationX && nearEnd.translationX > 0f)
+        assertTrue(mid.translationY < nearEnd.translationY && nearEnd.translationY < 0f)
     }
 }

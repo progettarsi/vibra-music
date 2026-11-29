@@ -1,0 +1,1182 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
+package app.vibra.ui.player
+
+import androidx.annotation.DrawableRes
+import moe.rukamori.archivetune.db.entities.needsRemoteFetch
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable as foundationClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.graphics.shapes.toPath
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import app.vibra.domain.playback.PlaybackFacade
+import app.vibra.ui.components.ArtworkAccent
+import app.vibra.ui.components.SleepTimerPanelState
+import app.vibra.ui.components.SmallArtworkPx
+import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.vibraGlassCard
+import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.detail.cachedDetailBlurEffect
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.LocalPlaybackSpin
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
+import dagger.hilt.android.EntryPointAccessors
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.LocalAnimationsDisabled
+import moe.rukamori.archivetune.LocalDatabase
+import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.db.entities.LyricsEntity
+import moe.rukamori.archivetune.lyrics.LyricsEntry
+import moe.rukamori.archivetune.lyrics.LyricsUtils
+import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.playback.SleepTimer
+
+/** Unified Noir frosted glass tokens for the Player, Queue, and Lyrics (aligned 1:1 to DESIGN.md §7). */
+internal object PlayerGlassTokens {
+    val Surface = VibraNoir.Surface // #171717 @ 60%
+    val TappedSurface = VibraNoir.TappedSurface // #1F1F1F @ 60%
+    val SurfaceStrong = VibraNoir.SurfaceFallback
+    val CardSurface = VibraNoir.Surface // #171717 @ 60%
+    val Stroke = VibraNoir.SurfaceStroke // #FFFFFF @ 10%
+    val MutedInk = Color.White.copy(alpha = 0.68f)
+    val SecondaryInk = Color.White.copy(alpha = 0.56f)
+}
+
+/**
+ * Circular Noir glass button for the redesigned Player (TopBar, Transport, Bottom Row, Queue actions).
+ * Uses unified 20 dp real Haze background blur ([vibraGlassSurface]) in its glass state and
+ * transitions smoothly to the cover's [accent] fill with crisp contrast ink when [active] is true.
+ */
+@Composable
+internal fun PlayerCircleButton(
+    @DrawableRes icon: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp = 54.dp,
+    iconSize: Dp = 22.dp,
+    accent: ArtworkAccent = LocalPlayerAccent.current,
+    inactiveContainer: Color = PlayerGlassTokens.Surface,
+    useRealBlur: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "playerCircleScale",
+    )
+    val activeProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = Liquid.effects(),
+        label = "playerCircleActive",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) accent.on else Color.White,
+        animationSpec = Liquid.effects(),
+        label = "playerCircleInk",
+    )
+    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
+    val strokeAlpha = (1f - activeProgress).coerceIn(0f, 1f)
+    val baseGlassMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(
+                shape = CircleShape,
+                blurRadius = VibraBlurTokens.SurfaceBlur,
+                tint = glassFill,
+                strokeColor = Color.Transparent,
+                enabled = activeProgress < 0.995f,
+            )
+        } else {
+            Modifier.vibraGlassCard(
+                shape = CircleShape,
+                fill = glassFill,
+                stroke = Color.Transparent,
+            )
+        }
+    Box(
+        modifier =
+            modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    alpha = if (enabled) 1f else 0.42f
+                }.then(baseGlassMod)
+                .drawWithContent {
+                    if (activeProgress > 0.005f) {
+                        drawRect(accent.color.copy(alpha = activeProgress))
+                    }
+                    drawContent()
+                }.then(
+                    if (strokeAlpha > 0.005f) {
+                        Modifier.border(
+                            1.dp,
+                            PlayerGlassTokens.Stroke.copy(alpha = PlayerGlassTokens.Stroke.alpha * strokeAlpha),
+                            CircleShape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).foundationClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ).semantics {
+                    this.contentDescription = contentDescription
+                    if (active) selected = true
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+internal val PlayerTopBarHeight = 46.dp
+internal val PlayerTopBarVerticalPadding = 10.dp
+internal val PlayerTopBarTotalHeight = PlayerTopBarHeight + PlayerTopBarVerticalPadding * 2
+
+/**
+ * Single persistent 3-slot Noir glass TopBar shared across the Player, Queue, and Lyrics:
+ * - Left: a 46 dp circle with a downward chevron on the main Player that smoothly expands
+ *   horizontally into the `< Back` glass pill while rotating the chevron 90° when opening
+ *   either Lyrics or Queue (and reverses continuously on close/drag).
+ * - Center: contextual title (`Queue` or `[28 dp cover + track title]` for Lyrics), hidden on
+ *   the main Player and optically centered inside the safe space between left and right slots.
+ * - Right: stationary 46 dp `⋯` glass circle button that stays fixed in place while dispatching
+ *   contextual options for the active screen (Player / Queue / Lyrics).
+ */
+@Composable
+internal fun PlayerUnifiedTopBar(
+    contentAlpha: () -> Float,
+    lyricsProgress: () -> Float,
+    queueProgress: () -> Float,
+    lyricsVisible: Boolean,
+    queueOpen: Boolean,
+    trackTitle: String,
+    trackArtworkUrl: String?,
+    onLeftClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberVibraHaptics()
+    val expandProgress = { maxOf(lyricsProgress(), queueProgress()).coerceIn(0f, 1f) }
+    val showLyricsCenter by remember(lyricsVisible) {
+        derivedStateOf { lyricsVisible || lyricsProgress() > 0.001f }
+    }
+    val showQueueCenter by remember(queueOpen) {
+        derivedStateOf { queueOpen || queueProgress() > 0.001f }
+    }
+    val leftContentDescription =
+        stringResource(if (lyricsVisible || queueOpen) R.string.vibra_back else R.string.vibra_close_player)
+    val moreContentDescription =
+        stringResource(if (lyricsVisible) R.string.more_options else R.string.vibra_more)
+
+    Layout(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = VibraDimens.Gutter, vertical = PlayerTopBarVerticalPadding)
+                .height(PlayerTopBarHeight)
+                .graphicsLayer { alpha = contentAlpha().coerceIn(0f, 1f) },
+        content = {
+            PlayerTopBarMorphButton(
+                expandProgress = expandProgress,
+                contentDescription = leftContentDescription,
+                onClick = {
+                    haptics.press()
+                    onLeftClick()
+                },
+                modifier = Modifier.layoutId("left"),
+            )
+
+            Box(
+                modifier = Modifier.layoutId("center"),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (showLyricsCenter) {
+                    Row(
+                        modifier =
+                            Modifier.graphicsLayer {
+                                alpha = smootherstep(((lyricsProgress() - 0.50f) / 0.45f).coerceIn(0f, 1f))
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (trackArtworkUrl != null) {
+                            VibraArtwork(
+                                url = trackArtworkUrl,
+                                shape = RoundedCornerShape(8.dp),
+                                sizePx = SmallArtworkPx,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        Text(
+                            text = trackTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
+                }
+                if (showQueueCenter) {
+                    Text(
+                        text = stringResource(R.string.vibra_queue_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier =
+                            Modifier
+                                .graphicsLayer {
+                                    val p = smootherstep(((queueProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f))
+                                    alpha = p
+                                    translationY = -(1f - p) * 10.dp.toPx()
+                                }.semantics { heading() },
+                    )
+                }
+            }
+
+            PlayerCircleButton(
+                icon = VibraIcons.MenuDots,
+                contentDescription = moreContentDescription,
+                onClick = {
+                    haptics.press()
+                    onMoreClick()
+                },
+                size = PlayerTopBarHeight,
+                iconSize = 20.dp,
+                modifier = Modifier.layoutId("right"),
+            )
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = measurables.first { it.layoutId == "left" }.measure(loose)
+        val right = measurables.first { it.layoutId == "right" }.measure(loose)
+        val gapPx = 12.dp.roundToPx()
+        val totalW = constraints.maxWidth
+        val minCenterX = left.width + gapPx
+        val maxCenterX = totalW - right.width - gapPx
+        val maxCenterW = (maxCenterX - minCenterX).coerceAtLeast(0)
+        val center = measurables.first { it.layoutId == "center" }.measure(loose.copy(maxWidth = maxCenterW))
+        val barH = constraints.maxHeight
+        layout(totalW, barH) {
+            left.placeRelative(0, (barH - left.height) / 2)
+            right.placeRelative(totalW - right.width, (barH - right.height) / 2)
+            if (center.width > 0) {
+                val idealX = (totalW - center.width) / 2
+                val maxX = (maxCenterX - center.width).coerceAtLeast(minCenterX)
+                center.placeRelative(idealX.coerceIn(minCenterX, maxX), (barH - center.height) / 2)
+            }
+        }
+    }
+}
+
+/**
+ * Morphing left TopBar button for the Player:
+ * - `expandProgress == 0f`: 46 dp Noir glass circle with downward chevron (`⌄`)
+ * - `expandProgress == 1f`: 46 dp Noir glass pill (`< Back`) with chevron rotated 90° clockwise
+ * Driven purely in Layout + graphicsLayer phases (zero recompositions per frame).
+ */
+@Composable
+private fun PlayerTopBarMorphButton(
+    expandProgress: () -> Float,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "playerTopBarMorphScale",
+    )
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val targetRotation = if (isRtl) -90f else 90f
+
+    Layout(
+        modifier =
+            modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                ).foundationClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ).semantics { this.contentDescription = contentDescription },
+        content = {
+            Icon(
+                painter = painterResource(VibraIcons.ChevronDown),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.layoutId("icon").size(22.dp),
+            )
+            Text(
+                text = stringResource(R.string.vibra_back),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                modifier = Modifier.layoutId("label"),
+            )
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val iconPlaceable = measurables.first { it.layoutId == "icon" }.measure(loose)
+        val labelPlaceable = measurables.first { it.layoutId == "label" }.measure(loose)
+
+        val t = expandProgress().coerceIn(0f, 1f)
+        val barH = PlayerTopBarHeight.roundToPx()
+        val compactW = barH.toFloat()
+        val startPad = 10.dp.toPx()
+        val gap = 4.dp.toPx()
+        val endPad = 16.dp.toPx()
+        val expandedW = (startPad + iconPlaceable.width + gap + labelPlaceable.width + endPad).coerceAtLeast(compactW)
+        val curW = lerp(compactW, expandedW, t).roundToInt().coerceAtLeast(barH)
+
+        val iconCompactX = (compactW - iconPlaceable.width) * 0.5f
+        val iconX = lerp(iconCompactX, startPad, t).roundToInt()
+        val iconY = (barH - iconPlaceable.height) / 2
+        val iconScale = lerp(1f, 18f / 22f, t)
+        val iconRotation = targetRotation * t
+
+        val labelX = (iconX + iconPlaceable.width + gap).roundToInt()
+        val labelY = (barH - labelPlaceable.height) / 2
+        val labelAlpha = smootherstep(((t - 0.25f) / 0.55f).coerceIn(0f, 1f))
+
+        layout(curW, barH) {
+            iconPlaceable.placeRelativeWithLayer(iconX, iconY) {
+                rotationZ = iconRotation
+                scaleX = iconScale
+                scaleY = iconScale
+            }
+            if (labelAlpha > 0.005f) {
+                labelPlaceable.placeRelativeWithLayer(labelX, labelY) {
+                    alpha = labelAlpha
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact 3-slot Noir glass top bar shared by Lyrics and Queue sub-screens inside the Player:
+ * - Left: `< Back` glass pill with unified 20 dp real background blur
+ * - Center: optional 28 dp rounded cover + title (or centered "Queue" label)
+ * - Right: `⋯` glass circle button with unified 20 dp real background blur
+ */
+@Composable
+internal fun PlayerSubScreenTopBar(
+    onBack: () -> Unit,
+    title: String,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    artworkUrl: String? = null,
+    moreContentDescription: String = stringResource(R.string.vibra_more),
+) {
+    val haptics = rememberVibraHaptics()
+    val backInteraction = remember { MutableInteractionSource() }
+    val backPressed by backInteraction.collectIsPressedAsState()
+    val backScale by animateFloatAsState(
+        targetValue = if (backPressed) 0.94f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "playerBackScale",
+    )
+    Layout(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
+                .height(46.dp),
+        content = {
+            Row(
+                modifier =
+                    Modifier
+                        .layoutId("left")
+                        .height(46.dp)
+                        .graphicsLayer {
+                            scaleX = backScale
+                            scaleY = backScale
+                        }.vibraGlassSurface(
+                            shape = CircleShape,
+                            blurRadius = VibraBlurTokens.SurfaceBlur,
+                            tint = if (backPressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                            strokeColor = PlayerGlassTokens.Stroke,
+                        ).foundationClickable(
+                            interactionSource = backInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.press()
+                                onBack()
+                            },
+                        ).padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.Back),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.vibra_back),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+
+            Row(
+                modifier = Modifier.layoutId("center"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (artworkUrl != null) {
+                    VibraArtwork(
+                        url = artworkUrl,
+                        shape = RoundedCornerShape(8.dp),
+                        sizePx = SmallArtworkPx,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+
+            PlayerCircleButton(
+                icon = VibraIcons.MenuDots,
+                contentDescription = moreContentDescription,
+                onClick = {
+                    haptics.press()
+                    onMoreClick()
+                },
+                size = 46.dp,
+                iconSize = 20.dp,
+                modifier = Modifier.layoutId("right"),
+            )
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = measurables.first { it.layoutId == "left" }.measure(loose)
+        val right = measurables.first { it.layoutId == "right" }.measure(loose)
+        val gapPx = 12.dp.roundToPx()
+        val totalW = constraints.maxWidth
+        val minCenterX = left.width + gapPx
+        val maxCenterX = totalW - right.width - gapPx
+        val maxCenterW = (maxCenterX - minCenterX).coerceAtLeast(0)
+        val center = measurables.first { it.layoutId == "center" }.measure(loose.copy(maxWidth = maxCenterW))
+        val barH = constraints.maxHeight
+        layout(totalW, barH) {
+            left.placeRelative(0, (barH - left.height) / 2)
+            right.placeRelative(totalW - right.width, (barH - right.height) / 2)
+            if (center.width > 0) {
+                val idealX = (totalW - center.width) / 2
+                val maxX = (maxCenterX - center.width).coerceAtLeast(minCenterX)
+                center.placeRelative(idealX.coerceIn(minCenterX, maxX), (barH - center.height) / 2)
+            }
+        }
+    }
+}
+
+/**
+ * Single-line live synced lyrics preview (or "Show lyrics" trigger for unsynced lyrics) sitting
+ * directly under the artist name on the main Player. Hidden with 0 dp height while loading or
+ * unavailable; when valid lyrics arrive, smoothly expands to lift title + artist and reveals
+ * with fade + blur + upward rise matching [app.vibra.ui.detail.VibraBlurReveal].
+ */
+@Composable
+internal fun LiveLyricsPreviewRow(
+    metadata: MediaMetadata,
+    connection: PlaybackFacade,
+    active: () -> Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    topSpacing: Dp = 6.dp,
+) {
+    val context = LocalContext.current
+    val database = LocalDatabase.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestActive by rememberUpdatedState(active)
+    val lyricsHelper =
+        remember(context) {
+            EntryPointAccessors
+                .fromApplication(
+                    context.applicationContext,
+                    moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
+                ).lyricsHelper()
+        }
+
+    var parsedEntries by remember(metadata.id) { mutableStateOf<List<LyricsEntry>>(emptyList()) }
+    var hasUnsyncedLyrics by remember(metadata.id) { mutableStateOf(false) }
+    var retriedInvalidCache by remember(metadata.id) { mutableStateOf(false) }
+
+    LaunchedEffect(metadata.id) {
+        if (metadata.isPodcast) {
+            parsedEntries = emptyList()
+            hasUnsyncedLyrics = false
+            return@LaunchedEffect
+        }
+        val artistsStr = metadata.artists.joinToString { it.name }
+        val albumTitle = metadata.album?.title
+        database.lyrics(metadata.id).collectLatest { entity ->
+            if (entity.needsRemoteFetch()) {
+                parsedEntries = emptyList()
+                hasUnsyncedLyrics = false
+                // Lazily fetch lyrics in the background once the player is open.
+                snapshotFlow { latestActive() }.first { it }
+                try {
+                    val fetched = withContext(Dispatchers.IO) { lyricsHelper.getFetchedLyrics(metadata) }
+                    if (fetched.shouldPersist) {
+                        withContext(Dispatchers.IO) {
+                            database.query { saveFetchedLyrics(id = metadata.id, lyrics = fetched.lyrics) }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                return@collectLatest
+            }
+            val raw = entity?.lyrics.orEmpty()
+            if (raw.isBlank() || raw == LyricsEntity.LYRICS_NOT_FOUND) {
+                parsedEntries = emptyList()
+                hasUnsyncedLyrics = false
+                return@collectLatest
+            }
+            val validForTrack =
+                withContext(Dispatchers.Default) {
+                    LyricsUtils.isValidLyricsForTrack(raw, metadata.title, artistsStr, albumTitle)
+                }
+            if (!validForTrack) {
+                parsedEntries = emptyList()
+                hasUnsyncedLyrics = false
+                if (!retriedInvalidCache) {
+                    retriedInvalidCache = true
+                    snapshotFlow { latestActive() }.first { it }
+                    try {
+                        val fetched =
+                            withContext(Dispatchers.IO) {
+                                lyricsHelper.getFetchedLyrics(metadata, forceRefresh = true)
+                            }
+                        val toPersist =
+                            if (fetched.shouldPersist) fetched.lyrics else LyricsEntity.LYRICS_NOT_FOUND
+                        withContext(Dispatchers.IO) {
+                            database.query { saveFetchedLyrics(id = metadata.id, lyrics = toPersist) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+                return@collectLatest
+            }
+            val (synced, hasPlain) =
+                withContext(Dispatchers.Default) {
+                    when {
+                        LyricsUtils.isTtml(raw) -> {
+                            val entries =
+                                runCatching { LyricsUtils.parseTtml(raw) }
+                                    .getOrElse { emptyList() }
+                                    .filter { it.text.isNotBlank() && !it.isInstrumental }
+                            entries to false
+                        }
+
+                        LyricsUtils.isLineSyncedLrc(raw) || raw.startsWith("[") -> {
+                            val entries =
+                                runCatching { LyricsUtils.parseLyrics(raw) }
+                                    .getOrElse { emptyList() }
+                                    .filter { it.text.isNotBlank() && !it.isInstrumental }
+                            entries to false
+                        }
+
+                        else -> {
+                            val hasLine =
+                                raw
+                                    .lineSequence()
+                                    .map { it.trim() }
+                                    .any { line ->
+                                        line.isNotBlank() &&
+                                            !line.startsWith("<") &&
+                                            !line.contains("xmlns=") &&
+                                            !line.contains("http://") &&
+                                            !line.contains("https://")
+                                    }
+                            emptyList<LyricsEntry>() to hasLine
+                        }
+                    }
+                }
+            parsedEntries = synced
+            hasUnsyncedLyrics = synced.isEmpty() && hasPlain
+        }
+    }
+
+    val currentLine by produceState<String?>(initialValue = null, metadata.id, parsedEntries, lifecycleOwner) {
+        if (parsedEntries.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { latestActive() }.collectLatest { visible ->
+                if (!visible) return@collectLatest
+                while (true) {
+                    if (!connection.isDisposed) {
+                        val posMs = connection.player.currentPosition.coerceAtLeast(0L) + 250L
+                        val matched =
+                            parsedEntries.lastOrNull { it.time <= posMs }?.text
+                                ?: parsedEntries.firstOrNull()?.text
+                        if (value != matched) value = matched
+                    }
+                    delay(300L)
+                }
+            }
+        }
+    }
+
+    val syncedText = currentLine?.takeIf { it.isNotBlank() }
+    val isSynced = parsedEntries.isNotEmpty() && syncedText != null
+    val visible = isSynced || hasUnsyncedLyrics
+    val unsyncedLabel = stringResource(R.string.vibra_show_lyrics)
+    val displayLine = if (isSynced) syncedText!! else unsyncedLabel
+
+    LiveLyricsPreviewSlot(
+        visible = visible,
+        displayLine = displayLine,
+        isSynced = isSynced,
+        onClick = onClick,
+        topSpacing = topSpacing,
+        modifier = modifier,
+    )
+}
+
+private fun previewSmootherstep(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * t * (t * (t * 6f - 15f) + 10f)
+}
+
+/**
+ * Animated slot for the inline lyrics preview row.
+ * Expands height smoothly from `0` to its natural height (lifting title + artist above it)
+ * while revealing the content with fade + blur + upward rise (matching `VibraBlurReveal`).
+ */
+@Composable
+internal fun LiveLyricsPreviewSlot(
+    visible: Boolean,
+    displayLine: String,
+    isSynced: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    topSpacing: Dp = 6.dp,
+) {
+    val haptics = rememberVibraHaptics()
+    val animationsDisabled = LocalAnimationsDisabled.current
+    val density = LocalDensity.current
+    val maxBlurPx = with(density) { 8.dp.toPx() }
+    val driftPx = with(density) { 10.dp.toPx() }
+
+    val reveal = remember { Animatable(if (animationsDisabled && visible) 1f else 0f) }
+    var lastLine by remember { mutableStateOf(displayLine) }
+    var lastSynced by remember { mutableStateOf(isSynced) }
+    if (visible) {
+        lastLine = displayLine
+        lastSynced = isSynced
+    }
+
+    LaunchedEffect(visible, animationsDisabled) {
+        if (animationsDisabled) {
+            reveal.snapTo(if (visible) 1f else 0f)
+        } else if (visible) {
+            reveal.animateTo(1f, tween(durationMillis = 380, easing = FastOutSlowInEasing))
+        } else {
+            reveal.animateTo(0f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        }
+    }
+
+    if (!visible && reveal.value <= 0.001f) return
+
+    val shownLine = if (visible) displayLine else lastLine
+    val shownSynced = if (visible) isSynced else lastSynced
+    val lineFadeSpec = Liquid.effects<Float>(LiquidSpeed.Fast)
+    val lineSlideSpec = Liquid.spatial<androidx.compose.ui.unit.IntOffset>(LiquidSpeed.Fast)
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val t = previewSmootherstep(reveal.value)
+                    val animatedHeight = (placeable.height * t).roundToInt().coerceAtLeast(0)
+                    layout(placeable.width, animatedHeight) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+                .graphicsLayer {
+                    val t = previewSmootherstep(reveal.value)
+                    alpha = t
+                    translationY = driftPx * (1f - t)
+                    val s = 0.98f + 0.02f * t
+                    scaleX = s
+                    scaleY = s
+                    renderEffect = if (t < 0.995f) cachedDetailBlurEffect((1f - t) * maxBlurPx) else null
+                },
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = topSpacing)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        enabled = visible && reveal.value > 0.5f,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.press()
+                            onClick()
+                        },
+                    ).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(VibraIcons.LyricsBubble),
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (shownSynced) 0.78f else 0.64f),
+                modifier = Modifier.size(16.dp),
+            )
+            AnimatedContent(
+                targetState = shownLine,
+                transitionSpec = {
+                    (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
+                        .togetherWith(
+                            fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
+                        )
+                },
+                label = "liveLyricLine",
+                modifier = Modifier.weight(1f, fill = false),
+            ) { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = if (shownSynced) 0.88f else 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                painter = painterResource(VibraIcons.ChevronRight),
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.64f),
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Center pill of the Player bottom row: next track's rounded cover thumbnail + "Up next" eyebrow +
+ * next track title + Solar queue icon. Opens the Queue overlay on tap.
+ */
+@Composable
+internal fun UpNextGlassPill(
+    nextTrack: MediaMetadata?,
+    fallbackSource: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "upNextScale",
+    )
+    Row(
+        modifier =
+            modifier
+                .height(54.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                ).foundationClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptics.press()
+                        onClick()
+                    },
+                ).padding(start = 8.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (nextTrack != null) {
+            VibraArtwork(
+                url = nextTrack.thumbnailUrl,
+                shape = RoundedCornerShape(10.dp),
+                sizePx = SmallArtworkPx,
+                modifier = Modifier.size(38.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+        } else {
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.vibra_up_next),
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = PlayerGlassTokens.SecondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = nextTrack?.title ?: fallbackSource,
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Icon(
+            painter = painterResource(VibraIcons.Queue),
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.86f),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/**
+ * Queue screen's Sleep Timer button:
+ * - Inactive: 54 dp Noir glass circle with Solar Stopwatch icon
+ * - Active: expands smoothly with [animateContentSize] into an accent-filled pill showing the
+ *   compact remaining time (e.g. "27m" or "End of song").
+ */
+@Composable
+internal fun QueueSleepTimerButton(
+    timer: SleepTimer,
+    shown: () -> Boolean = { true },
+    modifier: Modifier = Modifier,
+) {
+    val panel = LocalSleepTimerPanel.current ?: remember { SleepTimerPanelState() }
+    val haptics = rememberVibraHaptics()
+    val accent = LocalPlayerAccent.current
+    val active = timer.isActive
+    val endOfSong = stringResource(R.string.end_of_song)
+    val context = LocalContext.current
+    val latestShown by rememberUpdatedState(shown)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val label by produceState(initialValue = "", lifecycleOwner, timer.triggerTime, timer.pauseWhenSongEnd) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { latestShown() }.collectLatest { visible ->
+                if (!visible) return@collectLatest
+                while (true) {
+                    value =
+                        when {
+                            timer.triggerTime > 0 -> {
+                                val remainingMs = (timer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                                val totalMin = ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+                                val hours = totalMin / 60
+                                val mins = totalMin % 60
+                                when {
+                                    remainingMs < 60_000L -> "${(remainingMs / 1_000L).coerceAtLeast(1L)}s"
+                                    hours > 0 && mins > 0 -> context.getString(R.string.vibra_timer_hours_minutes_compact, hours, mins)
+                                    else -> context.getString(R.string.vibra_timer_minutes_compact, totalMin)
+                                }
+                            }
+                            timer.pauseWhenSongEnd -> endOfSong
+                            else -> ""
+                        }
+                    if (timer.triggerTime <= 0) break
+                    delay(1_000L)
+                }
+            }
+        }
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "queueSleepScale",
+    )
+    val activeProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = Liquid.effects(),
+        label = "queueSleepActive",
+    )
+    val container by animateColorAsState(
+        targetValue = if (active) accent.color else PlayerGlassTokens.Surface,
+        animationSpec = Liquid.effects(),
+        label = "queueSleepBg",
+    )
+    val content by animateColorAsState(
+        targetValue = if (active) accent.on else Color.White,
+        animationSpec = Liquid.effects(),
+        label = "queueSleepInk",
+    )
+    val strokeAlpha = (1f - activeProgress).coerceIn(0f, 1f)
+    SideEffect {
+        panel.buttonColor = container
+        panel.buttonContentColor = content
+    }
+    val description = stringResource(if (active) R.string.vibra_sleep_timer_active else R.string.sleep_timer)
+    Row(
+        modifier =
+            modifier
+                .onPlaced { panel.button = it }
+                .graphicsLayer {
+                    alpha = if (panel.progress.value > 0f) 0f else 1f
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }.height(54.dp)
+                .defaultMinSize(minWidth = 54.dp)
+                .vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                    strokeColor = Color.Transparent,
+                    enabled = activeProgress < 0.995f,
+                ).drawWithContent {
+                    if (activeProgress > 0.005f) {
+                        drawRect(accent.color.copy(alpha = activeProgress))
+                    }
+                    drawContent()
+                }.then(
+                    if (strokeAlpha > 0.005f) {
+                        Modifier.border(
+                            1.dp,
+                            PlayerGlassTokens.Stroke.copy(alpha = PlayerGlassTokens.Stroke.alpha * strokeAlpha),
+                            CircleShape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).foundationClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        if (timer.isActive) {
+                            timer.clear()
+                            panel.close()
+                            haptics.toggle(on = false)
+                        } else {
+                            haptics.press()
+                            panel.toggle()
+                        }
+                    },
+                ).semantics {
+                    contentDescription = description
+                    if (active) selected = true
+                }.animateContentSize(Liquid.spatial())
+                .padding(horizontal = if (active && label.isNotEmpty()) 18.dp else 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(VibraIcons.Stopwatch),
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(22.dp),
+        )
+        if (active && label.isNotEmpty()) {
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = content,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Signature Vibra "Now playing" indicator in the Queue card: a crisp outlined 12-sided Cookie
+ * that rotates gently in sync with playback.
+ */
+@Composable
+internal fun OutlinedCookieIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 26.dp,
+    color: Color = Color.White,
+) {
+    val spin = LocalPlaybackSpin.current
+    val polygon = MaterialShapes.Cookie12Sided
+    val rawPath = remember(polygon) { polygon.toPath().asComposePath() }
+    val bounds = remember(polygon) { polygon.calculateBounds() }
+    val matrix = remember { Matrix() }
+    val drawPath = remember { androidx.compose.ui.graphics.Path() }
+
+    Canvas(
+        modifier =
+            modifier
+                .size(size)
+                .graphicsLayer { rotationZ = spin?.degrees ?: 0f },
+    ) {
+        val strokePx = 1.6.dp.toPx()
+        val inset = strokePx
+        val availW = (this.size.width - inset * 2f).coerceAtLeast(1f)
+        val availH = (this.size.height - inset * 2f).coerceAtLeast(1f)
+        val bw = (bounds[2] - bounds[0]).coerceAtLeast(1e-3f)
+        val bh = (bounds[3] - bounds[1]).coerceAtLeast(1e-3f)
+        drawPath.reset()
+        drawPath.addPath(rawPath)
+        matrix.reset()
+        matrix.translate(inset, inset)
+        matrix.scale(availW / bw, availH / bh)
+        matrix.translate(-bounds[0], -bounds[1])
+        drawPath.transform(matrix)
+        drawPath(
+            path = drawPath,
+            color = color,
+            style = Stroke(width = strokePx),
+        )
+    }
+}

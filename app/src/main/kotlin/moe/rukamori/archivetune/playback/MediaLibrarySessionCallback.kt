@@ -52,6 +52,7 @@ import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.androidauto.AndroidAutoConfiguration
 import moe.rukamori.archivetune.androidauto.AndroidAutoSettingsUseCases
+import moe.rukamori.archivetune.androidauto.CarArtwork
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.constants.HideVideoKey
 import moe.rukamori.archivetune.constants.MediaSessionConstants
@@ -184,6 +185,12 @@ class MediaLibrarySessionCallback
         fun release() {
             pendingSearchJob?.cancel()
             scope.cancel()
+            awaitQueueRestored = {}
+            prepareLargeQueue = { _, _, _ -> null }
+            toggleLike = {}
+            toggleStartRadio = {}
+            toggleLibrary = {}
+            carMediaButtonPreferences = { emptyList() }
         }
 
         override fun onPlaybackResumption(
@@ -378,12 +385,13 @@ class MediaLibrarySessionCallback
                 val configuration = if (isCarController) androidAutoSettings.currentConfiguration() else null
                 if (q.isBlank()) {
                     val recent = if (isCarController) {
+                        val artworkAllowed = configuration?.let(androidAutoSettings::isRemoteArtworkAllowed) == true
                         database.recentSongs(AUTO_BROWSE_LIMIT).first()
                             .availableForCar(
                                 localSongsAllowed = configuration?.localSongs == true && androidAutoSettings.hasLocalAudioPermission(),
                                 onlineContentAllowed = configuration?.let(androidAutoSettings::isOnlinePlaybackAllowed) == true,
                             )
-                            .map { it.toMediaItem(MusicService.RECENT) }
+                            .map { it.toMediaItem(MusicService.RECENT).withCarArtworkPolicy(artworkAllowed) }
                     } else {
                         emptyList()
                     }
@@ -2191,10 +2199,22 @@ class MediaLibrarySessionCallback
 
         private fun MediaItem.withCarArtworkPolicy(remoteArtworkAllowed: Boolean): MediaItem {
             val artworkUri = mediaMetadata.artworkUri ?: return this
-            if (remoteArtworkAllowed || (artworkUri.scheme != "http" && artworkUri.scheme != "https")) return this
+            val isRemote =
+                artworkUri.scheme.equals("http", ignoreCase = true) ||
+                    artworkUri.scheme.equals("https", ignoreCase = true)
+            if (!remoteArtworkAllowed && isRemote) {
+                return buildUpon()
+                    .setMediaMetadata(mediaMetadata.buildUpon().setArtworkUri(null).build())
+                    .build()
+            }
+            if (!CarArtwork.requiresLocalUri(context, artworkUri)) return this
             return buildUpon()
-                .setMediaMetadata(mediaMetadata.buildUpon().setArtworkUri(null).build())
-                .build()
+                .setMediaMetadata(
+                    mediaMetadata
+                        .buildUpon()
+                        .setArtworkUri(CarArtwork.contentUri(context, artworkUri))
+                        .build(),
+                ).build()
         }
 
         private fun List<Song>.availableForCar(

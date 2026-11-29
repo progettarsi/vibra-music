@@ -1,0 +1,906 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+@file:OptIn(ExperimentalFoundationApi::class)
+
+package app.vibra.ui.detail
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
+import app.vibra.ui.components.ProvideVibraBlurStack
+import app.vibra.ui.components.SmallArtworkPx
+import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraCollapsibleGlassPillButton
+import app.vibra.ui.components.VibraCollapsibleHeaderState
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraGlassIconButton
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraMarquee
+import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
+import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
+import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
+import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
+import dev.chrisbanes.haze.hazeSource
+import kotlin.math.roundToInt
+import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
+import moe.rukamori.archivetune.R
+
+/** Right-side contextual pill in the hero action row (`Edit` on own playlists, `Save`/`Saved` on albums & online playlists). */
+@Immutable
+data class MediaDetailHeroAction(
+    val label: String,
+    @DrawableRes val icon: Int,
+    val onClick: () -> Unit,
+    val enabled: Boolean = true,
+)
+
+/** Active chrome mode of the floating TopBar. */
+sealed interface MediaDetailTopBarMode {
+    data object Normal : MediaDetailTopBarMode
+
+    data class Selection(
+        val selectedCount: Int,
+        val allSelected: Boolean,
+        val onClose: () -> Unit,
+        val onToggleSelectAll: () -> Unit,
+        val onMenuClick: () -> Unit,
+        val extraIconRes: Int? = null,
+        val extraContentDescription: String? = null,
+        val onExtraClick: (() -> Unit)? = null,
+    ) : MediaDetailTopBarMode
+
+    data class Search(
+        val query: TextFieldValue,
+        val onQueryChange: (TextFieldValue) -> Unit,
+        val onClose: () -> Unit,
+        val focusRequester: FocusRequester,
+    ) : MediaDetailTopBarMode
+}
+
+/**
+ * Unified Noir Moderno scaffold for Album and Playlist detail screens.
+ *
+ * Implements the standard 2-tier Haze architecture and symmetric two-state collapsible header
+ * (`VibraCollapsibleHeaderState`, DESIGN.md §6):
+ * - Hero state (`0f`): full-bleed cover bleed (`AlbumArtwork` or `PlaylistBlurred`), `[< Back]` pill
+ *   + `[⋯]` circle, left-aligned hero title & metadata subtitle, and `[▶ Play] [🔀] ... [Edit/Save]`
+ *   action row above the grouped glass tracklist card.
+ * - Scrolled state (`1f`): `[<]` compacted circle on left, `[28 dp cover + Title]` optically centered
+ *   in the 48 dp TopBar rail, `[⋯]` circle on right, backed by cover-tinted progressive edge blur.
+ */
+@Composable
+fun VibraMediaDetailScaffold(
+    title: String,
+    backdropMode: MediaHeroBackdropMode,
+    artworkUrls: List<String?>,
+    listState: LazyListState,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBackLongClick: (() -> Unit)? = null,
+    subtitle: String? = null,
+    annotatedSubtitle: AnnotatedString? = null,
+    @DrawableRes fallbackIcon: Int = R.drawable.music_note,
+    onPlay: (() -> Unit)? = null,
+    onShuffle: (() -> Unit)? = null,
+    trailingHeroAction: MediaDetailHeroAction? = null,
+    onMoreClick: (() -> Unit)? = null,
+    topBarMode: MediaDetailTopBarMode = MediaDetailTopBarMode.Normal,
+    isLoading: Boolean = false,
+    showHero: Boolean = true,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    snackbarHost: (@Composable () -> Unit)? = null,
+    content: LazyListScope.() -> Unit,
+) {
+    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomPadding =
+        LocalPlayerAwareWindowInsets.current
+            .union(WindowInsets.ime)
+            .asPaddingValues()
+            .calculateBottomPadding()
+
+    val openingPreview = LocalPageFlight.current?.openingMediaPreview()
+    val primaryArtUrl =
+        remember(artworkUrls, openingPreview) {
+            artworkUrls.firstOrNull { !it.isNullOrBlank() }
+                ?: openingPreview?.thumbnailUrl?.takeIf { it.isNotBlank() }
+        }
+    val backdropPalette =
+        rememberMediaDetailPalette(
+            artworkUrl = primaryArtUrl,
+            fallback = VibraNoir.Back,
+            tintStrength = 0.54f,
+        )
+    val tintedBackColor = backdropPalette.baseColor
+
+    val compactHeight = 72.dp
+    val inNormalHeroMode = showHero && topBarMode is MediaDetailTopBarMode.Normal
+
+    val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+
+    BoxWithConstraints(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(tintedBackColor),
+    ) {
+        val viewportWidth = maxWidth
+        // Full-bleed 1:1 square cover from top of screen (y = 0) down to the subtitle baseline;
+        // compact, dense title/subtitle/actions block sits right beneath without cropping the cover.
+        val coverHeight = viewportWidth.coerceIn(320.dp, 412.dp)
+        val heroHeight = (coverHeight - topPadding + 52.dp).coerceAtLeast(308.dp)
+        val morphDistance = (heroHeight - compactHeight).coerceAtLeast(160.dp)
+
+        val headerState =
+            rememberVibraCollapsibleHeaderState(
+                listState = listState,
+                morphDistance = morphDistance,
+                enabled = inNormalHeroMode && !isLoading,
+            )
+
+        val heroAboveFeed by remember(headerState, inNormalHeroMode) {
+            derivedStateOf { inNormalHeroMode && headerState.progress < 0.015f }
+        }
+        val showBehindHero by remember(headerState, inNormalHeroMode) {
+            derivedStateOf { inNormalHeroMode && headerState.progress < 0.45f }
+        }
+
+        CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraCollapsibleHeaderPointerWatcher(headerState),
+            ) {
+                // Layer 0 (zIndex = 0f): Cover-tinted Noir base + full-bleed crisp 1:1 cover
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(0f)
+                            .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                ) {
+                    VibraMediaDetailBackdrop(
+                        mode = backdropMode,
+                        artworkUrls = artworkUrls,
+                        coverHeight = coverHeight,
+                        palette = backdropPalette,
+                        scrollProgress = { if (inNormalHeroMode) headerState.progress.coerceIn(0f, 1f) else 1f },
+                        fallbackIcon = fallbackIcon,
+                        isLoading = isLoading,
+                    )
+                }
+
+                // Layer 0.5 (zIndex = 0.5f in Haze): Hero subtitle & Play/Shuffle/Edit-Save row.
+                // Sits above LazyColumn only at rest (12 dp clear gap above tracklist) so taps land
+                // natively; drops behind Layer 1 as soon as scroll starts so the blurred tracklist
+                // glides cleanly OVER and live-blurs them.
+                if (showBehindHero) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(if (heroAboveFeed) 1.5f else 0f)
+                                .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                    ) {
+                        MediaDetailBehindHeroContent(
+                            viewportWidth = viewportWidth,
+                            topPadding = topPadding,
+                            heroHeight = heroHeight,
+                            subtitle = subtitle,
+                            annotatedSubtitle = annotatedSubtitle,
+                            headerState = headerState,
+                            showActionRow = showHero && !isLoading,
+                            onPlay = onPlay,
+                            onShuffle = onShuffle,
+                            trailingHeroAction = trailingHeroAction,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
+                }
+
+                // Layer 1 (zIndex = 1f): Scrolling tracklist & sections (real-blur surfaces sample zIndex < 1f)
+                val feedList: @Composable (Modifier) -> Unit = { travelMod ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .then(travelMod),
+                    ) {
+                        VibraVirtualizedGlassGroupBackdrop(
+                            listState = listState,
+                            horizontalPadding = VibraDimens.Gutter,
+                            topContentPadding = topPadding,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides true) {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding =
+                                    PaddingValues(
+                                        start = VibraDimens.Gutter,
+                                        end = VibraDimens.Gutter,
+                                        top = topPadding,
+                                        bottom = bottomPadding + 24.dp,
+                                    ),
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(headerState.nestedScrollConnection),
+                            ) {
+                                item(key = "detail_header_spacer") {
+                                    if (inNormalHeroMode) {
+                                        Spacer(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .vibraCollapsibleHeaderSpacer(
+                                                    state = headerState,
+                                                    compactHeight = compactHeight,
+                                                    morphDistance = morphDistance,
+                                                ),
+                                        )
+                                    } else {
+                                        Spacer(Modifier.fillMaxWidth().height(compactHeight))
+                                    }
+                                }
+                                content()
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(1f)
+                            .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                ) {
+                    if (onRefresh != null) {
+                        VibraPullToRefresh(
+                            isRefreshing = isRefreshing && inNormalHeroMode,
+                            onRefresh = onRefresh,
+                        ) { travel, _ ->
+                            feedList(travel)
+                        }
+                    } else {
+                        feedList(Modifier)
+                    }
+                }
+
+                // Layer 2 (zIndex = 2f): Floating TopBar (blurs Layer 0 + Layer 0.5 + Layer 1)
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .zIndex(2f),
+                ) {
+                    when (topBarMode) {
+                        MediaDetailTopBarMode.Normal -> {
+                            MorphingMediaDetailHeader(
+                                viewportWidth = viewportWidth,
+                                topPadding = topPadding,
+                                heroHeight = heroHeight,
+                                tintedBackColor = tintedBackColor,
+                                title = title,
+                                hasSubtitle = isLoading || !subtitle.isNullOrBlank() || (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty()),
+                                thumbnailUrl = primaryArtUrl,
+                                fallbackIcon = fallbackIcon,
+                                headerState = headerState,
+                                showHeroDetails = showHero,
+                                onBack = onBack,
+                                onBackLongClick = onBackLongClick,
+                                onExpandToHero = { headerState.expandToHero() },
+                                onMoreClick = onMoreClick,
+                            )
+                        }
+
+                        is MediaDetailTopBarMode.Selection -> {
+                            DetailSelectionTopBar(
+                                topPadding = topPadding,
+                                tintedBackColor = tintedBackColor,
+                                mode = topBarMode,
+                            )
+                        }
+
+                        is MediaDetailTopBarMode.Search -> {
+                            DetailSearchTopBar(
+                                topPadding = topPadding,
+                                tintedBackColor = tintedBackColor,
+                                mode = topBarMode,
+                            )
+                        }
+                    }
+                }
+
+                snackbarHost?.let { host ->
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).zIndex(3f)) {
+                        host()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailBehindHeroContent(
+    viewportWidth: Dp,
+    topPadding: Dp,
+    heroHeight: Dp,
+    subtitle: String?,
+    annotatedSubtitle: AnnotatedString?,
+    headerState: VibraCollapsibleHeaderState,
+    showActionRow: Boolean,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    trailingHeroAction: MediaDetailHeroAction?,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+    val statusTopPx = with(density) { topPadding.toPx() }
+
+    val actionButtonHeight = 50.dp
+    val actionsStartY = statusTopPx + with(density) { (heroHeight - actionButtonHeight - 12.dp).toPx() }
+    val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 24.dp.toPx() }
+    val subtitleEndY = subtitleStartY - with(density) { 18.dp.toPx() }
+
+    val hasSubtitle = !subtitle.isNullOrBlank() || (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty())
+    val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
+    val heroInteractive by remember(headerState) {
+        derivedStateOf { headerState.progress < 0.08f }
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        if (hasSubtitle) {
+            val subtitleMod =
+                Modifier
+                    .widthIn(max = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp))
+                    .offset {
+                        val t = scrollProgress()
+                        IntOffset(gutterPx.roundToInt(), lerpFloat(subtitleStartY, subtitleEndY, t).roundToInt())
+                    }.graphicsLayer {
+                        val t = scrollProgress()
+                        alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                    }
+            val subStyle =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    shadow = Shadow(color = Color.Black.copy(alpha = 0.40f), offset = Offset(0f, 1f), blurRadius = 8f),
+                )
+            if (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty()) {
+                Text(
+                    text = annotatedSubtitle,
+                    style = subStyle,
+                    color = VibraNoir.Accent.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = subtitleMod,
+                )
+            } else if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = subStyle,
+                    color = VibraNoir.Accent.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = subtitleMod,
+                )
+            }
+        }
+
+        if (showActionRow && (onPlay != null || onShuffle != null || trailingHeroAction != null)) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = VibraDimens.Gutter)
+                        .offset {
+                            val t = scrollProgress()
+                            IntOffset(0, lerpFloat(actionsStartY, actionsEndY, t).roundToInt())
+                        }.graphicsLayer {
+                            val t = scrollProgress()
+                            alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                        },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (onPlay != null) {
+                    VibraGlassPillButton(
+                        text = stringResource(R.string.play),
+                        icon = VibraIcons.Play,
+                        height = actionButtonHeight,
+                        iconSize = 18.dp,
+                        useRealBlur = true,
+                        enabled = heroInteractive,
+                        onClick = onPlay,
+                    )
+                }
+                if (onShuffle != null) {
+                    VibraGlassIconButton(
+                        icon = VibraIcons.Shuffle,
+                        contentDescription = stringResource(R.string.shuffle),
+                        size = actionButtonHeight,
+                        iconSize = 19.dp,
+                        useRealBlur = true,
+                        enabled = heroInteractive,
+                        onClick = onShuffle,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                trailingHeroAction?.let { action ->
+                    VibraGlassPillButton(
+                        text = action.label,
+                        icon = action.icon,
+                        height = actionButtonHeight,
+                        iconSize = 18.dp,
+                        useRealBlur = true,
+                        enabled = heroInteractive && action.enabled,
+                        onClick = action.onClick,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MorphingMediaDetailHeader(
+    viewportWidth: Dp,
+    topPadding: Dp,
+    heroHeight: Dp,
+    tintedBackColor: Color,
+    title: String,
+    hasSubtitle: Boolean,
+    thumbnailUrl: String?,
+    @DrawableRes fallbackIcon: Int,
+    headerState: VibraCollapsibleHeaderState,
+    showHeroDetails: Boolean,
+    onBack: () -> Unit,
+    onBackLongClick: (() -> Unit)?,
+    onExpandToHero: () -> Unit,
+    onMoreClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+    val viewportWidthPx = with(density) { viewportWidth.toPx() }
+    val statusTopPx = with(density) { topPadding.toPx() }
+
+    // Structured 48 dp TopBar rail midline (statusTop + 10 dp + 24 dp = statusTop + 34 dp)
+    val railTopPx = statusTopPx + with(density) { 10.dp.toPx() }
+    val railCenterY = railTopPx + with(density) { (VibraDimens.TopBarButtonHeight * 0.5f).toPx() }
+
+    val compactBtnPx = with(density) { VibraDimens.TopBarButtonHeight.toPx() }
+    val minSlotGapPx = with(density) { 12.dp.toPx() }
+    val coverSize = 28.dp
+    val coverSizePx = with(density) { coverSize.toPx() }
+    val coverGapPx = with(density) { 8.dp.toPx() }
+
+    val actionButtonHeight = 50.dp
+    val actionsStartY = statusTopPx + with(density) { (heroHeight - actionButtonHeight - 12.dp).toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 24.dp.toPx() }
+
+    var titleWidthPx by remember { mutableIntStateOf(0) }
+
+    val titleHeroGapAboveSubtitlePx = with(density) { (if (hasSubtitle) 3.dp else 10.dp).toPx() }
+    val titleAnchorBottomY = (if (hasSubtitle) subtitleStartY else actionsStartY) - titleHeroGapAboveSubtitlePx
+    val titleStartX = gutterPx
+
+    // Uniform scale across every Album & Playlist: 26 sp Bold in hero -> 16 sp in TopBar rail.
+    // Long titles scroll smoothly via VibraMarquee instead of shrinking unevenly.
+    val endTitleScale = 16f / 26f
+    val hasRightButton = onMoreClick != null
+    val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
+    val rightBoundX = viewportWidthPx - gutterPx - (if (hasRightButton) compactBtnPx + minSlotGapPx else 0f)
+    val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
+
+    val maxScaledTitleW = (availableCenterW - coverSizePx - coverGapPx).coerceAtLeast(48f)
+    val maxUnscaledTitleW =
+        minOf(
+            (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp),
+            with(density) { (maxScaledTitleW / endTitleScale).toDp() }.coerceAtLeast(120.dp),
+        )
+    val scaledTitleW = (titleWidthPx * endTitleScale).coerceAtMost(maxScaledTitleW)
+    val collapsedGroupW = coverSizePx + coverGapPx + scaledTitleW
+    val maxGroupX = (rightBoundX - collapsedGroupW).coerceAtLeast(leftBoundX)
+    val coverEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(leftBoundX, maxGroupX)
+    val coverEndY = railCenterY - coverSizePx * 0.5f
+
+    val scrollProgress: () -> Float = { if (showHeroDetails) headerState.progress.coerceIn(0f, 1f) else 1f }
+    val topBarInteractive by remember(headerState, showHeroDetails) {
+        derivedStateOf { showHeroDetails && headerState.progress > 0.5f }
+    }
+    val coverShape = remember { RoundedCornerShape(8.dp) }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
+        // Masked hardware top edge blur + smooth fade matching the cover-tinted Noir background
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = topPadding + 132.dp,
+            backColor = tintedBackColor,
+            visibilityAlpha = scrollProgress,
+        )
+
+        // Slot 1 (Left): `< Back` glass pill collapsing smoothly into a 48 dp `[<]` circle on scroll
+        Box(
+            modifier =
+                Modifier.offset {
+                    IntOffset(gutterPx.roundToInt(), railTopPx.roundToInt())
+                },
+        ) {
+            ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = tintedBackColor) {
+                VibraCollapsibleGlassPillButton(
+                    text = stringResource(R.string.vibra_back),
+                    icon = VibraIcons.Back,
+                    onClick = onBack,
+                    onLongClick = onBackLongClick,
+                    collapseProgress = scrollProgress,
+                    expandedHeight = VibraDimens.TopBarButtonHeight,
+                    compactSize = VibraDimens.TopBarButtonHeight,
+                    iconSize = 18.dp,
+                    useRealBlur = true,
+                )
+            }
+        }
+
+        // Slot 3 (Right): `⋯` 48 dp glass circle anchored on the TopBar rail
+        if (onMoreClick != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            IntOffset((-gutterPx).roundToInt(), railTopPx.roundToInt())
+                        },
+            ) {
+                ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = tintedBackColor) {
+                    VibraGlassIconButton(
+                        icon = VibraIcons.MenuDots,
+                        contentDescription = stringResource(R.string.vibra_more),
+                        onClick = onMoreClick,
+                        size = VibraDimens.TopBarButtonHeight,
+                        iconSize = 20.dp,
+                        useRealBlur = true,
+                    )
+                }
+            }
+        }
+
+        // Slot 2a (Center Mini-Cover): 28 dp rounded cover arriving smoothly beside morphed title
+        if (title.isNotEmpty()) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(coverSize)
+                        .graphicsLayer {
+                            val t = scrollProgress()
+                            val reveal = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                            translationX = coverEndX
+                            translationY = coverEndY + (1f - reveal) * 10.dp.toPx()
+                            val s = lerpFloat(1.14f, 1f, reveal)
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (titleWidthPx > 0) reveal else 0f
+                        }.clip(coverShape)
+                        .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = topBarInteractive,
+                            onClick = onExpandToHero,
+                        ),
+            ) {
+                VibraArtwork(
+                    url = thumbnailUrl,
+                    shape = coverShape,
+                    sizePx = SmallArtworkPx,
+                    fallbackIcon = fallbackIcon,
+                    participateInExpansionFlight = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Slot 2b (Morphing Title): uniform 26 sp Bold hero -> 16 sp beside mini-cover,
+            // with smooth VibraMarquee scrolling when a title overflows the available rail width.
+            VibraMarquee(
+                text = title,
+                style =
+                    MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 30.sp,
+                        shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 2f), blurRadius = 10f),
+                    ),
+                color = VibraNoir.Accent,
+                modifier =
+                    Modifier
+                        .widthIn(max = maxUnscaledTitleW)
+                        .onSizeChanged {
+                            if (titleWidthPx != it.width) titleWidthPx = it.width
+                        }.graphicsLayer {
+                            val t = scrollProgress()
+                            // Compute from measured draw-phase size so frame 1 never jumps.
+                            val measuredW = size.width
+                            val measuredH = size.height
+                            val liveScaledW = (measuredW * endTitleScale).coerceAtMost(maxScaledTitleW)
+                            val liveGroupW = coverSizePx + coverGapPx + liveScaledW
+                            val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
+                            val liveCoverEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
+                            val liveTitleEndX = liveCoverEndX + coverSizePx + coverGapPx
+                            val liveTitleStartY = titleAnchorBottomY - measuredH
+                            val liveTitleEndY = railCenterY - measuredH * 0.5f
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            translationX = lerpFloat(titleStartX, liveTitleEndX, t)
+                            translationY = lerpFloat(liveTitleStartY, liveTitleEndY, t)
+                            val s = lerpFloat(1f, endTitleScale, t)
+                            scaleX = s
+                            scaleY = s
+                        }.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = topBarInteractive,
+                            onClick = onExpandToHero,
+                        ).semantics { heading() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailSelectionTopBar(
+    topPadding: Dp,
+    tintedBackColor: Color,
+    mode: MediaDetailTopBarMode.Selection,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.fillMaxWidth()) {
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = topPadding + 116.dp,
+            backColor = tintedBackColor,
+        )
+        ProvideVibraBlurStack(addedBlur = VibraBlurTokens.EdgeFadeBlur, backgroundColor = tintedBackColor) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
+                    .height(VibraDimens.TopBarButtonHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VibraGlassIconButton(
+                icon = VibraIcons.Close,
+                contentDescription = stringResource(android.R.string.cancel),
+                onClick = mode.onClose,
+                size = VibraDimens.TopBarButtonHeight,
+                iconSize = 20.dp,
+                useRealBlur = true,
+            )
+            Text(
+                text = pluralStringResource(R.plurals.n_song, mode.selectedCount, mode.selectedCount),
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                color = VibraNoir.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (mode.extraIconRes != null && mode.onExtraClick != null) {
+                VibraGlassIconButton(
+                    icon = mode.extraIconRes,
+                    contentDescription = mode.extraContentDescription.orEmpty(),
+                    onClick = mode.onExtraClick,
+                    size = VibraDimens.TopBarButtonHeight,
+                    iconSize = 20.dp,
+                    useRealBlur = true,
+                )
+            }
+            VibraGlassIconButton(
+                icon = if (mode.allSelected) R.drawable.deselect else R.drawable.select_all,
+                contentDescription = stringResource(R.string.select),
+                onClick = mode.onToggleSelectAll,
+                size = VibraDimens.TopBarButtonHeight,
+                iconSize = 20.dp,
+                useRealBlur = true,
+            )
+            VibraGlassIconButton(
+                icon = VibraIcons.MenuDots,
+                contentDescription = stringResource(R.string.vibra_more),
+                onClick = mode.onMenuClick,
+                size = VibraDimens.TopBarButtonHeight,
+                iconSize = 20.dp,
+                useRealBlur = true,
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun DetailSearchTopBar(
+    topPadding: Dp,
+    tintedBackColor: Color,
+    mode: MediaDetailTopBarMode.Search,
+    modifier: Modifier = Modifier,
+) {
+    val searchPlaceholder = stringResource(R.string.search)
+    Box(modifier = modifier.fillMaxWidth()) {
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = topPadding + 116.dp,
+            backColor = tintedBackColor,
+        )
+        ProvideVibraBlurStack(addedBlur = VibraBlurTokens.EdgeFadeBlur, backgroundColor = tintedBackColor) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
+                    .height(VibraDimens.TopBarButtonHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VibraGlassIconButton(
+                icon = VibraIcons.Close,
+                contentDescription = stringResource(android.R.string.cancel),
+                onClick = mode.onClose,
+                size = VibraDimens.TopBarButtonHeight,
+                iconSize = 20.dp,
+                useRealBlur = true,
+            )
+            Row(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .height(VibraDimens.TopBarButtonHeight)
+                        .vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                        .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.Search),
+                    contentDescription = null,
+                    tint = VibraNoir.Secondary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (mode.query.text.isEmpty()) {
+                        Text(
+                            text = searchPlaceholder,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = VibraNoir.Secondary,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = mode.query,
+                        onValueChange = mode.onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = VibraNoir.Accent),
+                        cursorBrush = SolidColor(VibraNoir.Accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .focusRequester(mode.focusRequester)
+                                .semantics { contentDescription = searchPlaceholder },
+                    )
+                }
+                if (mode.query.text.isNotEmpty()) {
+                    Icon(
+                        painter = painterResource(VibraIcons.CloseCircle),
+                        contentDescription = stringResource(android.R.string.cancel),
+                        tint = VibraNoir.Secondary,
+                        modifier =
+                            Modifier
+                                .size(20.dp)
+                                .clickable(role = Role.Button) { mode.onQueryChange(TextFieldValue()) },
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+private fun lerpFloat(
+    start: Float,
+    end: Float,
+    fraction: Float,
+): Float = start + (end - start) * fraction

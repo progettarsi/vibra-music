@@ -479,12 +479,19 @@ fun VibraDialog(
               .padding(horizontal = 20.dp),
           ) {
             if (latestGroup) {
-              Surface(
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius),
-                color = app.vibra.ui.theme.VibraNoir.Surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
+              val cardShape = androidx.compose.foundation.shape.RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius)
+              Column(
+                Modifier
+                  .fillMaxWidth()
+                  .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                  .padding(latestPadding),
               ) {
-                Column(Modifier.fillMaxWidth().padding(latestPadding), content = latestContent)
+                ProvideVibraBlurStack(
+                  addedBlur = VibraBlurTokens.SurfaceBlur,
+                  addedTint = app.vibra.ui.theme.VibraNoir.Surface,
+                ) {
+                  latestContent()
+                }
               }
             } else {
               Column(Modifier.fillMaxWidth().padding(latestPadding), content = latestContent)

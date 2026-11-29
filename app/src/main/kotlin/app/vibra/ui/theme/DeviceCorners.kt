@@ -54,6 +54,40 @@ data class WindowCornerPixels(val topLeft: Float, val topRight: Float, val botto
         return RoundRect(rect.left, rect.top, rect.right, rect.bottom,
             corner(topLeft), corner(topRight), corner(bottomRight), corner(bottomLeft))
     }
+
+    /**
+     * Interpolates per-corner radii from an origin element's exact corners [from] to the window's
+     * display corners. When [fullPillOrigin] is true (e.g. a circular Artist card or full pill),
+     * the origin corner tracks 50% of the shrinking rect's shorter side so the closing frame
+     * morphs smoothly into a true 100% circle/pill instead of staying boxy until the final frame.
+     */
+    fun roundRect(
+        rect: Rect,
+        from: WindowCornerPixels,
+        progress: Float = 1f,
+        fullPillOrigin: Boolean = false,
+    ): RoundRect {
+        val limit = minOf(rect.width, rect.height).coerceAtLeast(0f) / 2f
+        fun corner(start: Float, end: Float): CornerRadius {
+            val effectiveStart = if (fullPillOrigin) limit else start
+            return CornerRadius((effectiveStart + (end - effectiveStart) * progress).coerceIn(0f, limit))
+        }
+        return RoundRect(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            corner(from.topLeft, topLeft),
+            corner(from.topRight, topRight),
+            corner(from.bottomRight, bottomRight),
+            corner(from.bottomLeft, bottomLeft),
+        )
+    }
+
+    companion object {
+        fun uniform(radiusPx: Float): WindowCornerPixels =
+            WindowCornerPixels(radiusPx, radiusPx, radiusPx, radiusPx)
+    }
 }
 
 @Immutable

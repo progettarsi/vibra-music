@@ -174,17 +174,27 @@ fun VibraSeekBar(
             animationSpec = Liquid.spatial(LiquidSpeed.Slow),
             label = "seekWave",
         )
-    val phase = remember { Animatable(0f) }
+    // Sync wave phase with the Play button's 12-lobe cookie rotation (24 s / 12 = 2 s per wave cycle)
+    // so the wave undulation and cookie spin move in unified visual rhythm.
+    val sharedSpin = app.vibra.ui.motion.LocalPlaybackSpin.current
+    val fallbackPhase = remember { Animatable(0f) }
     val moving by rememberUpdatedState(waveMoving)
-    LaunchedEffect(waveOn) {
-        if (!waveOn) return@LaunchedEffect
-        // Held still while nobody sees it (the closed player), and resumed where it stopped.
+    LaunchedEffect(waveOn, sharedSpin) {
+        if (!waveOn || sharedSpin != null) return@LaunchedEffect
         snapshotFlow { moving() }.collectLatest { movingNow ->
             while (movingNow) {
-                if (phase.value >= 1f) phase.snapTo(0f)
-                val remaining = ((1f - phase.value) * WavePeriodMillis).roundToInt().coerceAtLeast(1)
-                phase.animateTo(1f, tween(remaining, easing = LinearEasing))
+                if (fallbackPhase.value >= 1f) fallbackPhase.snapTo(0f)
+                val remaining = ((1f - fallbackPhase.value) * WavePeriodMillis).roundToInt().coerceAtLeast(1)
+                fallbackPhase.animateTo(1f, tween(remaining, easing = LinearEasing))
             }
+        }
+    }
+    val currentPhase: () -> Float = {
+        if (sharedSpin != null) {
+            // 360° / 12 lobes = 30° per full wave cycle -> identical 2.0 s period as 1 lobe of the Play cookie.
+            (sharedSpin.degrees / 30f) % 1f
+        } else {
+            fallbackPhase.value
         }
     }
     val seekLabel = stringResource(R.string.vibra_seek)
@@ -255,6 +265,7 @@ fun VibraSeekBar(
             val thumbWidth = ThumbWidth.toPx()
             val gap = ThumbGap.toPx()
             val activeBrush = fillBrushProvider?.invoke() ?: fillBrush
+            val wavePhase = currentPhase()
             // Remaining track: thinner, after a gap from the thumb.
             val restStart = thumbX + thumbWidth / 2f + gap
             if (restStart < size.width) {
@@ -266,7 +277,7 @@ fun VibraSeekBar(
                     cap = StrokeCap.Round,
                 )
             }
-            // Played part: a line that ripples into a wave while playing.
+            // Played part: a line that ripples into a wave while playing, phase-locked to Play spin.
             val playedEnd = thumbX - thumbWidth / 2f - gap
             if (playedEnd > stroke / 2f) {
                 val amp = WaveAmplitude.toPx() * amplitudeState.value
@@ -279,7 +290,7 @@ fun VibraSeekBar(
                     x = (x + step).coerceAtMost(playedEnd)
                     // The wave fades in from the start so the line begins flat.
                     val ramp = (x / wavelength).coerceAtMost(1f)
-                    val y = cy + amp * ramp * sin((x / wavelength - phase.value) * 2f * PI.toFloat())
+                    val y = cy + amp * ramp * sin((x / wavelength - wavePhase) * 2f * PI.toFloat())
                     wavePath.lineTo(x, y)
                 }
                 if (activeBrush != null) {
@@ -288,7 +299,7 @@ fun VibraSeekBar(
                     drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
             }
-            // Thumb: a short rounded bar.
+            // Thumb: classic Vibra short rounded bar.
             val thumbHeight = (ThumbHeight.toPx() + (stroke - thickness.toPx()) * 2f).coerceAtMost(size.height)
             if (activeBrush != null) {
                 drawRoundRect(
@@ -314,7 +325,7 @@ private val ThumbHeight = 18.dp
 private val ThumbGap = 4.dp
 private val WaveAmplitude = 3.dp
 private val WaveLength = 28.dp
-private const val WavePeriodMillis = 1_600
+private const val WavePeriodMillis = 2_000
 private const val TapSeekWindowMillis = 500L
 private const val BackwardsSnapThreshold = 0.02f
 private const val LargeJumpSnapThreshold = 0.15f

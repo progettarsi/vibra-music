@@ -36,19 +36,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraNoir
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -71,6 +71,8 @@ private data class CachedHeaderGrid(
     val ambientRight: Color,
     val ambientLower: Color,
 )
+
+private const val GridDriftRadPerSec = 0.35f
 
 private val HeaderGridCache = LruCache<String, CachedHeaderGrid>(6)
 
@@ -102,23 +104,38 @@ fun VibraHomeHeaderGrid(
     var previousCached by remember { mutableStateOf<CachedHeaderGrid?>(null) }
     val crossfade = remember { Animatable(1f) }
 
-    // Smooth GPU reload breathing phase (only ticks frames while isRefreshing == true!)
+    val reducedMotion = rememberReducedMotion()
+    // Ultra-slow GPU atmospheric drift (only ticks frames while refreshing or fading out)
     var reloadPhase by remember { mutableFloatStateOf(0f) }
     val refreshBlend = remember { Animatable(0f) }
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) {
-            refreshBlend.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+    LaunchedEffect(isRefreshing, reducedMotion) {
+        if (isRefreshing && !reducedMotion) {
+            refreshBlend.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
         } else {
-            refreshBlend.animateTo(0f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+            refreshBlend.animateTo(0f, tween(durationMillis = 850, easing = FastOutSlowInEasing))
         }
     }
-    LaunchedEffect(isRefreshing) {
-        if (!isRefreshing) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                reloadPhase = ((now - start) / 1_000_000_000f) * 2.2f
+    LaunchedEffect(isRefreshing, reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
+        if (isRefreshing) {
+            var lastNanos = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    lastNanos = now
+                    reloadPhase += dtSec * GridDriftRadPerSec
+                }
             }
+        } else if (refreshBlend.value > 0.001f) {
+            var lastNanos = withFrameNanos { it }
+            while (refreshBlend.value > 0.001f) {
+                withFrameNanos { now ->
+                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    lastNanos = now
+                    reloadPhase += dtSec * GridDriftRadPerSec
+                }
+            }
+            reloadPhase = 0f
         }
     }
 
@@ -130,19 +147,20 @@ fun VibraHomeHeaderGrid(
                 previousCached = cached
                 cached = existing
                 crossfade.snapTo(0f)
-                crossfade.animateTo(1f, tween(durationMillis = 560, easing = FastOutSlowInEasing))
+                crossfade.animateTo(1f, tween(durationMillis = 800, easing = FastOutSlowInEasing))
                 previousCached = null
             }
             return@LaunchedEffect
         }
+        val appContext = context.applicationContext
         val built =
             withContext(Dispatchers.IO) {
-                val loader = SingletonImageLoader.get(context)
+                val loader = SingletonImageLoader.get(appContext)
                 val bitmaps =
                     cleanedUrls
                         .map { url ->
                             async {
-                                runCatching {
+                                try {
                                     val data: Any =
                                         if (isLikedSongsArtworkUrl(url)) {
                                             R.drawable.vibra_liked_songs_cover
@@ -151,14 +169,18 @@ fun VibraHomeHeaderGrid(
                                         }
                                     val req =
                                         ImageRequest
-                                            .Builder(context)
+                                            .Builder(appContext)
                                             .data(data)
                                             .size(160)
                                             .allowHardware(false)
                                             .build()
-                                    val res = loader.execute(req) as? SuccessResult ?: return@runCatching null
+                                    val res = loader.execute(req) as? SuccessResult ?: return@async null
                                     res.image.toBitmap().copy(Bitmap.Config.ARGB_8888, false)
-                                }.getOrNull()
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                         }.awaitAll()
                         .filterNotNull()
@@ -217,121 +239,111 @@ fun VibraHomeHeaderGrid(
             previousCached = cached
             cached = built
             crossfade.snapTo(0f)
-            crossfade.animateTo(1f, tween(durationMillis = 560, easing = FastOutSlowInEasing))
+            crossfade.animateTo(1f, tween(durationMillis = 800, easing = FastOutSlowInEasing))
             previousCached = null
         }
     }
 
     val leftGlow by animateColorAsState(
         targetValue = cached?.ambientLeft ?: Color(0xFF3E2466),
-        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "homeLeftGlow",
     )
     val rightGlow by animateColorAsState(
         targetValue = cached?.ambientRight ?: Color(0xFF6B2239),
-        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "homeRightGlow",
     )
     val lowerGlow by animateColorAsState(
         targetValue = cached?.ambientLower ?: Color(0xFF1A3A5C),
-        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "homeLowerGlow",
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Subtle Noir edge glow — drifts gently in a slow aurora orbit during reload
+        // Subtle Noir edge glow: when stationary, baked into a single tiny 72×156 texture
+        // (0 radial-gradient shaders per scroll frame!); during reload drift, uses bounded drawCircle.
+        val isDrifting = refreshBlend.value > 0.001f
+        val staticGlowBitmap =
+            remember(leftGlow, rightGlow, lowerGlow) {
+                bakeAmbientGlowTexture(leftGlow, rightGlow, lowerGlow)
+            }
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .drawWithContent {
-                        drawContent()
-                        val blend = refreshBlend.value
-                        val orbitX = sin(reloadPhase) * size.width * 0.14f * blend
-                        val orbitY = cos(reloadPhase * 0.85f) * size.height * 0.06f * blend
-                        val boost = 1f + 0.35f * blend * (0.5f + 0.5f * sin(reloadPhase * 1.4f))
+                    .drawWithCache {
+                        onDrawBehind {
+                            if (!isDrifting) {
+                                drawImage(
+                                    image = staticGlowBitmap,
+                                    dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()),
+                                )
+                            } else {
+                                val blend = refreshBlend.value
+                                val orbitX = sin(reloadPhase * 0.8f) * size.width * 0.04f * blend
+                                val orbitY = sin(reloadPhase * 0.55f) * size.height * 0.02f * blend
+                                val boost = 1f + 0.10f * blend * (0.5f - 0.5f * cos(reloadPhase * 0.9f))
 
-                        // Upper-left edge whisper
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    colors = listOf(leftGlow.copy(alpha = (0.13f * boost).coerceAtMost(0.20f)), Color.Transparent),
-                                    center = Offset(size.width * 0.02f + orbitX, size.height * 0.20f + orbitY),
-                                    radius = size.width * 0.72f,
-                                ),
-                        )
-                        // Upper-right edge whisper
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    colors = listOf(rightGlow.copy(alpha = (0.11f * boost).coerceAtMost(0.18f)), Color.Transparent),
-                                    center = Offset(size.width * 0.98f - orbitX, size.height * 0.36f - orbitY),
-                                    radius = size.width * 0.68f,
-                                ),
-                        )
-                        // Lower-left vertical edge whisper
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    colors = listOf(lowerGlow.copy(alpha = 0.08f), Color.Transparent),
-                                    center = Offset(0f, size.height * 0.70f),
-                                    radius = size.width * 0.62f,
-                                ),
-                        )
-                        // Lower-right vertical edge whisper
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    colors = listOf(leftGlow.copy(alpha = 0.07f), Color.Transparent),
-                                    center = Offset(size.width, size.height * 0.85f),
-                                    radius = size.width * 0.58f,
-                                ),
-                        )
+                                val c1 = Offset(size.width * 0.02f + orbitX, size.height * 0.20f + orbitY)
+                                val r1 = size.width * 0.72f
+                                drawCircle(
+                                    brush = Brush.radialGradient(listOf(leftGlow.copy(alpha = (0.13f * boost).coerceAtMost(0.20f)), Color.Transparent), center = c1, radius = r1),
+                                    radius = r1,
+                                    center = c1,
+                                )
+                                val c2 = Offset(size.width * 0.98f - orbitX, size.height * 0.36f - orbitY)
+                                val r2 = size.width * 0.68f
+                                drawCircle(
+                                    brush = Brush.radialGradient(listOf(rightGlow.copy(alpha = (0.11f * boost).coerceAtMost(0.18f)), Color.Transparent), center = c2, radius = r2),
+                                    radius = r2,
+                                    center = c2,
+                                )
+                                val c3 = Offset(0f, size.height * 0.70f)
+                                val r3 = size.width * 0.62f
+                                drawCircle(
+                                    brush = Brush.radialGradient(listOf(lowerGlow.copy(alpha = 0.08f), Color.Transparent), center = c3, radius = r3),
+                                    radius = r3,
+                                    center = c3,
+                                )
+                                val c4 = Offset(size.width, size.height * 0.85f)
+                                val r4 = size.width * 0.58f
+                                drawCircle(
+                                    brush = Brush.radialGradient(listOf(leftGlow.copy(alpha = 0.07f), Color.Transparent), center = c4, radius = r4),
+                                    radius = r4,
+                                    center = c4,
+                                )
+                            }
+                        }
                     },
         )
 
-        // Upper half-screen tilted (-7.29 deg) 3x3 grid dissolved via true DstIn alpha mask (ZERO hard cut!)
-        // Smoothly crossfades on new covers & breathes/floats gently during reload; fades to 0% when scrolled.
+        // Upper half-screen tilted (-7.29 deg) 3x3 grid with vertical dissolve pre-baked into the
+        // bitmap alpha channel (ZERO CompositingStrategy.Offscreen FBO!) and skipped once scrolled off.
         val img = cached?.bitmap
         val prevImg = previousCached?.bitmap
-        if (img != null || prevImg != null) {
+        val gridVisible by remember { androidx.compose.runtime.derivedStateOf { scrollProgress() < 0.995f } }
+        if (gridVisible && (img != null || prevImg != null)) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .height(headerHeight + 130.dp)
                         .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
                             val p = scrollProgress().coerceIn(0f, 1f)
                             val pull = pullProgress().coerceIn(0f, 1.5f)
                             val blend = refreshBlend.value
-                            val breathScale = 1f + sin(reloadPhase * 1.2f) * 0.035f * blend
-                            val revealScale = 1f + (1f - crossfade.value) * 0.035f
-                            val s = (1f + pull * 0.045f) * breathScale * revealScale
+                            val breathScale = 1f + sin(reloadPhase) * 0.008f * blend
+                            val revealScale = 1f + (1f - crossfade.value) * 0.012f
+                            val s = (1f + pull * 0.025f) * breathScale * revealScale
                             scaleX = s
                             scaleY = s
                             translationY =
                                 (scrollOffsetPx() * 0.22f).coerceAtMost(0f) +
-                                    pull * 10.dp.toPx() +
-                                    cos(reloadPhase) * 6.dp.toPx() * blend
-                            val breathAlpha = 1f - 0.24f * blend * (0.5f + 0.5f * cos(reloadPhase * 1.5f))
+                                    pull * 6.dp.toPx() +
+                                    sin(reloadPhase * 0.7f) * 2.dp.toPx() * blend
+                            val breathAlpha = 1f - 0.05f * blend * (0.5f - 0.5f * cos(reloadPhase))
                             alpha = (0.54f * (1f - p) * breathAlpha).coerceIn(0f, 0.54f)
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            // Multi-stop smooth fade to 0% alpha well before the bottom boundary
-                            drawRect(
-                                brush =
-                                    Brush.verticalGradient(
-                                        0.00f to Color.White,
-                                        0.24f to Color.White.copy(alpha = 0.94f),
-                                        0.48f to Color.White.copy(alpha = 0.54f),
-                                        0.70f to Color.White.copy(alpha = 0.18f),
-                                        0.86f to Color.White.copy(alpha = 0.03f),
-                                        1.00f to Color.Transparent,
-                                    ),
-                                blendMode = BlendMode.DstIn,
-                            )
                         },
             ) {
                 if (prevImg != null && crossfade.value < 0.995f) {
@@ -345,7 +357,7 @@ fun VibraHomeHeaderGrid(
                                 .requiredSize(580.dp)
                                 .offset(y = (-90).dp)
                                 .graphicsLayer {
-                                    rotationZ = -7.29f + sin(reloadPhase * 0.9f) * 2.4f * refreshBlend.value
+                                    rotationZ = -7.29f + sin(reloadPhase * 0.6f) * 0.4f * refreshBlend.value
                                     alpha = 1f - crossfade.value
                                 },
                     )
@@ -361,7 +373,7 @@ fun VibraHomeHeaderGrid(
                                 .requiredSize(580.dp)
                                 .offset(y = (-90).dp)
                                 .graphicsLayer {
-                                    rotationZ = -7.29f + sin(reloadPhase * 0.9f) * 2.4f * refreshBlend.value
+                                    rotationZ = -7.29f + sin(reloadPhase * 0.6f) * 0.4f * refreshBlend.value
                                     alpha = crossfade.value
                                 },
                     )
@@ -415,6 +427,16 @@ private fun blendProgressiveVertical(
     for (y in 0 until h) {
         val t = ((y - startY) / span).coerceIn(0f, 1f)
         val inv = 1f - t
+        val yf = y.toFloat() / (h - 1).coerceAtLeast(1)
+        val edgeFade =
+            when {
+                yf <= 0.24f -> 1f - 0.06f * (yf / 0.24f)
+                yf <= 0.48f -> 0.94f - 0.40f * ((yf - 0.24f) / 0.24f)
+                yf <= 0.70f -> 0.54f - 0.36f * ((yf - 0.48f) / 0.22f)
+                yf <= 0.86f -> 0.18f - 0.15f * ((yf - 0.70f) / 0.16f)
+                else -> 0.03f * (1f - ((yf - 0.86f) / 0.14f)).coerceIn(0f, 1f)
+            }
+        val aByte = (edgeFade * 255f).toInt().coerceIn(0, 255)
         val rowOffset = y * w
         for (x in 0 until w) {
             val i = rowOffset + x
@@ -423,7 +445,7 @@ private fun blendProgressiveVertical(
             val r = (((c1 shr 16) and 0xFF) * inv + ((c2 shr 16) and 0xFF) * t).toInt()
             val g = (((c1 shr 8) and 0xFF) * inv + ((c2 shr 8) and 0xFF) * t).toInt()
             val b = ((c1 and 0xFF) * inv + (c2 and 0xFF) * t).toInt()
-            outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            outPixels[i] = (aByte shl 24) or (r shl 16) or (g shl 8) or b
         }
     }
     return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
@@ -631,4 +653,46 @@ private fun applyStackBlur(
         }
     }
     bitmap.setPixels(pix, 0, w, 0, 0, w, h)
+}
+
+/**
+ * Pre-bakes the 4 ultra-soft Noir ambient radial glows into a single tiny 72×156 texture
+ * (1 textured quad on GPU instead of 4 full-screen radial gradient fragment shaders every scroll frame).
+ */
+private fun bakeAmbientGlowTexture(
+    leftGlow: Color,
+    rightGlow: Color,
+    lowerGlow: Color,
+): ImageBitmap {
+    val w = 72
+    val h = 156
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+
+    fun drawGlow(
+        color: Color,
+        alpha: Float,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+    ) {
+        val c = color.copy(alpha = alpha).toArgb()
+        paint.shader =
+            android.graphics.RadialGradient(
+                cx,
+                cy,
+                radius.coerceAtLeast(1f),
+                c,
+                0x00000000,
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        canvas.drawCircle(cx, cy, radius, paint)
+    }
+
+    drawGlow(leftGlow, 0.13f, w * 0.02f, h * 0.20f, w * 0.72f)
+    drawGlow(rightGlow, 0.11f, w * 0.98f, h * 0.36f, w * 0.68f)
+    drawGlow(lowerGlow, 0.08f, 0f, h * 0.70f, w * 0.62f)
+    drawGlow(leftGlow, 0.07f, w.toFloat(), h * 0.85f, w * 0.58f)
+    return bmp.asImageBitmap()
 }

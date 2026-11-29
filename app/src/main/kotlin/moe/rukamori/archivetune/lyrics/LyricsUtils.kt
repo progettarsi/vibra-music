@@ -544,6 +544,130 @@ object LyricsUtils {
         return normalized.takeIf(::hasMeaningfulLyricsContent) ?: LyricsEntity.LYRICS_NOT_FOUND
     }
 
+    private val chinesePlaceholderPhrases =
+        listOf(
+            "纯音乐",
+            "純音樂",
+            "请欣赏",
+            "請欣賞",
+            "请您欣赏",
+            "請您欣賞",
+            "暂无歌词",
+            "暫無歌詞",
+            "没有填词",
+            "沒有填詞",
+            "无歌词",
+            "無歌詞",
+            "未找到歌词",
+            "未找到歌詞",
+            "歌词暂缺",
+            "歌詞暫缺",
+            "此歌曲为没有填词",
+            "此歌曲為沒有填詞",
+        )
+
+    private val chineseCreditMarkers =
+        listOf(
+            "作词",
+            "作詞",
+            "作曲",
+            "编曲",
+            "編曲",
+            "制作人",
+            "製作人",
+            "演唱：",
+            "演唱:",
+        )
+
+    private fun isHanCodePoint(cp: Int): Boolean =
+        cp in 0x3400..0x4DBF ||
+            cp in 0x4E00..0x9FFF ||
+            cp in 0xF900..0xFAFF ||
+            cp in 0x20000..0x2A6DF ||
+            cp in 0x2A700..0x2B73F ||
+            cp in 0x2B740..0x2B81F ||
+            cp in 0x2B820..0x2CEAF
+
+    private fun isKanaCodePoint(cp: Int): Boolean =
+        cp in 0x3040..0x309F || cp in 0x30A0..0x30FF || cp in 0x31F0..0x31FF
+
+    private fun isHangulCodePoint(cp: Int): Boolean =
+        cp in 0x1100..0x11FF || cp in 0x3130..0x318F || cp in 0xAC00..0xD7AF
+
+    private fun containsCjkScript(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (isHanCodePoint(cp) || isKanaCodePoint(cp) || isHangulCodePoint(cp)) return true
+            i += Character.charCount(cp)
+        }
+        return false
+    }
+
+    /**
+     * Rejects empty, Chinese instrumental/unavailable placeholders, and mismatched Chinese (Han-only)
+     * lyrics returned by fuzzy providers (e.g. KuGou / YouLyPlus) for tracks whose metadata has no CJK script.
+     */
+    fun isValidLyricsForTrack(
+        lyrics: String,
+        title: String,
+        artists: String,
+        album: String? = null,
+    ): Boolean {
+        val visible = displayLyricsText(lyrics)
+        if (visible.isEmpty()) return false
+
+        val lines = visible.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return false
+
+        if (lines.size <= 4 && lines.any { line -> chinesePlaceholderPhrases.any { line.contains(it) } }) {
+            return false
+        }
+
+        var alpha = 0
+        var han = 0
+        var kana = 0
+        var hangul = 0
+        for (line in lines) {
+            var i = 0
+            while (i < line.length) {
+                val cp = line.codePointAt(i)
+                if (Character.isLetter(cp)) {
+                    alpha++
+                    when {
+                        isHanCodePoint(cp) -> han++
+                        isKanaCodePoint(cp) -> kana++
+                        isHangulCodePoint(cp) -> hangul++
+                    }
+                }
+                i += Character.charCount(cp)
+            }
+        }
+        if (alpha == 0) return false
+
+        val metadataHasCjk =
+            containsCjkScript(title) || containsCjkScript(artists) || containsCjkScript(album)
+        if (!metadataHasCjk && kana == 0 && hangul == 0 && han >= 4) {
+            if (han.toFloat() / alpha.toFloat() >= 0.20f) return false
+            if (lines.any { line -> chineseCreditMarkers.any { line.contains(it) } }) return false
+        }
+
+        return true
+    }
+
+    fun lyricsOrNotFoundForTrack(
+        lyrics: String,
+        title: String,
+        artists: String,
+        album: String? = null,
+    ): String {
+        val normalized = lyricsOrNotFound(lyrics)
+        if (normalized == LyricsEntity.LYRICS_NOT_FOUND) return LyricsEntity.LYRICS_NOT_FOUND
+        return normalized.takeIf { isValidLyricsForTrack(it, title, artists, album) }
+            ?: LyricsEntity.LYRICS_NOT_FOUND
+    }
+
     private fun stripCodeFence(lyrics: String): String {
         if (!lyrics.startsWith("```")) return lyrics
 

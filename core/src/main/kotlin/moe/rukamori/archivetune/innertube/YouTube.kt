@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,6 +34,7 @@ import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.Artist
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.BrowseEndpoint
+import moe.rukamori.archivetune.innertube.models.BrowseEndpoint.BrowseEndpointContextSupportedConfigs.BrowseEndpointContextMusicConfig.Companion.MUSIC_PAGE_TYPE_TRACK_LYRICS
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
 import moe.rukamori.archivetune.innertube.models.GridRenderer
 import moe.rukamori.archivetune.innertube.models.MediaInfo
@@ -100,6 +102,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.Proxy
+import java.util.Locale
 import kotlin.random.Random
 
 /**
@@ -113,6 +116,7 @@ object YouTube {
     private const val BROWSE_ID_NEW_RELEASE_ALBUMS = "FEmusic_new_releases_albums"
     private const val BROWSE_ID_NEW_RELEASES = "FEmusic_new_releases"
     private const val BROWSE_ID_MOODS_AND_GENRES = "FEmusic_moods_and_genres"
+    private const val LYRICS_BROWSE_ID_PREFIX = "MPLYt"
     private const val PLAYLIST_EDIT_STATUS_SUCCEEDED = "STATUS_SUCCEEDED"
     private val playlistCoverResponseJson = Json { ignoreUnknownKeys = true }
 
@@ -123,6 +127,7 @@ object YouTube {
             supportsCookieAuthentication = true,
         )
     private val mutableAuthState = MutableStateFlow(PlaybackAuthState.EMPTY)
+    private val authStateLock = Any()
 
     val authStateFlow: StateFlow<PlaybackAuthState> = mutableAuthState.asStateFlow()
 
@@ -136,9 +141,15 @@ object YouTube {
     var authState: PlaybackAuthState
         get() = mutableAuthState.value
         set(value) {
-            val normalized = value.normalized()
-            mutableAuthState.value = normalized
-            innerTube.applyAuthState(normalized)
+            updateAuthState { value }
+        }
+
+    fun updateAuthState(transform: (PlaybackAuthState) -> PlaybackAuthState): PlaybackAuthState =
+        synchronized(authStateLock) {
+            val updated = transform(mutableAuthState.value).normalized()
+            mutableAuthState.value = updated
+            innerTube.applyAuthState(updated)
+            updated
         }
 
     var locale: YouTubeLocale
@@ -149,42 +160,43 @@ object YouTube {
     var visitorData: String?
         get() = authState.visitorData
         set(value) {
-            authState = authState.copy(visitorData = value)
+            updateAuthState { it.copy(visitorData = value) }
         }
     var dataSyncId: String?
         get() = authState.dataSyncId
         set(value) {
-            authState = authState.copy(dataSyncId = value)
+            updateAuthState { it.copy(dataSyncId = value) }
         }
     var cookie: String?
         get() = authState.cookie
         set(value) {
-            authState = authState.copy(cookie = value)
+            updateAuthState { it.copy(cookie = value) }
         }
     var poToken: String?
         get() = authState.poToken
         set(value) {
-            authState = authState.copy(poToken = value)
+            updateAuthState { it.copy(poToken = value) }
         }
     var webClientPoTokenEnabled: Boolean
         get() = authState.webClientPoTokenEnabled
         set(value) {
-            authState = authState.copy(webClientPoTokenEnabled = value)
+            updateAuthState { it.copy(webClientPoTokenEnabled = value) }
         }
     var poTokenGvs: String?
         get() = authState.poTokenGvs ?: authState.poTokenGvsSession
         set(value) {
-            authState =
-                authState.copy(
+            updateAuthState {
+                it.copy(
                     poTokenGvs = null,
                     poTokenGvsSession = value,
                     poTokenGvsVideoId = null,
                 )
+            }
         }
     var poTokenPlayer: String?
         get() = authState.poTokenPlayer
         set(value) {
-            authState = authState.copy(poTokenPlayer = value)
+            updateAuthState { it.copy(poTokenPlayer = value) }
         }
     var proxy: Proxy?
         get() = innerTube.proxy
@@ -1289,14 +1301,22 @@ object YouTube {
             block()
         } catch (e: Throwable) {
             if (!shouldRetryPlaylistMutationWithoutDelegatedContext(initialAuthState, e)) throw e
-            val fallbackAuthState = authState.copy(dataSyncId = null)
-            authState = fallbackAuthState
+            updateAuthState { current ->
+                if (current.cookie == initialAuthState.cookie && current.dataSyncId == initialAuthState.dataSyncId) {
+                    current.copy(dataSyncId = null)
+                } else {
+                    current
+                }
+            }
             try {
                 block()
             } finally {
-                val currentAuthState = authState
-                if (currentAuthState.fingerprint == fallbackAuthState.fingerprint) {
-                    authState = currentAuthState.copy(dataSyncId = initialAuthState.dataSyncId)
+                updateAuthState { current ->
+                    if (current.cookie == initialAuthState.cookie && current.dataSyncId == null) {
+                        current.copy(dataSyncId = initialAuthState.dataSyncId)
+                    } else {
+                        current
+                    }
                 }
             }
         }
@@ -2282,6 +2302,22 @@ object YouTube {
             val songs = items.map { it.first }
             val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
 
+            val watchNextTabs =
+                response.contents.singleColumnMusicWatchNextResultsRenderer
+                    ?.tabbedRenderer
+                    ?.watchNextTabbedResultsRenderer
+                    ?.tabs
+            val lyricsEndpoint =
+                watchNextTabs
+                    ?.mapNotNull { it.tabRenderer.endpoint?.browseEndpoint }
+                    ?.firstOrNull { browseEndpoint ->
+                        browseEndpoint.browseId.startsWith(LYRICS_BROWSE_ID_PREFIX) ||
+                            browseEndpoint.browseEndpointContextSupportedConfigs
+                                ?.browseEndpointContextMusicConfig
+                                ?.pageType == MUSIC_PAGE_TYPE_TRACK_LYRICS
+                    } ?: watchNextTabs?.getOrNull(1)?.tabRenderer?.endpoint?.browseEndpoint
+            val relatedEndpoint = watchNextTabs?.getOrNull(2)?.tabRenderer?.endpoint?.browseEndpoint
+
             if (followAutomixPreview) {
                 // Keep automix opt-in so ordered playlist queues can page through their own continuation first.
                 playlistPanelRenderer.contents
@@ -2296,26 +2332,8 @@ object YouTube {
                             result.copy(
                                 title = title,
                                 items = songs + result.items,
-                                lyricsEndpoint =
-                                    response.contents.singleColumnMusicWatchNextResultsRenderer
-                                        ?.tabbedRenderer
-                                        ?.watchNextTabbedResultsRenderer
-                                        ?.tabs
-                                        ?.getOrNull(
-                                            1,
-                                        )?.tabRenderer
-                                        ?.endpoint
-                                        ?.browseEndpoint,
-                                relatedEndpoint =
-                                    response.contents.singleColumnMusicWatchNextResultsRenderer
-                                        ?.tabbedRenderer
-                                        ?.watchNextTabbedResultsRenderer
-                                        ?.tabs
-                                        ?.getOrNull(
-                                            2,
-                                        )?.tabRenderer
-                                        ?.endpoint
-                                        ?.browseEndpoint,
+                                lyricsEndpoint = lyricsEndpoint,
+                                relatedEndpoint = relatedEndpoint,
                                 currentIndex = currentIndex,
                                 endpoint = watchPlaylistEndpoint,
                             )
@@ -2326,26 +2344,8 @@ object YouTube {
                 title = title,
                 items = songs,
                 currentIndex = currentIndex,
-                lyricsEndpoint =
-                    response.contents.singleColumnMusicWatchNextResultsRenderer
-                        ?.tabbedRenderer
-                        ?.watchNextTabbedResultsRenderer
-                        ?.tabs
-                        ?.getOrNull(
-                            1,
-                        )?.tabRenderer
-                        ?.endpoint
-                        ?.browseEndpoint,
-                relatedEndpoint =
-                    response.contents.singleColumnMusicWatchNextResultsRenderer
-                        ?.tabbedRenderer
-                        ?.watchNextTabbedResultsRenderer
-                        ?.tabs
-                        ?.getOrNull(
-                            2,
-                        )?.tabRenderer
-                        ?.endpoint
-                        ?.browseEndpoint,
+                lyricsEndpoint = lyricsEndpoint,
+                relatedEndpoint = relatedEndpoint,
                 continuation = playlistPanelRenderer.continuations?.getContinuation(),
                 endpoint = endpoint,
             )
@@ -2353,6 +2353,16 @@ object YouTube {
 
     suspend fun lyrics(endpoint: BrowseEndpoint): Result<String?> =
         runCatching {
+            val androidMusicLyrics =
+                runCatching {
+                    extractAndroidMusicLyrics(
+                        innerTube.timedLyrics(endpoint.browseId, endpoint.params).body<JsonObject>(),
+                    )
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                }.getOrNull()
+            if (!androidMusicLyrics.isNullOrBlank()) return@runCatching androidMusicLyrics
+
             val response = innerTube.browse(WEB_REMIX, endpoint.browseId, endpoint.params).body<BrowseResponse>()
             response.contents
                 ?.sectionListRenderer
@@ -2361,8 +2371,67 @@ object YouTube {
                 ?.musicDescriptionShelfRenderer
                 ?.description
                 ?.runs
-                ?.firstOrNull()
-                ?.text
+                ?.joinToString(separator = "") { it.text }
+                ?.takeIf { it.isNotBlank() }
+        }
+
+    private data class ParsedLyricLine(
+        val text: String,
+        val startMs: Long?,
+    )
+
+    internal fun extractAndroidMusicLyrics(response: JsonObject): String? {
+        val timedLyricsArray = findTimedLyricsArray(response) ?: return null
+        val lines =
+            timedLyricsArray.mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                val text =
+                    (obj["lyricLine"] as? JsonPrimitive)
+                        ?.contentOrNull
+                        ?.replace('\r', ' ')
+                        ?.replace('\n', ' ')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: return@mapNotNull null
+                val startMs =
+                    ((obj["cueRange"] as? JsonObject)?.get("startTimeMilliseconds") as? JsonPrimitive)
+                        ?.contentOrNull
+                        ?.toLongOrNull()
+                ParsedLyricLine(text = text, startMs = startMs)
+            }
+        if (lines.isEmpty()) return null
+
+        val isSynced = lines.all { it.startMs != null } && lines.any { (it.startMs ?: 0L) > 0L }
+        if (!isSynced) {
+            return lines.joinToString("\n") { it.text }
+        }
+
+        return lines.joinToString("\n") { line ->
+            val startMs = requireNotNull(line.startMs).coerceAtLeast(0L)
+            "[%02d:%02d.%03d]%s".format(
+                Locale.US,
+                startMs / 60_000L,
+                (startMs / 1_000L) % 60L,
+                startMs % 1_000L,
+                line.text,
+            )
+        }
+    }
+
+    private fun findTimedLyricsArray(element: JsonElement): JsonArray? =
+        when (element) {
+            is JsonObject -> {
+                (element["timedLyricsData"] as? JsonArray)
+                    ?: element.values.firstNotNullOfOrNull(::findTimedLyricsArray)
+            }
+
+            is JsonArray -> {
+                element.firstNotNullOfOrNull(::findTimedLyricsArray)
+            }
+
+            else -> {
+                null
+            }
         }
 
     suspend fun related(endpoint: BrowseEndpoint): Result<RelatedPage> =
@@ -2485,6 +2554,19 @@ object YouTube {
                 }.jsonPrimitive.content
         }
 
+    suspend fun accountSessionIndex(authState: PlaybackAuthState = currentPlaybackAuthState()): Result<Int> =
+        runCatching {
+            check(authState.hasLoginCookie) { "YouTube login cookie is missing" }
+            val page = innerTube.getSignedInMusicPage(authState).bodyAsText()
+            check(SIGNED_IN_PAGE_REGEX.containsMatchIn(page)) { "YouTube Music did not accept the login cookie" }
+            SESSION_INDEX_REGEX
+                .find(page)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+                ?: throw IllegalStateException("YouTube Music session index is missing")
+        }
+
     suspend fun accountInfo(): Result<AccountInfo> =
         runCatching {
             val response = innerTube.accountMenu(WEB_REMIX).body<AccountMenuResponse>()
@@ -2508,7 +2590,7 @@ object YouTube {
                 )
 
             response
-                .objectsNamed("accountItemRenderer")
+                .objectsNamed(ACCOUNT_ITEM_KEYS)
                 .mapNotNull(::parseAccountChannel)
                 .sortedByDescending(AccountChannel::isSelected)
                 .distinctBy(AccountChannel::dataSyncId)
@@ -2524,14 +2606,14 @@ object YouTube {
 
             response.findMainAppWebDataSyncId()
                 ?: response
-                    .objectsNamed("accountItemRenderer")
+                    .objectsNamed(ACCOUNT_ITEM_KEYS)
                     .mapNotNull { renderer ->
                         val isDisabled = renderer.booleanValue("isDisabled") ?: false
                         val hasChannel = renderer.booleanValue("hasChannel") ?: true
                         if (isDisabled || !hasChannel) return@mapNotNull null
 
                         renderer["serviceEndpoint"]
-                            ?.findStringValue(setOf("datasyncId", "dataSyncId"))
+                            ?.findStringValue(DATA_SYNC_ID_KEYS)
                             ?.normalizeAccountChannelDataSyncId()
                             ?.let { dataSyncId ->
                                 dataSyncId to (renderer.booleanValue("isSelected") ?: false)
@@ -2575,21 +2657,21 @@ object YouTube {
             ?.jsonObjectOrNull()
             ?.get("mainAppWebResponseContext")
             ?.jsonObjectOrNull()
-            ?.get("dataSyncId")
+            ?.let { context -> context["datasyncId"] ?: context["dataSyncId"] }
             ?.jsonPrimitiveOrNull()
             ?.contentOrNull
             ?.normalizeAccountChannelDataSyncId()
 
-    private fun JsonElement.objectsNamed(name: String): Sequence<JsonObject> =
+    private fun JsonElement.objectsNamed(names: Set<String>): Sequence<JsonObject> =
         sequence {
             when (val element = this@objectsNamed) {
                 is JsonObject -> {
-                    element[name]?.jsonObjectOrNull()?.let { yield(it) }
-                    element.values.forEach { yieldAll(it.objectsNamed(name)) }
+                    names.forEach { name -> element[name]?.jsonObjectOrNull()?.let { yield(it) } }
+                    element.values.forEach { yieldAll(it.objectsNamed(names)) }
                 }
 
                 is kotlinx.serialization.json.JsonArray -> {
-                    element.forEach { yieldAll(it.objectsNamed(name)) }
+                    element.forEach { yieldAll(it.objectsNamed(names)) }
                 }
 
                 else -> {}
@@ -2631,12 +2713,6 @@ object YouTube {
     }
 
     private fun JsonElement.findDelegationValue(): String? {
-        val dataSyncKeys =
-            setOf(
-                "datasyncId",
-                "dataSyncId",
-                "datasyncIdToken",
-            )
         val directKeys =
             setOf(
                 "onBehalfOfUser",
@@ -2650,7 +2726,7 @@ object YouTube {
                 "selectedSerializedDelegationContext",
                 "serializedDelegationContext",
             )
-        return findStringValue(dataSyncKeys) ?: findStringValue(directKeys) ?: findStringValue(fallbackKeys)
+        return findStringValue(DATA_SYNC_ID_KEYS) ?: findStringValue(directKeys) ?: findStringValue(fallbackKeys)
     }
 
     private fun JsonElement.findStringValue(keys: Set<String>): String? =
@@ -2723,6 +2799,10 @@ object YouTube {
     private const val DEFAULT_PLAYLIST_EDIT_BATCH_SIZE = 50
 
     private val VISITOR_DATA_REGEX = Regex("^Cg[t|s]")
+    private val SIGNED_IN_PAGE_REGEX = Regex("\"LOGGED_IN\"\\s*:\\s*true")
+    private val SESSION_INDEX_REGEX = Regex("\"SESSION_INDEX\"\\s*:\\s*\"?(\\d+)")
+    private val ACCOUNT_ITEM_KEYS = setOf("accountItem", "accountItemRenderer")
+    private val DATA_SYNC_ID_KEYS = setOf("datasyncId", "dataSyncId", "datasyncIdToken")
 }
 
 private fun SectionListRenderer.Content.libraryItems(): List<YTItem> =

@@ -34,6 +34,22 @@ class NetworkConnectivityObserver(
                 _networkStatus.trySend(true)
             }
 
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val isValidated =
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    } else {
+                        true
+                    }
+                if (hasInternet && isValidated) {
+                    _networkStatus.trySend(true)
+                }
+            }
+
             override fun onLost(network: Network) {
                 _networkStatus.trySend(isCurrentlyConnected())
             }

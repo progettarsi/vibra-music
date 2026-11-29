@@ -28,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -37,6 +38,7 @@ import moe.rukamori.archivetune.constants.*
 import moe.rukamori.archivetune.downloads.DownloadedArtworkRepository
 import moe.rukamori.archivetune.extensions.*
 import moe.rukamori.archivetune.innertube.NetworkGatekeeper
+import moe.rukamori.archivetune.innertube.PlaybackAuthState
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.YouTubeLocale
 import moe.rukamori.archivetune.kugou.KuGou
@@ -55,6 +57,7 @@ import moe.rukamori.archivetune.utils.clearPlaybackWebAuthSession
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.utils.potoken.BotGuardTokenGenerator
+import moe.rukamori.archivetune.utils.putAccountSessionIndex
 import moe.rukamori.archivetune.utils.reportException
 import moe.rukamori.archivetune.utils.toPlaybackAuthState
 import okhttp3.Dns
@@ -299,6 +302,33 @@ class App :
                                 settings[VisitorDataKey] = newVisitorData
                             }
                         }
+                }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { preferences ->
+                    preferences
+                        .toPlaybackAuthState()
+                        .takeIf { it.hasLoginCookie && it.accountIndex == null }
+                        ?.cookie
+                }.distinctUntilChanged()
+                .collectLatest { cookie ->
+                    if (cookie == null) return@collectLatest
+                    val accountIndex =
+                        YouTube
+                            .accountSessionIndex(PlaybackAuthState(cookie = cookie))
+                            .onFailure { failure ->
+                                if (failure is CancellationException) throw failure
+                                reportException(failure)
+                            }.getOrNull()
+                            ?: return@collectLatest
+                    dataStore.edit { settings ->
+                        val persisted = settings.toPlaybackAuthState()
+                        if (persisted.cookie == cookie && persisted.accountIndex == null) {
+                            settings.putAccountSessionIndex(accountIndex)
+                        }
+                    }
                 }
         }
 

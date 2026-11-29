@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
@@ -64,9 +63,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavBackStackEntry
+import app.vibra.ui.components.LocalScreenHazeSourceRegistry
+import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.rememberScreenCorners
 import app.vibra.ui.theme.WindowCornerPixels
+import dev.chrisbanes.haze.rememberHazeState
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.ui.screens.search.OnlineSearchResultRoute
 
@@ -113,6 +115,8 @@ internal data class PageOrigin(
     val cornerPx: Float,
     val hostId: String,
     val window: IntSize,
+    val corners: WindowCornerPixels = WindowCornerPixels.uniform(cornerPx),
+    val fullPill: Boolean = false,
 )
 
 /** A page's part in the transition it last joined: the page that moves, or the one beneath. */
@@ -135,6 +139,7 @@ internal data class PageRole(
 @Stable
 class PageMotion {
     internal var ownerView: android.view.View? = null
+    internal var clock: () -> Long = SystemClock::uptimeMillis
     internal val expansionElements = mutableListOf<app.vibra.ui.motion.ExpansionElement>()
     var expansion by mutableStateOf<ExpansionSession?>(null)
         private set
@@ -160,7 +165,7 @@ class PageMotion {
     }
     fun prepareExpansion(source: ExpansionSource) {
         pendingExpansion = source
-        pendingTime = SystemClock.uptimeMillis()
+        pendingTime = clock()
     }
     /** Retain the source before asynchronous work, then bind it only when navigation occurs. */
     fun pendingExpansionSource(): ExpansionSource? = pendingExpansion
@@ -171,14 +176,18 @@ class PageMotion {
         navigate()
     }
     private fun startExpansion(source: ExpansionSource?, entry: String, origin: PageOrigin?, returning: Boolean = false) {
+        val previousProgress = expansion?.takeIf { it.entry == entry }?.progress
         expansion?.dispose()
         expansion = if (source != null && origin != null) {
             ExpansionSession(
                 source, origin.bounds, entry,
                 initialProgress = if (returning) 1f else 0f,
                 originCornerPx = origin.cornerPx,
+                originCorners = origin.corners,
+                fullPillOrigin = origin.fullPill,
                 returning = returning,
             ).also { session ->
+                if (previousProgress != null) session.progress = previousProgress
                 session.candidateKeys.addAll(expansionKeys[entry].orEmpty())
                 expansionElements.forEach { element ->
                     val coordinates = element.coordinates
@@ -201,23 +210,41 @@ class PageMotion {
         }
     }
 
-    internal fun resolveReturnOrigin(session: ExpansionSession) {
-        if (expansion !== session || !session.returning) return
-        val role = roles[session.entry] ?: return
-        val original = role.origin ?: return
-        val actual = expansionSources[session.source.id]?.bounds
-        if (actual == null) {
-            // The feed may have changed while this page was open. Never shrink into
-            // coordinates whose card is no longer present in the revealed page.
-            roles[session.entry] = role.copy(style = PageStyle.Push, origin = null)
-            roles[original.hostId]?.let { roles[original.hostId] = it.copy(style = PageStyle.Push, origin = null) }
-            finishExpansion(session)
-        } else if (actual != original.bounds) {
+    /**
+     * Attempts to bind a returning [session] to the revealed page's live source bounds.
+     * Returns `true` once resolved (or if the session is no longer active), and `false`
+     * while the revealed page has not yet attached/laid out its source card.
+     */
+    internal fun tryResolveReturnOrigin(session: ExpansionSession): Boolean {
+        if (expansion !== session || !session.returning) return true
+        val role = roles[session.entry] ?: return true
+        val original = role.origin ?: return true
+        val actual = expansionSources[session.source.id]?.bounds ?: return false
+        if (actual != original.bounds) {
             val origin = original.copy(bounds = actual)
             roles[session.entry] = role.copy(origin = origin)
             roles[original.hostId]?.let { roles[original.hostId] = it.copy(origin = origin) }
             session.bounds = actual
         }
+        return true
+    }
+
+    /**
+     * Called only after giving the revealed page several frames to lay out its source card.
+     * If the card is still absent (e.g. feed changed while this page was open), fall back to
+     * Push instead of shrinking into stale coordinates.
+     */
+    internal fun fallbackMissingReturnOrigin(session: ExpansionSession) {
+        if (expansion !== session || !session.returning) return
+        val role = roles[session.entry] ?: return
+        val original = role.origin ?: return
+        if (expansionSources[session.source.id]?.bounds != null) {
+            tryResolveReturnOrigin(session)
+            return
+        }
+        roles[session.entry] = role.copy(style = PageStyle.Push, origin = null)
+        roles[original.hostId]?.let { roles[original.hostId] = it.copy(style = PageStyle.Push, origin = null) }
+        finishExpansion(session)
     }
 
     /** Size of the window the pages fill; origins from another size are dropped. */
@@ -260,35 +287,75 @@ class PageMotion {
     internal fun forward(
         from: NavBackStackEntry,
         to: NavBackStackEntry,
+    ) = forward(fromId = from.id, toId = to.id, toIsSearchResults = to.isSearchResults)
+
+    internal fun forward(
+        fromId: String,
+        toId: String,
+        toIsSearchResults: Boolean,
     ) {
-        if (!begin("forward", from, to)) return
-        val source = pendingExpansion?.takeIf { !to.isSearchResults && it.owner == from.id && SystemClock.uptimeMillis() - pendingTime in 0..600 && it.bounds?.overlaps(Rect(0f, 0f, window.width.toFloat(), window.height.toFloat())) == true }
+        if (fromId == toId) return
+        // During a predictive back gesture (especially when triggered quickly after opening),
+        // NavHost can drop inPredictiveBack to false while isPop is still false and invoke
+        // enterTransition/exitTransition with (B -> A) right after pop(B -> A, predictive = true).
+        // Never overwrite an active pop or treat returning to B's own origin host as a forward Push.
+        if (lastTransition == "gesture:$fromId>$toId" || lastTransition == "back:$fromId>$toId") return
+        if (origins[fromId]?.hostId == toId) return
+        if (!begin("forward", fromId, toId)) return
+        val source = pendingExpansion?.takeIf { !toIsSearchResults && it.owner == fromId && clock() - pendingTime in 0..600 && it.bounds?.overlaps(Rect(0f, 0f, window.width.toFloat(), window.height.toFloat())) == true }
         pendingExpansion = null
         if (source != null) pressPosition = null
-        val origin = source?.bounds?.let {
-            PageOrigin(it, minOf(it.minDimension / 2f, source.cornerRadius() ?: maxOriginCornerPx), from.id, window)
+        val origin = source?.bounds?.let { bounds ->
+            val halfMin = bounds.minDimension / 2f
+            val rawCorners = source.cornerRadii()
+            val fallbackCorner = minOf(halfMin, source.cornerRadius() ?: maxOriginCornerPx)
+            val resolvedCorners =
+                rawCorners?.let {
+                    WindowCornerPixels(
+                        topLeft = it.topLeft.coerceIn(0f, halfMin),
+                        topRight = it.topRight.coerceIn(0f, halfMin),
+                        bottomRight = it.bottomRight.coerceIn(0f, halfMin),
+                        bottomLeft = it.bottomLeft.coerceIn(0f, halfMin),
+                    )
+                } ?: WindowCornerPixels.uniform(fallbackCorner)
+            PageOrigin(
+                bounds = bounds,
+                cornerPx = resolvedCorners.topLeft,
+                hostId = fromId,
+                window = window,
+                corners = resolvedCorners,
+                fullPill = source.fullPill(),
+            )
         }
-            ?: if (to.isSearchResults) null else takeTapOrigin(hostId = from.id)
-        if (source != null) expansionOrigins[to.id] = source.id
-        if (source != null) expansionDescriptors[to.id] = source
+            ?: if (toIsSearchResults) null else takeTapOrigin(hostId = fromId)
+        if (source != null) expansionOrigins[toId] = source.id
+        if (source != null) expansionDescriptors[toId] = source
         if (source != null && origin != null) {
             val elements = source.elementsInside(expansionElements, origin.bounds)
-            val artwork = elements.mapNotNull { it.artwork }.singleOrNull()
-            val title = elements.singleOrNull { it.role == "title" }?.key ?: artwork?.label
-            if (artwork != null && !title.isNullOrBlank()) {
-                mediaPreviews[to.id] = OpeningMediaPreview(title, artwork.url, artwork.sizePx, artwork.painter?.value)
+            val artwork =
+                elements.firstOrNull { it.artwork != null && it.primary }?.artwork
+                    ?: elements.firstOrNull { it.artwork != null }?.artwork
+            val title = elements.firstOrNull { it.role == "title" }?.key ?: artwork?.label
+            if (artwork != null) {
+                mediaPreviews[toId] =
+                    OpeningMediaPreview(
+                        title = title.orEmpty(),
+                        thumbnailUrl = artwork.url,
+                        sizePx = artwork.sizePx,
+                        painter = artwork.painter?.value,
+                    )
             }
         }
-        startExpansion(source, to.id, origin)
-        expansion?.let { expansionKeys[to.id] = it.candidateKeys.toSet() }
-        if (origin != null) origins[to.id] = origin else origins.remove(to.id)
+        startExpansion(source, toId, origin)
+        expansion?.let { expansionKeys[toId] = it.candidateKeys.toSet() }
+        if (origin != null) origins[toId] = origin else origins.remove(toId)
         val style =
             when {
-                to.isSearchResults -> PageStyle.Fade
+                toIsSearchResults -> PageStyle.Fade
                 origin != null -> PageStyle.Origin
                 else -> PageStyle.Push
             }
-        assign(top = to, under = from, style = style, origin = origin, predictive = false)
+        assign(topId = toId, underId = fromId, style = style, origin = origin, predictive = false)
     }
 
     /** [from] is closed, revealing [to]; [predictive] while a back gesture drives it. */
@@ -296,22 +363,37 @@ class PageMotion {
         from: NavBackStackEntry,
         to: NavBackStackEntry,
         predictive: Boolean,
+    ) = pop(fromId = from.id, toId = to.id, fromIsSearchResults = from.isSearchResults, predictive = predictive)
+
+    internal fun pop(
+        fromId: String,
+        toId: String,
+        fromIsSearchResults: Boolean,
+        predictive: Boolean,
     ) {
-        if (!begin(if (predictive) "gesture" else "back", from, to)) return
+        // When back is pressed while a forward transition (A -> B) is still in flight,
+        // NavHost's SeekableTransitionState still has currentState == A and can invoke
+        // pop transitions with (A -> A) or (A -> B). Preserve the in-flight origin roles
+        // and expansion session so B reverses smoothly into its origin instead of falling
+        // back to Push (slide-right fade).
+        if (fromId == toId) return
+        if (lastTransition == "forward:$fromId>$toId") return
+        if (origins[fromId]?.hostId != toId && origins[toId]?.hostId == fromId) return
+        if (!begin(if (predictive) "gesture" else "back", fromId, toId)) return
         // Keep the origin fixed for this transition. The source can be reattached by
         // the revealed page after the animation starts, without changing the page's pose.
-        var origin = origins[from.id]?.takeIf { it.hostId == to.id && it.window == window }
-        val sourceId = expansionOrigins[from.id]
-        val source = expansionSources[sourceId] ?: expansionDescriptors[from.id]
+        var origin = origins[fromId]?.takeIf { it.hostId == toId && it.window == window }
+        val sourceId = expansionOrigins[fromId]
+        val source = expansionSources[sourceId] ?: expansionDescriptors[fromId]
         if (source?.bounds != null && origin != null) origin = origin.copy(bounds = source.bounds!!)
-        startExpansion(source, from.id, origin, returning = true)
+        startExpansion(source, fromId, origin, returning = true)
         val style =
             when {
-                from.isSearchResults -> PageStyle.Fade
+                fromIsSearchResults -> PageStyle.Fade
                 origin != null -> PageStyle.Origin
                 else -> PageStyle.Push
             }
-        assign(top = from, under = to, style = style, origin = origin, predictive = predictive)
+        assign(topId = fromId, underId = toId, style = style, origin = origin, predictive = predictive)
     }
 
     /** Forgets [entry] once it leaves the back stack for good. */
@@ -336,24 +418,24 @@ class PageMotion {
     /** The NavHost asks for the enter and the exit of one transition: decide it once. */
     private fun begin(
         kind: String,
-        from: NavBackStackEntry,
-        to: NavBackStackEntry,
+        fromId: String,
+        toId: String,
     ): Boolean {
-        val key = "$kind:${from.id}>${to.id}"
+        val key = "$kind:$fromId>$toId"
         if (key == lastTransition) return false
         lastTransition = key
         return true
     }
 
     private fun assign(
-        top: NavBackStackEntry,
-        under: NavBackStackEntry,
+        topId: String,
+        underId: String,
         style: PageStyle,
         origin: PageOrigin?,
         predictive: Boolean,
     ) {
-        roles[top.id] = PageRole(top = true, style = style, origin = origin, predictive = predictive)
-        roles[under.id] = PageRole(top = false, style = style, origin = origin, predictive = predictive)
+        roles[topId] = PageRole(top = true, style = style, origin = origin, predictive = predictive)
+        roles[underId] = PageRole(top = false, style = style, origin = origin, predictive = predictive)
     }
 
     /**
@@ -365,7 +447,7 @@ class PageMotion {
         val position = pressPosition ?: return null
         pressPosition = null
         if (pressExcluded) return null
-        val sinceRelease = SystemClock.uptimeMillis() - releaseUptime
+        val sinceRelease = clock() - releaseUptime
         if (sinceRelease !in 0..TapToNavigationMillis) return null
         val bounds = semantics()?.clickableBoundsAt(position) ?: return null
         // A clickable covering most of the window is a page, not an element to return to.
@@ -476,6 +558,16 @@ internal fun AnimatedVisibilityScope.PageFrame(
     val frame = remember { FrameGeometry() }
     val flight = remember(entry, motion) { PageFlight(entry.id, motion, { shown.value }, frame) }
     val background = MaterialTheme.colorScheme.background
+    // Isolate exiting top pages onto their own HazeState so their glass buttons always blur the
+    // closing screen itself instead of sampling the revealed origin screen behind them.
+    // Keep a SINGLE CompositionLocalProvider slot group so transitioning into/out of PostExit
+    // NEVER disposes and recreates the screen (which would wipe rememberSaveable expansion IDs
+    // and reset page state/backgrounds mid-animation).
+    val isExiting = transition.targetState == EnterExitState.PostExit
+    val isExitingTop = isExiting && motion?.role(entry.id)?.top == true
+    val parentHazeState = LocalVibraHazeState.current
+    val parentHazeRegistry = LocalScreenHazeSourceRegistry.current
+    val exitingHazeState = rememberHazeState()
     DisposableEffect(entry, motion) { motion?.watch(entry); onDispose { motion?.expansion?.takeIf { it.entry == entry.id }?.let { motion.finishExpansion(it) } } }
     val session = motion?.expansion?.takeIf { it.entry == entry.id }
     if (session != null) {
@@ -484,8 +576,19 @@ internal fun AnimatedVisibilityScope.PageFrame(
         }
         LaunchedEffect(session) {
             if (session.returning) {
-                withFrameNanos { }
-                motion.resolveReturnOrigin(session)
+                var resolved = motion.tryResolveReturnOrigin(session)
+                if (!resolved) {
+                    for (frame in 0 until ReturnOriginResolveFrames) {
+                        withFrameNanos { }
+                        if (motion.tryResolveReturnOrigin(session)) {
+                            resolved = true
+                            break
+                        }
+                    }
+                }
+                if (!resolved) {
+                    motion.fallbackMissingReturnOrigin(session)
+                }
             }
             snapshotFlow { transition.currentState == transition.targetState && !transition.isRunning }
                 .collect { settled -> if (settled) motion.finishExpansion(session, restoreFocus = shown.value < 0.001f) }
@@ -506,26 +609,10 @@ internal fun AnimatedVisibilityScope.PageFrame(
                     val shownNow = shown.value
                     val role = motion?.role(entry.id)
                     val progress = role?.let { PagePose.progress(shownNow, it.predictive) } ?: 1f
-                    val sourceColor = session?.source?.color ?: Color.Transparent
-                    val expanding = role?.top == true && role.style == PageStyle.Origin && progress < 1f
-                    val surface =
-                        if (expanding && sourceColor != Color.Transparent) {
-                            lerp(sourceColor, background, PagePose.contentAlpha(progress))
-                        } else {
-                            background
-                        }
-                    drawRect(surface)
+                    drawRect(background)
                     drawContent()
                     if (role == null) return@drawWithContent
-                    if (role.top) {
-                        // A page growing out of an origin shows its content through the
-                        // container's own colour: a veil over the content, which looks the
-                        // same as fading the content in and needs no offscreen buffer.
-                        if (expanding) {
-                            val veil = 1f - PagePose.contentAlpha(progress)
-                            if (veil > 0f) drawRect(surface, alpha = veil)
-                        }
-                    } else if (role.style != PageStyle.Fade) {
+                    if (!role.top && role.style != PageStyle.Fade) {
                         val scrim = PagePose.scrim(1f - progress)
                         if (scrim > 0f) drawRect(Color.Black, alpha = scrim)
                     }
@@ -547,7 +634,24 @@ internal fun AnimatedVisibilityScope.PageFrame(
                         }
                     }.onPlaced { flight.contentCoordinates = it },
         ) {
-            CompositionLocalProvider(LocalPageFlight provides flight, content = content)
+            val providedHaze =
+                if (isExitingTop) {
+                    LocalVibraHazeState provides exitingHazeState
+                } else {
+                    LocalVibraHazeState provides parentHazeState
+                }
+            val providedRegistry =
+                if (isExitingTop) {
+                    LocalScreenHazeSourceRegistry provides null
+                } else {
+                    LocalScreenHazeSourceRegistry provides parentHazeRegistry
+                }
+            CompositionLocalProvider(
+                LocalPageFlight provides flight,
+                providedHaze,
+                providedRegistry,
+                content = content,
+            )
         }
     }
 }
@@ -577,9 +681,9 @@ private fun GraphicsLayerScope.poseContainer(
 
         role.style == PageStyle.Origin && origin != null -> {
             val rect = PagePose.originRect(origin.bounds.translate(-windowOffset), size, progress)
-            shape = RoundedRectClip(rect, screenCorners, origin.cornerPx, progress)
+            shape = RoundedRectClip(rect, screenCorners, origin.corners, progress, origin.fullPill)
             clip = true
-            alpha = PagePose.containerAlpha(progress)
+            alpha = PagePose.originDissolveAlpha(progress)
         }
 
         role.style == PageStyle.Fade -> {
@@ -619,8 +723,9 @@ private fun GraphicsLayerScope.poseOriginContent(
 private class RoundedRectClip(
     private val rect: Rect,
     private val corners: WindowCornerPixels,
-    private val from: Float = 0f,
+    private val from: WindowCornerPixels = WindowCornerPixels.uniform(0f),
     private val progress: Float = 1f,
+    private val fullPillOrigin: Boolean = false,
 ) : Shape {
     override fun createOutline(
         size: Size,
@@ -630,7 +735,7 @@ private class RoundedRectClip(
         if (rect.width <= 0f || rect.height <= 0f) {
             RectangleShape.createOutline(Size.Zero, layoutDirection, density)
         } else {
-            Outline.Rounded(corners.roundRect(rect, from, progress))
+            Outline.Rounded(corners.roundRect(rect, from, progress, fullPillOrigin))
         }
 }
 
@@ -660,6 +765,9 @@ internal object PagePose {
 
     /** Opening share over which an origin's container turns opaque. */
     const val ContainerFadeSpan = 0.12f
+
+    /** Share of an origin transition over which the page dissolves cleanly without darkening. */
+    const val OriginDissolveSpan = 0.34f
 
     /** Opening share over which the content fades in once the container is there. */
     const val ContentFadeSpan = 0.40f
@@ -707,6 +815,8 @@ internal object PagePose {
 
     fun containerAlpha(progress: Float): Float = (progress / ContainerFadeSpan).coerceIn(0f, 1f)
 
+    fun originDissolveAlpha(progress: Float): Float = (progress / OriginDissolveSpan).coerceIn(0f, 1f)
+
     fun contentAlpha(progress: Float): Float = ((progress - ContainerFadeSpan) / ContentFadeSpan).coerceIn(0f, 1f)
 
     fun pushAlpha(progress: Float): Float = ((progress - PushFadeStart) / (PushFadeEnd - PushFadeStart)).coerceIn(0f, 1f)
@@ -734,3 +844,9 @@ private const val TapToNavigationMillis = 600L
 
 /** Share of the window above which a tapped element is not treated as an origin. */
 private const val MaxOriginArea = 0.6f
+
+/**
+ * Frames to wait for the revealed page to re-attach and lay out its source card before
+ * treating the origin as gone (a LazyColumn/LazyRow on 120 Hz can need several frames).
+ */
+private const val ReturnOriginResolveFrames = 8

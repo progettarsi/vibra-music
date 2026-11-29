@@ -97,71 +97,74 @@ fun VibraRow(
     val titleColor = app.vibra.ui.theme.VibraNoir.Accent
     val secondaryColor = app.vibra.ui.theme.VibraNoir.Secondary
 
-    // The row owns the bounce of the caller's click modifier: it scales outside the rounded clip
-    // and background, so card, ripple and content move as one. Trailing controls keep their own.
-    TapBounceHost { bounce ->
-        Row(
-            modifier =
-                modifier
-                    .tapBounceLayer(bounce)
-                    .clip(rowClipShape)
-                    .background(containerColor)
-                    .then(if (bounceOnTap && bounce != null) Modifier.tapBounceInput(bounce) else Modifier)
-                    .then(interactionModifier)
-                    .heightIn(min = VibraDimens.RowHeight)
-                    .padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TapBounceHostContent {
-                val thumbBoundsMod =
-                    if (onThumbnailBounds != null) {
-                        Modifier.onPlaced { onThumbnailBounds(it.boundsInRoot()) }
-                    } else {
-                        Modifier
+    // The row owns the bounce and return-landing transform of the caller's click modifier:
+    // both scale outside the rounded clip and background, so card, ripple and content move as one.
+    app.vibra.ui.motion.ExpansionSourceHost { expansionMod ->
+        TapBounceHost { bounce ->
+            Row(
+                modifier =
+                    modifier
+                        .then(expansionMod)
+                        .tapBounceLayer(bounce)
+                        .clip(rowClipShape)
+                        .background(containerColor)
+                        .then(if (bounceOnTap && bounce != null) Modifier.tapBounceInput(bounce) else Modifier)
+                        .then(interactionModifier)
+                        .heightIn(min = VibraDimens.RowHeight)
+                        .padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TapBounceHostContent {
+                    val thumbBoundsMod =
+                        if (onThumbnailBounds != null) {
+                            Modifier.onPlaced { onThumbnailBounds(it.boundsInRoot()) }
+                        } else {
+                            Modifier
+                        }
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(VibraDimens.RowThumbnail)
+                                .then(thumbBoundsMod)
+                                .clip(thumbClipShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (nested == null) thumbnail()
+                        else CompositionLocalProvider(LocalVibraRowShapes provides nested, content = thumbnail)
                     }
-                Box(
-                    modifier =
-                        Modifier
-                            .size(VibraDimens.RowThumbnail)
-                            .then(thumbBoundsMod)
-                            .clip(thumbClipShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (nested == null) thumbnail()
-                    else CompositionLocalProvider(LocalVibraRowShapes provides nested, content = thumbnail)
-                }
 
-                Column(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle != null) {
-                        CompositionLocalProvider(LocalContentColor provides secondaryColor) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                content = subtitle,
-                            )
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitle != null) {
+                            CompositionLocalProvider(LocalContentColor provides secondaryColor) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    content = subtitle,
+                                )
+                            }
                         }
                     }
-                }
 
-                CompositionLocalProvider(LocalContentColor provides secondaryColor) {
-                    Row(
-                        modifier = if (bounce != null) Modifier.noTapBounce(bounce) else Modifier,
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = trailing,
-                    )
+                    CompositionLocalProvider(LocalContentColor provides secondaryColor) {
+                        Row(
+                            modifier = if (bounce != null) Modifier.noTapBounce(bounce) else Modifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = trailing,
+                        )
+                    }
                 }
             }
         }

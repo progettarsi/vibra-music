@@ -1,0 +1,216 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+package app.vibra.search
+
+import androidx.compose.runtime.Immutable
+import moe.rukamori.archivetune.innertube.models.AlbumItem
+import moe.rukamori.archivetune.innertube.models.ArtistItem
+import moe.rukamori.archivetune.innertube.models.EpisodeItem
+import moe.rukamori.archivetune.innertube.models.PlaylistItem
+import moe.rukamori.archivetune.innertube.models.PodcastItem
+import moe.rukamori.archivetune.innertube.models.SongItem
+import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.innertube.pages.SearchSummaryPage
+
+/** High-level presentation mode for the Search overlay. */
+enum class SearchPresentationMode {
+    /** Empty query: recent searches card + 2-column mood cards grid. */
+    Idle,
+
+    /** While typing without a confident top result: suggestions + quick item matches card. */
+    TypingWithoutTopResult,
+
+    /** Classic search results (both while typing with a top result and after submit): top result + sections + moods + filter chips. */
+    ClassicResults,
+}
+
+/** Category filter chips shown above the dock in classic search view. */
+enum class SearchCategoryFilter {
+    All,
+    Songs,
+    Artists,
+    Albums,
+    Playlists,
+    External,
+}
+
+/** Structured sections rendered in "All" mode below the optional top result card. */
+@Immutable
+data class ResolvedSearchOverview(
+    val topResult: YTItem?,
+    val songs: List<SongItem>,
+    val artists: List<ArtistItem>,
+    val albums: List<AlbumItem>,
+    val playlists: List<PlaylistItem>,
+) {
+    val hasAnyResult: Boolean
+        get() =
+            topResult != null ||
+                songs.isNotEmpty() ||
+                artists.isNotEmpty() ||
+                albums.isNotEmpty() ||
+                playlists.isNotEmpty()
+}
+
+private const val TOP_RESULTS_SHELF_TITLE = "Top results"
+private val WordRegex = Regex("[\\p{L}\\p{N}]+")
+
+/**
+ * Pure heuristic deciding whether a candidate from YouTube's "Top results" shelf is a
+ * high-confidence top result while the user is still typing.
+ *
+ * Short partial prefixes like "bre" stay in the clean suggestions/matches card, while exact
+ * matches ("sza", "bresh") or substantial prefix/word matches ("forza gen", "led zep") promote
+ * seamlessly to the full classic search view with a top result card.
+ */
+fun isConfidentLiveTopResult(
+    query: String,
+    candidate: YTItem,
+): Boolean {
+    val normalizedQuery = normalizeQuery(query)
+    if (normalizedQuery.length < 2) return false
+
+    val normalizedTitle = normalizeQuery(candidate.title)
+    if (normalizedTitle == normalizedQuery) return true
+
+    val titleWords = WordRegex.findAll(normalizedTitle).map { it.value }.toList()
+    if (normalizedQuery.length >= 3 && titleWords.any { it == normalizedQuery }) return true
+
+    if (normalizedQuery.length < 4) return false
+
+    if (normalizedTitle.startsWith(normalizedQuery) || normalizedTitle.contains(normalizedQuery)) {
+        return true
+    }
+
+    val queryWords = WordRegex.findAll(normalizedQuery).map { it.value }.toList()
+    if (queryWords.isEmpty()) return false
+
+    val searchableText =
+        buildString {
+            append(normalizedTitle)
+            when (candidate) {
+                is SongItem -> candidate.artists.forEach { append(' ').append(normalizeQuery(it.name)) }
+                is AlbumItem -> candidate.artists.orEmpty().forEach { append(' ').append(normalizeQuery(it.name)) }
+                is PlaylistItem -> candidate.author?.name?.let { append(' ').append(normalizeQuery(it)) }
+                else -> Unit
+            }
+        }
+    val searchableWords = WordRegex.findAll(searchableText).map { it.value }.toList()
+    return queryWords.all { qw -> searchableWords.any { sw -> sw.startsWith(qw) } }
+}
+
+/**
+ * Extracts a genuine top result from [summaryPage] if YouTube returned a "Top results" card shelf.
+ * When [requireLiveConfidence] is true (while typing), filters out weak/unrelated matches on short prefixes.
+ */
+fun resolveTopResult(
+    query: String,
+    summaryPage: SearchSummaryPage?,
+    requireLiveConfidence: Boolean,
+): YTItem? {
+    val topShelf =
+        summaryPage
+            ?.summaries
+            ?.firstOrNull { it.title.equals(TOP_RESULTS_SHELF_TITLE, ignoreCase = true) }
+            ?: return null
+    val candidate =
+        topShelf.items.firstOrNull { it !is PodcastItem && it !is EpisodeItem }
+            ?: return null
+    return if (!requireLiveConfidence || isConfidentLiveTopResult(query, candidate)) {
+        candidate
+    } else {
+        null
+    }
+}
+
+/**
+ * Resolves the active [SearchPresentationMode] for the overlay.
+ */
+fun resolveSearchPresentationMode(
+    query: String,
+    isSubmitted: Boolean,
+    hasActiveCategoryFilter: Boolean,
+    liveTopResult: YTItem?,
+): SearchPresentationMode =
+    when {
+        query.isBlank() -> SearchPresentationMode.Idle
+        isSubmitted || hasActiveCategoryFilter || liveTopResult != null -> SearchPresentationMode.ClassicResults
+        else -> SearchPresentationMode.TypingWithoutTopResult
+    }
+
+/**
+ * Organizes search items into a top result + non-duplicate categorized lists for "All" mode.
+ * Excludes podcasts/episodes per Vibra's design guidelines.
+ */
+fun buildSearchOverview(
+    topResult: YTItem?,
+    summaryPage: SearchSummaryPage?,
+    songsFromFilter: List<YTItem> = emptyList(),
+    artistsFromFilter: List<YTItem> = emptyList(),
+    albumsFromFilter: List<YTItem> = emptyList(),
+    playlistsFromFilter: List<YTItem> = emptyList(),
+): ResolvedSearchOverview {
+    val summaryItems = summaryPage?.summaries.orEmpty().flatMap { it.items }
+
+    fun YTItem.isTop(): Boolean =
+        topResult != null && this::class == topResult::class && this.id == topResult.id
+
+    val songs =
+        (songsFromFilter.filterIsInstance<SongItem>() + summaryItems.filterIsInstance<SongItem>())
+            .distinctBy { it.id }
+            .filterNot { it.isTop() }
+
+    val artists =
+        (artistsFromFilter.filterIsInstance<ArtistItem>() + summaryItems.filterIsInstance<ArtistItem>())
+            .distinctBy { it.id }
+            .filterNot { it.isTop() }
+
+    val albums =
+        (albumsFromFilter.filterIsInstance<AlbumItem>() + summaryItems.filterIsInstance<AlbumItem>())
+            .distinctBy { it.id }
+            .filterNot { it.isTop() }
+
+    val playlists =
+        (playlistsFromFilter.filterIsInstance<PlaylistItem>() + summaryItems.filterIsInstance<PlaylistItem>())
+            .distinctBy { it.id }
+            .filterNot { it.isTop() }
+
+    return ResolvedSearchOverview(
+        topResult = topResult,
+        songs = songs,
+        artists = artists,
+        albums = albums,
+        playlists = playlists,
+    )
+}
+
+/**
+ * Merges quick direct matches while typing (recommended items from suggestions + summary items),
+ * filtering out podcasts/episodes and deduplicating by class + id.
+ */
+fun buildTypingQuickMatches(
+    recommendedItems: List<YTItem>,
+    summaryItems: List<YTItem>,
+    limit: Int = 4,
+): List<YTItem> =
+    (recommendedItems + summaryItems)
+        .filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+        .distinctBy { it::class to it.id }
+        .take(limit)
+
+/**
+ * Formats contextual metadata for a search item row or top result card:
+ * e.g. "Artist", "Song · Bresh", "Album · Led Zeppelin", "Playlist · vibra".
+ */
+fun formatSearchSubtitle(
+    kindLabel: String,
+    secondaryDetail: String?,
+): String {
+    val detail = secondaryDetail?.trim().orEmpty()
+    return if (detail.isEmpty()) kindLabel else "$kindLabel · $detail"
+}
+
+private fun normalizeQuery(raw: String): String = raw.trim().replace(Regex("\\s+"), " ").lowercase()

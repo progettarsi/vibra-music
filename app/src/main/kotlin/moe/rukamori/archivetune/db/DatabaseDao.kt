@@ -985,6 +985,9 @@ interface DatabaseDao {
     @Query("DELETE FROM lyrics")
     fun clearAllLyrics()
 
+    @Query("DELETE FROM lyrics WHERE source = 'REMOTE'")
+    fun clearRemoteLyrics()
+
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
@@ -2050,9 +2053,45 @@ interface DatabaseDao {
         mediaMetadata: MediaMetadata,
         block: (SongEntity) -> SongEntity = { it },
     ) {
-        if (insert(mediaMetadata.toSongEntity().let(block)) == -1L) return
+        val existing =
+            if (insert(mediaMetadata.toSongEntity().let(block)) == -1L) {
+                getSongByIdBlocking(mediaMetadata.id)
+            } else {
+                null
+            }
+        if (existing?.song?.isLocal == true) return
 
-        if (mediaMetadata.setVideoId != null) {
+        if (existing != null) {
+            val song = existing.song
+            val updatedSong =
+                song.copy(
+                    title =
+                        if (!song.titleOverride && (song.title.isBlank() || song.title == song.id)) {
+                            mediaMetadata.title.takeIf { it.isNotBlank() } ?: song.title
+                        } else {
+                            song.title
+                        },
+                    duration = mediaMetadata.duration.takeIf { song.duration <= 0 && it > 0 } ?: song.duration,
+                    thumbnailUrl = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: mediaMetadata.thumbnailUrl,
+                    albumId = song.albumId ?: mediaMetadata.album?.id,
+                    albumName =
+                        if (song.albumId == null || song.albumId == mediaMetadata.album?.id) {
+                            song.albumName?.takeIf { it.isNotBlank() } ?: mediaMetadata.album?.title
+                        } else {
+                            song.albumName
+                        },
+                    albumArtist = song.albumArtist ?: mediaMetadata.albumArtist,
+                    trackNumber = song.trackNumber ?: mediaMetadata.trackNumber,
+                    discNumber = song.discNumber ?: mediaMetadata.discNumber,
+                    year = song.year ?: mediaMetadata.year,
+                    explicit = song.explicit || mediaMetadata.explicit,
+                    isMusicVideo = song.isMusicVideo || mediaMetadata.isMusicVideo,
+                    isPodcast = song.isPodcast || mediaMetadata.isPodcast,
+                )
+            if (updatedSong != song) update(updatedSong)
+        }
+
+        if (existing == null && mediaMetadata.setVideoId != null) {
             insert(
                 SetVideoIdEntity(
                     videoId = mediaMetadata.id,
@@ -2061,16 +2100,25 @@ interface DatabaseDao {
             )
         }
 
-        mediaMetadata.artists.forEachIndexed { index, artist ->
-            val artistId = artist.id ?: artistByName(artist.name)?.id ?: ArtistEntity.generateArtistId()
+        if (existing?.artists?.any { it.name.isNotBlank() } == true) return
+        val artists = mediaMetadata.artists.filter { it.name.isNotBlank() }
+        if (artists.isEmpty()) return
+        if (existing != null) deleteSongArtistMaps(mediaMetadata.id)
 
-            insert(
-                ArtistEntity(
-                    id = artistId,
-                    name = artist.name,
-                    channelId = artist.id,
-                ),
-            )
+        artists.forEachIndexed { index, artist ->
+            val artistId = artist.id ?: artistByName(artist.name)?.id ?: ArtistEntity.generateArtistId()
+            val existingArtist = existing?.artists?.firstOrNull { it.id == artistId }
+            if (existingArtist != null && existingArtist.name.isBlank()) {
+                update(existingArtist.copy(name = artist.name))
+            } else {
+                insert(
+                    ArtistEntity(
+                        id = artistId,
+                        name = artist.name,
+                        channelId = artist.id,
+                    ),
+                )
+            }
 
             insert(
                 SongArtistMap(
@@ -2339,6 +2387,50 @@ interface DatabaseDao {
         updatedAt: Long,
         notFoundLyrics: String,
     ): Int
+
+    @Query(
+        """
+        UPDATE lyrics
+        SET lyrics = :lyrics, source = :source, updatedAt = :updatedAt
+        WHERE id = :id AND lyrics = :notFoundLyrics AND source = :remoteSource
+        """,
+    )
+    fun replaceRemoteNotFoundLyrics(
+        id: String,
+        lyrics: String,
+        source: String,
+        updatedAt: Long,
+        notFoundLyrics: String,
+        remoteSource: String,
+    ): Int
+
+    @Transaction
+    fun saveFetchedLyrics(
+        id: String,
+        lyrics: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    ) {
+        val source = LyricsEntity.Source.REMOTE.value
+        val insertedRowId =
+            insert(
+                LyricsEntity(
+                    id = id,
+                    lyrics = lyrics,
+                    source = source,
+                    updatedAt = updatedAt,
+                ),
+            )
+        if (insertedRowId == -1L) {
+            replaceRemoteNotFoundLyrics(
+                id = id,
+                lyrics = lyrics,
+                source = source,
+                updatedAt = updatedAt,
+                notFoundLyrics = LyricsEntity.LYRICS_NOT_FOUND,
+                remoteSource = source,
+            )
+        }
+    }
 
     @Transaction
     fun replaceLyricsIfAbsentOrNotFound(

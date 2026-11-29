@@ -94,6 +94,7 @@ import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AccountChannelHandleKey
 import moe.rukamori.archivetune.constants.AccountEmailKey
 import moe.rukamori.archivetune.constants.AccountNameKey
+import moe.rukamori.archivetune.constants.AccountSessionIndexKey
 import moe.rukamori.archivetune.constants.DataSyncIdKey
 import moe.rukamori.archivetune.constants.ForceSyncOnAccountSwitchKey
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
@@ -144,6 +145,7 @@ fun AccountSettings(
     val (innerTubeCookie, onInnerTubeCookieChange) = rememberPreference(InnerTubeCookieKey, "")
     val (visitorData, onVisitorDataChange) = rememberPreference(VisitorDataKey, "")
     val (dataSyncId, onDataSyncIdChange) = rememberPreference(DataSyncIdKey, "")
+    val (accountSessionIndex, _) = rememberPreference(AccountSessionIndexKey, -1)
     val (useLoginForBrowse, onUseLoginForBrowseChange) = rememberPreference(UseLoginForBrowse, true)
     val (ytmSync, onYtmSyncChange) = rememberPreference(YtmSyncKey, true)
     val (forceSyncOnAccountSwitch, onForceSyncOnAccountSwitchChange) =
@@ -200,6 +202,7 @@ fun AccountSettings(
                     dataSyncId = dataSyncId,
                     ytmSync = ytmSync,
                     selectedYtmPlaylists = selectedYtmPlaylists,
+                    accountIndex = accountSessionIndex.takeIf { it >= 0 },
                 )
             onSavedAccountsJsonChange(encodeSavedAccounts(existing + newAccount))
         }

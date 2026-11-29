@@ -97,7 +97,12 @@ import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 
 @SuppressLint("MutableCollectionMutableState")
 @Composable
-fun AlbumMenu(originalAlbum: Album, navController: NavController, onDismiss: () -> Unit) {
+fun AlbumMenu(
+  originalAlbum: Album,
+  navController: NavController,
+  onDismiss: () -> Unit,
+  onSelectSongs: (() -> Unit)? = null,
+) {
   val context = LocalContext.current
   val database = LocalDatabase.current
   val libraryActions = LocalSyncUtils.current.libraryActions
@@ -538,6 +543,20 @@ fun AlbumMenu(originalAlbum: Album, navController: NavController, onDismiss: () 
     )
 
     Column {
+      if (onSelectSongs != null) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_detail_select_songs)) },
+          leadingContent = {
+            Icon(painter = painterResource(R.drawable.select_all), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              onDismiss()
+              onSelectSongs()
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
       if (!isLocalAlbum) {
 
         MediaMenuRow(

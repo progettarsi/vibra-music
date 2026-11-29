@@ -17,7 +17,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -76,9 +76,11 @@ import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
 import kotlin.math.abs
@@ -162,7 +164,7 @@ fun HomeLargeGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +248,7 @@ fun HomeSongsCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(7.dp),
     ) {
         songs.forEach { song ->
@@ -260,12 +262,11 @@ fun HomeSongsCard(
                     Modifier
                         .fillMaxWidth()
                         .height(VibraDimens.RowHeight)
-                        .clip(rowShape)
-                        .background(if (pressed) VibraNoir.TappedSurface else Color.Transparent)
                         .combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
                             role = Role.Button,
+                            expansionShape = rowShape,
                             onClick = {
                                 haptics.press()
                                 song.onClick()
@@ -277,7 +278,9 @@ fun HomeSongsCard(
                                         long()
                                     }
                                 },
-                        ).padding(horizontal = 10.dp),
+                        ).clip(rowShape)
+                        .background(if (pressed) VibraNoir.TappedSurface else Color.Transparent)
+                        .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -342,7 +345,7 @@ fun HomeQuickGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -393,7 +396,7 @@ fun HomeMixGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = 18.dp)
+                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -461,16 +464,11 @@ private fun MixTile(
         modifier =
             modifier
                 .aspectRatio(1f)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(tileShape)
-                .background(entry.color)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
+                    expansionShape = tileShape,
                     onClick = {
                         haptics.press()
                         entry.onClick()
@@ -482,7 +480,11 @@ private fun MixTile(
                                 long()
                             }
                         },
-                ),
+                ).graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.clip(tileShape)
+                .background(entry.color),
         contentAlignment = Alignment.Center,
     ) {
         // Subtle atmospheric depth glaze so white outlines & centered text pop vibrantly
@@ -498,29 +500,32 @@ private fun MixTile(
         )
 
         // Pair of MD3 shapes on left & right sides: STROKE ONLY (thin crisp outline) at 40% opacity
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val shapeDiam = size.minDimension * if (large) 0.78f else 0.84f
-            val strokePx = (if (large) 2.2.dp else 1.6.dp).toPx()
-            val outline = motifShape.createOutline(Size(shapeDiam, shapeDiam), layoutDirection, this)
-            val strokeColor = Color.White.copy(alpha = 0.40f)
-            val strokeStyle = Stroke(width = strokePx)
-
-            // Left-side paired shape
-            withTransform({
-                translate(left = -shapeDiam * 0.44f, top = (size.height - shapeDiam) * 0.5f - size.height * 0.12f)
-                rotate(degrees = -14f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
-            }) {
-                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
-            }
-
-            // Right-side paired shape
-            withTransform({
-                translate(left = size.width - shapeDiam * 0.56f, top = (size.height - shapeDiam) * 0.5f + size.height * 0.12f)
-                rotate(degrees = 18f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
-            }) {
-                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
-            }
-        }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val shapeDiam = size.minDimension * if (large) 0.78f else 0.84f
+                        val strokePx = (if (large) 2.2.dp else 1.6.dp).toPx()
+                        val outline = motifShape.createOutline(Size(shapeDiam, shapeDiam), layoutDirection, this)
+                        val strokeColor = Color.White.copy(alpha = 0.40f)
+                        val strokeStyle = Stroke(width = strokePx)
+                        onDrawBehind {
+                            withTransform({
+                                translate(left = -shapeDiam * 0.44f, top = (size.height - shapeDiam) * 0.5f - size.height * 0.12f)
+                                rotate(degrees = -14f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
+                            }) {
+                                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
+                            }
+                            withTransform({
+                                translate(left = size.width - shapeDiam * 0.56f, top = (size.height - shapeDiam) * 0.5f + size.height * 0.12f)
+                                rotate(degrees = 18f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
+                            }) {
+                                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
+                            }
+                        }
+                    },
+        )
 
         Text(
             text = entry.label,
@@ -559,7 +564,7 @@ fun HomeQuadGridCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = outerShape, blurRadius = 18.dp)
+                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -639,7 +644,7 @@ fun HomeBlockPagerDeck(
             contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),
             pageSpacing = 10.dp,
             flingBehavior = weightedFling,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = 0,
             modifier =
                 Modifier
                     .fillMaxWidth()

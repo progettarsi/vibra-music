@@ -172,8 +172,8 @@ internal fun AvatarFlightOverlay(
     }
 }
 
-/** Size of the avatar inside the dock's leading button (unified with 70 dp Noir dock). */
-val DockAvatarSize = 70.dp
+/** Size of the avatar inside the dock's leading button (unified with 60 dp Noir dock). */
+val DockAvatarSize = 60.dp
 
 /** This polygon stretched so that its bounds are exactly the unit square, as a clip draws it. */
 private fun RoundedPolygon.fittedToUnitSquare(): RoundedPolygon {

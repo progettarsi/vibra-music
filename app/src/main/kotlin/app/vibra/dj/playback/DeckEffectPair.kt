@@ -55,6 +55,20 @@ internal class DeckEffectPair(
         return sessionId > 0 && chain.sessionId == sessionId && chain.equalizer != null
     }
 
+    fun probeCapabilities(sessionId: Int): EqCapabilities? {
+        latestCapabilities?.let { return it }
+        if (sessionId <= 0) return null
+        val eq = createEffect("Equalizer", sessionId) { Equalizer(0, sessionId) } ?: return null
+        return try {
+            readCapabilities(eq).also { caps ->
+                latestCapabilities = caps
+                onCapabilitiesUpdated(caps)
+            }
+        } finally {
+            runCatching { eq.release() }
+        }
+    }
+
     fun initializeForDeck(
         deckIndex: Int,
         sessionId: Int,
@@ -63,16 +77,21 @@ internal class DeckEffectPair(
         if (deckIndex !in chains.indices || sessionId <= 0) return false
         lastSettings = settings
         val chain = chains[deckIndex]
+        if (!settings.enabled) {
+            if (chain.equalizer != null || chain.bassBoost != null || chain.virtualizer != null || chain.loudnessEnhancer != null) {
+                chain.release()
+            }
+            return true
+        }
         if (chain.sessionId == sessionId && chain.equalizer != null) {
+            reconcileOptionalEffects(chain, sessionId, settings)
             applySettingsToChain(chain, settings)
             return true
         }
         chain.release()
         chain.sessionId = sessionId
         chain.equalizer = createEffect("Equalizer", sessionId) { Equalizer(0, sessionId) }
-        chain.bassBoost = createEffect("BassBoost", sessionId) { BassBoost(0, sessionId) }
-        chain.virtualizer = createEffect("Virtualizer", sessionId) { Virtualizer(0, sessionId) }
-        chain.loudnessEnhancer = createEffect("LoudnessEnhancer", sessionId) { LoudnessEnhancer(sessionId) }
+        reconcileOptionalEffects(chain, sessionId, settings)
 
         val eq = chain.equalizer
         if (eq != null && latestCapabilities == null) {
@@ -85,19 +104,62 @@ internal class DeckEffectPair(
 
     fun applySettings(settings: EqSettings) {
         lastSettings = settings
+        if (!settings.enabled) {
+            releaseInstancesOnly()
+            return
+        }
         for (chain in chains) {
-            if (chain.equalizer != null) {
+            val sid = chain.sessionId
+            if (sid > 0 && chain.equalizer != null) {
+                reconcileOptionalEffects(chain, sid, settings)
                 applySettingsToChain(chain, settings)
             }
         }
     }
 
-    fun releaseAll() {
+    fun releaseInstancesOnly() {
         for (chain in chains) {
             chain.release()
         }
+    }
+
+    fun releaseAll() {
+        releaseInstancesOnly()
         latestCapabilities = null
         onCapabilitiesUpdated(null)
+    }
+
+    private fun reconcileOptionalEffects(
+        chain: Chain,
+        sessionId: Int,
+        settings: EqSettings,
+    ) {
+        if (settings.bassBoostEnabled) {
+            if (chain.bassBoost == null) {
+                chain.bassBoost = createEffect("BassBoost", sessionId) { BassBoost(0, sessionId) }
+            }
+        } else {
+            runCatching { chain.bassBoost?.release() }
+            chain.bassBoost = null
+        }
+
+        if (settings.virtualizerEnabled) {
+            if (chain.virtualizer == null) {
+                chain.virtualizer = createEffect("Virtualizer", sessionId) { Virtualizer(0, sessionId) }
+            }
+        } else {
+            runCatching { chain.virtualizer?.release() }
+            chain.virtualizer = null
+        }
+
+        if (settings.autoHeadroomEnabled || settings.outputGainEnabled) {
+            if (chain.loudnessEnhancer == null) {
+                chain.loudnessEnhancer = createEffect("LoudnessEnhancer", sessionId) { LoudnessEnhancer(sessionId) }
+            }
+        } else {
+            runCatching { chain.loudnessEnhancer?.release() }
+            chain.loudnessEnhancer = null
+        }
     }
 
     private fun applySettingsToChain(chain: Chain, settings: EqSettings) {

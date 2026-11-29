@@ -218,13 +218,22 @@ class LyricsMenuViewModel
 
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    val lyrics = lyricsHelper.getLyrics(mediaMetadata, forceRefresh = true)
-                    database.withTransaction {
-                        replaceLyrics(
-                            id = mediaMetadata.id,
-                            lyrics = lyrics,
-                            source = LyricsEntity.Source.REMOTE.value,
-                        )
+                    val fetched = lyricsHelper.getFetchedLyrics(mediaMetadata, forceRefresh = true)
+                    if (fetched.shouldPersist) {
+                        val existing = database.lyrics(mediaMetadata.id).first()
+                        val shouldPreserveExisting =
+                            !fetched.isFound &&
+                                existing != null &&
+                                existing.lyrics != LyricsEntity.LYRICS_NOT_FOUND
+                        if (!shouldPreserveExisting) {
+                            database.withTransaction {
+                                replaceLyrics(
+                                    id = mediaMetadata.id,
+                                    lyrics = fetched.lyrics,
+                                    source = LyricsEntity.Source.REMOTE.value,
+                                )
+                            }
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e

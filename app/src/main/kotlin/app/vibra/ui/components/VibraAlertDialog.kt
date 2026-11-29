@@ -48,7 +48,17 @@ fun VibraAlertDialog(
     contentPadding = PaddingValues(0.dp),
     groupContent = false,
   ) {
-    MenuCard(Modifier.weight(1f, fill = false)) {
+    val inModalHost = LocalVibraModalHost.current != null
+    val cardModifier =
+      if (inModalHost) {
+        Modifier
+          .weight(1f, fill = false)
+          .fillMaxWidth()
+          .vibraGlassSurface(shape = shape, blurRadius = VibraBlurTokens.SurfaceBlur)
+      } else {
+        Modifier.weight(1f, fill = false).fillMaxWidth()
+      }
+    val cardBody: @Composable ColumnScope.() -> Unit = {
       Column(
         Modifier.fillMaxWidth().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -63,6 +73,18 @@ fun VibraAlertDialog(
         title?.let { ProvideTextStyle(MaterialTheme.typography.titleLarge) { it() } }
         text?.invoke()
       }
+    }
+    if (inModalHost) {
+      Column(modifier = cardModifier) {
+        ProvideVibraBlurStack(
+          addedBlur = VibraBlurTokens.SurfaceBlur,
+          addedTint = app.vibra.ui.theme.VibraNoir.Surface,
+        ) {
+          cardBody()
+        }
+      }
+    } else {
+      MenuCard(Modifier.weight(1f, fill = false), content = cardBody)
     }
     Row(
       Modifier.fillMaxWidth().padding(top = 10.dp),

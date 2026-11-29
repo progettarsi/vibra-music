@@ -61,8 +61,9 @@ data class PlainEdge(
 /**
  * What the backdrop takes from a picture: the [square] shown at the cover's slot, the plain
  * background colour continuing it above ([plainTop]) and below ([plainBottom]), if any, the
- * darkening behind the status bar ([topScrim]) and behind the title and controls
- * ([bottomScrim]), and the darkening the whole picture needs for white text ([dim]).
+ * veil behind the status bar ([topScrim]) and behind the title and controls ([bottomScrim]),
+ * whether each edge is bright enough to use dark ink ([lightTop], [lightBottom]) instead of a
+ * heavy dark scrim, and the darkening the whole picture needs for white lyrics text ([dim]).
  */
 @Immutable
 data class CoverCrop(
@@ -75,6 +76,8 @@ data class CoverCrop(
     val topSpread: Float = 0.2f,
     val bottomSpread: Float = 0.2f,
     val contentAspectRatio: Float? = null,
+    val lightTop: Boolean = false,
+    val lightBottom: Boolean = false,
 ) {
     companion object {
         /** The plain centre square, with the lightest darkening (no pixels to look at, e.g. a video). */
@@ -119,20 +122,36 @@ fun analyzeCover(
     val plainTop = plainEdge(grid, 0 until band, whole)
     val plainBottom = plainEdge(grid, n - band until n, whole)
 
-    // 4. Darkening behind the text, from what fills each area.
+    // 4. Scrim behind the text, from what fills each area.
+    // Bright edges (white or very light covers) switch to dark ink with a soft light veil
+    // instead of a heavy dark band.
     val centre = n / 4 until n - n / 4
     val topLuminance = behind(grid.meanLuminance(0 until (n * TopTextRows).roundToInt().coerceAtLeast(1), centre), plainTop)
     val bottomLuminance = behind(grid.meanLuminance((n * BottomTextFrom).roundToInt().coerceAtMost(n - 1) until n, centre), plainBottom)
+    val lightTop = topLuminance >= LightBackdropLuminance
+    val lightBottom = bottomLuminance >= LightBackdropLuminance
     return CoverCrop(
         square = square,
         plainTop = plainTop,
         plainBottom = plainBottom,
-        topScrim = dimFor(topLuminance).coerceIn(MinTopScrim, MaxTopScrim),
-        bottomScrim = dimFor(bottomLuminance).coerceIn(MinBottomScrim, MaxBottomScrim),
+        topScrim =
+            if (lightTop) {
+                lightVeilFor(topLuminance).coerceIn(MinLightTopScrim, MaxLightTopScrim)
+            } else {
+                dimFor(topLuminance).coerceIn(MinTopScrim, MaxTopScrim)
+            },
+        bottomScrim =
+            if (lightBottom) {
+                lightVeilFor(bottomLuminance).coerceIn(MinLightBottomScrim, MaxLightBottomScrim)
+            } else {
+                dimFor(bottomLuminance).coerceIn(MinBottomScrim, MaxBottomScrim)
+            },
         dim = dimFor(grid.meanLuminance(0 until n, 0 until n)),
         topSpread = grid.extensionSpread(0 until band, plainTop),
         bottomSpread = grid.extensionSpread(n - band until n, plainBottom),
         contentAspectRatio = if (width != height) area.width.toFloat() / area.height else null,
+        lightTop = lightTop,
+        lightBottom = lightBottom,
     )
 }
 
@@ -147,6 +166,17 @@ internal fun dimFor(luminance: Double): Float {
     val leaned = luminance * 1.15
     if (leaned <= TargetLuminance) return 0f
     return (1.0 - (TargetLuminance / leaned).pow(1.0 / 2.2)).toFloat().coerceIn(0f, MaxContrastDim)
+}
+
+/**
+ * Gentle light veil that lifts a bright backdrop of relative [luminance] up toward
+ * [LightTargetLuminance] so dark ink stays crisp without introducing a harsh grey band.
+ */
+internal fun lightVeilFor(luminance: Double): Float {
+    if (luminance >= LightTargetLuminance) return 0f
+    return ((LightTargetLuminance - luminance) / (1.0 - luminance).coerceAtLeast(0.05))
+        .toFloat()
+        .coerceIn(0f, MaxLightBottomScrim)
 }
 
 /**
@@ -409,6 +439,10 @@ private fun relativeLuminance(color: Color): Double =
 internal const val TargetLuminance = 0.16
 internal const val MaxContrastDim = 0.6f
 
+/** Relative luminance at or above which an edge switches to dark ink and a soft light veil. */
+internal const val LightBackdropLuminance = 0.55
+internal const val LightTargetLuminance = 0.74
+
 /** Darkening behind the status bar: always a little (white icons), at most this much. */
 internal const val MinTopScrim = 0.16f
 internal const val MaxTopScrim = 0.42f
@@ -416,6 +450,12 @@ internal const val MaxTopScrim = 0.42f
 /** Darkening behind the title and controls: always some, at most this much. */
 internal const val MinBottomScrim = 0.12f
 internal const val MaxBottomScrim = 0.56f
+
+/** Soft light veil on bright edges: barely there on pure white, gentle lift on light pastels. */
+internal const val MinLightTopScrim = 0.08f
+internal const val MaxLightTopScrim = 0.24f
+internal const val MinLightBottomScrim = 0.14f
+internal const val MaxLightBottomScrim = 0.34f
 
 /** The picture's rows behind the status bar (from the top) and behind the title (from this share down). */
 private const val TopTextRows = 0.2f

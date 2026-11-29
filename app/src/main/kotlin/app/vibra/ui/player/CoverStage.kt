@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -231,6 +232,8 @@ fun Modifier.coverEdgeFade(
     edge: () -> Float,
     bottomScrim: () -> Float = { 0f },
     titleFraction: () -> Float = { 1.06f },
+    lightBottom: () -> Boolean = { false },
+    bottomScrimColor: () -> Color = { Color.Black },
 ): Modifier {
     var lastEdge = Float.NaN
     var cachedEdgeBrush: Brush? = null
@@ -241,7 +244,20 @@ fun Modifier.coverEdgeFade(
             val scrim = bottomScrim() * (1f - e)
             if (scrim > 0.005f) {
                 val cover = Rect(Offset.Zero, size)
-                drawRect(Brush.verticalGradient(colorStops = scrimStops(cover, size.height, top = 0f, bottom = scrim, titleY = size.height * titleFraction())))
+                val light = lightBottom()
+                drawRect(
+                    Brush.verticalGradient(
+                        colorStops =
+                            bottomScrimStops(
+                                slot = cover,
+                                height = size.height,
+                                bottom = scrim,
+                                titleY = size.height * titleFraction(),
+                                light = light,
+                                color = if (light) bottomScrimColor() else Color.Black,
+                            ),
+                    ),
+                )
             }
             val edgeBrush =
                 if (cachedEdgeBrush != null && e == lastEdge) {
@@ -260,25 +276,25 @@ fun Modifier.coverEdgeFade(
 }
 
 /**
- * Colour stops over the cover's height: [colour] of the cover's opacity a (0 at the edges,
- * 1 between [EdgeFadeTop] and [EdgeFadeBottom]) eased with smootherstep.
+ * Colour stops over the cover's height: [colour] of the cover's opacity a (1 across the crisp
+ * upper ~68% from the very top edge, then dissolving smoothly across the bottom ~32% into the
+ * cover-tinted backdrop — matching the Album & Playlist detail backdrop dissolve).
  */
 private inline fun edgeRamp(colour: (Float) -> Color): Array<Pair<Float, Color>> =
-    Array(FadeSteps * 2 + 2) { i ->
-        if (i <= FadeSteps) {
-            val f = i / FadeSteps.toFloat()
-            (f * EdgeFadeTop).let { it to colour(coverOpacity(it)) }
+    Array(FadeSteps + 2) { i ->
+        if (i == 0) {
+            0f to colour(1f)
         } else {
-            val f = (i - FadeSteps - 1) / FadeSteps.toFloat()
-            (EdgeFadeBottom + f * (1f - EdgeFadeBottom)).let { it to colour(coverOpacity(it)) }
+            val f = (i - 1) / FadeSteps.toFloat()
+            val pos = EdgeFadeBottom + f * (1f - EdgeFadeBottom)
+            pos to colour(coverOpacity(pos))
         }
     }
 
-/** Solo i bordi estremi si dissolvono: il contenuto centrale del quadrato rimane intatto. */
+/** Upper ~68% stays 100% crisp from the top edge; bottom ~32% dissolves smoothly (Album/Playlist curve). */
 internal fun coverOpacity(fraction: Float): Float = when {
-    fraction < EdgeFadeTop -> smootherstep(fraction / EdgeFadeTop)
-    fraction > EdgeFadeBottom -> smootherstep((1f - fraction) / (1f - EdgeFadeBottom))
-    else -> 1f
+    fraction <= EdgeFadeBottom -> 1f
+    else -> smootherstep((1f - fraction) / (1f - EdgeFadeBottom))
 }
 
 /** 0..1 → 0..1 with zero slope at both ends. */
@@ -487,7 +503,22 @@ class BackdropBaker internal constructor(
             val small = IntSize((size.width * BakeScale).roundToInt().coerceAtLeast(1), (size.height * BakeScale).roundToInt().coerceAtLeast(1))
             val blur = with(density) { BackdropBlur.toPx() }
             root.record(density, LayoutDirection.Ltr, small) {
-                drawBackdrop(pictureLayer, slot, size.toSize(), BakeScale, blur, crop.plainTop, crop.plainBottom, crop.topScrim, crop.bottomScrim, titleY, crop.topSpread, crop.bottomSpread) { rect, source ->
+                drawBackdrop(
+                    pictureLayer = pictureLayer,
+                    slot = slot,
+                    canvas = size.toSize(),
+                    surfaceScale = BakeScale,
+                    blur = blur,
+                    plainTop = crop.plainTop,
+                    plainBottom = crop.plainBottom,
+                    topScrim = crop.topScrim,
+                    bottomScrim = crop.bottomScrim,
+                    titleY = titleY,
+                    topSpread = crop.topSpread,
+                    bottomSpread = crop.bottomSpread,
+                    lightTop = crop.lightTop,
+                    lightBottom = crop.lightBottom,
+                ) { rect, source ->
                     drawImage(
                         image,
                         srcOffset = IntOffset(
@@ -535,6 +566,8 @@ internal fun DrawScope.drawBackdrop(
     titleY: Float,
     topSpread: Float = 0.2f,
     bottomSpread: Float = 0.2f,
+    lightTop: Boolean = false,
+    lightBottom: Boolean = false,
     picture: DrawScope.(Rect, Rect) -> Unit,
 ) = scale(surfaceScale, Offset.Zero) {
     val small = IntSize((canvas.width * surfaceScale).roundToInt().coerceAtLeast(1), (canvas.height * surfaceScale).roundToInt().coerceAtLeast(1))
@@ -547,7 +580,17 @@ internal fun DrawScope.drawBackdrop(
     }
     scale(1f / surfaceScale, Offset.Zero) { drawLayer(pictureLayer) }
     drawPlainSides(slot, canvas, plainTop, plainBottom)
-    drawBackdropScrims(slot, canvas, topScrim, bottomScrim, titleY)
+    drawBackdropScrims(
+        slot = slot,
+        canvas = canvas,
+        top = topScrim,
+        bottom = bottomScrim,
+        titleY = titleY,
+        lightTop = lightTop,
+        lightBottom = lightBottom,
+        topColor = if (lightTop) lightScrimColor(plainTop) else Color.Black,
+        bottomColor = if (lightBottom) lightScrimColor(plainBottom) else Color.Black,
+    )
 }
 
 /** A plain background's colour above and below the cover, reaching under the cover's dissolving edges. */
@@ -573,10 +616,14 @@ private fun DrawScope.drawPlainSides(
     }
 }
 
+/** Light veil colour: keeps warm/pastel plain covers tinted instead of bleaching them stark white. */
+internal fun lightScrimColor(plain: PlainEdge?): Color =
+    if (plain != null) lerp(plain.color, Color.White, 0.35f) else Color.White
+
 /**
- * Darkening where text sits, on a [canvas] with the cover at [slot]: [top] under the status
- * bar and [bottom] behind the title and controls (see [scrimAlpha]). Nowhere else: the
- * picture keeps its own brightness.
+ * Veil where text sits, on a [canvas] with the cover at [slot]: [top] under the status
+ * bar and [bottom] behind the title and controls (see [scrimAlpha]). Bright edges use a
+ * gentle, wide light veil instead of a heavy dark band.
  */
 internal fun DrawScope.drawBackdropScrims(
     slot: Rect,
@@ -584,8 +631,31 @@ internal fun DrawScope.drawBackdropScrims(
     top: Float,
     bottom: Float,
     titleY: Float,
+    lightTop: Boolean = false,
+    lightBottom: Boolean = false,
+    topColor: Color = if (lightTop) Color.White else Color.Black,
+    bottomColor: Color = if (lightBottom) Color.White else Color.Black,
 ) {
-    drawRect(Brush.verticalGradient(colorStops = scrimStops(slot, canvas.height, top, bottom, titleY), startY = 0f, endY = canvas.height), size = canvas)
+    if (top > 0.001f && slot.top > 0f) {
+        drawRect(
+            Brush.verticalGradient(
+                colorStops = topScrimStops(slot, canvas.height, top, topColor),
+                startY = 0f,
+                endY = canvas.height,
+            ),
+            size = canvas,
+        )
+    }
+    if (bottom > 0.001f) {
+        drawRect(
+            Brush.verticalGradient(
+                colorStops = bottomScrimStops(slot, canvas.height, bottom, titleY, lightBottom, bottomColor),
+                startY = 0f,
+                endY = canvas.height,
+            ),
+            size = canvas,
+        )
+    }
 }
 
 /** Rampa più ampia dal profilo SVG, con intensità all'85% e ancora sul titolo misurato. */
@@ -596,49 +666,91 @@ internal fun scrimAlpha(
     top: Float,
     bottom: Float,
     titleY: Float = slot.bottom + slot.height * 0.06f,
+    lightBottom: Boolean = false,
 ): Float {
-    val upper = if (slot.top > 0f) top * (1f - smootherstep(y / slot.top)) else 0f
-    val title = titleY.coerceAtLeast(1f)
-    val from = title - slot.height * BottomScrimLead
-    val to = title + slot.height * BottomScrimTail
-    // Profilo dello SVG: crescita lenta all'inizio, senza gradini tra gli stop.
-    val lower = bottom * BottomScrimOpacity * backdropGradient((y.coerceIn(0f, height) - from) / (to - from))
+    val upper = topScrimAlpha(y, slot, top)
+    val lower = bottomScrimAlpha(y, slot, height, bottom, titleY, lightBottom)
     return 1f - (1f - upper) * (1f - lower.coerceAtMost(1f))
 }
 
-private fun scrimStops(
+private fun topScrimAlpha(
+    y: Float,
+    slot: Rect,
+    top: Float,
+): Float = if (slot.top > 0f) top * (1f - smootherstep(y / slot.top)) else 0f
+
+private fun bottomScrimAlpha(
+    y: Float,
+    slot: Rect,
+    height: Float,
+    bottom: Float,
+    titleY: Float,
+    lightBottom: Boolean,
+): Float {
+    val title = titleY.coerceAtLeast(1f)
+    return if (lightBottom) {
+        val from = title - slot.height * LightBottomScrimLead
+        val to = title + slot.height * LightBottomScrimTail
+        bottom * smootherstep((y.coerceIn(0f, height) - from) / (to - from))
+    } else {
+        val from = title - slot.height * BottomScrimLead
+        val to = title + slot.height * BottomScrimTail
+        // Profilo dello SVG: crescita lenta all'inizio, senza gradini tra gli stop.
+        bottom * BottomScrimOpacity * backdropGradient((y.coerceIn(0f, height) - from) / (to - from))
+    }
+}
+
+private fun topScrimStops(
     slot: Rect,
     height: Float,
     top: Float,
-    bottom: Float,
-    titleY: Float,
+    color: Color,
 ): Array<Pair<Float, Color>> {
-    // Il titolo può stare fuori dalla superficie della copertina: non anticipare la rampa
-    // tagliandone l'ancora al fondo del quadrato. Solo gli stop di disegno vengono limitati.
-    val title = titleY.coerceAtLeast(1f)
-    val from = title - slot.height * BottomScrimLead
-    val to = title + slot.height * BottomScrimTail
     val ys =
         buildList {
             add(0f)
             if (slot.top > 0f) for (i in 0..FadeSteps) add(slot.top * i / FadeSteps)
+            add(height)
+        }
+    return alphaStops(ys, height, color) { y -> topScrimAlpha(y, slot, top) }
+}
+
+private fun bottomScrimStops(
+    slot: Rect,
+    height: Float,
+    bottom: Float,
+    titleY: Float,
+    light: Boolean,
+    color: Color,
+): Array<Pair<Float, Color>> {
+    // Il titolo può stare fuori dalla superficie della copertina: non anticipare la rampa
+    // tagliandone l'ancora al fondo del quadrato. Solo gli stop di disegno vengono limitati.
+    val title = titleY.coerceAtLeast(1f)
+    val lead = if (light) LightBottomScrimLead else BottomScrimLead
+    val tail = if (light) LightBottomScrimTail else BottomScrimTail
+    val from = title - slot.height * lead
+    val to = title + slot.height * tail
+    val ys =
+        buildList {
+            add(0f)
             for (i in 0..FadeSteps) add(from + (to - from) * i / FadeSteps)
             add(height)
         }
-    return alphaStops(ys, height) { y -> scrimAlpha(y, slot, height, top, bottom, titleY) }
+    return alphaStops(ys, height, color) { y -> bottomScrimAlpha(y, slot, height, bottom, titleY, light) }
 }
 
-/** Gradient stops over [height] with black of [alpha] at each of [ys] (kept within the canvas). */
+/** Gradient stops over [height] with [color] of [alpha] at each of [ys] (kept within the canvas). */
 private inline fun alphaStops(
     ys: List<Float>,
     height: Float,
+    color: Color = Color.Black,
     alpha: (Float) -> Float,
 ): Array<Pair<Float, Color>> =
     ys
         .map { it.coerceIn(0f, height) }
         .distinct()
         .sorted()
-        .map { y -> (y / height) to Color.Black.copy(alpha = alpha(y).coerceIn(0f, 1f)) }
+        .map { y -> (y / height) to color.copy(alpha = alpha(y).coerceIn(0f, 1f)) }
         .toTypedArray()
 
 /**
@@ -680,8 +792,11 @@ fun NeighbourCover(
         .offset { IntOffset(slot.left.roundToInt(), slot.top.roundToInt()) }
         .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
         .then(if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) Modifier.coverEdgeFade(
-            edge = { 0f }, bottomScrim = { crop?.bottomScrim ?: 0f },
+            edge = { 0f },
+            bottomScrim = { crop?.bottomScrim ?: 0f },
             titleFraction = { titleY?.let { (it - slot.top) / slot.height } ?: 1.06f },
+            lightBottom = { crop?.lightBottom == true },
+            bottomScrimColor = { lightScrimColor(crop?.plainBottom) },
         ) else Modifier)
         .drawWithContent {
             content.record { this@drawWithContent.drawContent() }
@@ -768,6 +883,10 @@ private const val BottomScrimLead = 0.22f
 /** La rampa prosegue sotto il titolo, invece di concentrarsi tutta prima del testo. */
 private const val BottomScrimTail = 0.03f
 
+/** Rampa molto più ampia e morbida per la velatura chiara sulle copertine bianche. */
+private const val LightBottomScrimLead = 0.34f
+private const val LightBottomScrimTail = 0.14f
+
 /** How far (share of the cover's height) a plain side's colour reaches under the cover. */
 private const val PlainOverlap = 0.3f
 
@@ -783,9 +902,8 @@ private const val MaxBakes = 6
 /** Stops per eased ramp (sampled finely enough to look continuous). */
 private const val FadeSteps = 12
 
-/** Where a full-bleed cover's top is fully opaque, and where its bottom starts to fade. */
-private const val EdgeFadeTop = 0.08f
-private const val EdgeFadeBottom = 0.90f
+/** Where a full-bleed cover starts its silky bottom dissolve into the backdrop (Album/Playlist ~68%). */
+private const val EdgeFadeBottom = 0.68f
 
 /** Opacità relativa richiesta da Augusto; lo SVG guida la curva, non una tinta fissa. */
 internal const val BottomScrimOpacity = 0.85f

@@ -26,6 +26,11 @@ object VibraNoir {
     val TappedSurface = Color(0x991F1F1F) // 60%
     val SurfaceStroke = Color(0x1AFFFFFF) // 10%
     val HairlineDivider = Color(0x14FFFFFF) // 8%
+    val BadgeFill = Color(0x1EFFFFFF) // 12% subtle circular icon badge
+    val SearchGlassFill = Surface // Unified 60% Noir glass surface over blurred search backdrop
+    val SearchGlassStrokeTop = SurfaceStroke // Unified 10% glass perimeter stroke
+    val SearchGlassStrokeBottom = SurfaceStroke // Unified 10% glass perimeter stroke
+    val SearchActionButtonFill = Surface // Unified 60% Noir glass circle inside Top Result
     val Scrim = Color(0x73000000) // 45%
 
     val Danger = Color(0xFFFF6B6B)
@@ -36,13 +41,19 @@ object VibraNoir {
     val MixGreen = Color(0xFF1DD960)
     val MixPurple = Color(0xFF8A38F5)
 
-    // Search Mood shape colors (spec / search)
-    val MoodEnergy = Color(0xFFFF6B4A)
-    val MoodGasing = Color(0xFFFF4D63)
-    val MoodChill = Color(0xFF4AA8FF)
-    val MoodFocus = Color(0xFF9B7BFF)
-    val MoodLateNight = Color(0xFF3D5AFE)
-    val MoodFeelGood = Color(0xFF1DD960)
+    // Search Mood shape luminous pastel-to-white gradients (spec / search)
+    val MoodEnergy = Color(0xFFC992FF)
+    val MoodEnergyHighlight = Color(0xFFFAF5FF)
+    val MoodGasing = Color(0xFFFF98C0)
+    val MoodGasingHighlight = Color(0xFFFFF4F8)
+    val MoodChill = Color(0xFF7DC6FF)
+    val MoodChillHighlight = Color(0xFFF0F8FF)
+    val MoodFocus = Color(0xFF939BFF)
+    val MoodFocusHighlight = Color(0xFFF3F4FF)
+    val MoodLateNight = Color(0xFF818CF8)
+    val MoodLateNightHighlight = Color(0xFFEEF2FF)
+    val MoodFeelGood = Color(0xFF72E6AE)
+    val MoodFeelGoodHighlight = Color(0xFFF0FFF7)
 
     // Statistics charge progression (carica: 10% / 50% / 100%)
     val ChargeLow = Color(0x55FFFFFF)

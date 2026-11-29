@@ -26,11 +26,14 @@ import androidx.compose.ui.platform.LocalGraphicsContext
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalPageMotion
 import app.vibra.ui.shell.PagePose
+import app.vibra.ui.theme.WindowCornerPixels
 
 /** A visible instance, never an entity ID shared by several list occurrences. */
 class ExpansionSource internal constructor(internal val owner: String, internal val id: String) {
     internal var color = Color.Transparent
     internal var cornerRadius: () -> Float? = { null }
+    internal var cornerRadii: () -> WindowCornerPixels? = { null }
+    internal var fullPill: () -> Boolean = { false }
     internal val focus = FocusRequester()
     internal var coordinates: LayoutCoordinates? = null
     internal val bounds: Rect? get() = coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
@@ -41,6 +44,20 @@ class ExpansionSource internal constructor(internal val owner: String, internal 
                 it.width > 0f && it.height > 0f && bounds.contains(it.center)
             } == true
         }
+}
+
+/**
+ * Optional host so a component whose `clickable` modifier sits inside `.clip(...)` (e.g. [VibraRow])
+ * can place [expansionSource] and the return-landing transform on its outer container.
+ */
+internal val LocalHostedExpansionSource = compositionLocalOf<ExpansionSource?> { null }
+
+@Composable
+fun ExpansionSourceHost(content: @Composable (Modifier) -> Unit) {
+    val source = rememberExpansionSource()
+    CompositionLocalProvider(LocalHostedExpansionSource provides source) {
+        content(Modifier.expansionSource(source))
+    }
 }
 
 data class OpeningMediaPreview(
@@ -57,6 +74,8 @@ class ExpansionSession internal constructor(
     val entry: String,
     initialProgress: Float = 0f,
     internal val originCornerPx: Float = 0f,
+    internal val originCorners: WindowCornerPixels = WindowCornerPixels.uniform(originCornerPx),
+    internal val fullPillOrigin: Boolean = false,
     internal val returning: Boolean = false,
 ) {
     internal var source by mutableStateOf(source)
@@ -113,6 +132,24 @@ internal fun Modifier.expansionSource(source: ExpansionSource?): Modifier = comp
     }
     this.focusRequester(source.focus).onGloballyPositioned {
         source.coordinates = it
+    }.graphicsLayer {
+        val session = motion.expansion
+        if (session != null && session.returning && session.source === source) {
+            val origin = source.bounds ?: session.bounds
+            val window = motion.window
+            if (window.width > 0 && window.height > 0) {
+                val pose =
+                    ExpansionPose.returnLanding(
+                        origin = origin,
+                        window = Size(window.width.toFloat(), window.height.toFloat()),
+                        progress = session.progress().coerceIn(0f, 1f),
+                    )
+                scaleX = pose.scale
+                scaleY = pose.scale
+                translationX = pose.translationX
+                translationY = pose.translationY
+            }
+        }
     }.drawWithContent {
         val session = motion.expansion
         if (session?.source !== source) { drawContent(); return@drawWithContent }
@@ -153,24 +190,49 @@ internal fun Modifier.expandingClick(
     shape: Shape? = null,
     build: @Composable Modifier.(() -> Unit) -> Modifier,
 ): Modifier = composed {
-    val source = rememberExpansionSource()
+    val hosted = LocalHostedExpansionSource.current
+    val source = hosted ?: rememberExpansionSource()
     val motion = LocalPageMotion.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     source?.color = color
-    source?.cornerRadius = {
-        val size = source?.coordinates?.size
-        if (shape == null || size == null) {
+    source?.cornerRadii = {
+        val size = source.coordinates?.size
+        if (shape == null || size == null || size.width <= 0 || size.height <= 0) {
             null
         } else {
             when (val outline = shape.createOutline(Size(size.width.toFloat(), size.height.toFloat()), direction, density)) {
-                is Outline.Rectangle -> 0f
-                is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
+                is Outline.Rectangle -> WindowCornerPixels.uniform(0f)
+                is Outline.Rounded -> {
+                    val rr = outline.roundRect
+                    WindowCornerPixels(
+                        topLeft = rr.topLeftCornerRadius.x,
+                        topRight = rr.topRightCornerRadius.x,
+                        bottomRight = rr.bottomRightCornerRadius.x,
+                        bottomLeft = rr.bottomLeftCornerRadius.x,
+                    )
+                }
                 is Outline.Generic -> null
             }
         }
     }
-    this.expansionSource(source).build {
+    source?.fullPill = {
+        val size = source.coordinates?.size
+        val radii = source.cornerRadii()
+        if (size == null || radii == null || size.width <= 0 || size.height <= 0) {
+            false
+        } else {
+            val halfMin = minOf(size.width, size.height) / 2f
+            val threshold = (halfMin - 1f).coerceAtLeast(1f)
+            radii.topLeft >= threshold &&
+                radii.topRight >= threshold &&
+                radii.bottomRight >= threshold &&
+                radii.bottomLeft >= threshold
+        }
+    }
+    source?.cornerRadius = { source.cornerRadii()?.topLeft }
+    val sourceMod = if (hosted != null) this else this.expansionSource(source)
+    sourceMod.build {
         if (source != null) motion?.prepareExpansion(source)
         onClick()
     }
@@ -191,8 +253,9 @@ fun ExpansionOverlay(session: ExpansionSession?, offset: () -> Offset, modifier:
             if (layer == null && session.parts.isEmpty()) return@Canvas
             if (!session.overlayDrawing) session.overlayDrawing = true
 
-            // PageFrame owns the surface. Give the card a visible, bounded zoom inside it.
-            val alpha = ExpansionPose.sourceAlpha(p)
+            // PageFrame owns the surface and dissolves cleanly on return directly into the live card
+            // underneath, so only draw the captured source card snapshot while opening.
+            val alpha = if (session.returning) 0f else ExpansionPose.sourceAlpha(p)
             val windowOffset = offset()
             if (layer != null && alpha > 0f) {
                 val start = session.bounds.translate(-windowOffset)
@@ -203,7 +266,14 @@ fun ExpansionOverlay(session: ExpansionSession?, offset: () -> Offset, modifier:
                 val visible = Rect(frame.center - Offset(halfWidth, halfHeight), frame.center + Offset(halfWidth, halfHeight))
                 val origin = visible.topLeft + (session.layerOrigin - session.bounds.topLeft) * factor
                 clip.reset()
-                clip.addRoundRect(corners.roundRect(frame, session.originCornerPx, p))
+                clip.addRoundRect(
+                    corners.roundRect(
+                        rect = frame,
+                        from = session.originCorners,
+                        progress = p,
+                        fullPillOrigin = session.fullPillOrigin,
+                    ),
+                )
                 clipPath(clip) {
                     clipRect(visible.left, visible.top, visible.right, visible.bottom) {
                         translate(origin.x, origin.y) {
@@ -388,7 +458,21 @@ fun Modifier.expansionElement(
     }
 }
 
+@Immutable
+internal data class ReturnLandingPose(
+    val scale: Float,
+    val translationX: Float,
+    val translationY: Float,
+) {
+    companion object {
+        val Rest = ReturnLandingPose(scale = 1f, translationX = 0f, translationY = 0f)
+    }
+}
+
 internal object ExpansionPose {
+    /** Progress window near the end of close where the destination element visibly settles into place. */
+    const val ReturnLandingSpan = 0.44f
+
     fun interpolate(from: Rect, to: Rect, p: Float): Rect = Rect(
         from.left + (to.left - from.left)*p, from.top + (to.top - from.top)*p,
         from.right + (to.right - from.right)*p, from.bottom + (to.bottom - from.bottom)*p,
@@ -400,6 +484,37 @@ internal object ExpansionPose {
 
     fun sourceScale(source: Size, frame: Size, progress: Float): Float =
         minOf(maxOf(frame.width / source.width, frame.height / source.height), 1f + progress * 2f)
+
+    /**
+     * Gentle landing follow for the destination element during close: as the closing page dissolves
+     * near [ReturnLandingSpan] -> 0, the target card scales down slightly and glides along the exact
+     * shrinking trajectory into its resting bounds instead of sitting static.
+     */
+    fun returnLanding(
+        origin: Rect,
+        window: Size,
+        progress: Float,
+    ): ReturnLandingPose {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0.0005f || origin.width <= 0f || origin.height <= 0f || window.width <= 0f || window.height <= 0f) {
+            return ReturnLandingPose.Rest
+        }
+        val u = (p / ReturnLandingSpan).coerceIn(0f, 1f)
+        // Soft ease-out ceiling so near p = 0 the card inherits the exact closing spring deceleration.
+        val eased = u * (2f - u)
+        val roomScaleX = (window.width / origin.width - 1f).coerceAtLeast(0f)
+        val maxExtraScale = minOf(0.14f, maxOf(0.045f, roomScaleX * 0.28f))
+        val scale = 1f + maxExtraScale * eased
+
+        // Compute the shrinking page's center at the clamped landing progress so direction matches 1:1.
+        val effectiveP = p.coerceAtMost(ReturnLandingSpan)
+        val frame = PagePose.originRect(origin, window, effectiveP)
+        val maxShiftX = minOf(origin.width * 0.20f, window.width * 0.055f)
+        val maxShiftY = minOf(origin.height * 0.24f, window.height * 0.032f)
+        val tx = ((frame.center.x - origin.center.x) * 0.28f).coerceIn(-maxShiftX, maxShiftX)
+        val ty = ((frame.center.y - origin.center.y) * 0.28f).coerceIn(-maxShiftY, maxShiftY)
+        return ReturnLandingPose(scale = scale, translationX = tx, translationY = ty)
+    }
 }
 
 private const val PairingLimit = 0.55f

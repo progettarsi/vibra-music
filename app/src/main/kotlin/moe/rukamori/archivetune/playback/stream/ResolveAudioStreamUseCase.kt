@@ -323,7 +323,7 @@ class ResolveAudioStreamUseCase
             cache.entries.removeIf { it.value.url == url }
         }
 
-        /** Records a fresh native URL rejection and evicts this account/binding from the cache. */
+        /** Records a fresh native URL rejection and evicts streams minted by that generator. */
         fun reportRejectedStream(url: String): Boolean = synchronized(inFlightLock) {
             reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
         }
@@ -471,12 +471,13 @@ class PlaybackSessionReset @Inject constructor() {
 internal fun <K> reportRejectedCachedStream(
     url: String,
     cache: MutableMap<K, ResolvedAudioStream>,
-    report: (String, GvsPoTokenBinding) -> Unit,
+    report: (Long, GvsPoTokenBinding) -> Unit,
 ): Boolean {
     if (YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) return false
     val rejected = cache.values.firstOrNull { it.url == url && it.source == StreamSource.YOUTUBEI } ?: return false
     val binding = rejected.gvsPoTokenBinding ?: return false
-    report(rejected.authFingerprint, binding)
-    cache.entries.removeIf { it.value.authFingerprint == rejected.authFingerprint && it.value.gvsPoTokenBinding == binding }
+    val generation = rejected.gvsPoTokenMinterGeneration ?: return false
+    report(generation, binding)
+    cache.entries.removeIf { it.value.gvsPoTokenMinterGeneration == generation }
     return true
 }

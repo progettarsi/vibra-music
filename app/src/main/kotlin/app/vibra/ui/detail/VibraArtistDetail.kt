@@ -1,0 +1,1888 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+@file:OptIn(ExperimentalFoundationApi::class)
+
+package app.vibra.ui.detail
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import app.vibra.canvas.AppleArtistArt
+import app.vibra.canvas.ArtistSignature
+import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.MediaCardKind
+import app.vibra.ui.components.ProvideVibraBlurStack
+import app.vibra.ui.components.SmallArtworkPx
+import app.vibra.ui.components.VibraAlbumCover
+import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraBlurredHeader
+import app.vibra.ui.components.VibraCollapsibleGlassPillButton
+import app.vibra.ui.components.VibraCollapsibleHeaderState
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraGlassIconButton
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.components.VibraSkeletonBox
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberSkeletonAlpha
+import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
+import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
+import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
+import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.expansionElement
+import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
+import coil3.compose.AsyncImage
+import dev.chrisbanes.haze.hazeSource
+import kotlin.math.roundToInt
+import moe.rukamori.archivetune.LocalAnimationsDisabled
+import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
+import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
+
+/** Backdrop base color propagated so Artist frosted glass surfaces blend into the portrait tint. */
+internal val LocalArtistBackdropColor = compositionLocalOf { VibraNoir.Back }
+
+private val ArtistGlassFill = VibraNoir.Surface
+private val ArtistGlassTappedFill = VibraNoir.TappedSurface
+private val ArtistGlassFallbackFill = VibraNoir.SurfaceFallback
+
+/**
+ * Unified Noir glass card surface with live 20 dp Haze background blur (`HazePerformanceMode.Performance`)
+ * sampling the portrait backdrop (Layer 0) and behind-content hero controls (Layer 0.5).
+ */
+fun Modifier.artistGlassSurface(
+    shape: Shape,
+    @Suppress("UNUSED_PARAMETER") blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
+    tint: Color = ArtistGlassFill,
+    fallbackTint: Color = ArtistGlassFallbackFill,
+    enabled: Boolean = true,
+): Modifier =
+    this.vibraGlassSurface(
+        shape = shape,
+        blurRadius = VibraBlurTokens.SurfaceBlur,
+        tint = tint,
+        fallbackTint = fallbackTint,
+        enabled = enabled,
+    )
+
+/** Compact, reference-faithful 19 sp Bold section header for the Artist screen. */
+@Composable
+fun ArtistSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            style =
+                MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 19.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                ),
+            color = VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+        )
+        if (actionLabel != null && onActionClick != null) {
+            Text(
+                text = actionLabel,
+                style =
+                    MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                color = VibraNoir.Muted,
+                modifier =
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onActionClick)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** Data displayed inside the featured "Latest release" frosted Noir glass card. */
+@Immutable
+data class ArtistLatestReleaseCardModel(
+    val id: String,
+    val title: String,
+    val artistName: String,
+    val thumbnailUrl: String?,
+    val year: Int?,
+    val subtitleSuffix: String? = null,
+)
+
+/** Row entry inside the fixed 4-track frosted glass Popular card. */
+@Immutable
+data class ArtistPopularTrackEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnailUrl: String?,
+    val durationText: String?,
+    val isExplicit: Boolean,
+    val isActive: Boolean,
+    val isPlaying: Boolean,
+    val onClick: () -> Unit,
+    val onLongClick: () -> Unit,
+)
+
+/** Tile displayed inside the 1+2+link Discography bento grid. */
+@Immutable
+data class ArtistDiscographyTile(
+    val id: String,
+    val title: String,
+    val subtitle: String?,
+    val artworkUrl: String?,
+    val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)? = null,
+)
+
+/**
+ * Dense, fluid Noir Moderno scaffold for the Artist screen:
+ * - Always opens directly in expanded Hero state (`0f`) — never flashes scrolled on cold open.
+ * - Portrait-tinted Noir backdrop + subtle pre-blurred portrait atmosphere extending behind
+ *   the upper feed so every glass card (`Latest release`, `Popular`, `More albums →`, `About`)
+ *   refracts real 20 px Haze background blur (`vibraGlassSurface`).
+ * - Auto DJ-style blur-dissolve transitions (`VibraAutoDjBlurCrossfade`) for text, signature,
+ *   portrait upgrades (`YouTube -> Apple`), and portrait-to-video handoff (`ArtistHeroVideoSurface`).
+ */
+@Composable
+fun VibraArtistDetailScaffold(
+    artistName: String,
+    monthlyListenersText: String?,
+    fallbackThumbnailUrl: String?,
+    appleArt: AppleArtistArt?,
+    signature: ArtistSignature?,
+    listState: LazyListState,
+    isFollowing: Boolean,
+    canFollow: Boolean,
+    onBack: () -> Unit,
+    onBackLongClick: (() -> Unit)?,
+    onMoreClick: (() -> Unit)?,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    onToggleFollow: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    snackbarHost: (@Composable () -> Unit)? = null,
+    content: LazyListScope.() -> Unit,
+) {
+    val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
+    val openingPreview = LocalPageFlight.current?.openingMediaPreview()
+    val effectiveHeroUrl = appleArt?.heroUrl ?: fallbackThumbnailUrl ?: openingPreview?.thumbnailUrl
+    val tintedBackColor =
+        rememberMediaDetailBackdropColor(
+            artworkUrl = effectiveHeroUrl,
+            fallback = VibraNoir.Back,
+            tintStrength = 0.44f,
+        )
+    val compactHeight = 70.dp
+
+    val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+
+    BoxWithConstraints(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(tintedBackColor),
+    ) {
+        val viewportWidth = maxWidth
+        // Dense Figma-exact Hero rhythm (~304–336 dp) so Latest release + Popular are immediately visible
+        val heroHeight = (maxHeight * 0.375f).coerceIn(302.dp, 338.dp)
+        val morphDistance = (heroHeight - compactHeight).coerceAtLeast(160.dp)
+        val headerState =
+            rememberVibraCollapsibleHeaderState(
+                listState = listState,
+                morphDistance = morphDistance,
+                enabled = true,
+            )
+
+        val heroAboveFeed by remember(headerState) {
+            derivedStateOf { headerState.progress < 0.015f }
+        }
+        val showBehindHero by remember(headerState) {
+            derivedStateOf { headerState.progress < 0.45f }
+        }
+
+        CompositionLocalProvider(
+            LocalArtistBackdropColor provides tintedBackColor,
+            LocalVibraHazeState provides scrollFeedHaze,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraCollapsibleHeaderPointerWatcher(headerState),
+            ) {
+                // Layer 0 (zIndex = 0f): Luminous full-viewport portrait atmosphere + crisp/video hero
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(0f)
+                            .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                ) {
+                    ArtistHeroBackdrop(
+                        portraitUrl = effectiveHeroUrl,
+                        fallbackPortraitUrl = fallbackThumbnailUrl,
+                        videoUrl = appleArt?.videoUrl,
+                        heroPhotoHeight = heroHeight + topPadding - 18.dp,
+                        tintedBackColor = tintedBackColor,
+                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        isLoading = isLoading,
+                    )
+                }
+
+                // Layer 0.5 (zIndex = 0.5f in Haze): Hero caption & Play/Shuffle/Follow action row.
+                // Sits above LazyColumn at rest for native clicks; drops behind Layer 1 on scroll so
+                // frosted glass cards slide OVER and live-blur them.
+                if (showBehindHero) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(if (heroAboveFeed) 1.5f else 0f)
+                                .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                    ) {
+                        ArtistBehindHeroContent(
+                            topPadding = topPadding,
+                            heroHeight = heroHeight,
+                            artistName = artistName,
+                            monthlyListenersText = monthlyListenersText,
+                            hasSignature = signature?.bitmap != null,
+                            headerState = headerState,
+                            isLoading = isLoading,
+                            isFollowing = isFollowing,
+                            canFollow = canFollow,
+                            onPlay = onPlay,
+                            onShuffle = onShuffle,
+                            onToggleFollow = onToggleFollow,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
+                }
+
+                // Layer 1 (zIndex = 1f): Scrolling Artist feed (cards blur Layer 0 + Layer 0.5)
+                val feedList: @Composable (Modifier) -> Unit = { travelMod ->
+                    LazyColumn(
+                        state = listState,
+                        contentPadding =
+                            PaddingValues(
+                                start = VibraDimens.Gutter,
+                                end = VibraDimens.Gutter,
+                                top = topPadding,
+                                bottom = bottomPadding + 24.dp,
+                            ),
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .nestedScroll(headerState.nestedScrollConnection)
+                                .then(travelMod),
+                    ) {
+                        item(key = "artist_header_spacer") {
+                            Spacer(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .vibraCollapsibleHeaderSpacer(
+                                        state = headerState,
+                                        compactHeight = compactHeight,
+                                        morphDistance = morphDistance,
+                                    ),
+                            )
+                        }
+                        content()
+                    }
+                }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(1f)
+                            .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                ) {
+                    if (onRefresh != null) {
+                        VibraPullToRefresh(
+                            isRefreshing = isRefreshing,
+                            onRefresh = onRefresh,
+                        ) { travel, _ ->
+                            feedList(travel)
+                        }
+                    } else {
+                        feedList(Modifier)
+                    }
+                }
+
+                // Layer 2 (zIndex = 2f): Choreographed Morphing Artist TopBar (blurs Layer 0 + 0.5 + 1)
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .zIndex(2f),
+                ) {
+                    MorphingArtistHeader(
+                        viewportWidth = viewportWidth,
+                        topPadding = topPadding,
+                        heroHeight = heroHeight,
+                        tintedBackColor = tintedBackColor,
+                        artistName = artistName,
+                        avatarUrl = effectiveHeroUrl,
+                        signature = signature,
+                        headerState = headerState,
+                        isLoading = isLoading,
+                        onBack = onBack,
+                        onBackLongClick = onBackLongClick,
+                        onExpandToHero = { headerState.expandToHero() },
+                        onMoreClick = onMoreClick,
+                    )
+                }
+
+                snackbarHost?.let { host ->
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).zIndex(3f)) {
+                        host()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistHeroBackdrop(
+    portraitUrl: String?,
+    fallbackPortraitUrl: String?,
+    videoUrl: String?,
+    heroPhotoHeight: Dp,
+    tintedBackColor: Color,
+    scrollProgress: () -> Float,
+    isLoading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val flight = LocalPageFlight.current
+    val openingPreview = flight?.openingMediaPreview()
+    // Always retain the last loaded painter across URL upgrades (even when opened without an
+    // openingPreview, e.g. from Search/Player/Album) so portrait swaps never flash a placeholder.
+    val retainedArtwork = remember { mutableStateOf(openingPreview?.painter) }
+    val artworkSizePx = ArtistHeroPx
+    val realBlur = rememberRealBlurEnabled()
+    val animationsDisabled = LocalAnimationsDisabled.current
+    val density = LocalDensity.current
+    val swapBlurPx = with(density) { 12.dp.toPx() }
+    val enterBlurPx = with(density) { 8.dp.toPx() }
+
+    var videoRendered by remember(videoUrl) { mutableStateOf(false) }
+    val softenFoot = !videoRendered && realBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val resolvedPortrait = portraitUrl ?: fallbackPortraitUrl ?: openingPreview?.thumbnailUrl
+
+    // Smooth blur + dissolve on initial async portrait load (when opened without shared preview)
+    val initialReveal =
+        remember(openingPreview != null) {
+            Animatable(if (openingPreview != null || animationsDisabled) 1f else 0f)
+        }
+    LaunchedEffect(resolvedPortrait != null, animationsDisabled) {
+        if (resolvedPortrait != null && initialReveal.value < 1f) {
+            if (animationsDisabled) {
+                initialReveal.snapTo(1f)
+            } else {
+                initialReveal.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            }
+        }
+    }
+
+    // Smooth blur + dissolve crossfade when portrait upgrades (e.g. YouTube photo -> Apple Music HD portrait).
+    // Hold the previous portrait steady until the upgraded image actually finishes decoding so the
+    // transition never dissolves out into an empty/fallback frame while the HD portrait downloads.
+    var currentPortrait by remember { mutableStateOf(resolvedPortrait) }
+    var previousPortrait by remember { mutableStateOf<String?>(null) }
+    var loadedPortraitUrl by remember { mutableStateOf<String?>(null) }
+    var pendingSwapUrl by remember { mutableStateOf<String?>(null) }
+    val portraitSwap = remember { Animatable(1f) }
+    LaunchedEffect(resolvedPortrait, animationsDisabled) {
+        if (resolvedPortrait == currentPortrait) return@LaunchedEffect
+        if (animationsDisabled || currentPortrait.isNullOrBlank()) {
+            previousPortrait = null
+            pendingSwapUrl = null
+            currentPortrait = resolvedPortrait
+            portraitSwap.snapTo(1f)
+        } else {
+            if (previousPortrait == null) {
+                previousPortrait = currentPortrait
+            }
+            currentPortrait = resolvedPortrait
+            pendingSwapUrl = resolvedPortrait
+            portraitSwap.snapTo(0f)
+        }
+    }
+    LaunchedEffect(pendingSwapUrl, loadedPortraitUrl, animationsDisabled) {
+        val target = pendingSwapUrl ?: return@LaunchedEffect
+        if (loadedPortraitUrl != target) return@LaunchedEffect
+        if (animationsDisabled) {
+            portraitSwap.snapTo(1f)
+        } else {
+            portraitSwap.animateTo(1f, tween(durationMillis = 540, easing = FastOutSlowInEasing))
+        }
+        previousPortrait = null
+        pendingSwapUrl = null
+    }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(tintedBackColor),
+    ) {
+        // Full-viewport pre-blurred luminous portrait atmosphere behind the entire feed so
+        // translucent frosted glass cards visibly catch portrait light & color at 0 GPU blur cost!
+        if (!resolvedPortrait.isNullOrBlank()) {
+            VibraBlurredHeader(
+                imageUrls = listOf(resolvedPortrait),
+                height = heroPhotoHeight + 480.dp,
+                backColor = tintedBackColor,
+                tintAlpha = 0.16f,
+                blurRadius = 32,
+                fallbackGradientColors = listOf(tintedBackColor, tintedBackColor),
+                modifier =
+                    Modifier.graphicsLayer {
+                        val p = scrollProgress().coerceIn(0f, 1f)
+                        translationY = -p * 42.dp.toPx()
+                        alpha = (0.72f - p * 0.22f).coerceIn(0.40f, 0.72f) * initialReveal.value
+                    },
+            )
+            // Controlled luminosity veil: keeps rich portrait glow visible behind upper/middle glass cards
+            // while preserving deep Noir readability and bottom harmony.
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to tintedBackColor.copy(alpha = 0.10f),
+                                0.34f to tintedBackColor.copy(alpha = 0.44f),
+                                0.68f to tintedBackColor.copy(alpha = 0.62f),
+                                1.00f to tintedBackColor.copy(alpha = 0.82f),
+                            ),
+                        ),
+            )
+        }
+
+        // Crisp full-bleed hero portrait + animated HLS video seamlessly dissolving into the atmosphere
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(heroPhotoHeight + 18.dp)
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                        val p = scrollProgress().coerceIn(0f, 1f)
+                        translationY = -p * 56.dp.toPx()
+                        alpha = (1f - p * 0.92f).coerceIn(0f, 1f) * initialReveal.value
+                    }.drawWithContent {
+                        drawContent()
+                        drawRect(
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.24f),
+                                0.18f to Color.Transparent,
+                                0.52f to Color.Transparent,
+                                0.74f to tintedBackColor.copy(alpha = 0.48f),
+                                0.90f to tintedBackColor.copy(alpha = 0.80f),
+                                1.00f to tintedBackColor.copy(alpha = 0.92f),
+                            ),
+                        )
+                        drawRect(
+                            brush =
+                                Brush.verticalGradient(
+                                    0.00f to Color.White,
+                                    0.70f to Color.White,
+                                    0.86f to Color.White.copy(alpha = 0.38f),
+                                    0.96f to Color.White.copy(alpha = 0.06f),
+                                    1.00f to Color.Transparent,
+                                ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+        ) {
+            // Outgoing portrait dissolving out with soft blur during YouTube -> Apple upgrade
+            val prevUrl = previousPortrait
+            if (!prevUrl.isNullOrBlank() && portraitSwap.value < 0.999f) {
+                key("prev_portrait_$prevUrl") {
+                    VibraArtwork(
+                        url = prevUrl,
+                        shape = RectangleShape,
+                        fallbackIcon = R.drawable.artist,
+                        sizePx = artworkSizePx,
+                        ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
+                        participateInExpansionFlight = false,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val t = portraitSwap.value
+                                    alpha = (1f - t).coerceIn(0f, 1f)
+                                    renderEffect = cachedDetailBlurEffect(t * swapBlurPx)
+                                },
+                    )
+                }
+            }
+
+            // Active static portrait dissolving cleanly from soft blur -> sharp
+            VibraArtwork(
+                url = currentPortrait,
+                shape = RectangleShape,
+                fallbackIcon = R.drawable.artist,
+                sizePx = artworkSizePx,
+                placeholderUrl = openingPreview?.thumbnailUrl,
+                placeholderSizePx = openingPreview?.sizePx,
+                ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
+                participateInExpansionFlight = false,
+                retainedPainter = retainedArtwork,
+                onLoaded = { loadedPortraitUrl = currentPortrait },
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val swapT = portraitSwap.value
+                            val enterT = initialReveal.value
+                            if (prevUrl != null && swapT < 0.995f) {
+                                alpha = swapT
+                                val s = 1.02f - 0.02f * swapT
+                                scaleX = s
+                                scaleY = s
+                                renderEffect = cachedDetailBlurEffect((1f - swapT) * swapBlurPx)
+                            } else if (enterT < 0.995f) {
+                                val s = 1.025f - 0.025f * enterT
+                                scaleX = s
+                                scaleY = s
+                                renderEffect = cachedDetailBlurEffect((1f - enterT) * enterBlurPx)
+                            }
+                        },
+            )
+
+            // Animated looping portrait video overlaid silently with blur-dissolve on first frame
+            ArtistHeroVideoSurface(
+                videoUrl = videoUrl,
+                isActive = { scrollProgress() < 0.85f },
+                onRenderedChanged = { videoRendered = it },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistBehindHeroContent(
+    topPadding: Dp,
+    heroHeight: Dp,
+    artistName: String,
+    monthlyListenersText: String?,
+    hasSignature: Boolean,
+    headerState: VibraCollapsibleHeaderState,
+    isLoading: Boolean,
+    isFollowing: Boolean,
+    canFollow: Boolean,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    onToggleFollow: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val statusTopPx = with(density) { topPadding.toPx() }
+    val actionButtonHeight = 44.dp
+    val actionsStartY = statusTopPx + with(density) { (heroHeight - 54.dp).toPx() }
+    val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 23.dp.toPx() }
+    val subtitleEndY = subtitleStartY - with(density) { 18.dp.toPx() }
+
+    val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
+    val heroInteractive by remember(headerState, isLoading) {
+        derivedStateOf { !isLoading && headerState.progress < 0.08f }
+    }
+    val artistKindLabel = stringResource(R.string.vibra_search_kind_artist)
+    val heroCaptionWithSignature =
+        if (artistName.isNotBlank()) "$artistName · $artistKindLabel" else artistKindLabel
+    val heroCaptionWithoutSignature =
+        if (!monthlyListenersText.isNullOrBlank()) {
+            "$artistKindLabel · $monthlyListenersText"
+        } else {
+            artistKindLabel
+        }
+    val skeletonAlpha = rememberSkeletonAlpha()
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        // Hero Caption with Auto DJ blur-dissolve (passes behind scrolling cards)
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = VibraDimens.Gutter)
+                    .offset {
+                        val t = scrollProgress()
+                        IntOffset(0, lerpFloat(subtitleStartY, subtitleEndY, t).roundToInt())
+                    }.graphicsLayer {
+                        val t = scrollProgress()
+                        alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                    },
+        ) {
+            val captionKey =
+                when {
+                    isLoading && monthlyListenersText.isNullOrBlank() && !hasSignature -> HeroCaptionState.Loading
+                    hasSignature -> HeroCaptionState.Centered(heroCaptionWithSignature)
+                    else -> HeroCaptionState.Left(heroCaptionWithoutSignature)
+                }
+            VibraAutoDjBlurCrossfade(
+                targetState = captionKey,
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart,
+                maxBlur = 7.dp,
+                drift = 6.dp,
+                durationMs = 420,
+            ) { state ->
+                when (state) {
+                    HeroCaptionState.Loading -> {
+                        VibraSkeletonBox(
+                            shape = CircleShape,
+                            alpha = skeletonAlpha * 0.45f,
+                            modifier = Modifier.width(136.dp).height(13.dp),
+                        )
+                    }
+
+                    is HeroCaptionState.Centered -> {
+                        Text(
+                            text = state.text,
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            color = VibraNoir.Accent.copy(alpha = 0.78f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    is HeroCaptionState.Left -> {
+                        Text(
+                            text = state.text,
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            color = VibraNoir.Accent.copy(alpha = 0.80f),
+                            textAlign = TextAlign.Start,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hero Action Row: sleek 44 dp glass pills `[▶ Play] [🔀]` left, `[👤+ Follow / ✓ Following]` right
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = VibraDimens.Gutter)
+                    .offset {
+                        val t = scrollProgress()
+                        IntOffset(0, lerpFloat(actionsStartY, actionsEndY, t).roundToInt())
+                    }.graphicsLayer {
+                        val t = scrollProgress()
+                        alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                    },
+        ) {
+            VibraAutoDjBlurCrossfade(
+                targetState = isLoading,
+                modifier = Modifier.fillMaxWidth(),
+                maxBlur = 7.dp,
+                drift = 6.dp,
+                durationMs = 380,
+            ) { loading ->
+                if (loading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(92.dp)
+                                    .height(actionButtonHeight)
+                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp),
+                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(actionButtonHeight)
+                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(102.dp)
+                                    .height(actionButtonHeight)
+                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp),
+                        )
+                    }
+                } else if (onPlay != null || onShuffle != null || (canFollow && onToggleFollow != null)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onPlay != null) {
+                            VibraGlassPillButton(
+                                text = stringResource(R.string.play),
+                                icon = VibraIcons.Play,
+                                height = actionButtonHeight,
+                                iconSize = 16.dp,
+                                useRealBlur = true,
+                                enabled = heroInteractive,
+                                onClick = onPlay,
+                            )
+                        }
+                        if (onShuffle != null) {
+                            VibraGlassIconButton(
+                                icon = VibraIcons.Shuffle,
+                                contentDescription = stringResource(R.string.shuffle),
+                                size = actionButtonHeight,
+                                iconSize = 17.dp,
+                                useRealBlur = true,
+                                enabled = heroInteractive,
+                                onClick = onShuffle,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (canFollow && onToggleFollow != null) {
+                            VibraGlassPillButton(
+                                text =
+                                    stringResource(
+                                        if (isFollowing) R.string.vibra_artist_following else R.string.vibra_artist_follow,
+                                    ),
+                                icon = if (isFollowing) VibraIcons.Check else VibraIcons.UserPlus,
+                                height = actionButtonHeight,
+                                iconSize = 16.dp,
+                                useRealBlur = true,
+                                enabled = heroInteractive,
+                                onClick = onToggleFollow,
+                                modifier = Modifier.animateContentSize(Liquid.spatial()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MorphingArtistHeader(
+    viewportWidth: Dp,
+    topPadding: Dp,
+    heroHeight: Dp,
+    tintedBackColor: Color,
+    artistName: String,
+    avatarUrl: String?,
+    signature: ArtistSignature?,
+    headerState: VibraCollapsibleHeaderState,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onBackLongClick: (() -> Unit)?,
+    onExpandToHero: () -> Unit,
+    onMoreClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val animationsDisabled = LocalAnimationsDisabled.current
+    val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+    val viewportWidthPx = with(density) { viewportWidth.toPx() }
+    val statusTopPx = with(density) { topPadding.toPx() }
+    val titleBlurPx = with(density) { 10.dp.toPx() }
+
+    // 48 dp TopBar rail midline (statusTop + 10 dp + 24 dp = statusTop + 34 dp)
+    val railTopPx = statusTopPx + with(density) { 10.dp.toPx() }
+    val railCenterY = railTopPx + with(density) { (VibraDimens.TopBarButtonHeight * 0.5f).toPx() }
+
+    val compactBtnPx = with(density) { VibraDimens.TopBarButtonHeight.toPx() }
+    val minSlotGapPx = with(density) { 12.dp.toPx() }
+    val avatarSize = 28.dp
+    val avatarSizePx = with(density) { avatarSize.toPx() }
+    val avatarGapPx = with(density) { 8.dp.toPx() }
+
+    val actionsStartY = statusTopPx + with(density) { (heroHeight - 54.dp).toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 23.dp.toPx() }
+
+    // Auto DJ-style blur-dissolve between Text Hero (0f) <-> Signature Hero (1f) with ZERO snap!
+    val signatureBitmap = signature?.bitmap
+    val hasSignature = signature != null && signatureBitmap != null
+    val signatureReveal by animateFloatAsState(
+        targetValue = if (hasSignature) 1f else 0f,
+        animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 480, easing = FastOutSlowInEasing),
+        label = "artistSignatureBlend",
+    )
+
+    var heroTitleWidthPx by remember { mutableIntStateOf(0) }
+    var compactTitleWidthPx by remember { mutableIntStateOf(0) }
+
+    val hasRightButton = onMoreClick != null
+    val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
+    val rightBoundX = viewportWidthPx - gutterPx - (if (hasRightButton) compactBtnPx + minSlotGapPx else 0f)
+    val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
+    val maxTitleW = (availableCenterW - avatarSizePx - avatarGapPx).coerceAtLeast(48f)
+
+    val targetTitleScale = 17f / 32f
+    val effectiveScale =
+        if (heroTitleWidthPx > 0 && heroTitleWidthPx * targetTitleScale > maxTitleW) {
+            (maxTitleW / heroTitleWidthPx).coerceIn(0.36f, targetTitleScale)
+        } else {
+            targetTitleScale
+        }
+    val collapsedTitleW =
+        if (hasSignature) {
+            compactTitleWidthPx.toFloat().coerceAtMost(maxTitleW)
+        } else {
+            heroTitleWidthPx * effectiveScale
+        }
+    val collapsedGroupW = avatarSizePx + avatarGapPx + collapsedTitleW
+    val maxGroupX = (rightBoundX - collapsedGroupW).coerceAtLeast(leftBoundX)
+    val avatarEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(leftBoundX, maxGroupX)
+    val avatarEndY = railCenterY - avatarSizePx * 0.5f
+
+    // Without signature: LEFT-ALIGNED at gutterPx, sitting tightly 2 dp above caption
+    val heroTitleStartX = gutterPx
+    val heroTitleAnchorBottomY = subtitleStartY - with(density) { 2.dp.toPx() }
+
+    // ALWAYS follows headerState.progress directly (0f on initial open — NEVER jumps from 1f!)
+    val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
+    val topBarInteractive by remember(headerState) {
+        derivedStateOf { headerState.progress > 0.5f }
+    }
+    val skeletonAlpha = rememberSkeletonAlpha()
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
+        // Masked hardware 15 dp top edge blur & portrait-tinted Noir dissolve (appears smoothly on scroll)
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = topPadding + 124.dp,
+            backColor = tintedBackColor,
+            visibilityAlpha = scrollProgress,
+        )
+
+        // Slot 1 (Left): `< Back` glass pill collapsing smoothly into a 48 dp `[<]` circle
+        Box(
+            modifier =
+                Modifier.offset {
+                    IntOffset(gutterPx.roundToInt(), railTopPx.roundToInt())
+                },
+        ) {
+            ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = tintedBackColor) {
+                VibraCollapsibleGlassPillButton(
+                    text = stringResource(R.string.vibra_back),
+                    icon = VibraIcons.Back,
+                    onClick = onBack,
+                    onLongClick = onBackLongClick,
+                    collapseProgress = scrollProgress,
+                    expandedHeight = VibraDimens.TopBarButtonHeight,
+                    compactSize = VibraDimens.TopBarButtonHeight,
+                    iconSize = 18.dp,
+                    useRealBlur = true,
+                )
+            }
+        }
+
+        // Slot 3 (Right): `⋯` 48 dp glass circle ALWAYS anchored on the TopBar rail (zero pop-in asymmetry)
+        if (onMoreClick != null) {
+            val moreAlpha by animateFloatAsState(
+                targetValue = if (isLoading) 0.55f else 1f,
+                animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 280),
+                label = "artistMoreAlpha",
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            IntOffset((-gutterPx).roundToInt(), railTopPx.roundToInt())
+                        }.graphicsLayer {
+                            alpha = moreAlpha
+                        },
+            ) {
+                ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = tintedBackColor) {
+                    VibraGlassIconButton(
+                        icon = VibraIcons.MenuDots,
+                        contentDescription = stringResource(R.string.vibra_more),
+                        onClick = onMoreClick,
+                        enabled = !isLoading,
+                        size = VibraDimens.TopBarButtonHeight,
+                        iconSize = 20.dp,
+                        useRealBlur = true,
+                    )
+                }
+            }
+        }
+
+        // Slot 2a (Center Mini-Avatar): 28 dp circular artist avatar arriving beside title on scroll
+        if (artistName.isNotEmpty()) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(avatarSize)
+                        .graphicsLayer {
+                            val t = scrollProgress()
+                            val reveal = ((t - 0.34f) / 0.66f).coerceIn(0f, 1f)
+                            translationX = avatarEndX
+                            translationY = avatarEndY + (1f - reveal) * 10.dp.toPx()
+                            val s = lerpFloat(1.14f, 1f, reveal)
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (collapsedTitleW > 0f) reveal else 0f
+                        }.clip(CircleShape)
+                        .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = topBarInteractive,
+                            onClick = onExpandToHero,
+                        ),
+            ) {
+                VibraArtwork(
+                    url = avatarUrl,
+                    shape = CircleShape,
+                    sizePx = SmallArtworkPx,
+                    fallbackIcon = R.drawable.artist,
+                    participateInExpansionFlight = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // Hero Handwritten Signature — enters with Auto DJ blur-dissolve (blur 10dp -> 0dp, scale 0.95 -> 1.0)
+        if (signatureBitmap != null && signatureReveal > 0.005f) {
+            val aspect = signature.aspect.coerceIn(0.45f, 5.5f)
+            val maxSigHeightPx = with(density) { 74.dp.toPx() }
+            val maxSigWidthPx = (viewportWidthPx * 0.62f).coerceAtMost(with(density) { 232.dp.toPx() })
+            val sigH = minOf(maxSigWidthPx / aspect, maxSigHeightPx).roundToInt().coerceAtLeast(1)
+            val sigW = (sigH * aspect).roundToInt().coerceAtLeast(1)
+            val sigStartX = (viewportWidthPx - sigW) * 0.5f
+            val sigStartY = subtitleStartY - with(density) { 6.dp.toPx() } - sigH
+
+            Image(
+                bitmap = signatureBitmap,
+                contentDescription = artistName,
+                contentScale = ContentScale.Fit,
+                modifier =
+                    Modifier
+                        .layout { measurable, _ ->
+                            val placeable = measurable.measure(Constraints.fixed(sigW, sigH))
+                            layout(sigW, sigH) { placeable.place(0, 0) }
+                        }.graphicsLayer {
+                            val t = scrollProgress()
+                            val scrollFade = (1f - t * 3.4f).coerceIn(0f, 1f)
+                            val enter = signatureReveal
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            translationX = sigStartX
+                            translationY = sigStartY + (1f - enter) * 10.dp.toPx() - t * 24.dp.toPx()
+                            val s = lerpFloat(0.955f, 1f, enter) * lerpFloat(1f, 0.85f, t)
+                            scaleX = s
+                            scaleY = s
+                            alpha = enter * scrollFade
+                            renderEffect =
+                                if (enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
+                        },
+            )
+        }
+
+        // Slot 2b (Title):
+        //  • Auto DJ blur-dissolve between skeleton pill (when no preview name yet) and 32 sp Bold title
+        //  • Morphs smoothly into TopBar rail on scroll, and blur-dissolves out if signature arrives!
+        if (signatureReveal < 0.995f) {
+            val titleMaxWidth = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp)
+            Box(
+                modifier =
+                    Modifier
+                        .widthIn(max = titleMaxWidth)
+                        .onSizeChanged {
+                            if (heroTitleWidthPx != it.width) heroTitleWidthPx = it.width
+                        }.graphicsLayer {
+                            val t = scrollProgress()
+                            val outFactor = signatureReveal * (1f - t)
+                            val measuredW = size.width
+                            val measuredH = size.height
+                            val liveScale =
+                                if (measuredW > 0f && measuredW * targetTitleScale > maxTitleW) {
+                                    (maxTitleW / measuredW).coerceIn(0.36f, targetTitleScale)
+                                } else {
+                                    targetTitleScale
+                                }
+                            val liveGroupW = avatarSizePx + avatarGapPx + measuredW * liveScale
+                            val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
+                            val liveAvatarEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
+                            val liveTitleEndX = liveAvatarEndX + avatarSizePx + avatarGapPx
+                            val liveStartY = heroTitleAnchorBottomY - measuredH
+                            val liveEndY = railCenterY - measuredH * 0.5f
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            translationX = lerpFloat(heroTitleStartX, liveTitleEndX, t)
+                            translationY = lerpFloat(liveStartY, liveEndY, t) - outFactor * 10.dp.toPx()
+                            val s = lerpFloat(1f, liveScale, t) * (1f - 0.035f * outFactor)
+                            scaleX = s
+                            scaleY = s
+                            alpha = (1f - outFactor).coerceIn(0f, 1f)
+                            renderEffect =
+                                if (outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
+                        }.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = topBarInteractive && artistName.isNotEmpty(),
+                            onClick = onExpandToHero,
+                        ),
+            ) {
+                VibraAutoDjBlurCrossfade(
+                    targetState = artistName.ifBlank { null },
+                    contentAlignment = Alignment.CenterStart,
+                    maxBlur = 8.dp,
+                    drift = 7.dp,
+                    durationMs = 420,
+                ) { resolvedTitle ->
+                    if (resolvedTitle == null) {
+                        VibraSkeletonBox(
+                            shape = CircleShape,
+                            alpha = skeletonAlpha * 0.55f,
+                            modifier = Modifier.width(172.dp).height(32.dp),
+                        )
+                    } else {
+                        Text(
+                            text = resolvedTitle,
+                            style =
+                                MaterialTheme.typography.headlineLarge.copy(
+                                    fontSize = 32.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 36.sp,
+                                    letterSpacing = (-0.4).sp,
+                                ),
+                            color = VibraNoir.Accent,
+                            textAlign = TextAlign.Start,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact TopBar title layer when signature owns the hero (glides cleanly into rail on scroll)
+        if (artistName.isNotEmpty() && signatureReveal > 0.005f) {
+            Text(
+                text = artistName,
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                color = VibraNoir.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .widthIn(max = with(density) { maxTitleW.toDp() })
+                        .onSizeChanged {
+                            if (compactTitleWidthPx != it.width) compactTitleWidthPx = it.width
+                        }.graphicsLayer {
+                            val t = scrollProgress()
+                            val reveal = ((t - 0.34f) / 0.66f).coerceIn(0f, 1f)
+                            val liveTitleW = size.width.coerceAtMost(maxTitleW)
+                            val liveGroupW = avatarSizePx + avatarGapPx + liveTitleW
+                            val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
+                            val liveAvatarEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
+                            translationX = liveAvatarEndX + avatarSizePx + avatarGapPx
+                            translationY = (railCenterY - size.height * 0.5f) + (1f - reveal) * 10.dp.toPx()
+                            alpha = reveal * signatureReveal
+                        }.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = topBarInteractive,
+                            onClick = onExpandToHero,
+                        ).semantics { heading() },
+            )
+        }
+    }
+}
+
+@Immutable
+private sealed interface HeroCaptionState {
+    data object Loading : HeroCaptionState
+
+    data class Centered(val text: String) : HeroCaptionState
+
+    data class Left(val text: String) : HeroCaptionState
+}
+
+/**
+ * Dense, real-glass ("Superfici/Vetro" 24 dp blur + 42% translucent charcoal + specular rim)
+ * "Latest release" card (`96 dp` cover, `112 dp` total height).
+ */
+@Composable
+fun ArtistLatestReleaseCard(
+    release: ArtistLatestReleaseCardModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "latestReleaseScale",
+    )
+    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val coverShape = remember { RoundedCornerShape(14.dp) }
+    val fill = if (pressed) ArtistGlassTappedFill else ArtistGlassFill
+    val metaLine =
+        remember(release.year, release.subtitleSuffix) {
+            listOfNotNull(
+                release.subtitleSuffix?.takeIf { it.isNotBlank() },
+                release.year?.toString(),
+            ).joinToString(" · ")
+        }
+
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    expansionShape = cardShape,
+                    onClick = {
+                        haptics.press()
+                        onClick()
+                    },
+                    onLongClick =
+                        onLongClick?.let { long ->
+                            {
+                                haptics.longPress()
+                                long()
+                            }
+                        },
+                ).graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.artistGlassSurface(shape = cardShape, blurRadius = 24.dp, tint = fill)
+                .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(96.dp)
+                    .clip(coverShape)
+                    .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape),
+        ) {
+            VibraArtwork(
+                url = release.thumbnailUrl,
+                shape = coverShape,
+                sizePx = 420,
+                fallbackIcon = R.drawable.album,
+                ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = release.title,
+                style =
+                    MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 19.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                color = VibraNoir.Accent,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.expansionElement(release.title, "title"),
+            )
+            if (release.artistName.isNotBlank()) {
+                Text(
+                    text = release.artistName,
+                    style =
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    color = VibraNoir.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (metaLine.isNotBlank()) {
+                Text(
+                    text = metaLine,
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    color = VibraNoir.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Single frosted Noir glass card (real 24 dp Haze blur on ONE outer surface, zero per-row blur!)
+ * holding the fixed 4-track "Popular" list (`52 dp` dense rows) — matches Figma & reference 1:1.
+ */
+@Composable
+fun ArtistPopularGlassCard(
+    tracks: List<ArtistPopularTrackEntry>,
+    modifier: Modifier = Modifier,
+) {
+    if (tracks.isEmpty()) return
+    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val rowShape = remember { RoundedCornerShape(14.dp) }
+    val thumbShape = remember { RoundedCornerShape(10.dp) }
+    val haptics = rememberVibraHaptics()
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .artistGlassSurface(shape = cardShape, blurRadius = 24.dp)
+                .padding(5.dp),
+    ) {
+        tracks.forEach { track ->
+            val interactionSource = remember(track.id) { MutableInteractionSource() }
+            val pressed by interactionSource.collectIsPressedAsState()
+            val innerBg by animateColorAsState(
+                targetValue =
+                    when {
+                        pressed -> ArtistGlassTappedFill
+                        track.isActive -> Color.White.copy(alpha = 0.08f)
+                        else -> Color.Transparent
+                    },
+                animationSpec = Liquid.effects(),
+                label = "popularRowBg",
+            )
+
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(rowShape)
+                        .background(innerBg)
+                        .combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.press()
+                                track.onClick()
+                            },
+                            onLongClick = {
+                                haptics.longPress()
+                                track.onLongClick()
+                            },
+                        ).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(38.dp)
+                            .clip(thumbShape)
+                            .border(0.75.dp, VibraNoir.SurfaceStroke, thumbShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VibraArtwork(
+                        url = track.thumbnailUrl,
+                        shape = thumbShape,
+                        sizePx = SmallArtworkPx,
+                        fallbackIcon = R.drawable.music_note,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (track.isActive) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.48f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(if (track.isPlaying) VibraIcons.Pause else VibraIcons.Play),
+                                contentDescription = null,
+                                tint = VibraNoir.Accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = track.title,
+                        style =
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (track.subtitle.isNotBlank() || track.isExplicit) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (track.isExplicit) {
+                                Icon(
+                                    painter = painterResource(R.drawable.explicit),
+                                    contentDescription = null,
+                                    tint = VibraNoir.Secondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            if (track.subtitle.isNotBlank()) {
+                                Text(
+                                    text = track.subtitle,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
+                                    color = VibraNoir.Secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!track.durationText.isNullOrBlank()) {
+                    Text(
+                        text = track.durationText,
+                        style =
+                            MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        color = VibraNoir.Accent.copy(alpha = 0.84f),
+                        maxLines = 1,
+                    )
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptics.press()
+                                        track.onLongClick()
+                                    },
+                                ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(VibraIcons.MenuDots),
+                            contentDescription = stringResource(R.string.vibra_more),
+                            tint = VibraNoir.Secondary.copy(alpha = 0.72f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Adaptive Discography Bento grid with zero empty holes for any album count:
+ * - `1` item: single large 1:1 cover
+ * - `2` items: 2 equal 1:1 covers side-by-side
+ * - `3` items: exact `1 + (1+1)` Bento (`left = 2s + gap` 1:1 square, right column = two stacked `s × s` 1:1 squares)
+ * - `4` items: balanced `2×2` grid of 4 equal 1:1 covers
+ * - `5+` items: `1 + (2×2)` Bento (1 large 1:1 left + 4 compact 1:1 covers on right).
+ */
+@Composable
+fun ArtistDiscographyBento(
+    tiles: List<ArtistDiscographyTile>,
+    modifier: Modifier = Modifier,
+) {
+    if (tiles.isEmpty()) return
+
+    val gap = 10.dp
+    val primary = tiles[0]
+
+    when (tiles.size) {
+        1 -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                ArtistDiscographyPrimaryCover(
+                    tile = primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.weight(1f))
+            }
+            return
+        }
+
+        2 -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                ArtistDiscographyPrimaryCover(tile = primary, modifier = Modifier.weight(1f))
+                ArtistDiscographyPrimaryCover(tile = tiles[1], modifier = Modifier.weight(1f))
+            }
+            return
+        }
+
+        3 -> {
+            // Exact 1 + (1+1) Bento: 3*small + 2*gap = maxWidth, left = 2*small + gap -> ALL 3 tiles are exact 1:1 squares!
+            BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+                val smallSize = ((maxWidth - gap * 2) / 3f).coerceAtLeast(64.dp)
+                val leftSize = smallSize * 2 + gap
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ArtistDiscographyPrimaryCover(
+                        tile = primary,
+                        modifier = Modifier.size(leftSize),
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                    ) {
+                        VibraAlbumCover(
+                            title = tiles[1].title,
+                            subtitle = null,
+                            artworkUrl = tiles[1].artworkUrl,
+                            onClick = tiles[1].onClick,
+                            onLongClick = tiles[1].onLongClick,
+                            kind = MediaCardKind.Album,
+                            compact = true,
+                            cornerRadius = 20.dp,
+                            modifier = Modifier.size(smallSize),
+                        )
+                        VibraAlbumCover(
+                            title = tiles[2].title,
+                            subtitle = null,
+                            artworkUrl = tiles[2].artworkUrl,
+                            onClick = tiles[2].onClick,
+                            onLongClick = tiles[2].onLongClick,
+                            kind = MediaCardKind.Album,
+                            compact = true,
+                            cornerRadius = 20.dp,
+                            modifier = Modifier.size(smallSize),
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        4 -> {
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    ArtistDiscographyPrimaryCover(tile = tiles[0], modifier = Modifier.weight(1f))
+                    ArtistDiscographyPrimaryCover(tile = tiles[1], modifier = Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    ArtistDiscographyPrimaryCover(tile = tiles[2], modifier = Modifier.weight(1f))
+                    ArtistDiscographyPrimaryCover(tile = tiles[3], modifier = Modifier.weight(1f))
+                }
+            }
+            return
+        }
+    }
+
+    val cell1 = tiles[1]
+    val cell2 = tiles[2]
+    val cell3 = tiles[3]
+    val cell4 = tiles[4]
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArtistDiscographyPrimaryCover(
+            tile = primary,
+            modifier = Modifier.weight(1f),
+        )
+
+        Column(
+            modifier = Modifier.weight(1f).aspectRatio(1f),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                VibraAlbumCover(
+                    title = cell1.title,
+                    subtitle = null,
+                    artworkUrl = cell1.artworkUrl,
+                    onClick = cell1.onClick,
+                    onLongClick = cell1.onLongClick,
+                    kind = MediaCardKind.Album,
+                    compact = true,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                VibraAlbumCover(
+                    title = cell2.title,
+                    subtitle = null,
+                    artworkUrl = cell2.artworkUrl,
+                    onClick = cell2.onClick,
+                    onLongClick = cell2.onLongClick,
+                    kind = MediaCardKind.Album,
+                    compact = true,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                VibraAlbumCover(
+                    title = cell3.title,
+                    subtitle = null,
+                    artworkUrl = cell3.artworkUrl,
+                    onClick = cell3.onClick,
+                    onLongClick = cell3.onLongClick,
+                    kind = MediaCardKind.Album,
+                    compact = true,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                VibraAlbumCover(
+                    title = cell4.title,
+                    subtitle = null,
+                    artworkUrl = cell4.artworkUrl,
+                    onClick = cell4.onClick,
+                    onLongClick = cell4.onLongClick,
+                    kind = MediaCardKind.Album,
+                    compact = true,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistDiscographyPrimaryCover(
+    tile: ArtistDiscographyTile,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "discographyPrimaryScale",
+    )
+    val shape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+
+    Box(
+        modifier =
+            modifier
+                .aspectRatio(1f)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    expansionShape = shape,
+                    onClick = {
+                        haptics.press()
+                        tile.onClick()
+                    },
+                    onLongClick =
+                        tile.onLongClick?.let { long ->
+                            {
+                                haptics.longPress()
+                                long()
+                            }
+                        },
+                ).graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.clip(shape)
+                .background(Color(0xFF202024), shape),
+    ) {
+        VibraArtwork(
+            url = tile.artworkUrl,
+            shape = RectangleShape,
+            sizePx = 540,
+            fallbackIcon = R.drawable.album,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.50f to Color.Transparent,
+                            0.82f to Color(0x99000000),
+                            1.0f to Color(0xDE000000),
+                        ),
+                    ),
+        )
+        Text(
+            text = tile.title,
+            style =
+                MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.5.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            color = VibraNoir.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+        Box(modifier = Modifier.fillMaxSize().border(1.dp, VibraNoir.SurfaceStroke, shape))
+    }
+}
+
+/**
+ * Coherent, frosted-glass Noir feed skeleton matching the exact dense `Latest release` (`112 dp`)
+ * + `Popular` (`218 dp`) geometry so the Auto DJ blur cross-dissolve swaps with zero layout shift.
+ */
+@Composable
+fun VibraArtistFeedSkeleton(modifier: Modifier = Modifier) {
+    val softAlpha = rememberSkeletonAlpha() * 0.44f
+    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        // Latest release skeleton (matches 19 sp header + 8 dp gap + 112 dp frosted card)
+        VibraSkeletonBox(Modifier.width(122.dp).height(18.dp), CircleShape, softAlpha)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .artistGlassSurface(shape = cardShape, blurRadius = 24.dp)
+                    .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            VibraSkeletonBox(Modifier.size(96.dp), RoundedCornerShape(14.dp), softAlpha)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                VibraSkeletonBox(Modifier.fillMaxWidth(0.76f).height(19.dp), CircleShape, softAlpha)
+                VibraSkeletonBox(Modifier.fillMaxWidth(0.46f).height(12.dp), CircleShape, softAlpha)
+                VibraSkeletonBox(Modifier.width(36.dp).height(10.dp), CircleShape, softAlpha)
+            }
+        }
+
+        // Popular skeleton (matches 14 dp top gap + 19 sp header + 8 dp gap + 4x52 dp frosted card)
+        Spacer(Modifier.height(16.dp))
+        VibraSkeletonBox(Modifier.width(84.dp).height(18.dp), CircleShape, softAlpha)
+        Spacer(Modifier.height(10.dp))
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .artistGlassSurface(shape = cardShape, blurRadius = 24.dp)
+                    .padding(5.dp),
+        ) {
+            repeat(4) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    VibraSkeletonBox(Modifier.size(38.dp), RoundedCornerShape(10.dp), softAlpha)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        VibraSkeletonBox(Modifier.fillMaxWidth(0.56f).height(13.dp), CircleShape, softAlpha)
+                        VibraSkeletonBox(Modifier.fillMaxWidth(0.30f).height(10.dp), CircleShape, softAlpha)
+                    }
+                    VibraSkeletonBox(Modifier.width(26.dp).height(11.dp), CircleShape, softAlpha)
+                }
+            }
+        }
+    }
+}
+
+private val SoftFootMask =
+    Brush.verticalGradient(
+        0.52f to Color.Transparent,
+        0.84f to Color.Black,
+    )
+
+private const val ArtistHeroPx = 1200
+
+private fun lerpFloat(
+    start: Float,
+    stop: Float,
+    fraction: Float,
+): Float = start + (stop - start) * fraction

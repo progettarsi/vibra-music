@@ -17,10 +17,9 @@ class CoverExtensionTest {
 
     @Test
     fun cover_keepsArtworkAndSubtitlesSharpInsideTheSquare() {
-        for (fraction in listOf(0.08f, 0.10f, 0.5f, 0.8f, 0.9f)) {
+        for (fraction in listOf(0f, 0.08f, 0.25f, 0.5f, 0.68f)) {
             assertEquals("content at $fraction", 1f, coverOpacity(fraction), 0.001f)
         }
-        assertEquals(0f, coverOpacity(0f), 0.001f)
         assertEquals(0f, coverOpacity(1f), 0.001f)
     }
 
@@ -87,24 +86,16 @@ class CoverExtensionTest {
 
     @Test
     fun cover_staysClampedZeroOutsideTheSquare() {
-        assertEquals(0f, coverOpacity(-0.1f), 0f)
-        assertEquals(0f, coverOpacity(0f), 0f)
+        assertEquals(1f, coverOpacity(0f), 0f)
         assertEquals(0f, coverOpacity(1f), 0f)
         assertEquals(0f, coverOpacity(1.2f), 0f)
 
-        var prevTop = 0f
-        for (i in 1..19) {
-            val f = i * 0.004f
-            val v = coverOpacity(f)
-            assertTrue("top fade should rise strictly at $f", v > prevTop)
-            prevTop = v
-        }
-        for (i in 8..90) {
+        for (i in 0..68) {
             assertEquals(1f, coverOpacity(i / 100f), 0.0001f)
         }
         var prevBottom = 1f
-        for (i in 1..19) {
-            val f = 0.90f + i * 0.005f
+        for (i in 1..31) {
+            val f = 0.68f + i * 0.01f
             val v = coverOpacity(f)
             assertTrue("bottom fade should fall strictly at $f", v < prevBottom)
             prevBottom = v
@@ -165,5 +156,17 @@ class CoverExtensionTest {
             previous = alpha
             y += 10f
         }
+    }
+
+    @Test
+    fun lightBottomScrim_rampsSoftlyOverAWiderBand() {
+        val title = slot.bottom + slot.height * 0.06f
+        val start = title - slot.height * 0.34f
+        val end = title + slot.height * 0.14f
+        assertEquals(0f, scrimAlpha(start, slot, height, 0f, 0.2f, title, lightBottom = true), 0.001f)
+        val atTitle = scrimAlpha(title, slot, height, 0f, 0.2f, title, lightBottom = true)
+        assertTrue(atTitle in 0.1f..0.19f)
+        assertEquals(0.2f, scrimAlpha(end, slot, height, 0f, 0.2f, title, lightBottom = true), 0.001f)
+        assertEquals(0.2f, scrimAlpha(height, slot, height, 0f, 0.2f, title, lightBottom = true), 0.001f)
     }
 }

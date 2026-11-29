@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.constants.EqualizerAutoHeadroomEnabledKey
 import moe.rukamori.archivetune.constants.EqualizerBandLevelsMbKey
@@ -81,6 +82,8 @@ class EqualizerRepository
                 playbackController.capabilities,
             ) { snapshot, capabilities ->
                 snapshot.copy(capabilities = capabilities)
+            }.onStart {
+                playbackController.ensureCapabilitiesLoaded()
             }.flowOn(Dispatchers.IO)
 
         suspend fun setEnabled(enabled: Boolean) = edit { it[EqualizerEnabledKey] = enabled }

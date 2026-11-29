@@ -3,6 +3,10 @@
  * © Rukamori — github.com/rukamori
  * GPL-3.0 License | Contributors: see git history
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ *
+ * Vibra: Noir Moderno Online Playlist screen with pre-blurred cover wash hero, cover-tinted
+ * Noir backdrop, symmetric collapsible 3-slot TopBar (`VibraCollapsibleHeaderState`),
+ * `[Play] [Shuffle] ... [Save/Saved]` action row, virtualized glass tracklist, and pagination.
  */
 
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -11,47 +15,25 @@ package moe.rukamori.archivetune.ui.screens.playlist
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import app.vibra.ui.motion.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,35 +44,46 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
-import com.valentinilk.shimmer.shimmer
-import moe.rukamori.archivetune.LocalDatabase
-import moe.rukamori.archivetune.LocalSyncUtils
-import moe.rukamori.archivetune.LocalDownloadUtil
+import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.isLikedSongsArtworkUrl
+import app.vibra.ui.components.isLikedSongsPlaylistId
+import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.detail.DetailTrackLeading
+import app.vibra.ui.detail.MediaDetailHeroAction
+import app.vibra.ui.detail.MediaDetailTopBarMode
+import app.vibra.ui.detail.MediaHeroBackdropMode
+import app.vibra.ui.detail.UnifiedGlassTracklistThreshold
+import app.vibra.ui.detail.VibraDetailTrackRow
+import app.vibra.ui.detail.VibraDetailTrackRowContent
+import app.vibra.ui.detail.VibraMediaDetailFooter
+import app.vibra.ui.detail.VibraMediaDetailFormat
+import app.vibra.ui.detail.VibraMediaDetailScaffold
+import app.vibra.ui.detail.VibraMediaDetailSkeleton
+import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.rememberDetailSummaryText
+import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
+import moe.rukamori.archivetune.LocalSyncUtils
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.extensions.metadata
 import moe.rukamori.archivetune.extensions.toMediaItem
@@ -100,32 +93,15 @@ import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.queues.YouTubePlaylistShuffleQueue
 import moe.rukamori.archivetune.playback.queues.YouTubeQueue
-import moe.rukamori.archivetune.ui.component.ExpressivePullToRefreshBox
-import moe.rukamori.archivetune.ui.component.IconButton
+import moe.rukamori.archivetune.ui.component.DefaultDialog
 import moe.rukamori.archivetune.ui.component.LocalMenuState
-import moe.rukamori.archivetune.ui.component.MediaDetailAction
-import moe.rukamori.archivetune.ui.component.MediaDetailHero
-import app.vibra.ui.shell.LocalPageFlight
-import moe.rukamori.archivetune.ui.component.MediaDetailIconAction
 import moe.rukamori.archivetune.ui.component.MediaDetailStatePanel
-import moe.rukamori.archivetune.ui.component.YouTubeListItem
-import moe.rukamori.archivetune.ui.component.shimmer.ButtonPlaceholder
-import moe.rukamori.archivetune.ui.component.shimmer.ListItemPlaceHolder
-import moe.rukamori.archivetune.ui.component.shimmer.ShimmerHost
-import moe.rukamori.archivetune.ui.component.shimmer.TextPlaceholder
 import moe.rukamori.archivetune.ui.menu.SelectionMediaMetadataMenu
 import moe.rukamori.archivetune.ui.menu.YouTubePlaylistMenu
 import moe.rukamori.archivetune.ui.menu.YouTubeSongMenu
-import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
-import moe.rukamori.archivetune.ui.utils.HeaderDownloadProgressIndicator
-import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.ui.utils.formatCompactCount
-import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
-import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
-import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.OnlinePlaylistViewModel
 
@@ -133,44 +109,33 @@ import moe.rukamori.archivetune.viewmodels.OnlinePlaylistViewModel
 @Composable
 fun OnlinePlaylistScreen(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
+    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: OnlinePlaylistViewModel = hiltViewModel(),
 ) {
-    val context = LocalContext.current
     val menuState = LocalMenuState.current
-    val database = LocalDatabase.current
     val libraryActions = LocalSyncUtils.current.libraryActions
-    val haptic = LocalHapticFeedback.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val songs by viewModel.playlistSongs.collectAsStateWithLifecycle()
-    val viewCounts by viewModel.viewCounts.collectAsStateWithLifecycle()
     val dbPlaylist by viewModel.dbPlaylist.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
-    val downloadUtil = LocalDownloadUtil.current
-    var downloads by remember { mutableStateOf<Map<String, Download>>(emptyMap()) }
-    var downloadState by remember { mutableStateOf<HeaderDownloadState>(HeaderDownloadState.None) }
     var selection by remember { mutableStateOf(false) }
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
-    // System bars padding
-    val systemBarsTopPadding = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val openingPreview = LocalPageFlight.current?.openingMediaPreview()
-
     val lazyListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val retry = remember(viewModel) { viewModel::retry }
 
     var isSearching by rememberSaveable { mutableStateOf(false) }
-    var query by
-        rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
 
     val filteredSongs =
         remember(songs, query) {
@@ -188,9 +153,7 @@ fun OnlinePlaylistScreen(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(isSearching) {
-        if (isSearching) {
-            focusRequester.requestFocus()
-        }
+        if (isSearching) focusRequester.requestFocus()
     }
 
     if (isSearching) {
@@ -202,608 +165,389 @@ fun OnlinePlaylistScreen(
         BackHandler { selection = false }
     }
 
-    val wrappedSongs =
-        remember(filteredSongs) { filteredSongs.map { item -> ItemWrapper(item) } }
-            .toMutableStateList()
-
-    LaunchedEffect(songs) {
-        val songIds = songs.map { it.id }
-        if (songIds.isEmpty()) {
-            downloads = emptyMap()
-            downloadState = HeaderDownloadState.None
-            return@LaunchedEffect
-        }
-        downloadUtil.downloads.collect { currentDownloads ->
-            downloads = currentDownloads
-            downloadState = headerDownloadState(songIds, currentDownloads)
-        }
-    }
-
-    val showTopBarTitle by remember { derivedStateOf { lazyListState.firstVisibleItemIndex > 0 } }
-
-    val surfaceColor = MaterialTheme.colorScheme.surface
-
-    val transparentAppBar by remember {
-        derivedStateOf { !selection && !isSearching && !showTopBarTitle }
-    }
+    val wrappedSongs = remember(filteredSongs) { filteredSongs.map { item -> ItemWrapper(item) } }.toMutableStateList()
 
     LaunchedEffect(lazyListState) {
         snapshotFlow {
-            lazyListState.layoutInfo.visibleItemsInfo
-                .lastOrNull()
-                ?.index
+            lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
         }.collect { lastVisibleIndex ->
-            if (
-                songs.size >= 5 &&
-                lastVisibleIndex != null &&
-                lastVisibleIndex >= songs.size - 5
-            ) {
+            if (songs.size >= 5 && lastVisibleIndex != null && lastVisibleIndex >= songs.size - 5) {
                 viewModel.loadMoreSongs()
             }
         }
     }
 
-    ExpressivePullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = viewModel::refresh,
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(surfaceColor),
-    ) {
-        LazyColumn(
-            state = lazyListState,
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = if (isSearching) systemBarsTopPadding + AppBarHeight else 0.dp,
-                    ),
-            contentPadding =
-                PaddingValues(
-                    bottom =
-                        LocalPlayerAwareWindowInsets.current
-                            .union(WindowInsets.ime)
-                            .asPaddingValues()
-                            .calculateBottomPadding(),
-                ),
-        ) {
-            playlist.let { playlist ->
-                val headerPlaylist = playlist.takeUnless { isLoading }
-                if (!isSearching && (headerPlaylist != null || isLoading && openingPreview != null)) {
-                    item(key = "header") {
-                        val author =
-                            headerPlaylist?.author?.let { artist ->
-                                remember(artist) {
-                                    buildAnnotatedString {
-                                        if (artist.id != null) {
-                                            withLink(
-                                                LinkAnnotation.Clickable(artist.id!!) {
-                                                    navController.navigateToArtist(artist.id)
-                                                },
-                                            ) {
-                                                append(artist.name)
-                                            }
-                                        } else {
-                                            append(artist.name)
-                                        }
-                                    }
-                                }
-                            }
-                        val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
-                        val fallbackPlaySong = songs.firstOrNull()
+    val headerPlaylist = playlist.takeUnless { isLoading }
+    val rawThumb = if (headerPlaylist != null) headerPlaylist.thumbnail else openingPreview?.thumbnailUrl
+    val resolvedThumb =
+        if (isLikedSongsPlaylistId(headerPlaylist?.id) || isLikedSongsArtworkUrl(rawThumb)) {
+            VibraLikedSongsCoverUri
+        } else {
+            rawThumb
+        }
+    val artworkUrls =
+        remember(resolvedThumb, songs) {
+            buildList {
+                resolvedThumb?.takeIf { it.isNotBlank() }?.let(::add)
+                if (isEmpty()) songs.take(4).forEach { add(it.thumbnail) }
+            }.distinct().take(4)
+        }
 
-                        val rawThumb = if (headerPlaylist != null) headerPlaylist.thumbnail else openingPreview?.thumbnailUrl
-                        val resolvedThumb =
-                            if (app.vibra.ui.components.isLikedSongsPlaylistId(headerPlaylist?.id) || app.vibra.ui.components.isLikedSongsArtworkUrl(rawThumb)) {
-                                app.vibra.ui.components.VibraLikedSongsCoverUri
-                            } else {
-                                rawThumb
-                            }
-                        MediaDetailHero(
-                            title = headerPlaylist?.title ?: requireNotNull(openingPreview).title,
-                            thumbnailUrl = resolvedThumb,
-                            isLoading = headerPlaylist == null,
-                            fallbackIcon = R.drawable.queue_music,
-                            systemBarsTopPadding = systemBarsTopPadding,
-                            subtitle = author,
-                            metadata = headerPlaylist?.songCountText,
-                            description = headerPlaylist?.description,
-                            isAdded = isBookmarked,
-                            addContentDescription = R.string.add_to_library,
-                            removeContentDescription = R.string.remove_from_library,
-                            onShuffle =
-                                headerPlaylist?.shuffleEndpoint?.let { shuffleEndpoint ->
-                                    {
-                                        playerConnection.playQueue(
-                                            YouTubePlaylistShuffleQueue.create(headerPlaylist.id, shuffleEndpoint),
-                                        )
-                                    }
+    val title = headerPlaylist?.title ?: openingPreview?.title.orEmpty()
+    val playlistWord = stringResource(R.string.vibra_detail_playlist)
+    val annotatedSubtitle =
+        headerPlaylist?.let { loaded ->
+            remember(loaded.author, loaded.songCountText, playlistWord) {
+                buildAnnotatedString {
+                    val author = loaded.author
+                    if (author != null && author.name.isNotBlank()) {
+                        if (author.id != null) {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = author.id!!,
+                                    styles = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.None)),
+                                ) {
+                                    navController.navigateToArtist(author.id)
                                 },
-                            onPlay =
-                                headerPlaylist?.playEndpoint?.let { playEndpoint ->
-                                    {
-                                        playerConnection.playQueue(
-                                            YouTubeQueue.playlist(playEndpoint),
-                                        )
-                                    }
-                                } ?: headerPlaylist?.let { loaded ->
-                                    fallbackPlaySong?.let { firstSong ->
-                                        {
-                                            playerConnection.playQueue(
-                                                YouTubeQueue.playlist(
-                                                    endpoint =
-                                                        firstSong.toPlaylistPlaybackEndpoint(
-                                                            playlistId = loaded.id,
-                                                            playlistPlayParams = null,
-                                                        ),
-                                                    preloadItem = firstSong.toMediaMetadata(),
-                                                ),
-                                            )
-                                        }
-                                    }
-                                },
-                            onToggleAdd = headerPlaylist?.takeUnless { it.id == "LM" }?.let { loaded ->
-                                { libraryActions.togglePlaylist(loaded, songs) }
-                            },
-                            additionalPrimaryActions = { contentColor ->
-                                if (songs.isNotEmpty()) {
-                                    MediaDetailAction(
-                                        contentDescription =
-                                            if (downloadState == HeaderDownloadState.Completed) {
-                                                R.string.remove_download
-                                            } else {
-                                                R.string.download
-                                            },
-                                        contentColor = contentColor,
-                                        onClick = {
-                                            when (downloadState) {
-                                                HeaderDownloadState.Completed -> {
-                                                    sendRemoveDownloads(
-                                                        context = context,
-                                                        songIds = songs.map { it.id },
-                                                    )
-                                                }
-
-                                                is HeaderDownloadState.Partial -> {
-                                                    sendRemoveDownloads(
-                                                        context = context,
-                                                        songIds = songs.map { it.id },
-                                                        downloads = downloads,
-                                                    )
-                                                }
-
-                                                HeaderDownloadState.None -> {
-                                                    sendAddMissingDownloads(
-                                                        context = context,
-                                                        songs =
-                                                            songs.map { song ->
-                                                                HeaderDownloadItem(
-                                                                    id = song.id,
-                                                                    title = song.title,
-                                                                )
-                                                            },
-                                                        downloads = downloads,
-                                                    )
-                                                    navController.navigate(
-                                                        "auto_playlist/downloaded?tab=progress",
-                                                    )
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        when (val state = downloadState) {
-                                            HeaderDownloadState.Completed -> {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.offline),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(22.dp),
-                                                )
-                                            }
-
-                                            is HeaderDownloadState.Partial -> {
-                                                HeaderDownloadProgressIndicator(
-                                                    progress = state.progress,
-                                                    paused = state.paused,
-                                                    icon = R.drawable.download,
-                                                )
-                                            }
-
-                                            HeaderDownloadState.None -> {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.download),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(22.dp),
-                                                )
-                                            }
-                                    }
-                                }
-                            }
-
-                                headerPlaylist?.radioEndpoint?.let { radioEndpoint ->
-                                    MediaDetailIconAction(
-                                        icon = R.drawable.radio,
-                                        contentDescription = R.string.start_radio,
-                                        contentColor = contentColor,
-                                        onClick = {
-                                            playerConnection.playQueue(
-                                                YouTubeQueue(radioEndpoint),
-                                            )
-                                        },
-                                    )
-                                }
-                            },
-                            modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
-                        )
-                    }
-                }
-
-                if (isLoading) {
-                    item(key = "shimmer") {
-                        ShimmerHost {
-                            if (openingPreview == null || isSearching) Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 560.dp)
-                                        .shimmer()
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
                             ) {
-                                Column(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .padding(horizontal = 24.dp, vertical = 24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    TextPlaceholder(
-                                        height = 36.dp,
-                                        modifier = Modifier.fillMaxWidth(0.55f),
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    TextPlaceholder(
-                                        height = 18.dp,
-                                        modifier = Modifier.fillMaxWidth(0.4f),
-                                    )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    TextPlaceholder(
-                                        height = 14.dp,
-                                        modifier = Modifier.fillMaxWidth(0.72f),
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement =
-                                            Arrangement.spacedBy(
-                                                12.dp,
-                                                Alignment.CenterHorizontally,
-                                            ),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        repeat(2) { index ->
-                                            if (index == 1) {
-                                                ButtonPlaceholder(
-                                                    modifier =
-                                                        Modifier
-                                                            .width(132.dp)
-                                                            .height(48.dp),
-                                                )
-                                            }
-                                            Box(
-                                                modifier =
-                                                    Modifier
-                                                        .size(52.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            MaterialTheme.colorScheme.onSurface,
-                                                        ),
-                                            )
-                                        }
-                                    }
-                                }
+                                append(author.name)
                             }
-
-                            repeat(6) { ListItemPlaceHolder() }
+                        } else {
+                            append(author.name)
                         }
+                        append(" · ")
                     }
-                } else if (playlist != null) {
-                    if (songs.isEmpty() && !isLoading && error == null) {
-                        item(key = "empty") {
-                            MediaDetailStatePanel(
-                                title = stringResource(R.string.empty_playlist),
-                                description = stringResource(R.string.empty_playlist_desc),
-                                iconRes = R.drawable.playlist_online,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
-                            )
-                        }
-                    }
-
-                    // Songs List
-                    items(
-                        items = wrappedSongs,
-                        key = { it.item.second.setVideoId ?: "${it.item.second.id}-${it.item.first}" },
-                        contentType = { "online_playlist_song" },
-                    ) { song ->
-                        YouTubeListItem(
-                            item = song.item.second,
-                            showSourceIcon = true,
-                            viewCountText =
-                                viewCounts[song.item.second.id]?.let { count ->
-                                    formatCompactCount(count.toLong())
-                                },
-                            isActive = mediaMetadata?.id == song.item.second.id,
-                            isPlaying = isPlaying,
-                            isSelected = song.isSelected && selection,
-                            trailingContent = {
-                                IconButton(
-                                    onClick = {
-                                        menuState.show {
-                                            YouTubeSongMenu(
-                                                song = song.item.second,
-                                                navController = navController,
-                                                onDismiss = menuState::dismiss,
-                                            )
-                                        }
-                                    },
-                                    onLongClick = {},
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.more_vert),
-                                        contentDescription = null,
-                                    )
-                                }
-                            },
-                            modifier =
-                                Modifier
-                                    .combinedClickable(
-                                        enabled = !hideExplicit || !song.item.second.explicit,
-                                        onClick = {
-                                            if (!selection) {
-                                                if (song.item.second.id == mediaMetadata?.id) {
-                                                    playerConnection.player.togglePlayPause()
-                                                } else {
-                                                    playerConnection.playQueue(
-                                                        YouTubeQueue.playlist(
-                                                            endpoint =
-                                                                song.item.second
-                                                                    .toPlaylistPlaybackEndpoint(
-                                                                        playlistId = playlist.id,
-                                                                        playlistPlayParams =
-                                                                            playlist.playEndpoint
-                                                                                ?.params,
-                                                                    ),
-                                                            preloadItem = song.item.second.toMediaMetadata(),
-                                                        ),
-                                                    )
-                                                }
-                                            } else {
-                                                song.isSelected = !song.isSelected
-                                            }
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.LongPress,
-                                            )
-                                            if (!selection) {
-                                                selection = true
-                                            }
-                                            wrappedSongs.forEach { it.isSelected = false }
-                                            song.isSelected = true
-                                        },
-                                    ).animateItem(),
-                        )
-                    }
-
-                    if (viewModel.continuation != null && songs.isNotEmpty() && isLoadingMore) {
-                        item(key = "loading_more") {
-                            ShimmerHost { repeat(2) { ListItemPlaceHolder() } }
-                        }
-                    }
-                } else {
-                    val isPrivatePlaylist = error?.contains("PLAYLIST_PRIVATE") == true
-                    item(key = "error") {
-                        MediaDetailStatePanel(
-                            title =
-                                stringResource(
-                                    when {
-                                        isPrivatePlaylist -> R.string.playlist_private_title
-                                        error != null -> R.string.error_unknown
-                                        else -> R.string.playlist_not_found
-                                    },
-                                ),
-                            description =
-                                if (isPrivatePlaylist) {
-                                    stringResource(R.string.playlist_private_desc)
-                                } else {
-                                    error ?: stringResource(R.string.playlist_not_found_desc)
-                                },
-                            iconRes = if (isPrivatePlaylist) null else R.drawable.error,
-                            imageRes = if (isPrivatePlaylist) R.drawable.anime_blank else null,
-                            actionLabel = if (error != null && !isPrivatePlaylist) stringResource(R.string.retry) else null,
-                            onAction = if (error != null && !isPrivatePlaylist) retry else null,
-                            modifier =
-                                Modifier
-                                    .fillParentMaxSize()
-                                    .padding(top = systemBarsTopPadding + AppBarHeight),
-                        )
-                    }
+                    val tail = listOfNotNull(playlistWord, loaded.songCountText?.takeIf { it.isNotBlank() })
+                    append(tail.joinToString(" · "))
                 }
             }
         }
 
-        // Top App Bar
-        val topAppBarColors =
-            if (transparentAppBar) {
-                TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent,
-                    navigationIconContentColor = Color.White,
-                    titleContentColor = Color.White,
-                    actionIconContentColor = Color.White,
-                )
-            } else {
-                TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                )
-            }
-
-        TopAppBar(
-            colors = topAppBarColors,
-            title = {
-                if (selection) {
-                    val count = wrappedSongs.count { it.isSelected }
-                    Text(
-                        text = pluralStringResource(R.plurals.n_song, count, count),
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                } else if (isSearching) {
-                    TextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.search),
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleLarge,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        colors =
-                            TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                            ),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                    )
-                } else if (showTopBarTitle) {
-                    Text(playlist?.title.orEmpty())
-                }
-            },
-            navigationIcon = {
-                IconButton(
-                    onClick = {
-                        if (isSearching) {
-                            isSearching = false
-                            query = TextFieldValue()
-                        } else if (selection) {
-                            selection = false
-                        } else {
-                            navController.navigateUp()
-                        }
-                    },
-                    onLongClick = {
-                        if (!isSearching && !selection) {
-                            navController.backToMain()
-                        }
-                    },
-                ) {
-                    Icon(
-                        painter =
-                            painterResource(
-                                if (selection) R.drawable.close else R.drawable.arrow_back,
-                            ),
-                        contentDescription = null,
-                    )
-                }
-            },
-            actions = {
-                if (selection) {
-                    val count = wrappedSongs.count { it.isSelected }
-                    IconButton(
-                        onClick = {
-                            if (count == wrappedSongs.size) {
-                                wrappedSongs.forEach { it.isSelected = false }
-                            } else {
-                                wrappedSongs.forEach { it.isSelected = true }
-                            }
-                        },
-                        onLongClick = {},
-                    ) {
-                        Icon(
-                            painter =
-                                painterResource(
-                                    if (count == wrappedSongs.size) {
-                                        R.drawable.deselect
-                                    } else {
-                                        R.drawable.select_all
-                                    },
-                                ),
-                            contentDescription = null,
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            menuState.show {
-                                SelectionMediaMetadataMenu(
-                                    songSelection =
-                                        wrappedSongs
-                                            .filter { it.isSelected }
-                                            .map {
-                                                it.item.second
-                                                    .toMediaItem()
-                                                    .metadata!!
-                                            },
-                                    onDismiss = menuState::dismiss,
-                                    clearAction = { selection = false },
-                                    currentItems = emptyList(),
+    val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
+    val saveLabel = stringResource(if (isBookmarked) R.string.vibra_detail_saved else R.string.save)
+    val trailingAction =
+        headerPlaylist?.takeUnless { it.id == "LM" }?.let { loaded ->
+            MediaDetailHeroAction(
+                label = saveLabel,
+                icon = if (isBookmarked) VibraIcons.HeartFilled else VibraIcons.Heart,
+                onClick = {
+                    if (isBookmarked) {
+                        menuState.showDialog {
+                            DefaultDialog(
+                                onDismiss = menuState::dismissDialog,
+                                title = { Text(text = stringResource(R.string.remove_from_library)) },
+                                buttons = {
+                                    VibraDialogButton(
+                                        onClick = menuState::dismissDialog,
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) {
+                                        Text(text = stringResource(android.R.string.cancel))
+                                    }
+                                    VibraDialogButton(
+                                        primary = true,
+                                        destructive = true,
+                                        onClick = {
+                                            menuState.dismissDialog()
+                                            libraryActions.togglePlaylist(loaded, songs)
+                                        },
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) {
+                                        Text(text = stringResource(R.string.remove_from_library))
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.remove_from_library_confirm, loaded.title),
+                                    style = MaterialTheme.typography.bodyLarge,
                                 )
                             }
-                        },
-                        onLongClick = {},
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null,
-                        )
+                        }
+                    } else {
+                        libraryActions.togglePlaylist(loaded, songs)
                     }
-                } else if (!isSearching) {
-                    IconButton(onClick = { isSearching = true }, onLongClick = {}) {
-                        Icon(
-                            painter = painterResource(R.drawable.search),
-                            contentDescription = null,
-                        )
-                    }
-                    playlist?.let { currentPlaylist ->
-                        IconButton(
-                            onClick = {
-                                menuState.show {
-                                    YouTubePlaylistMenu(
-                                        playlist = currentPlaylist,
-                                        songs = songs,
-                                        coroutineScope = coroutineScope,
-                                        onDismiss = menuState::dismiss,
-                                        selectAction = { selection = true },
-                                        canSelect = true,
-                                        snackbarHostState = snackbarHostState,
-                                    )
-                                }
-                            },
-                            onLongClick = {},
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.more_horiz),
-                                contentDescription = stringResource(R.string.more_options),
+                },
+            )
+        }
+
+    val totalDurationSec = remember(songs) { songs.sumOf { (it.duration ?: 0).toLong() } }
+    val footerSummary = rememberDetailSummaryText(songCount = songs.size, totalDurationSeconds = totalDurationSec)
+    val fallbackPlaySong = songs.firstOrNull()
+
+    val selectedCount = wrappedSongs.count { it.isSelected }
+    val topBarMode =
+        when {
+            isSearching ->
+                MediaDetailTopBarMode.Search(
+                    query = query,
+                    onQueryChange = { query = it },
+                    onClose = {
+                        isSearching = false
+                        query = TextFieldValue()
+                    },
+                    focusRequester = focusRequester,
+                )
+
+            selection ->
+                MediaDetailTopBarMode.Selection(
+                    selectedCount = selectedCount,
+                    allSelected = wrappedSongs.isNotEmpty() && selectedCount == wrappedSongs.size,
+                    onClose = {
+                        selection = false
+                        wrappedSongs.forEach { it.isSelected = false }
+                    },
+                    onToggleSelectAll = {
+                        val selectAll = selectedCount != wrappedSongs.size
+                        wrappedSongs.forEach { it.isSelected = selectAll }
+                    },
+                    onMenuClick = {
+                        menuState.show {
+                            SelectionMediaMetadataMenu(
+                                songSelection =
+                                    wrappedSongs
+                                        .filter { it.isSelected }
+                                        .map { it.item.second.toMediaItem().metadata!! },
+                                onDismiss = menuState::dismiss,
+                                clearAction = { selection = false },
+                                currentItems = emptyList(),
                             )
                         }
+                    },
+                )
+
+            else -> MediaDetailTopBarMode.Normal
+        }
+
+    VibraMediaDetailScaffold(
+        title = title,
+        backdropMode = MediaHeroBackdropMode.PlaylistBlurred,
+        artworkUrls = artworkUrls,
+        listState = lazyListState,
+        onBack = { navController.navigateUp() },
+        onBackLongClick = { navController.backToMain() },
+        annotatedSubtitle = annotatedSubtitle,
+        fallbackIcon = R.drawable.queue_music,
+        onPlay =
+            headerPlaylist?.playEndpoint?.let { playEndpoint ->
+                { playerConnection.playQueue(YouTubeQueue.playlist(playEndpoint)) }
+            } ?: headerPlaylist?.let { loaded ->
+                fallbackPlaySong?.let { firstSong ->
+                    {
+                        playerConnection.playQueue(
+                            YouTubeQueue.playlist(
+                                endpoint = firstSong.toPlaylistPlaybackEndpoint(playlistId = loaded.id, playlistPlayParams = null),
+                                preloadItem = firstSong.toMediaMetadata(),
+                            ),
+                        )
                     }
                 }
             },
-        )
+        onShuffle =
+            headerPlaylist?.shuffleEndpoint?.let { shuffleEndpoint ->
+                {
+                    playerConnection.playQueue(
+                        YouTubePlaylistShuffleQueue.create(headerPlaylist.id, shuffleEndpoint),
+                    )
+                }
+            },
+        trailingHeroAction = trailingAction,
+        onMoreClick =
+            headerPlaylist?.let { loaded ->
+                {
+                    menuState.show {
+                        YouTubePlaylistMenu(
+                            playlist = loaded,
+                            songs = songs,
+                            coroutineScope = coroutineScope,
+                            onDismiss = menuState::dismiss,
+                            selectAction = { selection = true },
+                            canSelect = songs.isNotEmpty(),
+                            snackbarHostState = snackbarHostState,
+                            onSearch = if (songs.isNotEmpty()) ({ isSearching = true }) else null,
+                        )
+                    }
+                }
+            },
+        topBarMode = topBarMode,
+        isLoading = isLoading,
+        showHero = headerPlaylist != null || (isLoading && openingPreview != null),
+        isRefreshing = isRefreshing,
+        onRefresh = viewModel::refresh,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.windowInsetsPadding(LocalPlayerAwareWindowInsets.current.union(WindowInsets.ime)),
+            )
+        },
+    ) {
+        if (isLoading) {
+            item(key = "online_playlist_skeleton") {
+                VibraMediaDetailSkeleton(
+                    isAlbum = false,
+                    showHeroPlaceholder = openingPreview == null || isSearching,
+                )
+            }
+        } else if (playlist != null) {
+            val loaded = playlist!!
+            if (songs.isEmpty() && error == null) {
+                item(key = "empty") {
+                    MediaDetailStatePanel(
+                        title = stringResource(R.string.empty_playlist),
+                        description = stringResource(R.string.empty_playlist_desc),
+                        iconRes = R.drawable.playlist_online,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 32.dp),
+                    )
+                }
+            } else {
+                if (wrappedSongs.size <= UnifiedGlassTracklistThreshold) {
+                    item(key = "online_playlist_card") {
+                        VibraTracklistGlassCard {
+                            wrappedSongs.forEach { songWrapper ->
+                                val songItem = songWrapper.item.second
+                                VibraDetailTrackRowContent(
+                                    title = songItem.title,
+                                    subtitle = songItem.artists.joinToString { it.name },
+                                    leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
+                                    durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
+                                    isExplicit = songItem.explicit,
+                                    isActive = mediaMetadata?.id == songItem.id,
+                                    isPlaying = isPlaying,
+                                    isSelectionMode = selection,
+                                    isSelected = songWrapper.isSelected && selection,
+                                    enabled = !hideExplicit || !songItem.explicit,
+                                    onClick = {
+                                        if (!selection) {
+                                            if (songItem.id == mediaMetadata?.id) {
+                                                playerConnection.player.togglePlayPause()
+                                            } else {
+                                                playerConnection.playQueue(
+                                                    YouTubeQueue.playlist(
+                                                        endpoint =
+                                                            songItem.toPlaylistPlaybackEndpoint(
+                                                                playlistId = loaded.id,
+                                                                playlistPlayParams = loaded.playEndpoint?.params,
+                                                            ),
+                                                        preloadItem = songItem.toMediaMetadata(),
+                                                    ),
+                                                )
+                                            }
+                                        } else {
+                                            songWrapper.isSelected = !songWrapper.isSelected
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (selection) {
+                                            songWrapper.isSelected = !songWrapper.isSelected
+                                        } else {
+                                            menuState.show {
+                                                YouTubeSongMenu(
+                                                    song = songItem,
+                                                    navController = navController,
+                                                    onDismiss = menuState::dismiss,
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    vibraGlassItems(
+                        items = wrappedSongs,
+                        key = { _, song -> song.item.second.setVideoId ?: "${song.item.second.id}-${song.item.first}" },
+                        contentType = { _, _ -> "online_playlist_song" },
+                    ) { _, songWrapper, position ->
+                        val songItem = songWrapper.item.second
+                        VibraDetailTrackRow(
+                            title = songItem.title,
+                            subtitle = songItem.artists.joinToString { it.name },
+                            leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
+                            position = position,
+                            durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
+                            isExplicit = songItem.explicit,
+                            isActive = mediaMetadata?.id == songItem.id,
+                            isPlaying = isPlaying,
+                            isSelectionMode = selection,
+                            isSelected = songWrapper.isSelected && selection,
+                            enabled = !hideExplicit || !songItem.explicit,
+                            onClick = {
+                                if (!selection) {
+                                    if (songItem.id == mediaMetadata?.id) {
+                                        playerConnection.player.togglePlayPause()
+                                    } else {
+                                        playerConnection.playQueue(
+                                            YouTubeQueue.playlist(
+                                                endpoint =
+                                                    songItem.toPlaylistPlaybackEndpoint(
+                                                        playlistId = loaded.id,
+                                                        playlistPlayParams = loaded.playEndpoint?.params,
+                                                    ),
+                                                preloadItem = songItem.toMediaMetadata(),
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    songWrapper.isSelected = !songWrapper.isSelected
+                                }
+                            },
+                            onLongClick = {
+                                if (selection) {
+                                    songWrapper.isSelected = !songWrapper.isSelected
+                                } else {
+                                    menuState.show {
+                                        YouTubeSongMenu(
+                                            song = songItem,
+                                            navController = navController,
+                                            onDismiss = menuState::dismiss,
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
 
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier =
-                Modifier
-                    .windowInsetsPadding(
-                        LocalPlayerAwareWindowInsets.current.union(WindowInsets.ime),
-                    ).align(Alignment.BottomCenter),
-        )
+                if (viewModel.continuation != null && songs.isNotEmpty() && isLoadingMore) {
+                    item(key = "loading_more") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VibraLoadingIndicator(modifier = Modifier.size(22.dp), color = VibraNoir.Accent)
+                        }
+                    }
+                } else if (!isSearching && footerSummary.isNotBlank()) {
+                    item(key = "online_playlist_footer") {
+                        VibraMediaDetailFooter(text = footerSummary)
+                    }
+                }
+            }
+        } else {
+            val isPrivatePlaylist = error?.contains("PLAYLIST_PRIVATE") == true
+            item(key = "error") {
+                MediaDetailStatePanel(
+                    title =
+                        stringResource(
+                            when {
+                                isPrivatePlaylist -> R.string.playlist_private_title
+                                error != null -> R.string.error_unknown
+                                else -> R.string.playlist_not_found
+                            },
+                        ),
+                    description =
+                        if (isPrivatePlaylist) {
+                            stringResource(R.string.playlist_private_desc)
+                        } else {
+                            error ?: stringResource(R.string.playlist_not_found_desc)
+                        },
+                    iconRes = if (isPrivatePlaylist) null else R.drawable.error,
+                    imageRes = if (isPrivatePlaylist) R.drawable.anime_blank else null,
+                    actionLabel = if (error != null && !isPrivatePlaylist) stringResource(R.string.retry) else null,
+                    onAction = if (error != null && !isPrivatePlaylist) retry else null,
+                    modifier = Modifier.fillParentMaxHeight(0.72f),
+                )
+            }
+        }
     }
 }
 

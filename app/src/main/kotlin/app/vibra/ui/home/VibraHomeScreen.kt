@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,8 +68,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -83,6 +87,7 @@ import app.vibra.home.HomeShelfSource
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.MediaCardKind
+import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.RefreshLogoState
 import app.vibra.ui.components.ShelfEntry
 import app.vibra.ui.components.VibraEdgeFade
@@ -98,6 +103,7 @@ import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.isLikedSongsPlaylistId
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
@@ -270,7 +276,7 @@ fun VibraHomeScreen(
         }
 
         // ── 1:1 Figma Homepage ───────────────────────────────────────────────────
-        val isRefreshing = success?.uiState?.isRefreshing == true
+        val isRefreshing = logoState.isRefreshing
         var refreshGeneration by remember { mutableIntStateOf(0) }
         var wasRefreshing by remember { mutableStateOf(false) }
 
@@ -312,17 +318,20 @@ fun VibraHomeScreen(
                 wasRefreshing = true
                 if (frozenFeed == null) frozenFeed = liveDynamicFeed
                 holdFeedDuringReload = true
-                reloadReveal.animateTo(0.36f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+                reloadReveal.animateTo(
+                    targetValue = 0.46f,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 160f),
+                )
             } else if (wasRefreshing) {
                 wasRefreshing = false
                 // 1. Dissolve old feed completely out to 0% behind soft blur
-                reloadReveal.animateTo(0f, tween(durationMillis = 190, easing = FastOutSlowInEasing))
+                reloadReveal.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
                 // 2. Swap invisibly at alpha == 0f (ZERO visible jump!)
                 refreshGeneration++
                 holdFeedDuringReload = false
                 frozenFeed = null
                 // 3. Rise smoothly into crystal focus
-                reloadReveal.animateTo(1f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+                reloadReveal.animateTo(1f, tween(durationMillis = 440, easing = FastOutSlowInEasing))
             } else if (reloadReveal.value < 1f) {
                 holdFeedDuringReload = false
                 frozenFeed = null
@@ -342,36 +351,34 @@ fun VibraHomeScreen(
         val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
         val scrollOffsetPx: () -> Float = { -headerState.progress.coerceIn(0f, 1f) * morphDistancePx }
 
-        // 2-tier sibling Haze architecture (zero self-recursion):
-        // - backdropHaze: background + tilted 3x3 blurred grid + edge glows -> blurs glass cards
-        // - scrollFeedHaze: backdrop + LazyColumn -> blurs morphing Play button & top EdgeFade
-        val backdropHaze = rememberHazeState()
-        val scrollFeedHaze = rememberHazeState()
+        // Single screen-level HazeState (`scrollFeedHaze`) layered via Haze 2.0.1 zIndex:
+        // - Layer 0   (zIndex = 0f):   Pre-blurred 3×3 header grid + radial edge glows
+        // - Layer 0.5 (zIndex = 0.5f): Hero subtitle ("Let the vibe flow") passing behind content
+        // - Layer 1   (zIndex = 1f):   Scrolling bento feed (cards blur zIndex < 1f -> stacks over base blur)
+        // - Layer 2   (unwrapped):     Morphing TopBar, EdgeFade & Play pill (blur zIndex 0 + 0.5 + 1)
+        val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+        val showBehindHeroSubtitle by remember {
+            derivedStateOf { headerState.progress < 0.48f }
+        }
 
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(VibraNoir.Back)
-                    .vibraCollapsibleHeaderPointerWatcher(headerState),
-        ) {
-            val viewportWidth = maxWidth
-            val headerHeight = (maxHeight * 0.50f).coerceIn(390.dp, 460.dp)
-
-            // ── Layer 0 + Layer 1 (source for Morphing TopBar & Play button) ────
-            Box(
+        CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
+            BoxWithConstraints(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                        .background(VibraNoir.Back)
+                        .vibraCollapsibleHeaderPointerWatcher(headerState),
             ) {
-                // Layer 0: Fixed background + half-screen blurred 3x3 grid + subtle Noir edge glows.
+                val viewportWidth = maxWidth
+                val headerHeight = (maxHeight * 0.50f).coerceIn(390.dp, 460.dp)
+
+                // ── Layer 0 (zIndex = 0f): Fixed pre-blurred 3×3 grid + subtle Noir edge glows ──
                 // Does NOT receive `travel`, so pulling to refresh never cuts the top background!
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .hazeSource(state = backdropHaze, zIndex = 0f),
+                            .hazeSource(state = scrollFeedHaze, zIndex = 0f),
                 ) {
                     VibraHomeHeaderGrid(
                         coverUrls = headerCoverUrls,
@@ -383,8 +390,51 @@ fun VibraHomeScreen(
                     )
                 }
 
-                // Layer 1: Scrolling dynamic feed — ONLY this layer receives `travel` on pull-to-refresh!
-                CompositionLocalProvider(LocalVibraHazeState provides backdropHaze) {
+                // ── Layer 0.5 (zIndex = 0.5f): Hero subtitle ("Let the vibe flow") behind scrolling content ──
+                if (showBehindHeroSubtitle) {
+                    val density = LocalDensity.current
+                    val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+                    val statusTopPx = with(density) { topPadding.toPx() }
+                    val subStartY = statusTopPx + with(density) { 222.dp.toPx() }
+                    val subEndY = statusTopPx + with(density) { 188.dp.toPx() }
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.vibra_let_the_vibe_flow),
+                            style =
+                                MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 24.sp,
+                                ),
+                            color = VibraNoir.Accent,
+                            modifier =
+                                Modifier
+                                    .offset {
+                                        val t = scrollProgress().coerceIn(0f, 1f)
+                                        IntOffset(
+                                            x = gutterPx.roundToInt(),
+                                            y = lerpFloat(subStartY, subEndY, t).roundToInt(),
+                                        )
+                                    }.graphicsLayer {
+                                        val t = scrollProgress().coerceIn(0f, 1f)
+                                        alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                                    },
+                        )
+                    }
+                }
+
+                // ── Layer 1 (zIndex = 1f): Scrolling dynamic feed (cards blur Layer 0 + Layer 0.5) ──
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                ) {
                     LazyColumn(
                         state = listState,
                         contentPadding =
@@ -401,21 +451,15 @@ fun VibraHomeScreen(
                                 .graphicsLayer {
                                     val r = reloadReveal.value
                                     alpha = r
-                                    val s = lerpFloat(0.968f, 1f, r)
+                                    val s = lerpFloat(0.982f, 1f, r)
                                     scaleX = s
                                     scaleY = s
-                                    translationY = (1f - r) * 18.dp.toPx()
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        renderEffect =
-                                            if (r < 0.995f) {
-                                                val blurPx = ((1f - r) * 18.dp.toPx()).coerceAtLeast(0.5f)
-                                                RenderEffect
-                                                    .createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-                                                    .asComposeRenderEffect()
-                                            } else {
-                                                null
-                                            }
-                                    }
+                                    renderEffect =
+                                        if (r < 0.995f) {
+                                            app.vibra.ui.detail.cachedDetailBlurEffect(((1f - r) * 12.dp.toPx()).coerceAtLeast(0.5f))
+                                        } else {
+                                            null
+                                        }
                                 }
                                 .testTag(if (success != null) "home_content" else "home_loading")
                                 .semantics { testTagsAsResourceId = true },
@@ -547,22 +591,20 @@ fun VibraHomeScreen(
                             }
                         }
                     }
-                }
             }
 
             // ── Layer 2: Choreographed Morphing Header (0 recompositions per frame!) ──
             // Single Logo + Single "For You" + Single blurred "Play" pill smoothly gliding &
             // scaling from Hero positions (t=0) into the compact Scrolled TopBar (t=1).
-            CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
-                MorphingHomeHeader(
-                    viewportWidth = viewportWidth,
-                    topPadding = topPadding,
-                    logoState = logoState,
-                    scrollProgress = scrollProgress,
-                    onLogoClick = { headerState.expandToHero() },
-                    onPlayForYou = playForYou,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
+            MorphingHomeHeader(
+                viewportWidth = viewportWidth,
+                topPadding = topPadding,
+                logoState = logoState,
+                scrollProgress = scrollProgress,
+                onLogoClick = { headerState.expandToHero() },
+                onPlayForYou = playForYou,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
             }
         }
     }
@@ -599,11 +641,11 @@ private fun MorphingHomeHeader(
     var playWidthPx by remember { mutableIntStateOf(0) }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Progressive top edge blur & smooth 6-stop cubic fade dissolving scrolled feed behind topbar
+        // Masked hardware top edge blur & smooth 6-stop fade dissolving scrolled feed behind topbar
         VibraEdgeFade(
             edge = EdgePosition.Top,
             height = topPadding + 148.dp,
-            modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
+            visibilityAlpha = scrollProgress,
         )
 
         // 1. Official Vibra wave logo with pre-redesign liquid refresh animation:
@@ -675,56 +717,42 @@ private fun MorphingHomeHeader(
                     }.semantics { heading() },
         )
 
-        // 2b. Subtitle "Let the vibe flow" (20 sp Medium white): glides upward in lockstep and fades
-        //     completely before the first scrolled card reaches its baseline (zero overlap).
-        val subStartY = statusTopPx + with(density) { 222.dp.toPx() }
-        val subEndY = statusTopPx + with(density) { 108.dp.toPx() }
-        Text(
-            text = stringResource(R.string.vibra_let_the_vibe_flow),
-            style =
-                MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 24.sp,
-                ),
-            color = VibraNoir.Accent,
-            modifier =
-                Modifier.graphicsLayer {
-                    val t = scrollProgress().coerceIn(0f, 1f)
-                    translationX = gutterPx
-                    translationY = lerpFloat(subStartY, subEndY, t)
-                    alpha = (1f - t * 4.5f).coerceIn(0f, 1f)
-                },
-        )
-
         // 3. Frosted glass "Play" button:
-        //    Hero right (56 dp) -> glides & scales smoothly to 48 dp on the TopBar rail midline
+        //    Hero right (56 dp) -> glides & scales smoothly to 48 dp on the TopBar rail midline.
+        //    Uses placement-phase `offset` (not `graphicsLayer.translationY`) so Haze's
+        //    `onGloballyPositioned` tracks the button's exact coordinates on every scroll frame
+        //    and always blurs whatever content passes underneath it.
         val playStartY = statusTopPx + with(density) { 186.dp.toPx() }
         val playEndY = railCenterY - playHeightPx * 0.5f
+        val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         Box(
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = VibraDimens.Gutter)
-                    .onSizeChanged { playWidthPx = it.width }
+                    .offset {
+                        val t = scrollProgress().coerceIn(0f, 1f)
+                        IntOffset(0, lerpFloat(playStartY, playEndY, t).roundToInt())
+                    }.onSizeChanged { playWidthPx = it.width }
                     .graphicsLayer {
                         val t = scrollProgress().coerceIn(0f, 1f)
                         transformOrigin = TransformOrigin(1f, 0.5f)
-                        translationY = lerpFloat(playStartY, playEndY, t)
                         val s = lerpFloat(1f, endPlayScale, t)
                         scaleX = s
                         scaleY = s
                     },
         ) {
-            VibraGlassPillButton(
-                text = stringResource(R.string.play),
-                icon = VibraIcons.Play,
-                onClick = onPlayForYou,
-                height = VibraDimens.PillButtonHeight,
-                iconSize = 20.dp,
-                useRealBlur = true,
-                shadowElevation = VibraElevation.Level2,
-            )
+            ProvideVibraBlurStack(addedBlur = topEdgeBlur) {
+                VibraGlassPillButton(
+                    text = stringResource(R.string.play),
+                    icon = VibraIcons.Play,
+                    onClick = onPlayForYou,
+                    height = VibraDimens.PillButtonHeight,
+                    iconSize = 20.dp,
+                    useRealBlur = true,
+                    shadowElevation = VibraElevation.Level2,
+                )
+            }
         }
     }
 }

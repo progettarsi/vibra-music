@@ -63,4 +63,5 @@ data class ResolvedAudioStream(
     val recoveryStage: app.vibra.playback.PlaybackStage = app.vibra.playback.PlaybackStage.DIRECT,
     val mixedVideo: Boolean = false,
     val gvsPoTokenBinding: GvsPoTokenBinding? = null,
+    val gvsPoTokenMinterGeneration: Long? = null,
 )

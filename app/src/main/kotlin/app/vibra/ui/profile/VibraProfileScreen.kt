@@ -22,7 +22,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import app.vibra.ui.motion.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +58,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,8 +89,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -97,9 +101,11 @@ import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraModalHost
 import app.vibra.ui.components.MediaCardKind
+import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraBlurredHeader
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraElevation
@@ -110,9 +116,11 @@ import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraModalEntry
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
+import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -232,8 +240,7 @@ fun VibraProfileScreen(
         }
     }
 
-    val backdropHaze = rememberHazeState()
-    val scrollFeedHaze = rememberHazeState()
+    val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val morphDistance = 176.dp
     val headerState =
         rememberVibraCollapsibleHeaderState(
@@ -247,28 +254,30 @@ fun VibraProfileScreen(
         label = "profileEditDim",
     )
 
-    BoxWithConstraints(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(VibraNoir.Back)
-                .vibraCollapsibleHeaderPointerWatcher(headerState),
-    ) {
-        val viewportWidth = maxWidth
+    val heroAboveFeed by remember(headerState, editing) {
+        derivedStateOf { !editing && headerState.progress < 0.015f }
+    }
+    val showBehindHero by remember(headerState, editing) {
+        derivedStateOf { !editing && headerState.progress < 0.45f }
+    }
 
-        // Layer 0 + Layer 1 (source for morphing topbar & edge fade)
-        Box(
+    CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
+        BoxWithConstraints(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                    .background(VibraNoir.Back)
+                    .vibraCollapsibleHeaderPointerWatcher(headerState),
         ) {
-            // Layer 0: Blurred avatar backdrop melting into Noir #171717 (never pulled by travel)
+            val viewportWidth = maxWidth
+
+            // Layer 0 (zIndex = 0f): Blurred avatar backdrop melting into Noir #171717
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .hazeSource(state = backdropHaze, zIndex = 0f),
+                        .zIndex(0f)
+                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
             ) {
                 VibraBlurredHeader(
                     imageUrls = listOf(effectiveAvatar),
@@ -279,8 +288,63 @@ fun VibraProfileScreen(
                 )
             }
 
-            // Layer 1: Scrolling profile feed with live backdrop blur
-            CompositionLocalProvider(LocalVibraHazeState provides backdropHaze) {
+            // Layer 0.5 (zIndex = 0.5f in Haze): Hero Connect/Edit action row passing behind content
+            if (showBehindHero) {
+                val density = LocalDensity.current
+                val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
+                val statusTopPx = with(density) { topPadding.toPx() }
+                val actionsStartY = statusTopPx + with(density) { 187.dp.toPx() }
+                val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
+                val actionsInteractive by remember(headerState) { derivedStateOf { headerState.progress < 0.08f } }
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (heroAboveFeed) 1.5f else 0f)
+                            .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier =
+                            Modifier
+                                .offset {
+                                    val t = headerState.progress.coerceIn(0f, 1f)
+                                    IntOffset(gutterPx.roundToInt(), lerpFloat(actionsStartY, actionsEndY, t).roundToInt())
+                                }.graphicsLayer {
+                                    val t = headerState.progress.coerceIn(0f, 1f)
+                                    alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                                },
+                    ) {
+                        VibraGlassPillButton(
+                            text = if (signedIn) stringResource(R.string.account) else stringResource(R.string.vibra_connect),
+                            icon = VibraIcons.Login,
+                            height = 53.dp,
+                            iconSize = 20.dp,
+                            useRealBlur = true,
+                            enabled = actionsInteractive,
+                            onClick = { showConnectModal = true },
+                        )
+                        VibraGlassIconButton(
+                            icon = VibraIcons.PenBold,
+                            contentDescription = stringResource(R.string.vibra_edit_profile),
+                            size = 53.dp,
+                            iconSize = 20.dp,
+                            useRealBlur = true,
+                            enabled = actionsInteractive,
+                            onClick = { editing = true },
+                        )
+                    }
+                }
+            }
+
+            // Layer 1 (zIndex = 1f): Scrolling profile feed (cards blur Layer 0 + Layer 0.5)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(1f)
+                        .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+            ) {
                 VibraPullToRefresh(
                     isRefreshing = refreshing && !editing,
                     onRefresh = { homeViewModel.onAction(HomeAction.Refresh) },
@@ -384,26 +448,28 @@ fun VibraProfileScreen(
                         }
                     }
                 }
-            }
         }
 
-        // Layer 2: Choreographed Morphing Profile Header (avatar + username glide into 3-slot 48 dp TopBar)
-        if (!editing) {
-            CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
-                MorphingProfileHeader(
-                    viewportWidth = viewportWidth,
-                    topPadding = topPadding,
-                    style = style,
-                    effectiveName = effectiveName,
-                    effectiveAvatar = effectiveAvatar,
-                    signedIn = signedIn,
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
-                    onBack = { navController.navigateUp() },
-                    onExpandToHero = { headerState.expandToHero() },
-                    onConnectClick = { showConnectModal = true },
-                    onEditClick = { editing = true },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
+            // Layer 2 (zIndex = 2f): Choreographed Morphing Profile Header
+            if (!editing) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .zIndex(2f),
+                ) {
+                    MorphingProfileHeader(
+                        viewportWidth = viewportWidth,
+                        topPadding = topPadding,
+                        style = style,
+                        effectiveName = effectiveName,
+                        effectiveAvatar = effectiveAvatar,
+                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        onBack = { navController.navigateUp() },
+                        onExpandToHero = { headerState.expandToHero() },
+                    )
+                }
             }
         }
     }
@@ -416,12 +482,9 @@ private fun MorphingProfileHeader(
     style: ProfileStyleState,
     effectiveName: String,
     effectiveAvatar: String?,
-    signedIn: Boolean,
     scrollProgress: () -> Float,
     onBack: () -> Unit,
     onExpandToHero: () -> Unit,
-    onConnectClick: () -> Unit,
-    onEditClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -447,9 +510,10 @@ private fun MorphingProfileHeader(
     val minSlotGapPx = with(density) { 12.dp.toPx() }
 
     // Computed exact 3-slot horizontal coordinates on the TopBar rail (centered when room allows,
-    // strictly cleared by 12 dp from `< Back` and right gutter for longer usernames).
+    // strictly cleared by 12 dp from compacted `< Back` circle and right gutter for longer usernames).
     val collapsedGroupW = collapsedAvatarSizePx + collapsedGapPx + titleWidthPx * endTitleScale
-    val minGroupX = gutterPx + backWidthPx + minSlotGapPx
+    val compactBackPx = with(density) { VibraDimens.TopBarButtonHeight.toPx() }
+    val minGroupX = gutterPx + compactBackPx + minSlotGapPx
     val maxGroupX = (viewportWidthPx - gutterPx - collapsedGroupW).coerceAtLeast(minGroupX)
     val avatarEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(minGroupX, maxGroupX)
     val titleEndX = avatarEndX + collapsedAvatarSizePx + collapsedGapPx
@@ -466,31 +530,35 @@ private fun MorphingProfileHeader(
     val outline = rememberLiquidMorphShape(target = style.shape.polygon, speed = LiquidSpeed.Slow)
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Progressive top edge blur & 6-stop smooth fade dissolving scrolled cards behind TopBar
+        val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
+        // Masked hardware top edge blur & 6-stop smooth fade dissolving scrolled cards behind TopBar
         VibraEdgeFade(
             edge = EdgePosition.Top,
             height = topPadding + 132.dp,
-            modifier = Modifier.graphicsLayer { alpha = scrollProgress().coerceIn(0f, 1f) },
+            visibilityAlpha = scrollProgress,
         )
 
-        // Slot 1 (Left): `< Back` glass pill on structured 48 dp rail
+        // Slot 1 (Left): `< Back` glass pill that compacts to 48 dp circle on scroll
         Box(
             modifier =
                 Modifier
                     .onSizeChanged { backWidthPx = it.width }
-                    .graphicsLayer {
-                        translationX = gutterPx
-                        translationY = railTopPx
+                    .offset {
+                        IntOffset(gutterPx.roundToInt(), railTopPx.roundToInt())
                     },
         ) {
-            VibraGlassPillButton(
-                text = stringResource(R.string.vibra_back),
-                icon = VibraIcons.Back,
-                onClick = onBack,
-                height = VibraDimens.TopBarButtonHeight,
-                iconSize = 18.dp,
-                useRealBlur = true,
-            )
+            ProvideVibraBlurStack(addedBlur = topEdgeBlur) {
+                app.vibra.ui.components.VibraCollapsibleGlassPillButton(
+                    text = stringResource(R.string.vibra_back),
+                    icon = VibraIcons.Back,
+                    onClick = onBack,
+                    collapseProgress = scrollProgress,
+                    expandedHeight = VibraDimens.TopBarButtonHeight,
+                    compactSize = VibraDimens.TopBarButtonHeight,
+                    iconSize = 18.dp,
+                    useRealBlur = true,
+                )
+            }
         }
 
         // Morphing Avatar: 107 dp hero -> 28 dp on TopBar rail beside username
@@ -567,40 +635,6 @@ private fun MorphingProfileHeader(
                         onClick = onExpandToHero,
                     ).semantics { heading() },
         )
-
-        // Hero Action Row (`Connect/Account` + `Edit`): glides upward & fades out cleanly on collapse
-        val actionsStartY = statusTopPx + with(density) { 187.dp.toPx() }
-        val actionsEndY = statusTopPx + with(density) { 136.dp.toPx() }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier =
-                Modifier.graphicsLayer {
-                    val t = scrollProgress().coerceIn(0f, 1f)
-                    translationX = gutterPx
-                    translationY = lerpFloat(actionsStartY, actionsEndY, t)
-                    alpha = (1f - t * 3.8f).coerceIn(0f, 1f)
-                },
-        ) {
-            val actionsInteractive = scrollProgress() < 0.25f
-            VibraGlassPillButton(
-                text = if (signedIn) stringResource(R.string.account) else stringResource(R.string.vibra_connect),
-                icon = VibraIcons.Login,
-                height = 53.dp,
-                iconSize = 20.dp,
-                useRealBlur = true,
-                enabled = actionsInteractive,
-                onClick = onConnectClick,
-            )
-            VibraGlassIconButton(
-                icon = VibraIcons.PenBold,
-                contentDescription = stringResource(R.string.vibra_edit_profile),
-                size = 53.dp,
-                iconSize = 20.dp,
-                useRealBlur = true,
-                enabled = actionsInteractive,
-                onClick = onEditClick,
-            )
-        }
     }
 }
 
@@ -745,11 +779,9 @@ private fun ProfileEditHeaderSection(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .vibraGlassSurface(shape = fieldShape, blurRadius = 20.dp)
-                    .border(
-                        width = if (nameFocused) 1.5.dp else 1.dp,
-                        color = if (nameFocused) Color.White.copy(alpha = 0.60f) else VibraNoir.SurfaceStroke,
+                    .vibraGlassCard(
                         shape = fieldShape,
+                        stroke = if (nameFocused) Color.White.copy(alpha = 0.60f) else VibraNoir.SurfaceStroke,
                     ).padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -779,8 +811,7 @@ private fun ProfileEditHeaderSection(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .vibraGlassSurface(shape = fieldShape, blurRadius = 20.dp)
-                    .border(1.dp, VibraNoir.SurfaceStroke, fieldShape)
+                    .vibraGlassCard(shape = fieldShape)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -850,19 +881,18 @@ private fun QuickStatisticsBento(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Left wide card: Your #1
-        Box(
-            modifier =
-                Modifier
-                    .weight(0.685f)
-                    .fillMaxHeight()
-                    .vibraOuterShadow(VibraElevation.Level2, cardShape)
-                    .vibraGlassSurface(shape = cardShape, blurRadius = 20.dp)
-                    .border(1.dp, VibraNoir.SurfaceStroke, cardShape)
-                    .clip(cardShape)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
+        Box(modifier = Modifier.weight(0.685f).fillMaxHeight()) {
+            app.vibra.ui.motion.ExpansionSourceHost { expansionMod ->
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .then(expansionMod)
+                            .vibraGlassCard(shape = cardShape)
+                            .clickable(enabled = enabled, role = Role.Button, expansionShape = cardShape, onClick = onClick)
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -931,103 +961,107 @@ private fun QuickStatisticsBento(
                 }
             }
         }
+        }
+        }
 
         // Right stacked: Listening + Streak
         Column(
             modifier = Modifier.weight(0.315f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .vibraOuterShadow(VibraElevation.Level2, cardShape)
-                        .vibraGlassSurface(shape = cardShape, blurRadius = 20.dp)
-                        .border(1.dp, VibraNoir.SurfaceStroke, cardShape)
-                        .clip(cardShape)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.vibra_listening_summary),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.70f),
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "$weekMinutes",
-                        style =
-                            MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Italic,
-                                lineHeight = 26.sp,
-                            ),
-                        color = VibraNoir.Accent,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = stringResource(R.string.vibra_min_this_week),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.70f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                app.vibra.ui.motion.ExpansionSourceHost { expansionMod ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .then(expansionMod)
+                                .vibraGlassCard(shape = cardShape)
+                                .clickable(enabled = enabled, role = Role.Button, expansionShape = cardShape, onClick = onClick)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = stringResource(R.string.vibra_listening_summary),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.70f),
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "$weekMinutes",
+                                style =
+                                    MaterialTheme.typography.headlineSmall.copy(
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontStyle = FontStyle.Italic,
+                                        lineHeight = 26.sp,
+                                    ),
+                                color = VibraNoir.Accent,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = stringResource(R.string.vibra_min_this_week),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.70f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .vibraOuterShadow(VibraElevation.Level2, cardShape)
-                        .vibraGlassSurface(shape = cardShape, blurRadius = 20.dp)
-                        .border(1.dp, VibraNoir.SurfaceStroke, cardShape)
-                        .clip(cardShape)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.vibra_profile_streak),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.70f),
-                        maxLines = 1,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                app.vibra.ui.motion.ExpansionSourceHost { expansionMod ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .then(expansionMod)
+                                .vibraGlassCard(shape = cardShape)
+                                .clickable(enabled = enabled, role = Role.Button, expansionShape = cardShape, onClick = onClick)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.Fire),
-                            contentDescription = null,
-                            tint = if (streakDays > 0) VibraNoir.Accent else VibraNoir.Secondary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Text(
-                            text = "$streakDays",
-                            style =
-                                MaterialTheme.typography.headlineSmall.copy(
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontStyle = FontStyle.Italic,
-                                    lineHeight = 26.sp,
-                                ),
-                            color = VibraNoir.Accent,
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = stringResource(R.string.vibra_profile_streak),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.70f),
+                                maxLines = 1,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Fire),
+                                    contentDescription = null,
+                                    tint = if (streakDays > 0) VibraNoir.Accent else VibraNoir.Secondary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = "$streakDays",
+                                    style =
+                                        MaterialTheme.typography.headlineSmall.copy(
+                                            fontSize = 24.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontStyle = FontStyle.Italic,
+                                            lineHeight = 26.sp,
+                                        ),
+                                    color = VibraNoir.Accent,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.vibra_days_in_a_row),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.70f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    Text(
-                        text = stringResource(R.string.vibra_days_in_a_row),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.70f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
@@ -1167,8 +1201,7 @@ private fun ProfileConnectModal(
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
                                 .vibraOuterShadow(VibraElevation.Level3, outerShape)
-                                .vibraGlassSurface(shape = outerShape, blurRadius = 20.dp)
-                                .border(1.dp, VibraNoir.SurfaceStroke, outerShape)
+                                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                                 .padding(13.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1296,8 +1329,7 @@ private fun ProfileAccountModal(
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
                                 .vibraOuterShadow(VibraElevation.Level3, outerShape)
-                                .vibraGlassSurface(shape = outerShape, blurRadius = 20.dp)
-                                .border(1.dp, VibraNoir.SurfaceStroke, outerShape)
+                                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                                 .padding(13.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

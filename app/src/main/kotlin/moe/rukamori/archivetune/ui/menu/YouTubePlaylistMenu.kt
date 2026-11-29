@@ -102,6 +102,7 @@ fun YouTubePlaylistMenu(
   selectAction: () -> Unit = {},
   canSelect: Boolean = false,
   snackbarHostState: androidx.compose.material3.SnackbarHostState? = null,
+  onSearch: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val database = LocalDatabase.current
@@ -673,6 +674,21 @@ fun YouTubePlaylistMenu(
                 }
               context.startActivity(Intent.createChooser(intent, null))
               onDismiss()
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
+
+      if (onSearch != null) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_detail_search_in_list)) },
+          leadingContent = {
+            Icon(painter = painterResource(app.vibra.ui.theme.VibraIcons.Search), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              onDismiss()
+              onSearch()
             },
           colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )

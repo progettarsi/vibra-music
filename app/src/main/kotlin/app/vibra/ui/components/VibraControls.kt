@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,30 +70,50 @@ fun VibraChip(
         animationSpec = VibraMotion.press(),
         label = "chipScale",
     )
-    val bg by animateColorAsState(
-        targetValue =
-            when {
-                selected -> VibraNoir.Accent
-                pressed -> VibraNoir.TappedSurface
-                else -> VibraNoir.Surface
-            },
+    val selectedProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
         animationSpec = VibraMotion.screen(),
-        label = "chipBg",
+        label = "chipSelected",
     )
     val textColor by animateColorAsState(
         targetValue = if (selected) VibraNoir.OnAccent else VibraNoir.Accent,
         animationSpec = VibraMotion.screen(),
         label = "chipText",
     )
-    val surfaceMod =
-        if (useRealBlur && !selected) {
-            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 16.dp, tint = bg)
+    val glassTint = if (pressed) VibraNoir.TappedSurface else VibraNoir.Surface
+    val strokeAlpha = (1f - selectedProgress).coerceIn(0f, 1f)
+    val baseSurfaceMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(
+                shape = CircleShape,
+                blurRadius = VibraBlurTokens.SurfaceBlur,
+                tint = glassTint,
+                strokeColor = Color.Transparent,
+            )
         } else {
             Modifier
                 .clip(CircleShape)
-                .background(bg, CircleShape)
-                .then(if (!selected) Modifier.border(1.dp, VibraNoir.SurfaceStroke, CircleShape) else Modifier)
+                .background(glassTint, CircleShape)
         }
+    val surfaceMod =
+        baseSurfaceMod
+            .drawWithContent {
+                if (selectedProgress > 0.001f) {
+                    drawRect(VibraNoir.Accent.copy(alpha = selectedProgress))
+                }
+                drawContent()
+            }
+            .then(
+                if (strokeAlpha > 0.001f) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = VibraNoir.SurfaceStroke.copy(alpha = VibraNoir.SurfaceStroke.alpha * strokeAlpha),
+                        shape = CircleShape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
 
     Box(
         modifier =

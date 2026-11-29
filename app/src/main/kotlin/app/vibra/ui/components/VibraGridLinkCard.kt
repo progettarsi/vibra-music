@@ -11,7 +11,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.clickable
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -101,16 +101,17 @@ fun VibraGridLinkCard(
         )
     }
 
+    val appContext = context.applicationContext
     LaunchedEffect(cacheKey) {
         if (cleanedUrls.isEmpty() || GridLinkBloomCache.get(cacheKey) != null) return@LaunchedEffect
         val extracted =
             withContext(Dispatchers.IO) {
-                val loader = SingletonImageLoader.get(context)
+                val loader = SingletonImageLoader.get(appContext)
                 val bitmaps =
                     cleanedUrls
                         .map { url ->
                             async {
-                                runCatching {
+                                try {
                                     val data: Any =
                                         if (isLikedSongsArtworkUrl(url)) {
                                             R.drawable.vibra_liked_songs_cover
@@ -119,13 +120,17 @@ fun VibraGridLinkCard(
                                         }
                                     val req =
                                         ImageRequest
-                                            .Builder(context)
+                                            .Builder(appContext)
                                             .data(data)
                                             .size(96)
                                             .allowHardware(false)
                                             .build()
                                     (loader.execute(req) as? SuccessResult)?.image?.toBitmap()?.copy(Bitmap.Config.ARGB_8888, false)
-                                }.getOrNull()
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                         }.awaitAll()
                         .filterNotNull()
@@ -146,20 +151,19 @@ fun VibraGridLinkCard(
     Box(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.vibraGlassSurface(shape = shape, blurRadius = 20.dp)
-                .clip(shape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
+                    expansionShape = shape,
                     onClick = {
                         haptics.press()
                         onClick()
                     },
-                ),
+                ).graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.vibraGlassSurface(shape = shape, blurRadius = VibraBlurTokens.SurfaceBlur),
         contentAlignment = Alignment.Center,
     ) {
         // Two heavily diffused circular cover blooms matching Figma's blur-50 opacity-70 artwork layer
@@ -213,8 +217,6 @@ fun VibraGridLinkCard(
                 )
             }
         }
-
-        Box(modifier = Modifier.fillMaxSize().border(1.dp, VibraNoir.SurfaceStroke, shape))
     }
 }
 

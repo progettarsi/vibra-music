@@ -232,6 +232,7 @@ class BackupArchiveRepository
             val ACCOUNT_PREFERENCE_KEYS: Set<String> =
                 setOf(
                     "innerTubeCookie",
+                    "accountSessionIndex",
                     // Vibra: each saved account holds its own cookie, visitorData and dataSyncId.
                     "savedAccounts",
                     "ai_api_key",

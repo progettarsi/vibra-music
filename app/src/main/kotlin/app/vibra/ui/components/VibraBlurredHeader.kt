@@ -63,19 +63,32 @@ fun VibraBlurredHeader(
     val cleanUrls = remember(imageUrls) { imageUrls.filterNotNull().filter { it.isNotBlank() }.distinct().take(4) }
     val cacheKey = remember(cleanUrls, blurRadius) { "${cleanUrls.joinToString("|")}#$blurRadius" }
     val context = LocalContext.current
-    var bitmap by remember(cacheKey) { mutableStateOf(BlurredHeaderCache.get(cacheKey)) }
+    // Keep the last rendered blurred backdrop visible while an upgraded URL computes (zero dark flash).
+    var bitmap by remember { mutableStateOf(BlurredHeaderCache.get(cacheKey)) }
+    var loadedKey by remember { mutableStateOf(if (bitmap != null) cacheKey else null) }
 
+    val appContext = context.applicationContext
     LaunchedEffect(cacheKey) {
-        if (cleanUrls.isEmpty() || bitmap != null) return@LaunchedEffect
+        if (cleanUrls.isEmpty()) {
+            bitmap = null
+            loadedKey = null
+            return@LaunchedEffect
+        }
+        if (loadedKey == cacheKey && bitmap != null) return@LaunchedEffect
+        BlurredHeaderCache.get(cacheKey)?.let { cached ->
+            bitmap = cached
+            loadedKey = cacheKey
+            return@LaunchedEffect
+        }
         val computed =
             withContext(Dispatchers.Default) {
                 BlurredHeaderCache.get(cacheKey)?.let { return@withContext it }
-                val loader = SingletonImageLoader.get(context)
+                val loader = SingletonImageLoader.get(appContext)
                 val loaded =
                     cleanUrls
                         .map { url ->
                             async {
-                                runCatching {
+                                try {
                                     val data: Any =
                                         if (isLikedSongsArtworkUrl(url)) {
                                             moe.rukamori.archivetune.R.drawable.vibra_liked_songs_cover
@@ -84,13 +97,17 @@ fun VibraBlurredHeader(
                                         }
                                     val req =
                                         ImageRequest
-                                            .Builder(context)
+                                            .Builder(appContext)
                                             .data(data)
                                             .size(180)
                                             .allowHardware(false)
                                             .build()
                                     (loader.execute(req) as? SuccessResult)?.image?.toBitmap()
-                                }.getOrNull()
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                         }.awaitAll()
                         .filterNotNull()
@@ -100,7 +117,10 @@ fun VibraBlurredHeader(
                 BlurredHeaderCache.put(cacheKey, img)
                 img
             }
-        if (computed != null) bitmap = computed
+        if (computed != null) {
+            bitmap = computed
+            loadedKey = cacheKey
+        }
     }
 
     Box(

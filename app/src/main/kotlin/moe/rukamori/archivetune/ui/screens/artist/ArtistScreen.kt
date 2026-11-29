@@ -3,16 +3,16 @@
  * © Rukamori — github.com/rukamori
  * GPL-3.0 License | Contributors: see git history
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ *
+ * Vibra: Noir Moderno Artist screen with dense layout, real 20 px Haze glass surfaces,
+ * smooth Auto DJ-style blur-dissolve transitions (title, signature, portrait & video),
+ * full-bleed animated/static Apple Music hero portrait, verified Wikidata P109 signature,
+ * and symmetric collapsible 3-slot TopBar (`VibraCollapsibleHeaderState`).
  */
 
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 
 package moe.rukamori.archivetune.ui.screens.artist
-
-import app.vibra.playback.lazyMediaItems
-import app.vibra.playback.metadataOf
-// Vibra: independent radii follow the global rounding style.
-import app.vibra.ui.theme.adaptiveRoundedCornerShape
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -20,154 +20,140 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import app.vibra.ui.motion.combinedClickable
-import app.vibra.ui.motion.expansionElement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ButtonDefaults
-import app.vibra.ui.components.VibraArtwork
-import app.vibra.ui.components.VibraCard
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import app.vibra.ui.blocks.artistLibraryBlocks
-import app.vibra.ui.blocks.artistRemoteBlocks
-import app.vibra.ui.blocks.blockColumnsFor
-import app.vibra.ui.blocks.blockGrid
+import app.vibra.playback.lazyMediaItems
+import app.vibra.playback.metadataOf
+import app.vibra.ui.components.MediaCardKind
+import app.vibra.ui.components.MediaMenuHeader
+import app.vibra.ui.components.MediaMenuLayout
+import app.vibra.ui.components.MediaMenuRow
+import app.vibra.ui.components.MediaMenuSheet
+import app.vibra.ui.components.VibraAlbumCover
+import app.vibra.ui.detail.ArtistDiscographyBento
+import app.vibra.ui.detail.ArtistDiscographyTile
+import app.vibra.ui.detail.ArtistLatestReleaseCard
+import app.vibra.ui.detail.ArtistLatestReleaseCardModel
+import app.vibra.ui.detail.ArtistPopularGlassCard
+import app.vibra.ui.detail.ArtistPopularTrackEntry
+import app.vibra.ui.detail.ArtistSectionHeader
+import app.vibra.ui.detail.VibraArtistDetailScaffold
+import app.vibra.ui.detail.VibraArtistFeedSkeleton
+import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
+import app.vibra.ui.detail.VibraBlurReveal
+import app.vibra.ui.detail.VibraMediaDetailFormat
+import app.vibra.ui.detail.artistGlassSurface
+import app.vibra.ui.motion.Liquid
 import app.vibra.ui.navigation.rememberVibraItemActions
+import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraDimens
-import coil3.compose.AsyncImage
-import com.valentinilk.shimmer.shimmer
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import java.util.Locale
-import kotlinx.coroutines.flow.collect
-import moe.rukamori.archivetune.LocalDatabase
-import moe.rukamori.archivetune.LocalSyncUtils
-import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
+import moe.rukamori.archivetune.LocalSyncUtils
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.AppBarHeight
-import moe.rukamori.archivetune.constants.CONTENT_TYPE_ALBUM
-import moe.rukamori.archivetune.constants.CONTENT_TYPE_HEADER
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.db.entities.ArtistEntity
+import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.AlbumReleaseType
+import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.BrowseEndpoint
+import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
-import moe.rukamori.archivetune.innertube.pages.ArtistPage
+import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.innertube.pages.ArtistSection
 import moe.rukamori.archivetune.innertube.pages.ArtistSectionLayout
 import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.playback.queues.YouTubeQueue
-import moe.rukamori.archivetune.ui.component.IconButton
 import moe.rukamori.archivetune.ui.component.LocalMenuState
-import moe.rukamori.archivetune.ui.component.MediaDetailIconAction
-import moe.rukamori.archivetune.ui.component.MediaDetailPrimaryActions
-import moe.rukamori.archivetune.ui.component.shimmer.ButtonPlaceholder
-import moe.rukamori.archivetune.ui.component.shimmer.ListItemPlaceHolder
-import moe.rukamori.archivetune.ui.component.shimmer.ShimmerHost
-import moe.rukamori.archivetune.ui.component.shimmer.TextPlaceholder
-import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
+import moe.rukamori.archivetune.ui.component.MediaDetailStatePanel
+import moe.rukamori.archivetune.ui.component.NewAction
 import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.ui.utils.formatCompactCount
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
-import moe.rukamori.archivetune.ui.utils.resize
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.ArtistAction
 import moe.rukamori.archivetune.viewmodels.ArtistBlockState
 import moe.rukamori.archivetune.viewmodels.ArtistEvent
 import moe.rukamori.archivetune.viewmodels.ArtistViewModel
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistScreen(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
+    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: ArtistViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
-    val database = LocalDatabase.current
     val libraryActions = LocalSyncUtils.current.libraryActions
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
-    val coroutineScope = rememberCoroutineScope()
     val playerConnection = LocalPlayerConnection.current ?: return
+
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val loadedArtistPage = viewModel.artistPage.collectAsStateWithLifecycle().value
+    val loadedArtistPage by viewModel.artistPage.collectAsStateWithLifecycle()
     val libraryArtist by viewModel.libraryArtist.collectAsStateWithLifecycle()
     val loadedLibrarySongs by viewModel.librarySongs.collectAsStateWithLifecycle()
     val loadedLibraryAlbums by viewModel.libraryAlbums.collectAsStateWithLifecycle()
     val blockState by viewModel.blockState.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val appleArt by viewModel.appleArt.collectAsStateWithLifecycle()
+    val artistSignature by viewModel.artistSignature.collectAsStateWithLifecycle()
+    val showLocal by viewModel.showLocal.collectAsStateWithLifecycle()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
+
     val isArtistBlocked = (blockState as? ArtistBlockState.Success)?.isBlocked == true
     val artistPage =
         remember(loadedArtistPage, isArtistBlocked) {
-            if (isArtistBlocked) {
-                loadedArtistPage?.copy(
+            val page = loadedArtistPage
+            if (isArtistBlocked && page != null) {
+                page.copy(
                     artist =
-                        loadedArtistPage.artist.copy(
+                        page.artist.copy(
                             playEndpoint = null,
                             shuffleEndpoint = null,
                             radioEndpoint = null,
@@ -175,15 +161,24 @@ fun ArtistScreen(
                     sections = emptyList(),
                 )
             } else {
-                loadedArtistPage
+                page
             }
         }
-    val librarySongs = remember(loadedLibrarySongs, isArtistBlocked) { loadedLibrarySongs.takeUnless { isArtistBlocked }.orEmpty() }
-    val libraryAlbums = remember(loadedLibraryAlbums, isArtistBlocked) { loadedLibraryAlbums.takeUnless { isArtistBlocked }.orEmpty() }
+    val librarySongs =
+        remember(loadedLibrarySongs, isArtistBlocked, hideExplicit) {
+            val base = loadedLibrarySongs.takeUnless { isArtistBlocked }.orEmpty()
+            if (hideExplicit) base.filter { !it.song.explicit } else base
+        }
+    val libraryAlbums =
+        remember(loadedLibraryAlbums, isArtistBlocked, hideExplicit) {
+            val base = loadedLibraryAlbums.takeUnless { isArtistBlocked }.orEmpty()
+            if (hideExplicit) base.filter { !it.album.explicit } else base
+        }
 
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val showLocal by viewModel.showLocal.collectAsStateWithLifecycle()
+    val itemActions = rememberVibraItemActions(navController)
+    val openingPreview = LocalPageFlight.current?.openingMediaPreview()
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -210,109 +205,284 @@ fun ArtistScreen(
         }
     }
 
-    val systemBarsTopPadding = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val heroContentColor =
-        if (surfaceColor.luminance() > 0.5f) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            Color.White
-        }
-    val thumbnail = artistPage?.artist?.thumbnail ?: libraryArtist?.artist?.thumbnailUrl
+    val isLoading = artistPage == null && !showLocal
+    val resolvedName =
+        artistPage?.artist?.title
+            ?: libraryArtist?.artist?.name
+            ?: openingPreview?.title
+            ?: ""
+    val fallbackThumbnail =
+        artistPage?.artist?.thumbnail
+            ?: libraryArtist?.artist?.thumbnailUrl
+            ?: openingPreview?.thumbnailUrl
+    val isSubscribed = libraryArtist?.artist?.bookmarkedAt != null
+    val unknownArtist = stringResource(R.string.unknown_artist)
 
-    val transparentAppBar by remember {
-        derivedStateOf {
-            lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset < 100
+    val remoteTopSongsSection =
+        remember(artistPage?.sections) {
+            artistPage?.sections.orEmpty().firstOrNull { section ->
+                section.layout == ArtistSectionLayout.LIST && section.items.any { it is SongItem }
+            }
         }
-    }
+    val remotePopularSongs =
+        remember(remoteTopSongsSection) {
+            remoteTopSongsSection
+                ?.items
+                ?.filterIsInstance<SongItem>()
+                ?.distinctBy { it.id }
+                ?.take(PopularTrackLimit)
+                .orEmpty()
+        }
+    val remoteAlbumSections =
+        remember(artistPage?.sections) {
+            artistPage?.sections.orEmpty().filter { section ->
+                section.items.isNotEmpty() && section.items.all { it is AlbumItem }
+            }
+        }
+    val remotePrimaryDiscographySection = remember(remoteAlbumSections) { remoteAlbumSections.firstOrNull() }
+    val remoteLatestReleaseItem =
+        remember(remoteAlbumSections) {
+            remoteAlbumSections
+                .asSequence()
+                .flatMap { it.items.asSequence() }
+                .filterIsInstance<AlbumItem>()
+                .maxByOrNull { it.year ?: Int.MIN_VALUE }
+        }
+    val remainingRemoteSections =
+        remember(artistPage?.sections, remoteTopSongsSection, remotePrimaryDiscographySection) {
+            artistPage
+                ?.sections
+                .orEmpty()
+                .filter { section ->
+                    section.items.isNotEmpty() &&
+                        section !== remoteTopSongsSection &&
+                        section !== remotePrimaryDiscographySection
+                }
+        }
 
-    val latestRelease =
-        remember(showLocal, artistPage, libraryAlbums) {
+    val singleLabel = stringResource(R.string.release_type_single)
+    val epLabel = stringResource(R.string.ep)
+    val latestReleaseCard: ArtistLatestReleaseCardModel? =
+        remember(showLocal, remoteLatestReleaseItem, libraryAlbums, resolvedName, singleLabel, epLabel) {
             if (showLocal) {
                 libraryAlbums
                     .maxByOrNull { it.album.year ?: Int.MIN_VALUE }
                     ?.let { album ->
-                        ArtistReleaseUiModel(
+                        ArtistLatestReleaseCardModel(
                             id = album.id,
                             title = album.album.title,
+                            artistName = album.artists.joinToString { it.name }.ifBlank { resolvedName },
                             thumbnailUrl = album.album.thumbnailUrl,
                             year = album.album.year,
-                            releaseType = AlbumReleaseType.ALBUM,
                         )
                     }
             } else {
-                artistPage
-                    ?.sections
-                    .orEmpty()
-                    .asSequence()
-                    .flatMap { it.items.asSequence() }
-                    .filterIsInstance<AlbumItem>()
-                    .maxByOrNull { it.year ?: Int.MIN_VALUE }
-                    ?.toArtistReleaseUiModel()
-            }
-        }
-    val orderedRemoteSections =
-        remember(artistPage?.sections) {
-            val sections = artistPage?.sections.orEmpty()
-            val topSongsSection =
-                sections.firstOrNull { section ->
-                    section.layout == ArtistSectionLayout.LIST && section.items.all { it is SongItem }
+                remoteLatestReleaseItem?.let { item ->
+                    val typeSuffix =
+                        when (item.releaseType) {
+                            AlbumReleaseType.SINGLE -> singleLabel
+                            AlbumReleaseType.EP -> epLabel
+                            AlbumReleaseType.ALBUM -> null
+                        }
+                    ArtistLatestReleaseCardModel(
+                        id = item.id,
+                        title = item.title,
+                        artistName =
+                            item.artists
+                                ?.joinToString { it.name }
+                                ?.takeIf { it.isNotBlank() }
+                                ?: resolvedName,
+                        thumbnailUrl = item.thumbnail,
+                        year = item.year,
+                        subtitleSuffix = typeSuffix,
+                    )
                 }
-            if (topSongsSection == null) {
-                sections
-            } else {
-                listOf(topSongsSection) + sections.filterNot { it === topSongsSection }
             }
-        }
-    // Vibra: the lower part is built from blocks, like home and profile.
-    val itemActions = rememberVibraItemActions(navController)
-    val blockColumns = blockColumnsFor(LocalConfiguration.current.screenWidthDp.dp - VibraDimens.Gutter * 2)
-    val contentBlocks =
-        if (showLocal) {
-            artistLibraryBlocks(
-                songs = if (hideExplicit) librarySongs.filter { !it.song.explicit } else librarySongs,
-                albums = if (hideExplicit) libraryAlbums.filter { !it.album.explicit } else libraryAlbums,
-                actions = itemActions,
-                onAllSongs = { navController.navigate("artist/${viewModel.artistId}/songs") },
-                onAllAlbums = { navController.navigate("artist/${viewModel.artistId}/albums") },
-            )
-        } else {
-            artistRemoteBlocks(
-                sections = orderedRemoteSections,
-                actions = itemActions,
-                onSeeAll = { section ->
-                    section.moreEndpoint?.let { endpoint ->
-                        { navController.navigate(buildArtistItemsRoute(viewModel.artistId, endpoint)) }
-                    }
-                },
-            )
         }
 
-    val showArtistOverflowMenu: () -> Unit = {
-        menuState.show {
-            ArtistOverflowMenu(
-                canShare = libraryArtist?.artist?.let { !it.isLocal && it.isYouTubeArtist } ?: (artistPage != null),
-                isBlocked = isArtistBlocked,
-                blockActionEnabled =
-                    blockState !is ArtistBlockState.Loading &&
-                        (
-                            artistPage
-                                ?.artist
-                                ?.title
-                                .orEmpty()
-                                .isNotBlank() ||
-                                libraryArtist
-                                    ?.artist
-                                    ?.name
-                                    .orEmpty()
-                                    .isNotBlank()
-                        ),
-                onRadio = artistPage?.artist?.radioEndpoint?.takeUnless { showLocal }?.let { endpoint ->
-                    {
-                        menuState.dismiss()
-                        playerConnection.playQueue(YouTubeQueue(endpoint))
+    val popularEntries: List<ArtistPopularTrackEntry> =
+        remember(showLocal, librarySongs, remotePopularSongs, resolvedName, mediaMetadata?.id, isPlaying, itemActions) {
+            if (showLocal) {
+                librarySongs.take(PopularTrackLimit).mapIndexed { index, song ->
+                    ArtistPopularTrackEntry(
+                        id = song.id,
+                        title = song.song.title,
+                        subtitle = song.artists.joinToString { it.name }.ifBlank { resolvedName },
+                        thumbnailUrl = song.song.thumbnailUrl,
+                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
+                        isExplicit = song.song.explicit,
+                        isActive = song.id == mediaMetadata?.id,
+                        isPlaying = isPlaying,
+                        onClick = {
+                            if (song.id == mediaMetadata?.id) {
+                                playerConnection.player.togglePlayPause()
+                            } else {
+                                itemActions.playSongs(librarySongs, index, resolvedName)
+                            }
+                        },
+                        onLongClick = { itemActions.showMenu(song) },
+                    )
+                }
+            } else {
+                remotePopularSongs.map { song ->
+                    ArtistPopularTrackEntry(
+                        id = song.id,
+                        title = song.title,
+                        subtitle = song.artists.joinToString { it.name }.ifBlank { resolvedName },
+                        thumbnailUrl = song.thumbnail,
+                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration),
+                        isExplicit = song.explicit,
+                        isActive = song.id == mediaMetadata?.id,
+                        isPlaying = isPlaying,
+                        onClick = { itemActions.open(song) },
+                        onLongClick = { itemActions.showMenu(song) },
+                    )
+                }
+            }
+        }
+
+    val discographyTiles: List<ArtistDiscographyTile> =
+        remember(showLocal, remotePrimaryDiscographySection, libraryAlbums, itemActions) {
+            if (showLocal) {
+                libraryAlbums.map { album ->
+                    ArtistDiscographyTile(
+                        id = album.id,
+                        title = album.album.title,
+                        subtitle = album.album.year?.toString(),
+                        artworkUrl = album.album.thumbnailUrl,
+                        onClick = { navController.navigateToAlbum(album.id) },
+                        onLongClick = { itemActions.showMenu(album) },
+                    )
+                }
+            } else {
+                remotePrimaryDiscographySection
+                    ?.items
+                    ?.filterIsInstance<AlbumItem>()
+                    ?.distinctBy { it.id }
+                    ?.map { album ->
+                        ArtistDiscographyTile(
+                            id = album.id,
+                            title = album.title,
+                            subtitle = album.year?.toString(),
+                            artworkUrl = album.thumbnail,
+                            onClick = { navController.navigateToAlbum(album.id) },
+                            onLongClick = { itemActions.showMenu(album) },
+                        )
+                    }.orEmpty()
+            }
+        }
+
+    val discographyMoreAction: (() -> Unit)? =
+        remember(showLocal, remotePrimaryDiscographySection, libraryAlbums.size, viewModel.artistId, navController) {
+            if (showLocal) {
+                if (libraryAlbums.size > 3) {
+                    { navController.navigate("artist/${viewModel.artistId}/albums") }
+                } else {
+                    null
+                }
+            } else {
+                remotePrimaryDiscographySection?.moreEndpoint?.let { endpoint ->
+                    { navController.navigate(buildArtistItemsRoute(viewModel.artistId, endpoint)) }
+                }
+            }
+        }
+
+    val canPlay =
+        if (showLocal) {
+            librarySongs.isNotEmpty()
+        } else {
+            artistPage?.artist?.playEndpoint != null || remotePopularSongs.isNotEmpty()
+        }
+    val canShuffle =
+        if (showLocal) {
+            librarySongs.isNotEmpty()
+        } else {
+            artistPage?.artist?.shuffleEndpoint != null || remotePopularSongs.isNotEmpty()
+        }
+
+    val onPlayAction: (() -> Unit)? =
+        if (!canPlay) {
+            null
+        } else {
+            {
+                if (showLocal) {
+                    if (librarySongs.isNotEmpty()) {
+                        playerConnection.playQueue(
+                            ListQueue(
+                                title = resolvedName.ifBlank { unknownArtist },
+                                items = librarySongs.lazyMediaItems { metadataOf(it) },
+                            ),
+                        )
                     }
-                },
+                } else {
+                    val endpoint = artistPage?.artist?.playEndpoint
+                    if (endpoint != null) {
+                        playerConnection.playQueue(YouTubeQueue(endpoint))
+                    } else {
+                        remotePopularSongs.firstOrNull()?.let { itemActions.open(it) }
+                    }
+                }
+            }
+        }
+
+    val onShuffleAction: (() -> Unit)? =
+        if (!canShuffle) {
+            null
+        } else {
+            {
+                if (showLocal) {
+                    if (librarySongs.isNotEmpty()) {
+                        playerConnection.playQueue(
+                            ListQueue(
+                                title = resolvedName.ifBlank { unknownArtist },
+                                items = librarySongs.shuffled().lazyMediaItems { metadataOf(it) },
+                            ),
+                        )
+                    }
+                } else {
+                    val endpoint = artistPage?.artist?.shuffleEndpoint
+                    if (endpoint != null) {
+                        playerConnection.playQueue(YouTubeQueue(endpoint))
+                    } else {
+                        remotePopularSongs.shuffled().firstOrNull()?.let { itemActions.open(it) }
+                    }
+                }
+            }
+        }
+
+    val onToggleFollow: () -> Unit = {
+        val artist =
+            libraryArtist?.artist
+                ?: artistPage?.artist?.let { remoteArtist ->
+                    ArtistEntity(
+                        id = remoteArtist.id,
+                        name = remoteArtist.title,
+                        channelId = remoteArtist.channelId,
+                        thumbnailUrl = remoteArtist.thumbnail,
+                    )
+                }
+        artist?.let(libraryActions::toggleArtist)
+    }
+
+    val showArtistOverflowMenu: () -> Unit = {
+        val canShare = libraryArtist?.artist?.let { !it.isLocal && it.isYouTubeArtist } ?: (artistPage != null)
+        val blockEnabled =
+            blockState !is ArtistBlockState.Loading &&
+                (artistPage?.artist?.title.orEmpty().isNotBlank() || libraryArtist?.artist?.name.orEmpty().isNotBlank())
+        menuState.show {
+            ArtistOverflowSheet(
+                artistName = resolvedName.ifBlank { unknownArtist },
+                avatarUrl = appleArt?.heroUrl ?: fallbackThumbnail,
+                canShare = canShare,
+                isBlocked = isArtistBlocked,
+                blockActionEnabled = blockEnabled,
+                onRadio =
+                    artistPage?.artist?.radioEndpoint?.takeUnless { showLocal }?.let { endpoint ->
+                        {
+                            menuState.dismiss()
+                            playerConnection.playQueue(YouTubeQueue(endpoint))
+                        }
+                    },
                 onAction = { action ->
                     viewModel.onAction(action)
                     menuState.dismiss()
@@ -321,726 +491,404 @@ fun ArtistScreen(
         }
     }
 
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(surfaceColor),
-    ) {
-        LazyColumn(
-            state = lazyListState,
-            contentPadding =
-                PaddingValues(
-                    bottom = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding(),
-                ),
-        ) {
-            if (artistPage == null && !showLocal) {
-                item(key = "shimmer") {
-                    ShimmerHost {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = ArtistHeroMinHeight)
-                                    .shimmer()
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-                        ) {
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = ArtistHorizontalPadding, vertical = 24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                TextPlaceholder(height = 36.dp, modifier = Modifier.fillMaxWidth(0.55f))
-                                Spacer(modifier = Modifier.height(12.dp))
-                                TextPlaceholder(height = 16.dp, modifier = Modifier.fillMaxWidth(0.72f))
-                                Spacer(modifier = Modifier.height(20.dp))
-                                TextPlaceholder(height = 14.dp, modifier = Modifier.fillMaxWidth(0.82f))
-                                Spacer(modifier = Modifier.height(12.dp))
-                                ButtonPlaceholder(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(ButtonDefaults.MediumContainerHeight),
-                                )
-                            }
-                        }
+    val labelLocale = LocalConfiguration.current.locales[0]
+    val monthlyListenersLabel = stringResource(R.string.monthly_listeners).lowercase(labelLocale)
+    val subscribersLabel = stringResource(R.string.subscribers).lowercase(labelLocale)
+    val monthlyListenersHeroText =
+        remember(artistPage, monthlyListenersLabel) {
+            artistPage?.artist?.monthlyListenerCountText?.toArtistCompactCountText()?.let {
+                "$it $monthlyListenersLabel"
+            }
+        }
+    val audienceStatsLine =
+        remember(artistPage, monthlyListenersLabel, subscribersLabel) {
+            buildList {
+                artistPage?.artist?.monthlyListenerCountText?.toArtistCompactCountText()?.let {
+                    add("$it $monthlyListenersLabel")
+                }
+                artistPage?.artist?.subscriberCountText?.toArtistCompactCountText()?.let {
+                    add("$it $subscribersLabel")
+                }
+            }.joinToString(" · ")
+        }
 
-                        repeat(5) {
-                            ListItemPlaceHolder()
-                        }
-                    }
+    val primaryFeedPhase =
+        when {
+            isLoading -> ArtistPrimaryPhase.Loading
+            isArtistBlocked -> ArtistPrimaryPhase.Blocked
+            else -> ArtistPrimaryPhase.Ready
+        }
+    val seeAllSongs: (() -> Unit)? =
+        remember(showLocal, librarySongs.size, remoteTopSongsSection, viewModel.artistId, navController) {
+            if (showLocal) {
+                if (librarySongs.size > PopularTrackLimit) {
+                    { navController.navigate("artist/${viewModel.artistId}/songs") }
+                } else {
+                    null
                 }
             } else {
-                item(key = "header") {
-                    val artistName = artistPage?.artist?.title ?: libraryArtist?.artist?.name
-                    val unknownArtist = stringResource(R.string.unknown_artist)
-                    val songsLabel = stringResource(R.string.songs)
-                    val albumsLabel = stringResource(R.string.albums)
-                    // Both follow a number in one line ("85M monthly listeners • 18M subscribers"):
-                    // same case for both, whatever each string looks like on its own.
-                    val labelLocale = LocalConfiguration.current.locales[0]
-                    val monthlyListenersLabel = stringResource(R.string.monthly_listeners).lowercase(labelLocale)
-                    val subscribersLabel = stringResource(R.string.subscribers).lowercase(labelLocale)
-                    val artistStats =
-                        remember(
-                            showLocal,
-                            artistPage,
-                            librarySongs.size,
-                            libraryAlbums.size,
-                            songsLabel,
-                            albumsLabel,
-                            monthlyListenersLabel,
-                            subscribersLabel,
-                        ) {
-                            buildArtistStats(
-                                showLocal = showLocal,
-                                artistPage = artistPage,
-                                librarySongCount = librarySongs.size,
-                                libraryAlbumCount = libraryAlbums.size,
-                                songsLabel = songsLabel,
-                                albumsLabel = albumsLabel,
-                                monthlyListenersLabel = monthlyListenersLabel,
-                                subscribersLabel = subscribersLabel,
-                            )
-                        }
-                    val isSubscribed = libraryArtist?.artist?.bookmarkedAt != null
-
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = ArtistHeroMinHeight)
-                                .background(surfaceColor),
-                    ) {
-                        if (thumbnail != null) {
-                            AsyncImage(
-                                model =
-                                    thumbnail.resize(
-                                        width = ArtistHeroArtworkSizePx,
-                                        height = ArtistHeroArtworkSizePx,
-                                        sizeBuckets = ArtistHeroArtworkSizeBuckets,
-                                        ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
-                                    ),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                        } else {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .matchParentSize()
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.person),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(96.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier =
-                                Modifier
-                                    .matchParentSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Color.Black.copy(alpha = 0.42f),
-                                            0.18f to Color.Transparent,
-                                            0.42f to Color.Transparent,
-                                            0.72f to surfaceColor.copy(alpha = 0.78f),
-                                            1f to surfaceColor,
-                                        ),
-                                    ),
-                        )
-
-                        Column(
-                            modifier =
-                                Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(
-                                        start = ArtistHorizontalPadding,
-                                        top = systemBarsTopPadding + AppBarHeight + 96.dp,
-                                        end = ArtistHorizontalPadding,
-                                        bottom = 24.dp,
-                                    ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = artistName ?: unknownArtist,
-                                modifier = Modifier.expansionElement(artistName, "title"),
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = heroContentColor,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-
-                            if (artistStats.audience.isNotEmpty()) {
-                                Text(
-                                    text = artistStats.audience,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = heroContentColor.copy(alpha = 0.62f),
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 16.dp),
-                                )
-                            }
-
-                            if (artistStats.catalog.isNotEmpty()) {
-                                Text(
-                                    text = artistStats.catalog,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = heroContentColor.copy(alpha = 0.62f),
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                top =
-                                                    if (artistStats.audience.isEmpty()) {
-                                                        16.dp
-                                                    } else {
-                                                        4.dp
-                                                    },
-                                            ),
-                                )
-                            }
-
-                            ArtistPrimaryActions(
-                                isLocalArtist = libraryArtist?.artist?.isLocal == true,
-                                isSubscribed = isSubscribed,
-                                contentColor = heroContentColor,
-                                contrastingColor = surfaceColor,
-                                canShuffle =
-                                    if (showLocal) {
-                                        librarySongs.isNotEmpty()
-                                    } else {
-                                        artistPage?.artist?.shuffleEndpoint != null
-                                    },
-                                canPlay =
-                                    if (showLocal) {
-                                        librarySongs.isNotEmpty()
-                                    } else {
-                                        artistPage?.artist?.playEndpoint != null
-                                    },
-                                onShuffle = {
-                                    if (showLocal) {
-                                        if (librarySongs.isNotEmpty()) {
-                                            playerConnection.playQueue(
-                                                ListQueue(
-                                                    title = artistName ?: unknownArtist,
-                                                    items = librarySongs.shuffled().lazyMediaItems { metadataOf(it) },
-                                                ),
-                                            )
-                                        }
-                                    } else {
-                                        artistPage?.artist?.shuffleEndpoint?.let { endpoint ->
-                                            playerConnection.playQueue(YouTubeQueue(endpoint))
-                                        }
-                                    }
-                                },
-                                onPlay = {
-                                    if (showLocal) {
-                                        if (librarySongs.isNotEmpty()) {
-                                            playerConnection.playQueue(
-                                                ListQueue(
-                                                    title = artistName ?: unknownArtist,
-                                                    items = librarySongs.lazyMediaItems { metadataOf(it) },
-                                                ),
-                                            )
-                                        }
-                                    } else {
-                                        artistPage?.artist?.playEndpoint?.let { endpoint ->
-                                            playerConnection.playQueue(YouTubeQueue(endpoint))
-                                        }
-                                    }
-                                },
-                                onToggleSubscription = {
-                                    val artist = libraryArtist?.artist ?: artistPage?.artist?.let { remoteArtist ->
-                                        ArtistEntity(
-                                            id = remoteArtist.id,
-                                            name = remoteArtist.title,
-                                            channelId = remoteArtist.channelId,
-                                            thumbnailUrl = remoteArtist.thumbnail,
-                                        )
-                                    }
-                                    artist?.let(libraryActions::toggleArtist)
-                                },
-                                onMore = showArtistOverflowMenu,
-                                modifier = Modifier.padding(top = 12.dp),
-                            )
-                        }
-                    }
-                }
-
-                artistPage
-                    ?.description
-                    ?.takeIf(String::isNotBlank)
-                    ?.let { description ->
-                        item(
-                            key = "artist_description",
-                            contentType = CONTENT_TYPE_HEADER,
-                        ) {
-                            var isExpanded by rememberSaveable(description) { mutableStateOf(false) }
-                            Text(
-                                text = description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = if (isExpanded) Int.MAX_VALUE else 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .widthIn(max = ArtistContentMaxWidth)
-                                        .padding(horizontal = ArtistHorizontalPadding, vertical = 12.dp)
-                                        .combinedClickable(
-                                            onClick = { isExpanded = !isExpanded },
-                                            onLongClick = {},
-                                        ),
-                            )
-                        }
-                    }
-
-                latestRelease?.let { release ->
-                    item(
-                        key = "new_release_${release.id}",
-                        contentType = CONTENT_TYPE_ALBUM,
-                    ) {
-                        ArtistNewReleaseSection(
-                            release = release,
-                            onClick = { navController.navigateToAlbum(release.id) },
-                        )
-                    }
-                }
-
-                item(key = "artist_blocks_top") { Spacer(modifier = Modifier.height(8.dp)) }
-                blockGrid(
-                    blocks = contentBlocks,
-                    columns = blockColumns,
-                    edgePadding = VibraDimens.Gutter,
-                    rowGap = VibraDimens.CardGap,
-                )
-
-                // Bottom spacing
-                item {
-                    Spacer(modifier = Modifier.height(16.dp))
+                remoteTopSongsSection?.moreEndpoint?.let { endpoint ->
+                    { navController.navigate(buildArtistItemsRoute(viewModel.artistId, endpoint)) }
                 }
             }
         }
 
-        // Snackbar
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier =
-                Modifier
-                    .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
-                    .align(Alignment.BottomCenter),
-        )
-    }
+    VibraArtistDetailScaffold(
+        artistName = resolvedName,
+        monthlyListenersText = monthlyListenersHeroText,
+        fallbackThumbnailUrl = fallbackThumbnail,
+        appleArt = appleArt,
+        signature = artistSignature,
+        listState = lazyListState,
+        isFollowing = isSubscribed,
+        canFollow = !isArtistBlocked && (libraryArtist != null || artistPage != null),
+        onBack = { navController.navigateUp() },
+        onBackLongClick = { navController.backToMain() },
+        onMoreClick = showArtistOverflowMenu,
+        onPlay = onPlayAction,
+        onShuffle = onShuffleAction,
+        onToggleFollow = onToggleFollow,
+        isLoading = isLoading,
+        isRefreshing = isRefreshing,
+        onRefresh = if (!showLocal) viewModel::refresh else null,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    ) {
+        // Stable above-the-fold primary slot: Auto DJ blur cross-dissolve between Skeleton <-> Latest release + Popular
+        // Guarantees ZERO 1-frame snap or blank flash when artist data finishes loading!
+        item(key = "artist_primary_content") {
+            VibraAutoDjBlurCrossfade(
+                targetState = primaryFeedPhase,
+                modifier = Modifier.fillMaxWidth(),
+                maxBlur = 10.dp,
+                drift = 10.dp,
+                durationMs = 460,
+            ) { phase ->
+                when (phase) {
+                    ArtistPrimaryPhase.Loading -> {
+                        VibraArtistFeedSkeleton()
+                    }
 
-    // Top App Bar
-    TopAppBar(
-        title = {
-            val animatedAlpha by animateFloatAsState(
-                targetValue = if (!transparentAppBar) 1f else 0f,
-                animationSpec = tween(200),
-                label = "titleAlpha",
-            )
-            Text(
-                text = artistPage?.artist?.title ?: libraryArtist?.artist?.name ?: "",
-                modifier = Modifier.alpha(animatedAlpha),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
+                    ArtistPrimaryPhase.Blocked -> {
+                        MediaDetailStatePanel(
+                            title = stringResource(R.string.vibra_artist_blocked_title),
+                            description = stringResource(R.string.vibra_artist_blocked_desc),
+                            iconRes = R.drawable.block,
+                            modifier = Modifier.fillParentMaxHeight(0.55f),
+                        )
+                    }
+
+                    ArtistPrimaryPhase.Ready -> {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            val hasLatestRelease = latestReleaseCard != null
+                            latestReleaseCard?.let { release ->
+                                ArtistSectionHeader(
+                                    title = stringResource(R.string.vibra_artist_latest_release),
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                ArtistLatestReleaseCard(
+                                    release = release,
+                                    onClick = { navController.navigateToAlbum(release.id) },
+                                    onLongClick = {
+                                        if (showLocal) {
+                                            libraryAlbums.firstOrNull { it.id == release.id }?.let { itemActions.showMenu(it) }
+                                        } else {
+                                            remoteLatestReleaseItem?.let { itemActions.showMenu(it) }
+                                        }
+                                    },
+                                )
+                            }
+
+                            if (popularEntries.isNotEmpty()) {
+                                ArtistSectionHeader(
+                                    title = stringResource(R.string.vibra_artist_popular),
+                                    actionLabel = if (seeAllSongs != null) stringResource(R.string.vibra_see_all) else null,
+                                    onActionClick = seeAllSongs,
+                                    modifier =
+                                        Modifier.padding(
+                                            top = if (hasLatestRelease) 14.dp else 0.dp,
+                                            bottom = 8.dp,
+                                        ),
+                                )
+                                ArtistPopularGlassCard(tracks = popularEntries)
+                            }
+                        }
+                    }
+                }
             }
-        },
-        colors =
-            if (transparentAppBar) {
-                TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    navigationIconContentColor = Color.White,
-                    titleContentColor = Color.White,
-                    actionIconContentColor = Color.White,
-                )
-            } else {
-                TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    actionIconContentColor = MaterialTheme.colorScheme.onSurface,
-                )
-            },
-    )
+        }
+
+        if (primaryFeedPhase == ArtistPrimaryPhase.Ready) {
+            // 3. Discography (1+2+More albums frosted glass bento)
+            if (discographyTiles.isNotEmpty()) {
+                item(key = "discography_section") {
+                    VibraBlurReveal(delayMs = 70) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 16.dp),
+                        ) {
+                            ArtistSectionHeader(
+                                title = stringResource(R.string.vibra_artist_discography),
+                                actionLabel = if (discographyMoreAction != null) stringResource(R.string.vibra_see_all) else null,
+                                onActionClick = discographyMoreAction,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                            ArtistDiscographyBento(
+                                tiles = discographyTiles,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Additional remote shelves (Singles & EPs, Videos, Featured on, Fans might also like…)
+            if (!showLocal) {
+                remainingRemoteSections.forEachIndexed { sectionIndex, section ->
+                    item(key = "section_${sectionIndex}_${section.title}") {
+                        val onSeeAll =
+                            section.moreEndpoint?.let { endpoint ->
+                                { navController.navigate(buildArtistItemsRoute(viewModel.artistId, endpoint)) }
+                            }
+                        VibraBlurReveal(delayMs = 100) {
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 18.dp),
+                            ) {
+                                ArtistSectionHeader(
+                                    title = section.title,
+                                    actionLabel = if (onSeeAll != null) stringResource(R.string.vibra_see_all) else null,
+                                    onActionClick = onSeeAll,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                ArtistShelfCarousel(
+                                    section = section,
+                                    onItemClick = { itemActions.open(it) },
+                                    onItemLongClick = { itemActions.showMenu(it) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. About card (real 24 dp frosted Noir glass, expandable on tap)
+            val description = artistPage?.description?.takeIf(String::isNotBlank)
+            if (!showLocal && (description != null || audienceStatsLine.isNotBlank())) {
+                item(key = "artist_about_section") {
+                    var expanded by rememberSaveable(description) { mutableStateOf(false) }
+                    val aboutShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+                    VibraBlurReveal(delayMs = 120) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 18.dp),
+                        ) {
+                            ArtistSectionHeader(
+                                title = stringResource(R.string.vibra_artist_about),
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .animateContentSize(Liquid.spatial())
+                                        .artistGlassSurface(shape = aboutShape, blurRadius = 24.dp)
+                                        .then(
+                                            if (description != null) {
+                                                Modifier.clickable { expanded = !expanded }
+                                            } else {
+                                                Modifier
+                                            },
+                                        ).padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (audienceStatsLine.isNotBlank()) {
+                                    Text(
+                                        text = audienceStatsLine,
+                                        style =
+                                            MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                        color = VibraNoir.Accent.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (description != null) {
+                                    Text(
+                                        text = description,
+                                        style =
+                                            MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.5.sp,
+                                            ),
+                                        color = VibraNoir.Muted,
+                                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "artist_bottom_spacer") {
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+private enum class ArtistPrimaryPhase {
+    Loading,
+    Blocked,
+    Ready,
 }
 
 @Composable
-private fun ArtistOverflowMenu(
+private fun ArtistShelfCarousel(
+    section: ArtistSection,
+    onItemClick: (YTItem) -> Unit,
+    onItemLongClick: (YTItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val distinctItems = remember(section.items) { section.items.distinctBy { it.id } }
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        items(items = distinctItems, key = { it.id }) { item ->
+            val kind =
+                when (item) {
+                    is ArtistItem -> MediaCardKind.Artist
+                    is AlbumItem -> MediaCardKind.Album
+                    is PlaylistItem -> MediaCardKind.Playlist
+                    else -> MediaCardKind.Song
+                }
+            val subtitle =
+                when (item) {
+                    is AlbumItem -> item.year?.toString()
+                    is PlaylistItem -> item.author?.name
+                    is SongItem -> item.artists.joinToString { it.name }.takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            VibraAlbumCover(
+                title = item.title,
+                subtitle = subtitle,
+                artworkUrl = item.thumbnail,
+                kind = kind,
+                cornerRadius = VibraDimens.GlassRadius,
+                onClick = { onItemClick(item) },
+                onLongClick = { onItemLongClick(item) },
+                modifier = Modifier.size(148.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistOverflowSheet(
+    artistName: String,
+    avatarUrl: String?,
     canShare: Boolean,
     isBlocked: Boolean,
     blockActionEnabled: Boolean,
     onAction: (ArtistAction) -> Unit,
     onRadio: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
-    val itemCount = (if (canShare) 3 else 1) + (if (onRadio != null) 1 else 0)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (canShare) {
-            ArtistOverflowMenuItem(
-                text = stringResource(R.string.share),
-                iconRes = R.drawable.share,
-                index = 0,
-                count = itemCount,
-                onClick = { onAction(ArtistAction.Share) },
-            )
-            ArtistOverflowMenuItem(
-                text = stringResource(R.string.copy_link),
-                iconRes = R.drawable.copy,
-                index = 1,
-                count = itemCount,
-                onClick = { onAction(ArtistAction.CopyLink) },
-            )
+    val quickActions =
+        buildList {
+            onRadio?.let { radio ->
+                add(
+                    NewAction(
+                        icon = {
+                            Icon(
+                                painter = painterResource(VibraIcons.Radio),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        },
+                        text = stringResource(R.string.start_radio),
+                        onClick = radio,
+                    ),
+                )
+            }
+            if (canShare) {
+                add(
+                    NewAction(
+                        icon = {
+                            Icon(
+                                painter = painterResource(VibraIcons.Share),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        },
+                        text = stringResource(R.string.share),
+                        onClick = { onAction(ArtistAction.Share) },
+                    ),
+                )
+            }
         }
-        ArtistOverflowMenuItem(
-            text = stringResource(if (isBlocked) R.string.unblock_artist else R.string.block_artist),
-            iconRes = R.drawable.block,
-            index = if (canShare) 2 else 0,
-            count = itemCount,
-            enabled = blockActionEnabled,
-            onClick = { onAction(ArtistAction.ToggleBlock) },
-        )
-        onRadio?.let { radio ->
-            ArtistOverflowMenuItem(
-                text = stringResource(R.string.start_radio),
-                iconRes = R.drawable.radio,
-                index = itemCount - 1,
-                count = itemCount,
-                onClick = radio,
-            )
-        }
-    }
-}
 
-@Composable
-private fun ArtistOverflowMenuItem(
-    text: String,
-    iconRes: Int,
-    index: Int,
-    count: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    SegmentedListItem(
-        onClick = onClick,
-        enabled = enabled,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp),
-        colors =
-            ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        leadingContent = {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
+    MediaMenuSheet(
+        layout = MediaMenuLayout.Expanded,
+        header = {
+            MediaMenuHeader(
+                title = artistName,
+                subtitle = stringResource(R.string.vibra_search_kind_artist),
+                artworkUrl = avatarUrl,
+                layout = MediaMenuLayout.Compact,
+                onPlay = null,
+                artworkShape = CircleShape,
             )
         },
+        actions = quickActions,
     ) {
-        Text(text = text)
-    }
-}
-
-private const val ArtistHeroArtworkSizePx = 1200
-private const val ArtistReleaseArtworkSizePx = 320
-private val ArtistHeroArtworkSizeBuckets = listOf(ArtistHeroArtworkSizePx)
-private val ArtistHeroMinHeight = 560.dp
-private val ArtistHorizontalPadding = 24.dp
-private val ArtistContentMaxWidth = 720.dp
-private val ArtistReleaseArtworkSize = 112.dp
-private const val ArtistStatSeparator = "  •  "
-
-@Immutable
-private data class ArtistStatsUi(
-    val audience: String,
-    val catalog: String,
-)
-
-@Immutable
-private data class ArtistReleaseUiModel(
-    val id: String,
-    val title: String,
-    val thumbnailUrl: String?,
-    val year: Int?,
-    val releaseType: AlbumReleaseType,
-)
-
-@Composable
-private fun ArtistPrimaryActions(
-    isLocalArtist: Boolean,
-    isSubscribed: Boolean,
-    contentColor: Color,
-    contrastingColor: Color,
-    canShuffle: Boolean,
-    canPlay: Boolean,
-    onShuffle: () -> Unit,
-    onPlay: () -> Unit,
-    onToggleSubscription: () -> Unit,
-    onMore: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    MediaDetailPrimaryActions(
-        isAdded = isSubscribed,
-        contentColor = contentColor,
-        contrastingColor = contrastingColor,
-        addContentDescription = if (isLocalArtist) R.string.add_to_library else R.string.subscribe,
-        removeContentDescription = if (isLocalArtist) R.string.remove_from_library else R.string.subscribed,
-        onShuffle = if (canShuffle) onShuffle else null,
-        onPlay = if (canPlay) onPlay else null,
-        onToggleAdd = onToggleSubscription,
-        additionalActions = { actionColor ->
-            MediaDetailIconAction(
-                icon = R.drawable.more_horiz,
-                contentDescription = R.string.more_options,
-                contentColor = actionColor,
-                onClick = onMore,
-            )
-        },
-        modifier = modifier,
-    )
-}
-
-@Composable
-private fun ArtistNewReleaseSection(
-    release: ArtistReleaseUiModel,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val releaseTypeLabel =
-        stringResource(
-            when (release.releaseType) {
-                AlbumReleaseType.ALBUM -> R.string.release_type_album
-                AlbumReleaseType.SINGLE -> R.string.release_type_single
-                AlbumReleaseType.EP -> R.string.ep
-            },
-        )
-    val metadata =
-        release.year?.let { year ->
-            stringResource(R.string.release_metadata, releaseTypeLabel, year)
-        } ?: releaseTypeLabel
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Vibra: this card and the album header share the cover and title in flight.
-        VibraCard(
-            onClick = onClick,
-            shape = MaterialTheme.shapes.large,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = ArtistContentMaxWidth),
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (release.thumbnailUrl != null) {
-                    VibraArtwork(
-                        url = release.thumbnailUrl,
-                        shape = adaptiveRoundedCornerShape(10.dp),
-                        sizePx = ArtistReleaseArtworkSizePx,
-                        fallbackIcon = R.drawable.album,
-                        ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
-                        modifier = Modifier.size(ArtistReleaseArtworkSize),
-                    )
-                } else {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(ArtistReleaseArtworkSize)
-                                .clip(adaptiveRoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center,
-                    ) {
+        Column {
+            if (canShare) {
+                MediaMenuRow(
+                    headlineContent = { Text(text = stringResource(R.string.copy_link)) },
+                    leadingContent = {
                         Icon(
-                            painter = painterResource(R.drawable.album),
+                            painter = painterResource(R.drawable.copy),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(22.dp),
                         )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.latest_release).uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = release.title,
-                        modifier = Modifier.expansionElement(release.title, "title"),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = metadata,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    },
+                    modifier = Modifier.clickable { onAction(ArtistAction.CopyLink) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
+            MediaMenuRow(
+                headlineContent = {
+                    Text(
+                        text = stringResource(if (isBlocked) R.string.unblock_artist else R.string.block_artist),
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(R.drawable.block),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+                modifier =
+                    Modifier.clickable(enabled = blockActionEnabled) {
+                        onAction(ArtistAction.ToggleBlock)
+                    },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
         }
     }
 }
 
-private fun buildArtistStats(
-    showLocal: Boolean,
-    artistPage: ArtistPage?,
-    librarySongCount: Int,
-    libraryAlbumCount: Int,
-    songsLabel: String,
-    albumsLabel: String,
-    monthlyListenersLabel: String,
-    subscribersLabel: String,
-): ArtistStatsUi {
-    val songSections =
-        artistPage?.sections?.filter { section ->
-            section.items.any { it is SongItem }
-        }
-    val songCount =
-        if (showLocal) {
-            librarySongCount
-        } else {
-            songSections
-                ?.asSequence()
-                ?.flatMap { it.items.asSequence() }
-                ?.filterIsInstance<SongItem>()
-                ?.distinctBy { it.id }
-                ?.count() ?: librarySongCount
-        }
-    val hasMoreSongs = !showLocal && songSections?.any { it.moreEndpoint != null } == true
-
-    val albumSections =
-        artistPage?.sections?.filter { section ->
-            section.items.any { it is AlbumItem }
-        }
-    val albumCount =
-        if (showLocal) {
-            libraryAlbumCount
-        } else {
-            albumSections
-                ?.asSequence()
-                ?.flatMap { it.items.asSequence() }
-                ?.filterIsInstance<AlbumItem>()
-                ?.distinctBy { it.id }
-                ?.count() ?: libraryAlbumCount
-        }
-    val hasMoreAlbums = !showLocal && albumSections?.any { it.moreEndpoint != null } == true
-
-    val audience =
-        buildList {
-            artistPage?.artist?.monthlyListenerCountText?.toArtistCompactCountText()?.let { value ->
-                add("$value $monthlyListenersLabel")
-            }
-
-            artistPage?.artist?.subscriberCountText?.toArtistCompactCountText()?.let { value ->
-                add("$value $subscribersLabel")
-            }
-        }.joinToString(ArtistStatSeparator)
-    val catalog =
-        buildList {
-            if (songCount > 0) {
-                val value = compactCountText(songCount, hasMoreSongs)
-                add("$value $songsLabel")
-            }
-
-            if (albumCount > 0) {
-                val value = compactCountText(albumCount, hasMoreAlbums)
-                add("$value $albumsLabel")
-            }
-        }.joinToString(ArtistStatSeparator)
-
-    return ArtistStatsUi(
-        audience = audience,
-        catalog = catalog,
-    )
-}
-
-private fun AlbumItem.toArtistReleaseUiModel() =
-    ArtistReleaseUiModel(
-        id = id,
-        title = title,
-        thumbnailUrl = thumbnail,
-        year = year,
-        releaseType = releaseType,
-    )
-
-private fun compactCountText(
-    count: Int,
-    hasMore: Boolean,
-): String {
-    val value = formatCompactCount(count.toLong())
-    return if (hasMore) "$value+" else value
-}
-
+private const val PopularTrackLimit = 4
 private val CompactArtistCountPattern = Regex("""\d+(?:[.,]\d+)?\s*[KMB]""", RegexOption.IGNORE_CASE)
 private val ArtistCountPattern = Regex("""\d+(?:[.,]\d+)*""")
 

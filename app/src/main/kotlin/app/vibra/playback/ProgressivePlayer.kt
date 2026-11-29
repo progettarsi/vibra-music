@@ -45,43 +45,44 @@ class ProgressivePlayer(
     private var released = false
     private var requestedPlayWhenReady = backend.playWhenReady
 
-    init {
-        backend.addListener(
-            object : Player.Listener {
-                override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
-                    if (!isPreparingSource && !pendingSelection) requestedPlayWhenReady = ready
-                }
+    private val backendListener: Player.Listener =
+        object : Player.Listener {
+            override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
+                if (!isPreparingSource && !pendingSelection) requestedPlayWhenReady = ready
+            }
 
-                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                    if (refilling || released || queue.size == 0) return
-                    val expected = expectedBackendUid
-                    if (expected != null && explicitUid(backend.currentMediaItem) != expected)
-                        return
-                    expectedBackendUid = null
-                    val actual =
-                        List(backend.mediaItemCount) { index ->
-                            explicitUid(backend.getMediaItemAt(index))
-                        }
-                    if (
-                        actual.isNotEmpty() && actual.all { it != null && queue.indexOf(it) >= 0 }
-                    ) {
-                        window = actual.filterNotNull()
-                        scheduleBackendUpdate()
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (refilling || released || queue.size == 0) return
+                val expected = expectedBackendUid
+                if (expected != null && explicitUid(backend.currentMediaItem) != expected)
+                    return
+                expectedBackendUid = null
+                val actual =
+                    List(backend.mediaItemCount) { index ->
+                        explicitUid(backend.getMediaItemAt(index))
                     }
-                }
-
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    val incoming = uid(mediaItem)
-                    val actual = explicitUid(backend.currentMediaItem)
-                    if (actual != null && incoming != actual) return
-                    if (expectedBackendUid != null && incoming != expectedBackendUid) return
-                    expectedBackendUid = null
-                    if (!pendingSelection)
-                        incoming?.takeIf { queue.indexOf(it) >= 0 }?.let { queue.currentUid = it }
-                    if (!refilling && queue.size > 100) scheduleBackendUpdate()
+                if (
+                    actual.isNotEmpty() && actual.all { it != null && queue.indexOf(it) >= 0 }
+                ) {
+                    window = actual.filterNotNull()
+                    scheduleBackendUpdate()
                 }
             }
-        )
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val incoming = uid(mediaItem)
+                val actual = explicitUid(backend.currentMediaItem)
+                if (actual != null && incoming != actual) return
+                if (expectedBackendUid != null && incoming != expectedBackendUid) return
+                expectedBackendUid = null
+                if (!pendingSelection)
+                    incoming?.takeIf { queue.indexOf(it) >= 0 }?.let { queue.currentUid = it }
+                if (!refilling && queue.size > 100) scheduleBackendUpdate()
+            }
+        }
+
+    init {
+        backend.addListener(backendListener)
     }
 
     private fun explicitUid(item: MediaItem?): Long? =
@@ -750,8 +751,13 @@ class ProgressivePlayer(
     override fun release() {
         released = true
         scope.cancel()
+        onTransport = null
+        backend.removeListener(backendListener)
         listeners.values.forEach(backend::removeListener)
         listeners.clear()
+        timeline = Timeline.EMPTY
+        windowsView = emptyList()
+        cache.evictAll()
         backend.release()
     }
 

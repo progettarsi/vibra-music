@@ -35,4 +35,6 @@ interface CastPlaybackRepository {
     fun disconnect()
 
     fun setVolume(volume: Float)
+
+    fun releasePlayer() = Unit
 }

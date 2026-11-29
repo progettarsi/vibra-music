@@ -36,11 +36,11 @@ object VibraDimens {
     /** Artwork thumbnail in a 63 dp song row. */
     val RowThumbnail = 48.dp
 
-    /** Floating glass dock height (Figma "dock": 70 dp). */
-    val DockHeight = 70.dp
+    /** Floating glass dock height (slightly compact so the centre mini-player pill gets extra width). */
+    val DockHeight = 60.dp
 
     /** Gap between dock pills. */
-    val DockGap = 10.dp
+    val DockGap = 8.dp
 
     /** Space between the dock and the bottom navigation bar inset. */
     val DockBottomMargin = 16.dp

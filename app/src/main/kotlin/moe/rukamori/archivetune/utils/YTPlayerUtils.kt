@@ -397,18 +397,31 @@ object YTPlayerUtils {
             } else {
                 authState
             }
-        val contentBinding = resolvedAuthState.youtubeiContentBinding()
+        return resolvedAuthState.withGeneratedPoTokens(videoId, mintRequiredYoutubeiPoTokens(videoId, resolvedAuthState))
+    }
+
+    suspend fun mintYoutubeiPoTokens(
+        videoId: String,
+        authState: PlaybackAuthState,
+    ): PoTokenResult =
+        mintRequiredYoutubeiPoTokens(videoId, authState).also { tokenResult ->
+            authState.withGeneratedPoTokens(videoId, tokenResult)
+        }
+
+    private suspend fun mintRequiredYoutubeiPoTokens(
+        videoId: String,
+        authState: PlaybackAuthState,
+    ): PoTokenResult {
+        val contentBinding = authState.youtubeiContentBinding()
             ?: throw InvalidPlaybackLoginContextException(
                 videoId = videoId,
                 targetUrl = "https://music.youtube.com/watch?v=$videoId",
                 cause = IllegalStateException("YouTube playback token binding is missing"),
             )
-        val tokenResult =
-            BotGuardTokenGenerator.mintRequiredToken(
-                videoId = videoId,
-                sessionId = contentBinding,
-            )
-        return resolvedAuthState.withGeneratedPoTokens(videoId, tokenResult)
+        return BotGuardTokenGenerator.mintRequiredToken(
+            videoId = videoId,
+            sessionId = contentBinding,
+        )
     }
 
     private fun PlaybackAuthState.withGeneratedPoTokens(
@@ -426,20 +439,21 @@ object YTPlayerUtils {
                 poTokenSubsVideoId = videoId,
                 webClientPoTokenEnabled = true,
             ).normalized()
-        val currentAuthState = YouTube.currentPlaybackAuthState()
-        if (hasSamePlaybackSession(currentAuthState)) {
-            YouTube.authState =
+        YouTube.updateAuthState { currentAuthState ->
+            if (hasSamePlaybackSession(currentAuthState)) {
+                currentAuthState.copy(
+                    poTokenGvs = tokenResult.playerToken,
+                    poTokenGvsSession = tokenResult.sessionToken,
+                    poTokenGvsVideoId = videoId,
+                    poTokenPlayer = tokenResult.playerToken,
+                    poTokenPlayerVideoId = videoId,
+                    poTokenSubs = tokenResult.playerToken,
+                    poTokenSubsVideoId = videoId,
+                    webClientPoTokenEnabled = true,
+                )
+            } else {
                 currentAuthState
-                    .copy(
-                        poTokenGvs = tokenResult.playerToken,
-                        poTokenGvsSession = tokenResult.sessionToken,
-                        poTokenGvsVideoId = videoId,
-                        poTokenPlayer = tokenResult.playerToken,
-                        poTokenPlayerVideoId = videoId,
-                        poTokenSubs = tokenResult.playerToken,
-                        poTokenSubsVideoId = videoId,
-                        webClientPoTokenEnabled = true,
-                    ).normalized()
+            }
         }
         return updatedAuthState
     }
@@ -447,7 +461,8 @@ object YTPlayerUtils {
     private fun PlaybackAuthState.hasSamePlaybackSession(other: PlaybackAuthState): Boolean =
         cookie == other.cookie &&
             visitorData == other.visitorData &&
-            dataSyncId == other.dataSyncId
+            dataSyncId == other.dataSyncId &&
+            accountIndex == other.accountIndex
 
     private fun PlaybackAuthState.youtubeiContentBinding(): String? {
         if (!hasLoginCookie) return visitorData?.trim()?.takeIf(String::isNotBlank)

@@ -19,6 +19,9 @@ internal class SharedResultCache<K : Any, V : Any>(
     private val pending = mutableMapOf<K, Pending<V>>()
     private var generation = 0L
 
+    @Synchronized
+    fun peek(key: K): V? = values[key]
+
     suspend fun get(key: K, compute: suspend () -> V?): V? {
         val request =
             synchronized(this) {

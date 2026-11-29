@@ -341,6 +341,7 @@
     <string name="vibra_top_result">Risultato principale</string>
     <string name="vibra_playlists_and_albums">Playlist e album</string>
     <string name="vibra_search_first_use">Cerca brani, artisti, album o esplora uno stato d’animo qui sotto.</string>
+    <string name="vibra_search_recent_searches">Ricerche recenti</string>
     <string name="vibra_search_remove_recent">Rimuovi %1$s dai recenti</string>
     <string name="vibra_your_library">La tua libreria</string>
     <string name="vibra_collections">Raccolte</string>
@@ -383,4 +384,37 @@
     <string name="vibra_onboarding_how_body">Un tocco per far partire il flusso, e tutto il resto è nella dock.</string>
     <string name="vibra_onboarding_home_title">Scegli la tua home</string>
     <string name="vibra_onboarding_home_body">Scegli il layout che preferisci. Puoi cambiarlo da Impostazioni › Aspetto.</string>
+
+    <!-- Playlist & Album detail -->
+    <string name="vibra_detail_album">Album</string>
+    <string name="vibra_detail_playlist">Playlist</string>
+    <string name="vibra_detail_saved">Salvato</string>
+    <string name="vibra_detail_recommended">Consigliati</string>
+    <string name="vibra_detail_duration_min">%1$d min</string>
+    <string name="vibra_detail_duration_hr_min">%1$d h %2$d min</string>
+    <string name="vibra_detail_duration_hr">%1$d h</string>
+    <string name="vibra_detail_select_songs">Seleziona brani</string>
+    <string name="vibra_detail_search_in_list">Cerca nella lista</string>
+    <string name="vibra_detail_sort">Ordina</string>
+
+    <!-- Dettaglio artista -->
+    <string name="vibra_artist_follow">Segui</string>
+    <string name="vibra_artist_following">Seguito</string>
+    <string name="vibra_artist_latest_release">Ultima uscita</string>
+    <string name="vibra_artist_popular">Popolari</string>
+    <string name="vibra_artist_discography">Discografia</string>
+    <string name="vibra_artist_more_albums">Altri album</string>
+    <string name="vibra_artist_about">Info</string>
+    <string name="vibra_artist_blocked_title">Artista bloccato</string>
+    <string name="vibra_artist_blocked_desc">Brani e uscite di questo artista sono nascosti. Sbloccalo dal menu in alto per vederli di nuovo.</string>
+
+    <!-- Redesign Player -->
+    <string name="vibra_up_next">Prossimo</string>
+    <string name="vibra_next_in_queue">Prossimi in coda</string>
+    <string name="vibra_queue_title">Coda</string>
+    <string name="vibra_clear">Svuota</string>
+    <string name="vibra_show_lyrics">Mostra testo</string>
+    <string name="vibra_timer_minutes_compact">%1$dm</string>
+    <string name="vibra_timer_hours_minutes_compact">%1$dh %2$dm</string>
+    <string name="vibra_queue_cleared">Coda svuotata</string>
 </resources>

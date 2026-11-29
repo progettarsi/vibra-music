@@ -4,14 +4,16 @@
  */
 package app.vibra.playback
 
+import android.content.Context
 import android.os.SystemClock
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.innertube.PlaybackAuthState
-import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.playback.stream.AudioStreamRequest
+import moe.rukamori.archivetune.playback.stream.PlaybackHttpClient
 import moe.rukamori.archivetune.playback.stream.ResolvedAudioStream
 import moe.rukamori.archivetune.playback.stream.StreamResolutionPriority
 import moe.rukamori.archivetune.playback.stream.YoutubeiStreamRepository
@@ -28,17 +30,28 @@ class PlaybackSourcesExhausted : IOException("No playable source available")
 
 @Singleton
 class PlaybackFallbackResolver @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val native: YoutubeiStreamRepository,
     private val sessionReset: moe.rukamori.archivetune.playback.stream.PlaybackSessionReset,
     private val publicStreams: PublicStreamRepository,
     private val attempts: PlaybackAttemptController,
 ) {
+    private val probeHttpClient by lazy {
+        PlaybackHttpClient(
+            context = context,
+            baseClient =
+                OkHttpClient
+                    .Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .callTimeout(7, TimeUnit.SECONDS)
+                    .build(),
+        )
+    }
     internal suspend fun resolve(request: AudioStreamRequest, priority: StreamResolutionPriority): ResolvedAudioStream {
         if (request.playbackAttemptId == 0L) {
             resetNativeSessionIfRequired()
-            return native.resolve(request.copy(authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(
-                request.mediaId, request.authState,
-            )), priority)
+            return resolveWithAnonymousFallback(request, priority)
         }
         val attempt = attempts.current(request.mediaId)?.takeIf {
             it.id == request.playbackAttemptId && it.stage == request.recoveryStage &&
@@ -68,6 +81,45 @@ class PlaybackFallbackResolver @Inject constructor(
         return stream.copy(playbackAttemptId = attempt.id, recoveryStage = attempt.stage)
     }
 
+    private suspend fun resolveWithAnonymousFallback(
+        request: AudioStreamRequest,
+        priority: StreamResolutionPriority,
+    ): ResolvedAudioStream {
+        return try {
+            native.resolve(
+                request.copy(
+                    authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, request.authState),
+                ),
+                priority,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            val rejectedLogin =
+                failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
+                    (failure is moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException &&
+                        failure.kind == moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.HTTP &&
+                        failure.httpStatus in setOf(401, 403))
+            val accountWithoutDirectStream =
+                failure is YTPlayerUtils.BadStreamPlayerResponseException &&
+                    (failure.cause as? moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException)?.kind ==
+                    moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.NO_FORMAT
+            if (!request.authState.hasLoginCookie || (!rejectedLogin && !accountWithoutDirectStream)) throw failure
+            try {
+                native.resolve(
+                    request.copy(
+                        authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, PlaybackAuthState.EMPTY),
+                    ),
+                    priority,
+                )
+            } catch (anonymousFailure: Exception) {
+                if (anonymousFailure is CancellationException) throw anonymousFailure
+                failure.addSuppressed(anonymousFailure)
+                throw failure
+            }
+        }
+    }
+
     private suspend fun resetNativeSessionIfRequired() {
         sessionReset.resetIfRequired {
             BotGuardTokenGenerator.invalidateAll()
@@ -76,28 +128,18 @@ class PlaybackFallbackResolver @Inject constructor(
     }
 
     private suspend fun probeNative(stream: ResolvedAudioStream) = withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder().proxy(YouTube.streamOkHttpProxy).dns(YouTube.dns)
-            .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(7, TimeUnit.SECONDS)
-            .apply {
-                if (!YouTube.proxyUsername.isNullOrBlank() && !YouTube.proxyPassword.isNullOrBlank()) {
-                    proxyAuthenticator { _, response ->
-                        if (response.request.header("Proxy-Authorization") != null) null
-                        else response.request.newBuilder().header("Proxy-Authorization",
-                            okhttp3.Credentials.basic(YouTube.proxyUsername!!, YouTube.proxyPassword!!)).build()
-                    }
-                }
-            }.build()
+        if (stream.gvsPoTokenMinterGeneration != null) return@withContext
         try {
+            val probeOffset = if (stream.contentLength > 1_000_000L) stream.contentLength - 1L else 0L
+            val probeRange = if (probeOffset > 0L) "bytes=$probeOffset-$probeOffset" else "bytes=0-1023"
             val request = Request.Builder().url(stream.url).apply {
                 stream.requestHeaders.forEach { (name, value) -> header(name, value) }
-            }.header("Range", "bytes=0-1023").build()
-            client.newCall(request).execute().use { response ->
+            }.header("Range", probeRange).build()
+            probeHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful || response.body.byteStream().read() == -1) throw IOException()
             }
         } catch (_: IOException) {
             throw IOException("Native stream rejected")
-        } finally {
-            client.connectionPool.evictAll()
         }
     }
 }

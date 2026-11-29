@@ -1,0 +1,48 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="256dp"
+    android:height="256dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+
+    <!-- Deep berry-magenta gradient background (no baked text) -->
+    <path android:pathData="M0,0h256v256h-256z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="24"
+                android:startY="0"
+                android:endX="232"
+                android:endY="256">
+                <item android:color="#FF8C145B" android:offset="0.0" />
+                <item android:color="#FF560938" android:offset="0.52" />
+                <item android:color="#FF2B041C" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft upper-right rose bloom -->
+    <path android:pathData="M0,0h256v256h-256z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="204"
+                android:centerY="44"
+                android:gradientRadius="190">
+                <item android:color="#55D93282" android:offset="0.0" />
+                <item android:color="#00D93282" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Centered white Solar heart -->
+    <group
+        android:translateX="82"
+        android:translateY="82"
+        android:scaleX="4.49"
+        android:scaleY="4.49">
+        <path
+            android:fillColor="#F0FFFFFF"
+            android:pathData="M1.70765 7.8015C1.70765 11.9536 5.13955 14.1662 7.65177 16.1466C8.53827 16.8455 9.3921 17.5035 10.2459 17.5035C11.0998 17.5035 11.9536 16.8455 12.8401 16.1466C15.3523 14.1662 18.7842 11.9536 18.7842 7.8015C18.7842 3.6494 14.088 0.704803 10.2459 4.69659C6.40384 0.704803 1.70765 3.6494 1.70765 7.8015Z" />
+    </group>
+</vector>

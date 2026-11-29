@@ -136,75 +136,80 @@ private fun ConfirmDialogCard(
             Modifier
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
-                .vibraGlassCard(shape = radii.glassCardShape, fill = Color(0xCC171717))
+                .vibraGlassSurface(shape = radii.glassCardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                 .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg),
-            contentAlignment = Alignment.Center,
+        ProvideVibraBlurStack(
+            addedBlur = VibraBlurTokens.SurfaceBlur,
+            addedTint = VibraNoir.Surface,
         ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(26.dp),
+            Box(
+                modifier =
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = VibraNoir.Accent,
+                textAlign = TextAlign.Center,
             )
-        }
 
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = VibraNoir.Accent,
-            textAlign = TextAlign.Center,
-        )
-
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodySmall,
-            color = VibraNoir.Secondary,
-            textAlign = TextAlign.Center,
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            VibraGlassPillButton(
-                text = cancelLabel,
-                icon = null,
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f),
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = VibraNoir.Secondary,
+                textAlign = TextAlign.Center,
             )
-            when (severity) {
-                ConfirmSeverity.Destructive ->
-                    VibraDangerButton(
-                        text = confirmLabel,
-                        onClick = onConfirm,
-                        containerColor = VibraNoir.Danger,
-                        modifier = Modifier.weight(1f),
-                    )
 
-                ConfirmSeverity.Moderate ->
-                    VibraDangerButton(
-                        text = confirmLabel,
-                        onClick = onConfirm,
-                        containerColor = VibraNoir.DangerSoft,
-                        modifier = Modifier.weight(1f),
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VibraGlassPillButton(
+                    text = cancelLabel,
+                    icon = null,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                when (severity) {
+                    ConfirmSeverity.Destructive ->
+                        VibraDangerButton(
+                            text = confirmLabel,
+                            onClick = onConfirm,
+                            containerColor = VibraNoir.Danger,
+                            modifier = Modifier.weight(1f),
+                        )
 
-                ConfirmSeverity.Reversible ->
-                    VibraPrimaryWhiteButton(
-                        text = confirmLabel,
-                        onClick = onConfirm,
-                        modifier = Modifier.weight(1f),
-                    )
+                    ConfirmSeverity.Moderate ->
+                        VibraDangerButton(
+                            text = confirmLabel,
+                            onClick = onConfirm,
+                            containerColor = VibraNoir.DangerSoft,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                    ConfirmSeverity.Reversible ->
+                        VibraPrimaryWhiteButton(
+                            text = confirmLabel,
+                            onClick = onConfirm,
+                            modifier = Modifier.weight(1f),
+                        )
+                }
             }
         }
     }

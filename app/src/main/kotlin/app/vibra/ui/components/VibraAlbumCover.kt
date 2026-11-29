@@ -12,7 +12,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -122,16 +123,11 @@ fun VibraAlbumCover(
         modifier =
             modifier
                 .aspectRatio(1f)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(shape)
-                .background(Color(0xFF202024), shape)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
+                    expansionShape = shape,
                     onClick = {
                         haptics.press()
                         onClick()
@@ -143,30 +139,28 @@ fun VibraAlbumCover(
                                 long()
                             }
                         },
-                ),
+                ).graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.clip(shape)
+                .background(Color(0xFF202024), shape),
     ) {
         VibraArtwork(
             url = artworkUrl,
             shape = RectangleShape,
+            contentDescription = title.takeIf { it.isNotBlank() },
             sizePx = if (compact) SmallArtworkPx else 480,
             fallbackIcon = fallbackIcon,
             modifier = Modifier.fillMaxSize(),
         )
 
         val isLikedCover = isLikedSongsArtworkUrl(artworkUrl)
-        if (!compact && !isLikedCover && title.isNotBlank()) {
+        if (!compact && title.isNotBlank()) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.45f to Color.Transparent,
-                                0.78f to Color(0x99000000),
-                                1.0f to Color(0xE6000000),
-                            ),
-                        ),
+                        .background(CoverBottomScrim),
             )
             Column(
                 modifier =
@@ -189,8 +183,9 @@ fun VibraAlbumCover(
                             Arrangement.spacedBy(5.dp)
                         },
                 ) {
+                    val badgeIcon = if (isLikedCover) VibraIcons.HeartFilled else kind.badgeIconRes
                     Icon(
-                        painter = painterResource(kind.badgeIconRes),
+                        painter = painterResource(badgeIcon),
                         contentDescription = null,
                         tint = VibraNoir.Accent.copy(alpha = 0.88f),
                         modifier = Modifier.size(if (titleSize.value >= 20f) 16.dp else 13.dp),
@@ -207,6 +202,7 @@ fun VibraAlbumCover(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
+                        modifier = Modifier.expansionElement(title, "title"),
                     )
                 }
                 if (!subtitle.isNullOrBlank()) {
@@ -231,3 +227,11 @@ fun VibraAlbumCover(
         )
     }
 }
+
+private val CoverBottomScrim =
+    Brush.verticalGradient(
+        0.0f to Color.Transparent,
+        0.45f to Color.Transparent,
+        0.78f to Color(0x99000000),
+        1.0f to Color(0xE6000000),
+    )

@@ -181,11 +181,15 @@ class InnerTube {
                         proxy(Proxy.NO_PROXY)
                     } else if (this@InnerTube.proxy != null && !proxyUsername.isNullOrBlank() && !proxyPassword.isNullOrBlank()) {
                         proxyAuthenticator { _, response ->
-                            val credential = okhttp3.Credentials.basic(proxyUsername!!, proxyPassword!!)
-                            response.request
-                                .newBuilder()
-                                .header("Proxy-Authorization", credential)
-                                .build()
+                            if (response.request.header("Proxy-Authorization") != null) {
+                                null
+                            } else {
+                                val credential = okhttp3.Credentials.basic(proxyUsername!!, proxyPassword!!)
+                                response.request
+                                    .newBuilder()
+                                    .header("Proxy-Authorization", credential)
+                                    .build()
+                            }
                         }
                     }
                 }
@@ -224,7 +228,7 @@ class InnerTube {
                     val currentTime = System.currentTimeMillis() / 1000
                     val sapisidHash = sha1("$currentTime $loginCookieValue $requestOrigin")
                     append("Authorization", "SAPISIDHASH ${currentTime}_$sapisidHash")
-                    append("X-Goog-AuthUser", "0")
+                    append("X-Goog-AuthUser", authState.authUser)
                     authState.dataSyncId.delegatedSessionIdOrNull()?.let { append("X-Goog-PageId", it) }
                 }
             }
@@ -256,7 +260,7 @@ class InnerTube {
                     val currentTime = System.currentTimeMillis() / 1000
                     val sapisidHash = sha1("$currentTime $loginCookieValue $requestOrigin")
                     append("Authorization", "SAPISIDHASH ${currentTime}_$sapisidHash")
-                    append("X-Goog-AuthUser", "0")
+                    append("X-Goog-AuthUser", authState.authUser)
                     authState.dataSyncId.delegatedSessionIdOrNull()?.let { append("X-Goog-PageId", it) }
                 }
             }
@@ -477,12 +481,30 @@ class InnerTube {
                     context =
                         client.toContext(
                             locale,
-                            if (useAccountContext) currentAuthState().visitorData else null,
-                            if (shouldUseLogin) currentAuthState().dataSyncId else null,
+                            if (useAccountContext) authState.visitorData else null,
+                            if (shouldUseLogin) authState.dataSyncId else null,
                         ),
                     browseId = browseId,
                     params = params,
                     continuation = continuation,
+                ),
+            )
+        }
+    }
+
+    suspend fun timedLyrics(
+        browseId: String,
+        params: String? = null,
+    ) = run {
+        val client = YouTubeClient.ANDROID_MUSIC
+        httpClient.post(client.requestApiUrl("browse")) {
+            ytClient(client, setLogin = false, includeVisitorData = false)
+            setBody(
+                BrowseBody(
+                    context = client.toContext(locale, null, null),
+                    browseId = browseId,
+                    params = params,
+                    continuation = null,
                 ),
             )
         }
@@ -581,6 +603,16 @@ class InnerTube {
     }
 
     suspend fun getSwJsData() = withRetry { httpClient.get("https://music.youtube.com/sw.js_data") }
+
+    suspend fun getSignedInMusicPage(authState: PlaybackAuthState = currentAuthState()) =
+        withRetry {
+            httpClient.get(YouTubeClient.REFERER_YOUTUBE_MUSIC) {
+                headers {
+                    authState.cookie?.let { append("cookie", it) }
+                }
+                userAgent(YouTubeClient.USER_AGENT_WEB_REMIX)
+            }
+        }
 
     suspend fun accountMenu(client: YouTubeClient) =
         withRetry {

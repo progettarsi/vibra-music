@@ -108,10 +108,17 @@ fun VibraPullToRefresh(
     // time to surge in and move, so the three phases always play out in full.
     var shown by remember { mutableStateOf(isRefreshing) }
     var shownSince by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(isRefreshing) {
+    var pendingRefresh by remember { mutableStateOf(false) }
+    LaunchedEffect(isRefreshing, pendingRefresh) {
         if (isRefreshing) {
-            shownSince = SystemClock.uptimeMillis()
-            shown = true
+            pendingRefresh = false
+            if (!shown) {
+                shownSince = SystemClock.uptimeMillis()
+                shown = true
+            }
+        } else if (pendingRefresh) {
+            delay(if (animationsDisabled) 150L else PendingRefreshGraceMs)
+            pendingRefresh = false
         } else if (shown) {
             val held = SystemClock.uptimeMillis() - shownSince
             if (!animationsDisabled && held < MinLiquidMs) delay(MinLiquidMs - held)
@@ -119,6 +126,7 @@ fun VibraPullToRefresh(
         }
     }
     val refreshing by rememberUpdatedState(shown)
+    val awaitingRefresh by rememberUpdatedState(pendingRefresh)
 
     // Liquid fill eases in without overshooting and fades under the flash at the end.
     // Flash: the wave glows white on completion,
@@ -167,8 +175,10 @@ fun VibraPullToRefresh(
     // finger while pulling and runs its own bouncy springs on release and on completion
     // (the stock indicator's motion is a plain, non-elastic one).
     val travel = remember { Animatable(0f) }
-    val bounce: AnimationSpec<Float> =
-        if (animationsDisabled) snap() else spring(dampingRatio = BounceDamping, stiffness = Spring.StiffnessMediumLow)
+    val settleSpring: AnimationSpec<Float> =
+        if (animationsDisabled) snap() else spring(dampingRatio = SettleDamping, stiffness = Spring.StiffnessMediumLow)
+    val returnSpring: AnimationSpec<Float> =
+        if (animationsDisabled) snap() else spring(dampingRatio = ReturnDamping, stiffness = Spring.StiffnessMediumLow)
     var following by remember { mutableStateOf(true) }
     // Keep the drained logo steady while the stock refresh state settles after release.
     var holdDrain by remember { mutableStateOf(false) }
@@ -176,13 +186,15 @@ fun VibraPullToRefresh(
     var settling by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(shown) {
         if (shown) {
+            settling?.cancel()
             holdDrain = false
             following = false
             // Interrupts a release spring heading here, keeping its speed.
-            travel.animateTo(1f, bounce)
+            travel.animateTo(1f, settleSpring)
         } else if (!following) {
+            settling?.cancel()
             haptics.confirm()
-            travel.animateTo(0f, bounce)
+            travel.animateTo(0f, returnSpring)
             // The stock state is still easing back on its own; take over the finger again
             // only once it is home, so the content never jumps to its leftover distance.
             snapshotFlow { state.distanceFraction }.first { it <= 0.001f }
@@ -197,23 +209,32 @@ fun VibraPullToRefresh(
     // The finger lifted while the content was pulled: it leaves the finger at the finger's
     // speed (scaled like the pull), into the refreshing position or back home.
     val release: (Float) -> Unit = { fingerVelocityY ->
-        if (following && !refreshing && travel.value > 0.001f) {
+        if (following && !refreshing && !awaitingRefresh && travel.value > 0.001f) {
             val fraction = state.distanceFraction
             val armed = fraction > 1f
             holdDrain = armed
             val pullPerPx = StockDragMultiplier / with(density) { PullToRefreshDefaults.PositionalThreshold.toPx() }
-            val speed = (fingerVelocityY * pullPerPx * rubberBandSlope(fraction)).coerceIn(-MaxReleaseSpeed, MaxReleaseSpeed)
+            val rawSpeed = (fingerVelocityY * pullPerPx * rubberBandSlope(fraction)).coerceIn(-MaxReleaseSpeed, MaxReleaseSpeed)
+            val speed = if (armed) rawSpeed.coerceAtLeast(0f) else rawSpeed
             following = false
             settling =
                 scope.launch {
-                    travel.animateTo(if (armed) 1f else 0f, bounce, initialVelocity = speed)
-                    // No refresh came of it (one was already running, say): fold back home.
-                    if (armed && !refreshing) {
-                        holdDrain = false
-                        travel.animateTo(0f, bounce)
+                    if (armed) {
+                        travel.animateTo(1f, settleSpring, initialVelocity = speed)
+                        if (!refreshing && !awaitingRefresh) {
+                            delay(ArmedGraceMs)
+                        }
+                        if (!refreshing && !awaitingRefresh) {
+                            holdDrain = false
+                            travel.animateTo(0f, returnSpring)
+                            snapshotFlow { state.distanceFraction }.first { it <= 0.001f }
+                            following = true
+                        }
+                    } else {
+                        travel.animateTo(0f, returnSpring, initialVelocity = speed)
+                        snapshotFlow { state.distanceFraction }.first { it <= 0.001f }
+                        following = true
                     }
-                    snapshotFlow { state.distanceFraction }.first { it <= 0.001f }
-                    following = true
                 }
         }
     }
@@ -221,14 +242,14 @@ fun VibraPullToRefresh(
     val logo =
         RefreshLogoState(
             isRefreshing = shown,
-            pull = { state.distanceFraction.coerceIn(0f, 1f) },
+            pull = { travel.value.coerceIn(0f, 1.5f) },
             drain = {
                 when {
                     refreshing || holdDrain -> 1f
                     // Under the flash the wave is already full again, while the stock state
                     // eases back on its own; a new pull takes over once the finger is followed.
                     !following && (flash.value > 0f || flash.isRunning) -> 0f
-                    else -> state.distanceFraction.coerceIn(0f, 1f)
+                    else -> travel.value.coerceIn(0f, 1f)
                 }
             },
             liquid = { liquid.value },
@@ -240,6 +261,12 @@ fun VibraPullToRefresh(
         isRefreshing = shown,
         onRefresh = {
             haptics.threshold()
+            settling?.cancel()
+            holdDrain = false
+            following = false
+            pendingRefresh = true
+            shownSince = SystemClock.uptimeMillis()
+            shown = true
             onRefresh()
         },
         state = state,
@@ -252,15 +279,15 @@ fun VibraPullToRefresh(
                 // its own easing).
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val event = awaitPointerEvent(PointerEventPass.Final)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             tracker.addPosition(change.uptimeMillis, change.position)
                             if (!change.pressed) break
-                            if (change.positionChange().y != 0f && settling?.isActive == true && !refreshing) {
+                            if (change.positionChange().y != 0f && settling?.isActive == true && !refreshing && !awaitingRefresh) {
                                 settling?.cancel()
                                 holdDrain = false
                                 following = true
@@ -397,8 +424,11 @@ private fun Path.scaledTo(size: Size): Path {
 /** How far the content is lowered while refreshing. */
 private val RefreshTravel = 88.dp
 
-/** Damping of the release/finish springs: visibly elastic, still calm. */
-private const val BounceDamping = 0.55f
+/** Damping of the settle (to refreshing) and return (back home) springs. */
+private const val SettleDamping = 0.85f
+private const val ReturnDamping = 0.78f
+private const val PendingRefreshGraceMs = 450L
+private const val ArmedGraceMs = 300L
 
 /** What the content approaches on an endless pull (fraction of the refreshing position). */
 private const val MaxPull = 1.6f

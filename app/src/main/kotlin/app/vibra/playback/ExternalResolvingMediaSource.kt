@@ -28,7 +28,6 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.upstream.Allocator
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import app.vibra.modules.core.ExternalAudioStream
 import app.vibra.modules.core.ExternalResolveResult
@@ -98,9 +97,7 @@ class ExternalAwareMediaSourceFactory(
         }
         val dataFactory: DataSource.Factory = DefaultDataSource.Factory(context, httpFactory)
         return DefaultMediaSourceFactory(dataFactory)
-            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
-                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
-            })
+            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
             .apply {
                 if (drmManager != null) {
                     setDrmSessionManagerProvider { drmManager }

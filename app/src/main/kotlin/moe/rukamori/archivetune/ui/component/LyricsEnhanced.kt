@@ -136,6 +136,7 @@ fun LyricsEnhanced(
     lyricsListModifier: Modifier = Modifier,
     lyricsRenderViewModel: LyricsRenderViewModel = hiltViewModel(),
     paneActive: Boolean = true,
+    openProgress: () -> Float = { 1f },
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val player = playerConnection.player
@@ -429,6 +430,7 @@ fun LyricsEnhanced(
                                     showTranslation = showTranslations,
                                     modifier = Modifier.fillMaxSize(),
                                     entrance = entrance.takeIf { view.key == lyricsView.key },
+                                    openProgress = openProgress,
                                 )
                             }
                         }

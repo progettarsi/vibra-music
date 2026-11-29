@@ -3,80 +3,54 @@
  * © Rukamori — github.com/rukamori
  * GPL-3.0 License | Contributors: see git history
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ *
+ * Vibra: Noir Moderno Spotify Liked Songs screen with blurred hero wash, symmetric collapsible
+ * 3-slot TopBar (`VibraCollapsibleHeaderState`), and virtualized glass tracklist.
  */
 
 @file:OptIn(ExperimentalMaterial3Api::class)
 
 package moe.rukamori.archivetune.ui.screens.playlist
 
-// Vibra: independent radii follow the global rounding style.
-import app.vibra.ui.theme.adaptiveRoundedCornerShape
-
-import androidx.compose.foundation.background
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.detail.DetailTrackLeading
+import app.vibra.ui.detail.MediaHeroBackdropMode
+import app.vibra.ui.detail.UnifiedGlassTracklistThreshold
+import app.vibra.ui.detail.VibraDetailTrackRow
+import app.vibra.ui.detail.VibraDetailTrackRowContent
+import app.vibra.ui.detail.VibraMediaDetailFooter
+import app.vibra.ui.detail.VibraMediaDetailFormat
+import app.vibra.ui.detail.VibraMediaDetailScaffold
+import app.vibra.ui.detail.VibraMediaDetailSkeleton
+import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.rememberDetailSummaryText
 import com.google.common.collect.ImmutableList
-import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.ListThumbnailSize
-import moe.rukamori.archivetune.constants.ThumbnailCornerRadius
 import moe.rukamori.archivetune.spotify.SpotifyLikedSongUiModel
 import moe.rukamori.archivetune.spotify.SpotifyLikedSongsEvent
 import moe.rukamori.archivetune.spotify.SpotifyLikedSongsScreenState
 import moe.rukamori.archivetune.spotify.SpotifyLikedSongsViewModel
 import moe.rukamori.archivetune.ui.component.EmptyPlaceholder
-import moe.rukamori.archivetune.ui.component.ExpressivePullToRefreshBox
-import moe.rukamori.archivetune.ui.component.IconButton
-import moe.rukamori.archivetune.ui.component.ItemThumbnail
-import moe.rukamori.archivetune.ui.component.ListItem
-import moe.rukamori.archivetune.ui.component.MediaDetailHero
-import moe.rukamori.archivetune.ui.component.MediaDetailIconAction
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.utils.joinByBullet
-import moe.rukamori.archivetune.utils.makeTimeString
 
 @Composable
 fun SpotifyLikedSongsScreen(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
+    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: SpotifyLikedSongsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -87,9 +61,7 @@ fun SpotifyLikedSongsScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is SpotifyLikedSongsEvent.PlaybackRequested -> {
-                    playerConnection?.playQueue(
-                        event.queue,
-                    )
+                    playerConnection?.playQueue(event.queue)
                 }
             }
         }
@@ -98,7 +70,6 @@ fun SpotifyLikedSongsScreen(
     SpotifyLikedSongsContent(
         state = state,
         title = likedSongsTitle,
-        scrollBehavior = scrollBehavior,
         onNavigateUp = { navController.navigateUp() },
         onNavigateHome = { navController.backToMain() },
         onRefresh = viewModel::reload,
@@ -111,7 +82,6 @@ fun SpotifyLikedSongsScreen(
 private fun SpotifyLikedSongsContent(
     state: SpotifyLikedSongsScreenState,
     title: String,
-    scrollBehavior: TopAppBarScrollBehavior,
     onNavigateUp: () -> Unit,
     onNavigateHome: () -> Unit,
     onRefresh: () -> Unit,
@@ -121,195 +91,101 @@ private fun SpotifyLikedSongsContent(
     val songs: ImmutableList<SpotifyLikedSongUiModel> =
         (state as? SpotifyLikedSongsScreenState.Success)?.songs ?: ImmutableList.of()
     val lazyListState = rememberLazyListState()
-    val showTopBarTitle by remember { derivedStateOf { lazyListState.firstVisibleItemIndex > 0 } }
-    val systemBarsTopPadding = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val isLoading = state is SpotifyLikedSongsScreenState.Loading
-    val surfaceColor = MaterialTheme.colorScheme.surface
     val canPlay = songs.isNotEmpty()
-    val onShuffle: (() -> Unit)? =
-        remember(canPlay, onPlayAll) {
-            if (canPlay) {
-                { onPlayAll(true) }
-            } else {
-                null
-            }
-        }
-    val onPlay: (() -> Unit)? =
-        remember(canPlay, onPlayAll) {
-            if (canPlay) {
-                { onPlayAll(false) }
-            } else {
-                null
-            }
-        }
-    val metadata =
-        if (state is SpotifyLikedSongsScreenState.Success) {
-            pluralStringResource(R.plurals.n_song, songs.size, songs.size)
+    val totalDurationSec = remember(songs) { songs.sumOf { it.durationMs.toLong() } / 1000L }
+    val footerSummary = rememberDetailSummaryText(songCount = songs.size, totalDurationSeconds = totalDurationSec)
+    val subtitle =
+        if (state is SpotifyLikedSongsScreenState.Success && songs.isNotEmpty()) {
+            listOf(
+                stringResource(R.string.vibra_profile_spotify_title),
+                pluralStringResource(R.plurals.n_song, songs.size, songs.size),
+            ).joinToString(" · ")
         } else {
             null
         }
 
-    ExpressivePullToRefreshBox(
+    VibraMediaDetailScaffold(
+        title = title,
+        backdropMode = MediaHeroBackdropMode.PlaylistBlurred,
+        artworkUrls = listOf(VibraLikedSongsCoverUri),
+        listState = lazyListState,
+        onBack = onNavigateUp,
+        onBackLongClick = onNavigateHome,
+        subtitle = subtitle,
+        fallbackIcon = R.drawable.favorite,
+        onPlay = if (canPlay) ({ onPlayAll(false) }) else null,
+        onShuffle = if (canPlay) ({ onPlayAll(true) }) else null,
+        isLoading = isLoading,
+        showHero = true,
         isRefreshing = isLoading,
         onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize().background(surfaceColor),
     ) {
-        LazyColumn(
-            state = lazyListState,
-            contentPadding =
-                PaddingValues(
-                    bottom =
-                        LocalPlayerAwareWindowInsets.current
-                            .union(WindowInsets.systemBars)
-                            .asPaddingValues()
-                            .calculateBottomPadding(),
-                ),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item(key = "header", contentType = "spotify_liked_songs_header") {
-                MediaDetailHero(
-                    extraActionsInRow = true,
-                    title = title,
-                    thumbnailUrl = app.vibra.ui.components.VibraLikedSongsCoverUri,
-                    fallbackIcon = R.drawable.favorite,
-                    systemBarsTopPadding = systemBarsTopPadding,
-                    metadata = metadata,
-                    isAdded = false,
-                    addContentDescription = R.string.add_to_library,
-                    removeContentDescription = R.string.remove_from_library,
-                    onShuffle = onShuffle,
-                    onPlay = onPlay,
-                    onToggleAdd = null,
-                    additionalPrimaryActions = { contentColor ->
-                        MediaDetailIconAction(
-                            icon = R.drawable.sync,
-                            contentDescription = R.string.spotify_reload_playlist,
-                            contentColor = contentColor,
-                            onClick = onRefresh,
-                        )
-                    },
-                )
+        when (state) {
+            SpotifyLikedSongsScreenState.Loading -> {
+                item(key = "loading", contentType = "loading") {
+                    VibraMediaDetailSkeleton(isAlbum = false, showHeroPlaceholder = false)
+                }
             }
 
-            when (state) {
-                SpotifyLikedSongsScreenState.Loading -> {
-                    item(key = "loading", contentType = "loading") {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxWidth().height(160.dp),
-                        ) {
-                            VibraLoadingIndicator()
+            SpotifyLikedSongsScreenState.Empty -> {
+                item(key = "empty", contentType = "empty") {
+                    EmptyPlaceholder(
+                        icon = R.drawable.music_note,
+                        text = stringResource(R.string.spotify_no_tracks),
+                    )
+                }
+            }
+
+            SpotifyLikedSongsScreenState.Error -> {
+                item(key = "error", contentType = "error") {
+                    EmptyPlaceholder(
+                        icon = R.drawable.spotify_icon,
+                        text = stringResource(R.string.error_unknown),
+                    )
+                }
+            }
+
+            is SpotifyLikedSongsScreenState.Success -> {
+                if (songs.size <= UnifiedGlassTracklistThreshold) {
+                    item(key = "spotify_liked_card") {
+                        VibraTracklistGlassCard {
+                            songs.forEachIndexed { index, song ->
+                                VibraDetailTrackRowContent(
+                                    title = song.title,
+                                    subtitle = song.artistNames.joinToString(),
+                                    leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
+                                    durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
+                                    isExplicit = song.isExplicit,
+                                    onClick = { onPlaySong(index) },
+                                )
+                            }
                         }
                     }
-                }
-
-                SpotifyLikedSongsScreenState.Empty -> {
-                    item(key = "empty", contentType = "empty") {
-                        EmptyPlaceholder(
-                            icon = R.drawable.music_note,
-                            text = stringResource(R.string.spotify_no_tracks),
-                        )
-                    }
-                }
-
-                SpotifyLikedSongsScreenState.Error -> {
-                    item(key = "error", contentType = "error") {
-                        EmptyPlaceholder(
-                            icon = R.drawable.spotify_icon,
-                            text = stringResource(R.string.error_unknown),
-                        )
-                    }
-                }
-
-                is SpotifyLikedSongsScreenState.Success -> {
-                    itemsIndexed(
+                } else {
+                    vibraGlassItems(
                         items = songs,
                         key = { index, song -> "${song.id}_$index" },
                         contentType = { _, _ -> "spotify_liked_song" },
-                    ) { index, song ->
-                        val onSongClick = remember(index, onPlaySong) { { onPlaySong(index) } }
-                        SpotifyLikedSongListItem(
-                            song = song,
-                            onClick = onSongClick,
-                            modifier = Modifier.fillMaxWidth(),
+                    ) { index, song, position ->
+                        VibraDetailTrackRow(
+                            title = song.title,
+                            subtitle = song.artistNames.joinToString(),
+                            leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
+                            position = position,
+                            durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
+                            isExplicit = song.isExplicit,
+                            onClick = { onPlaySong(index) },
                         )
+                    }
+                }
+
+                if (footerSummary.isNotBlank()) {
+                    item(key = "spotify_liked_footer") {
+                        VibraMediaDetailFooter(text = footerSummary)
                     }
                 }
             }
         }
-
-        TopAppBar(
-            colors =
-                if (showTopBarTitle) {
-                    TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                    )
-                } else {
-                    TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent,
-                        navigationIconContentColor = Color.White,
-                        titleContentColor = Color.White,
-                    )
-                },
-            title = {
-                if (showTopBarTitle) {
-                    Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            },
-            navigationIcon = {
-                IconButton(onClick = onNavigateUp, onLongClick = onNavigateHome) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
-                    )
-                }
-            },
-            scrollBehavior = scrollBehavior,
-        )
     }
-}
-
-@Composable
-private fun SpotifyLikedSongListItem(
-    song: SpotifyLikedSongUiModel,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val duration =
-        remember(song.durationMs) {
-            song.durationMs.takeIf { it > 0 }?.toLong()?.let(::makeTimeString)
-        }
-    val subtitle = remember(song.artistNames, duration) { joinByBullet(song.artistNames.joinToString(), duration) }
-    val isExplicit = song.isExplicit
-    val badges: @Composable RowScope.() -> Unit =
-        remember(isExplicit) {
-            {
-                if (isExplicit) {
-                    Icon(
-                        painter = painterResource(R.drawable.explicit),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-
-    ListItem(
-        title = song.title,
-        subtitle = subtitle,
-        badges = badges,
-        thumbnailContent = {
-            ItemThumbnail(
-                thumbnailUrl = song.thumbnailUrl,
-                isActive = false,
-                isPlaying = false,
-                shape = app.vibra.ui.theme.VibraShapes.RowThumbnail,
-                placeholderIconRes = R.drawable.music_note,
-                modifier = Modifier.size(ListThumbnailSize),
-            )
-        },
-        modifier = modifier.clickable(onClick = onClick),
-    )
 }

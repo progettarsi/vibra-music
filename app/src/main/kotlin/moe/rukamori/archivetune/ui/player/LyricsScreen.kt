@@ -42,11 +42,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,17 +80,17 @@ import androidx.media3.common.C
 import androidx.media3.common.Player.STATE_BUFFERING
 import androidx.media3.common.Player.STATE_READY
 import androidx.navigation.NavController
+import moe.rukamori.archivetune.db.entities.needsRemoteFetch
 import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.ArtworkAtmosphere
-import app.vibra.ui.components.SmallArtworkPx
-import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraGlyphButton
-import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
 import app.vibra.ui.components.VibraSeekBar
-import app.vibra.ui.components.rememberArtworkAccent
+import app.vibra.ui.components.rememberPlayerAccent
+import app.vibra.ui.player.PlayerSubScreenTopBar
+import app.vibra.ui.player.PlayerTopBarTotalHeight
 import app.vibra.ui.theme.VibraDimens
-import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.VibraIcons
 import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +130,9 @@ fun LyricsScreen(
     embeddedControlsInset: Dp? = null,
     lyricsRenderViewModel: LyricsRenderViewModel = hiltViewModel(),
     paneActive: Boolean = true,
+    openProgress: () -> Float = { 1f },
+    showTopBar: Boolean = true,
+    onRegisterMoreAction: (((() -> Unit)?) -> Unit)? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val player = playerConnection.player
@@ -148,7 +153,7 @@ fun LyricsScreen(
     val lyricsMode = LyricsMode.ENHANCED
     val saveLegacy = rememberLegacyLyricsCardSaver()
     // Vibra: one fixed design on the cover's colour field, like the player.
-    val accent = rememberArtworkAccent(mediaMetadata.thumbnailUrl)
+    val accent = rememberPlayerAccent(mediaMetadata.thumbnailUrl)
 
     val hapticClick =
         remember(enableHapticFeedback, view) {
@@ -172,24 +177,26 @@ fun LyricsScreen(
 
     LaunchedEffect(mediaMetadata.id, currentLyrics?.lyrics) {
         if (mediaMetadata.isPodcast) return@LaunchedEffect
-        if (currentLyrics != null) return@LaunchedEffect
+        if (!currentLyrics.needsRemoteFetch()) return@LaunchedEffect
         try {
             val existingLyrics =
                 withContext(Dispatchers.IO) {
                     database.lyrics(mediaMetadata.id).first()
                 }
-            if (existingLyrics != null) return@LaunchedEffect
+            if (!existingLyrics.needsRemoteFetch()) return@LaunchedEffect
 
-            val lyrics =
+            val fetched =
                 withContext(Dispatchers.IO) {
-                    lyricsHelper.getLyrics(mediaMetadata)
+                    lyricsHelper.getFetchedLyrics(mediaMetadata)
                 }
-            withContext(Dispatchers.IO) {
-                database.query {
-                    insertLyricsIfAbsent(
-                        id = mediaMetadata.id,
-                        lyrics = lyrics,
-                    )
+            if (fetched.shouldPersist) {
+                withContext(Dispatchers.IO) {
+                    database.query {
+                        saveFetchedLyrics(
+                            id = mediaMetadata.id,
+                            lyrics = fetched.lyrics,
+                        )
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -230,6 +237,11 @@ fun LyricsScreen(
                 lyricsRenderViewModel = lyricsRenderViewModel,
             )
         }
+    }
+    val latestShowLyricsMenu by rememberUpdatedState(showLyricsMenu)
+    DisposableEffect(onRegisterMoreAction) {
+        onRegisterMoreAction?.invoke { latestShowLyricsMenu() }
+        onDispose { onRegisterMoreAction?.invoke(null) }
     }
 
     val isLoading = playbackState == STATE_BUFFERING || sliderPosition != null
@@ -294,18 +306,29 @@ fun LyricsScreen(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(if (embedded) WindowInsets.statusBars else WindowInsets.systemBars),
+                    .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
         ) {
-            LyricsTrackHeader(
-                mediaMetadata = mediaMetadata,
-                onMoreClick = showLyricsMenu,
-                // Embedded, the player's lit lyrics button closes them: no second ✕.
-                onDismissClick = onBackClick.takeUnless { embedded },
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = VibraDimens.Gutter, vertical = 12.dp),
-            )
+            if (showTopBar) {
+                PlayerSubScreenTopBar(
+                    onBack = onBackClick,
+                    title = mediaMetadata.title,
+                    artworkUrl = mediaMetadata.thumbnailUrl,
+                    onMoreClick = showLyricsMenu,
+                    moreContentDescription = stringResource(R.string.more_options),
+                    modifier =
+                        Modifier.graphicsLayer {
+                            val p = ((openProgress() - 0.50f) / 0.45f).coerceIn(0f, 1f)
+                            alpha = p
+                        },
+                )
+            } else {
+                Spacer(
+                    modifier =
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .height(PlayerTopBarTotalHeight),
+                )
+            }
 
             if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
                 Row(
@@ -322,6 +345,7 @@ fun LyricsScreen(
                         exportTint = accent.color,
                         lyricsState = lyricsRenderState,
                         paneActive = paneActive,
+                        openProgress = openProgress,
                         sliderPositionProvider = { sliderPosition },
                         lyricsSyncOffset = lyricsSyncOffset,
                         modifier =
@@ -343,6 +367,7 @@ fun LyricsScreen(
                     exportTint = accent.color,
                     lyricsState = lyricsRenderState,
                     paneActive = paneActive,
+                    openProgress = openProgress,
                     sliderPositionProvider = { sliderPosition },
                     lyricsSyncOffset = lyricsSyncOffset,
                     modifier =
@@ -362,72 +387,6 @@ fun LyricsScreen(
     }
 }
 
-/** Cover, title and artists, then close (✕, when [onDismissClick] is set) and the lyrics menu (⋯). */
-@Composable
-private fun LyricsTrackHeader(
-    mediaMetadata: MediaMetadata,
-    onMoreClick: () -> Unit,
-    onDismissClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        VibraArtwork(
-            url = mediaMetadata.thumbnailUrl,
-            shape = VibraShapes.RowThumbnail,
-            sizePx = SmallArtworkPx,
-            modifier = Modifier.size(52.dp),
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            VibraMarquee(
-                text = mediaMetadata.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-            )
-            Text(
-                text = mediaMetadata.artists.joinToString { it.name },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.64f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        onDismissClick?.let {
-            LyricsHeaderButton(iconRes = R.drawable.close, contentDescription = stringResource(R.string.close), onClick = it)
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-        LyricsHeaderButton(iconRes = R.drawable.more_horiz, contentDescription = stringResource(R.string.more_options), onClick = onMoreClick)
-    }
-}
-
-/** Translucent round button on the colour field (same look as the player's). */
-@Composable
-private fun LyricsHeaderButton(
-    iconRes: Int,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier =
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .clickable(interactionSource = interactionSource, indication = ripple(), role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = contentDescription,
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
 /** The lyrics themselves; lines fade out towards both edges so they never end on a cut. */
 @Composable
 private fun LyricsPane(
@@ -438,6 +397,7 @@ private fun LyricsPane(
     sliderPositionProvider: () -> Long?,
     lyricsSyncOffset: Int,
     paneActive: Boolean,
+    openProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     LyricsContent(
@@ -448,6 +408,7 @@ private fun LyricsPane(
         sliderPositionProvider = sliderPositionProvider,
         lyricsSyncOffset = lyricsSyncOffset,
         paneActive = paneActive,
+        openProgress = openProgress,
         modifier = modifier,
         lyricsListModifier =
             Modifier
@@ -524,30 +485,31 @@ private fun VibraLyricsControls(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             VibraGlyphButton(
-                icon = R.drawable.vibra_skip_previous,
+                icon = VibraIcons.RewindBack,
                 contentDescription = stringResource(R.string.vibra_skip_previous),
                 onClick = onPreviousClick,
                 enabled = canSkipPrevious,
                 tint = Color.White,
                 size = 56.dp,
-                iconSize = 38.dp,
+                iconSize = 26.dp,
             )
             VibraPlayButton(
                 isPlaying = isPlaying,
                 isBuffering = isLoading,
                 onClick = onPlayPauseClick,
-                size = 64.dp,
+                size = 68.dp,
                 containerColor = accent.color,
                 contentColor = accent.on,
+                morphToCircleWhenPaused = true,
             )
             VibraGlyphButton(
-                icon = R.drawable.vibra_skip_next,
+                icon = VibraIcons.RewindForward,
                 contentDescription = stringResource(R.string.vibra_skip_next),
                 onClick = onNextClick,
                 enabled = canSkipNext,
                 tint = Color.White,
                 size = 56.dp,
-                iconSize = 38.dp,
+                iconSize = 26.dp,
             )
         }
     }
@@ -586,6 +548,7 @@ private fun LyricsContent(
     lyricsSyncOffset: Int,
     textColor: Color,
     paneActive: Boolean,
+    openProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
     lyricsListModifier: Modifier = Modifier,
 ) {
@@ -611,6 +574,7 @@ private fun LyricsContent(
                 lyricsListModifier = lyricsListModifier,
                 textColorOverride = textColor,
                 paneActive = paneActive,
+                openProgress = openProgress,
             )
         }
     }

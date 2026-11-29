@@ -21,6 +21,7 @@ data class PlaybackAttempt(
     val stage: PlaybackStage = PlaybackStage.DIRECT,
     val phase: PlaybackAttemptPhase = PlaybackAttemptPhase.IDLE,
     val deadlineMs: Long? = null,
+    val readyAtMs: Long? = null,
     val error: PlaybackFailure? = null,
 ) {
     val isLoading: Boolean get() = phase == PlaybackAttemptPhase.LOADING || phase == PlaybackAttemptPhase.RECOVERING
@@ -66,32 +67,51 @@ class PlaybackAttemptController @Inject constructor() {
     @Synchronized
     fun advance(id: Long, mediaId: String, signedIn: Boolean, nowMs: Long): PlaybackAttempt? {
         val previous = current(mediaId)?.takeIf { isCurrent(id, mediaId) } ?: return null
-        if (previous.deadlineMs?.let { nowMs >= it } == true) return null
-        val next = when (previous.stage) {
+        // Vibra: if a track played steadily after an earlier recovery, a fresh mid-track transport drop
+        // gets a fresh recovery cycle instead of exhausting the fallback chain and pausing permanently.
+        val recoveredAfterStablePlay =
+            previous.phase == PlaybackAttemptPhase.PLAYING &&
+                previous.readyAtMs != null &&
+                nowMs - previous.readyAtMs >= STABLE_PLAYBACK_RESET_MS
+        if (!recoveredAfterStablePlay && previous.deadlineMs?.let { nowMs >= it } == true) return null
+        val baseStage = if (recoveredAfterStablePlay) PlaybackStage.DIRECT else previous.stage
+        val next = when (baseStage) {
             PlaybackStage.DIRECT -> PlaybackStage.REFRESHED
             PlaybackStage.REFRESHED -> if (signedIn) PlaybackStage.ANONYMOUS else PlaybackStage.INVIDIOUS
             PlaybackStage.ANONYMOUS -> PlaybackStage.INVIDIOUS
             PlaybackStage.INVIDIOUS -> PlaybackStage.PIPED
             PlaybackStage.PIPED -> return null
         }
+        val deadline =
+            if (recoveredAfterStablePlay) {
+                nowMs + RECOVERY_TIMEOUT_MS
+            } else {
+                previous.deadlineMs ?: (nowMs + RECOVERY_TIMEOUT_MS)
+            }
         return previous.copy(
             stage = next,
             phase = PlaybackAttemptPhase.RECOVERING,
-            deadlineMs = previous.deadlineMs ?: (nowMs + RECOVERY_TIMEOUT_MS),
+            deadlineMs = deadline,
+            readyAtMs = null,
             error = null,
         ).also { mutableState.value = it }
     }
 
     @Synchronized
-    fun ready(id: Long, mediaId: String) {
+    fun ready(id: Long, mediaId: String, nowMs: Long? = null) {
         val attempt = current(mediaId)?.takeIf { isCurrent(id, mediaId) } ?: return
-        mutableState.value = attempt.copy(phase = PlaybackAttemptPhase.PLAYING, deadlineMs = null)
+        mutableState.value =
+            attempt.copy(
+                phase = PlaybackAttemptPhase.PLAYING,
+                deadlineMs = null,
+                readyAtMs = attempt.readyAtMs ?: nowMs,
+            )
     }
 
     @Synchronized
     fun fail(id: Long, mediaId: String, error: PlaybackFailure) {
         val attempt = current(mediaId)?.takeIf { isCurrent(id, mediaId) } ?: return
-        mutableState.value = attempt.copy(phase = PlaybackAttemptPhase.FAILED, deadlineMs = null, error = error)
+        mutableState.value = attempt.copy(phase = PlaybackAttemptPhase.FAILED, deadlineMs = null, readyAtMs = null, error = error)
     }
 
     fun fail(id: Long, mediaId: String, error: PlaybackException) =
@@ -109,5 +129,6 @@ class PlaybackAttemptController @Inject constructor() {
 
     companion object {
         const val RECOVERY_TIMEOUT_MS = 30_000L
+        const val STABLE_PLAYBACK_RESET_MS = 15_000L
     }
 }

@@ -108,12 +108,18 @@ internal fun UnifiedCoverField(
                     Rect(0f, 0f, 1f, 1f),
                     IntSize(slot.width.roundToInt(), slot.height.roundToInt()),
                 )
+                val lightTop = crop?.lightTop == true
+                val lightBottom = crop?.lightBottom == true
                 drawBackdropScrims(
-                    slot,
-                    canvas,
-                    crop?.topScrim ?: MinTopScrim,
-                    crop?.bottomScrim ?: MinBottomScrim,
-                    titleY,
+                    slot = slot,
+                    canvas = canvas,
+                    top = crop?.topScrim ?: MinTopScrim,
+                    bottom = crop?.bottomScrim ?: MinBottomScrim,
+                    titleY = titleY,
+                    lightTop = lightTop,
+                    lightBottom = lightBottom,
+                    topColor = if (lightTop) lightScrimColor(crop?.plainTop) else Color.Black,
+                    bottomColor = if (lightBottom) lightScrimColor(crop?.plainBottom) else Color.Black,
                 )
                 drawRect(
                     brush = maskBrush,

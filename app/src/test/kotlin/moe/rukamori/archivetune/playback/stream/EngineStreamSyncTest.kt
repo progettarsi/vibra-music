@@ -14,9 +14,14 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 class EngineStreamSyncTest {
-    private fun stream(url: String, account: String = "account", binding: GvsPoTokenBinding = GvsPoTokenBinding.VIDEO) =
+    private fun stream(
+        url: String,
+        account: String = "account",
+        binding: GvsPoTokenBinding = GvsPoTokenBinding.VIDEO,
+        generation: Long = 1L,
+    ) =
         ResolvedAudioStream(url, emptyMap(), 140, "audio/mp4", "mp4a", 128000, 44100, 1000,
-            Long.MAX_VALUE, account, StreamSource.YOUTUBEI, gvsPoTokenBinding = binding)
+            Long.MAX_VALUE, account, StreamSource.YOUTUBEI, gvsPoTokenBinding = binding, gvsPoTokenMinterGeneration = generation)
 
     @Test fun rejectionAlternatesBindingPerAccountAndDuplicateFailuresDoNotToggleBack() {
         val preferences = GvsPoTokenPreferences()
@@ -29,14 +34,18 @@ class EngineStreamSyncTest {
         assertEquals(GvsPoTokenBinding.VIDEO, preferences.preferred("a"))
     }
 
-    @Test fun rejectedUrlEvictsOnlySameAccountAndBinding() {
+    @Test fun rejectedUrlEvictsOnlySameMinterGeneration() {
         val url = "https://r.googlevideo.com/videoplayback?expire=4102444800"
-        val rejected = stream(url)
-        val cache = mutableMapOf(1 to rejected, 2 to rejected.copy(url = "$url&other=1"),
-            3 to stream(url, "other"), 4 to stream("$url&session=1", binding = GvsPoTokenBinding.SESSION))
-        val reports = mutableListOf<Pair<String, GvsPoTokenBinding>>()
-        assertTrue(reportRejectedCachedStream(url, cache) { a, b -> reports += a to b })
-        assertEquals(listOf("account" to GvsPoTokenBinding.VIDEO), reports)
+        val rejected = stream(url, generation = 1L)
+        val cache = mutableMapOf(
+            1 to rejected,
+            2 to rejected.copy(url = "$url&other=1"),
+            3 to stream(url, "other", generation = 2L),
+            4 to stream("$url&session=1", binding = GvsPoTokenBinding.SESSION, generation = 2L),
+        )
+        val reports = mutableListOf<Pair<Long, GvsPoTokenBinding>>()
+        assertTrue(reportRejectedCachedStream(url, cache) { gen, b -> reports += gen to b })
+        assertEquals(listOf(1L to GvsPoTokenBinding.VIDEO), reports)
         assertEquals(setOf(3, 4), cache.keys)
     }
 

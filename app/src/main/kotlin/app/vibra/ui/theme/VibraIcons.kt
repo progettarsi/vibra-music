@@ -13,16 +13,23 @@ import moe.rukamori.archivetune.R
  */
 object VibraIcons {
     @DrawableRes val Play: Int = R.drawable.ic_solar_play_bold
-    @DrawableRes val Pause: Int = R.drawable.pause
+    @DrawableRes val Pause: Int = R.drawable.ic_solar_pause_bold
+    @DrawableRes val RewindBack: Int = R.drawable.ic_solar_rewind_back_bold
+    @DrawableRes val RewindForward: Int = R.drawable.ic_solar_rewind_forward_bold
     @DrawableRes val Shuffle: Int = R.drawable.ic_solar_shuffle
+    @DrawableRes val Repeat: Int = R.drawable.ic_solar_repeat
+    @DrawableRes val RepeatOne: Int = R.drawable.ic_solar_repeat_one
     @DrawableRes val Search: Int = R.drawable.ic_solar_search
     @DrawableRes val Settings: Int = R.drawable.ic_solar_settings_bold
     @DrawableRes val Close: Int = R.drawable.ic_solar_close
+    @DrawableRes val CloseCircleBold: Int = R.drawable.ic_solar_close_circle_bold
     @DrawableRes val Back: Int = R.drawable.ic_solar_alt_arrow_left
+    @DrawableRes val ChevronDown: Int = R.drawable.ic_solar_alt_arrow_down
     @DrawableRes val ChevronRight: Int = R.drawable.ic_solar_alt_arrow_right
     @DrawableRes val MenuDots: Int = R.drawable.ic_solar_menu_dots_bold
-    @DrawableRes val Heart: Int = R.drawable.favorite_border
+    @DrawableRes val Heart: Int = R.drawable.ic_solar_heart
     @DrawableRes val HeartFilled: Int = R.drawable.ic_solar_heart_bold
+    @DrawableRes val LyricsBubble: Int = R.drawable.ic_solar_chat_round
     @DrawableRes val AddCircle: Int = R.drawable.ic_solar_add_circle
     @DrawableRes val AddSquare: Int = R.drawable.ic_solar_add_square_bold
     @DrawableRes val PlayNext: Int = R.drawable.ic_solar_arrow_right

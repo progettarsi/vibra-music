@@ -13,7 +13,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable as playbackClickable
+import androidx.compose.foundation.combinedClickable as playbackCombinedClickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.graphics.shapes.Morph
 import app.vibra.ui.motion.LiquidMorphShape
@@ -50,6 +52,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -97,6 +101,7 @@ fun VibraPlayButton(
     containerBrush: Brush? = null,
     containerBrushProvider: (() -> Brush?)? = null,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    morphToCircleWhenPaused: Boolean = false,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -105,9 +110,20 @@ fun VibraPlayButton(
     // One fixed morph is traversed in both directions: reversing a press must not
     // re-normalise the polygon correspondence and change the apparent angular phase.
     val pressMorph = remember { Morph(MaterialShapes.Cookie12Sided, MaterialShapes.Cookie9Sided) }
+    val playStateMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
     val pressProgress by animateFloatAsState(if (pressed) 1f else 0f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressShape")
+    val playShapeProgress by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = Liquid.spatial(LiquidSpeed.Default),
+        label = "playCircleToCookie",
+    )
     val pressScale by animateFloatAsState(if (pressed) 0.9f else 1f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressScale")
-    val shape = LiquidMorphShape(pressMorph, pressProgress)
+    val shape =
+        if (morphToCircleWhenPaused) {
+            LiquidMorphShape(playStateMorph, playShapeProgress)
+        } else {
+            LiquidMorphShape(pressMorph, pressProgress)
+        }
     val loader = rememberShapeTracingLoaderState(active = isBuffering)
     val bounce = rememberLiquidNudge()
     val onArtwork = artworkUrl != null
@@ -178,10 +194,13 @@ fun VibraPlayButton(
                 label = "playGlyph",
             ) { playing ->
                 Icon(
-                    painter = painterResource(if (playing) R.drawable.pause else R.drawable.play),
+                    painter =
+                        painterResource(
+                            if (playing) app.vibra.ui.theme.VibraIcons.Pause else app.vibra.ui.theme.VibraIcons.Play,
+                        ),
                     contentDescription = null,
                     tint = glyphColor,
-                    modifier = Modifier.size(size * 0.42f),
+                    modifier = Modifier.size(size * 0.40f),
                 )
             }
         }
@@ -368,7 +387,7 @@ fun VibraGlassPillButton(
     val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
         if (useRealBlur) {
-            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 20.dp, tint = fill)
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
         } else {
             Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
         }
@@ -416,6 +435,135 @@ fun VibraGlassPillButton(
     }
 }
 
+/**
+ * Collapsible Noir glass pill button (DESIGN.md §6):
+ * Morphs seamlessly with zero recompositions from a full stadium pill (`[icon + text]`,
+ * height [expandedHeight]) at `collapseProgress == 0f` into a circular icon-only button
+ * (`compactSize × compactSize`) at `collapseProgress == 1f`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun VibraCollapsibleGlassPillButton(
+    text: String,
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+    collapseProgress: () -> Float,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    expandedHeight: Dp = VibraDimens.TopBarButtonHeight,
+    compactSize: Dp = VibraDimens.TopBarButtonHeight,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+    useRealBlur: Boolean = true,
+    shadowElevation: VibraElevation = VibraElevation.None,
+    contentColor: Color = app.vibra.ui.theme.VibraNoir.Accent,
+) {
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+        label = "collapsibleGlassPillScale",
+    )
+    val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
+    val surfaceMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+        } else {
+            Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+        }
+    val contentAlpha = if (enabled) 1f else 0.4f
+    val clickMod =
+        if (onLongClick != null) {
+            Modifier.playbackCombinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    haptics.press()
+                    onClick()
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLongClick()
+                },
+            )
+        } else {
+            Modifier.playbackClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+            ) {
+                haptics.press()
+                onClick()
+            }
+        }
+
+    Layout(
+        modifier =
+            modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = pressed)
+                .then(surfaceMod)
+                .then(clickMod)
+                .semantics { this.contentDescription = text },
+        content = {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = contentColor.copy(alpha = contentAlpha),
+                modifier = Modifier.layoutId("icon").size(iconSize),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor.copy(alpha = contentAlpha),
+                maxLines = 1,
+                modifier = Modifier.layoutId("label"),
+            )
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val iconPlaceable = measurables.first { it.layoutId == "icon" }.measure(loose)
+        val labelPlaceable = measurables.first { it.layoutId == "label" }.measure(loose)
+
+        val t = collapseProgress().coerceIn(0f, 1f)
+        val expandedH = expandedHeight.toPx()
+        val compactH = compactSize.toPx()
+        val padH = 20.dp.toPx()
+        val gap = 8.dp.toPx()
+        val expandedW = (padH * 2f + iconPlaceable.width + gap + labelPlaceable.width).coerceAtLeast(expandedH)
+        val compactW = compactH
+
+        val curW = (expandedW + (compactW - expandedW) * t).toInt().coerceAtLeast(compactW.toInt())
+        val curH = (expandedH + (compactH - expandedH) * t).toInt().coerceAtLeast(compactH.toInt())
+
+        val iconStartX = (expandedW - (iconPlaceable.width + gap + labelPlaceable.width)) * 0.5f
+        val iconEndX = (compactW - iconPlaceable.width) * 0.5f
+        val iconX = (iconStartX + (iconEndX - iconStartX) * t).toInt()
+        val iconY = (curH - iconPlaceable.height) / 2
+
+        val labelX = (iconX + iconPlaceable.width + gap).toInt()
+        val labelY = (curH - labelPlaceable.height) / 2
+        val labelAlpha = (1f - t * 2.5f).coerceIn(0f, 1f)
+
+        layout(curW, curH) {
+            iconPlaceable.placeRelative(iconX, iconY)
+            if (labelAlpha > 0.01f) {
+                labelPlaceable.placeRelativeWithLayer(labelX, labelY) {
+                    alpha = labelAlpha
+                }
+            }
+        }
+    }
+}
+
 /** Circular Noir glass icon button (56 dp standard, 48 dp topbar). */
 @Composable
 fun VibraGlassIconButton(
@@ -440,7 +588,7 @@ fun VibraGlassIconButton(
     val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
         if (useRealBlur) {
-            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = 20.dp, tint = fill)
+            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
         } else {
             Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
         }

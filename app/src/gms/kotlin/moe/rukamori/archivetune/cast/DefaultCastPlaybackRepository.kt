@@ -108,6 +108,7 @@ class DefaultCastPlaybackRepository(
             return localPlayer
         }
         registerSessionListener(contextResult)
+        queueConverter?.detach()
         val converter =
             GmsCastMediaItemConverter(
                 mediaItemResolver = mediaItemResolver,
@@ -146,6 +147,12 @@ class DefaultCastPlaybackRepository(
             runCatching { session.setVolume(volume.coerceIn(0f, 1f).toDouble()) }
                 .onFailure { Timber.tag("Cast").w(it, "Unable to set Cast volume") }
         }
+    }
+
+    override fun releasePlayer() {
+        queueConverter?.detach()
+        queueConverter = null
+        localMediaServer.clearResolvers()
     }
 
     private fun castContext(context: Context): CastContext? =
@@ -423,10 +430,16 @@ private data class CastTransferWindow(
 )
 
 private class GmsCastMediaItemConverter(
-    private val mediaItemResolver: CastMediaItemResolver,
+    mediaItemResolver: CastMediaItemResolver,
     private val localMediaServer: LocalCastMediaServer,
 ) : MediaItemConverter {
+    @Volatile
+    private var mediaItemResolver: CastMediaItemResolver? = mediaItemResolver
     private val delegate = DefaultMediaItemConverter()
+
+    fun detach() {
+        mediaItemResolver = null
+    }
 
     override fun toMediaQueueItem(mediaItem: MediaItem): MediaQueueItem {
         val castMediaItem = mediaItem.withCompactCastMetadata().resolveForReceiver()
@@ -489,8 +502,9 @@ private class GmsCastMediaItemConverter(
 
     private fun MediaItem.resolveForReceiver(): MediaItem {
         val localConfiguration = localConfiguration ?: return this
+        val resolver = mediaItemResolver ?: return this
         val uri = localConfiguration.uri
-        val castMimeType = mediaItemResolver.mimeTypeForCast(this)
+        val castMimeType = resolver.mimeTypeForCast(this)
         val receiverItem =
             castMimeType
                 ?.takeUnless { it == localConfiguration.mimeType }
@@ -500,8 +514,8 @@ private class GmsCastMediaItemConverter(
         if (uri.isLocalFileUrl()) {
             localMediaServer.prepare(receiverItem)?.let { return it }
         }
-        localMediaServer.prepare(receiverItem, mediaItemResolver)?.let { return it }
-        return mediaItemResolver.resolveForCast(receiverItem)
+        localMediaServer.prepare(receiverItem, resolver)?.let { return it }
+        return resolver.resolveForCast(receiverItem)
     }
 
     private fun Uri.isHttpUrl(): Boolean {
@@ -651,6 +665,11 @@ private class LocalCastMediaServer(
             .setUri("http://$host:$port/cast/local/$token".toUri())
             .apply { resolvedMimeType?.let(::setMimeType) }
             .build()
+    }
+
+    @Synchronized
+    fun clearResolvers() {
+        servedItems.values.forEach { it.mediaItemResolver = null }
     }
 
     @Synchronized
@@ -1062,7 +1081,7 @@ private class LocalCastMediaServer(
         val mediaItem: MediaItem,
         val uri: Uri,
         val mimeType: String?,
-        val mediaItemResolver: CastMediaItemResolver?,
+        @Volatile var mediaItemResolver: CastMediaItemResolver?,
         @Volatile var resolvedMediaItem: MediaItem? = null,
     )
 

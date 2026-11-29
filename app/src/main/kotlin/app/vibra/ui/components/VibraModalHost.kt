@@ -62,6 +62,8 @@ data class VibraModalEntry(
 class VibraModalHostState {
     internal val entries = mutableStateListOf<VibraModalEntry>()
     val isVisible: Boolean get() = entries.isNotEmpty()
+    internal var isAnimatingOut by mutableStateOf(false)
+    val isActiveOrAnimating: Boolean get() = isVisible || isAnimatingOut
 
     fun show(entry: VibraModalEntry) {
         val idx = entries.indexOfFirst { it.id == entry.id }
@@ -101,11 +103,14 @@ fun VibraModalHost(
 
     LaunchedEffect(targetVisible, entry.id) {
         if (targetVisible) {
+            state.isAnimatingOut = false
             progress.animateTo(1f, spec)
         } else {
+            state.isAnimatingOut = true
             progress.animateTo(0f, spec)
             if (!targetVisible && state.entries.isEmpty()) {
                 renderedEntry = null
+                state.isAnimatingOut = false
             }
         }
     }
@@ -114,15 +119,19 @@ fun VibraModalHost(
     val realBlur = rememberRealBlurEnabled() && hazeState != null
     val scrimBlurMod =
         if (realBlur && hazeState != null) {
-            Modifier.hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style =
+            val scrimStyle =
+                remember {
                     HazeBlurStyle {
                         blurEnabled(true)
-                        blurRadius(14.dp)
+                        blurRadius(VibraBlurTokens.OverlayScrimBlur)
                         noiseFactor(0f)
-                    },
-                performanceMode = HazePerformanceMode.Balanced,
+                        backgroundColor(VibraNoir.Back)
+                    }
+                }
+            Modifier.hazeBlur(
+                input = HazeInput.Sources(hazeState),
+                style = scrimStyle,
+                performanceMode = HazePerformanceMode.Performance,
             )
         } else {
             Modifier
@@ -180,7 +189,14 @@ fun VibraModalHost(
                             detectTapGestures { }
                         },
             ) {
-                entry.content(this) { entry.onDismiss() }
+                // Propagate the 14 dp + 45% scrim layer so every modal card sums blur (14 + 20 = 34 dp)
+                // and composites tint seamlessly in ONE GPU pass (DESIGN.md §7).
+                ProvideVibraBlurStack(
+                    addedBlur = VibraBlurTokens.OverlayScrimBlur,
+                    addedTint = VibraNoir.Scrim,
+                ) {
+                    entry.content(this) { entry.onDismiss() }
+                }
             }
         }
     }

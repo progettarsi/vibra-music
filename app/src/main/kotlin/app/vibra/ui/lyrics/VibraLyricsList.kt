@@ -109,6 +109,7 @@ internal fun VibraLyricsList(
     onLinePressed: (Int, ISyncedLine) -> Unit,
     modifier: Modifier = Modifier,
     entrance: LyricsEntrance? = null,
+    openProgress: () -> Float = { 1f },
 ) {
     val lines = lyrics.lines
     val position = rememberUpdatedState(currentPosition)
@@ -204,6 +205,8 @@ internal fun VibraLyricsList(
                     line = line,
                     index = index,
                     distance = lineDistance(index, follow.active),
+                    deltaFromActive = index - follow.active,
+                    openProgress = openProgress,
                     follow = follow,
                     position = position.value,
                     textColor = textColor,
@@ -227,6 +230,8 @@ private fun LyricLine(
     line: ISyncedLine,
     index: Int,
     distance: Int,
+    deltaFromActive: Int,
+    openProgress: () -> Float,
     follow: LyricsFollow,
     position: () -> Int,
     textColor: Color,
@@ -264,15 +269,37 @@ private fun LyricLine(
                 // Single RenderNode per row: translation applies after pivot scaling, and
                 // lyricBlurEffect returns the same cached RenderEffect instance while resting.
                 .graphicsLayer {
-                    translationY = follow.offset(index)
-                    scaleX = scale.value
-                    scaleY = scale.value
+                    // Progressive entrance from active verse -> immediate next verse -> outward.
+                    // Uses live `deltaFromActive`, so mid-animation verse transitions stay seamless.
+                    val open = openProgress().coerceIn(0f, 1f)
+                    val revealFactor =
+                        if (open >= 0.999f) {
+                            1f
+                        } else {
+                            val rank =
+                                when {
+                                    deltaFromActive == 0 -> 0
+                                    deltaFromActive == 1 -> 1
+                                    deltaFromActive == -1 -> 2
+                                    deltaFromActive > 1 -> (deltaFromActive + 1).coerceAtMost(7)
+                                    else -> (-deltaFromActive + 2).coerceAtMost(7)
+                                }
+                            val start = if (rank == 0) 0.08f else 0.24f + (rank - 1) * 0.075f
+                            val t = ((open - start) / 0.36f).coerceIn(0f, 1f)
+                            t * t * (3f - 2f * t)
+                        }
+                    val openScale = if (deltaFromActive == 0) lerp(0.88f, 1f, revealFactor) else 1f
+                    val openDy = if (deltaFromActive == 0) 0f else (1f - revealFactor) * (if (deltaFromActive > 0) 18.dp.toPx() else -12.dp.toPx())
+                    alpha = revealFactor
+                    translationY = follow.offset(index) + openDy
+                    scaleX = scale.value * openScale
+                    scaleY = scale.value * openScale
                     transformOrigin = TransformOrigin(if (endAligned) 1f else 0f, 0.5f)
                     renderEffect =
                         if (selected) null else lyricBlurEffect((blur.value * (1f - follow.focus.value)).dp.toPx())
                 }.background(
-                    if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
-                    RoundedCornerShape(16.dp),
+                    if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                    RoundedCornerShape(18.dp),
                 ).semantics { this.selected = selected }
                 .combinedClickable(
                     enabled = enabled,
@@ -282,7 +309,7 @@ private fun LyricLine(
                     onLongClickLabel = stringResource(R.string.vibra_lyrics_select_verse),
                     onLongClick = onLongClick,
                     // The gap between lines is part of each line, so there is nowhere to tap in vain.
-                ).padding(horizontal = 4.dp, vertical = LineGap / 2),
+                ).padding(horizontal = if (selected) 14.dp else 4.dp, vertical = LineGap / 2),
     ) {
         val syllables = (line as? KaraokeLine)?.syllables
         if (!syllables.isNullOrEmpty()) {

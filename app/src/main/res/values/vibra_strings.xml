@@ -340,6 +340,7 @@
     <string name="vibra_top_result">Top result</string>
     <string name="vibra_playlists_and_albums">Playlists &amp; albums</string>
     <string name="vibra_search_first_use">Search for songs, artists, albums or explore a mood below.</string>
+    <string name="vibra_search_recent_searches">Recent searches</string>
     <string name="vibra_search_remove_recent">Remove %1$s from recent</string>
     <string name="vibra_your_library">Your library</string>
     <string name="vibra_collections">Collections</string>
@@ -406,4 +407,37 @@
     <string name="vibra_profile_disconnect">Disconnect</string>
     <string name="vibra_shape_cookie6">6-sided cookie</string>
     <string name="vibra_shape_square">Square</string>
+
+    <!-- Playlist & Album detail -->
+    <string name="vibra_detail_album">Album</string>
+    <string name="vibra_detail_playlist">Playlist</string>
+    <string name="vibra_detail_saved">Saved</string>
+    <string name="vibra_detail_recommended">Recommended</string>
+    <string name="vibra_detail_duration_min">%1$d min</string>
+    <string name="vibra_detail_duration_hr_min">%1$d hr %2$d min</string>
+    <string name="vibra_detail_duration_hr">%1$d hr</string>
+    <string name="vibra_detail_select_songs">Select songs</string>
+    <string name="vibra_detail_search_in_list">Search in list</string>
+    <string name="vibra_detail_sort">Sort</string>
+
+    <!-- Artist detail -->
+    <string name="vibra_artist_follow">Follow</string>
+    <string name="vibra_artist_following">Following</string>
+    <string name="vibra_artist_latest_release">Latest release</string>
+    <string name="vibra_artist_popular">Popular</string>
+    <string name="vibra_artist_discography">Discography</string>
+    <string name="vibra_artist_more_albums">More albums</string>
+    <string name="vibra_artist_about">About</string>
+    <string name="vibra_artist_blocked_title">Artist blocked</string>
+    <string name="vibra_artist_blocked_desc">Tracks and releases from this artist are hidden. Unblock from the menu above to show them again.</string>
+
+    <!-- Player redesign -->
+    <string name="vibra_up_next">Up next</string>
+    <string name="vibra_next_in_queue">Next in queue</string>
+    <string name="vibra_queue_title">Queue</string>
+    <string name="vibra_clear">Clear</string>
+    <string name="vibra_show_lyrics">Show lyrics</string>
+    <string name="vibra_timer_minutes_compact">%1$dm</string>
+    <string name="vibra_timer_hours_minutes_compact">%1$dh %2$dm</string>
+    <string name="vibra_queue_cleared">Queue cleared</string>
 </resources>

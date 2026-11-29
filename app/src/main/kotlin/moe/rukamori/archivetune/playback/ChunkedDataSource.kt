@@ -20,7 +20,9 @@ internal class ChunkedDataSource(
 ) : DataSource {
     private var request: DataSpec? = null
     private var bytesRead = 0L
+    private var chunkBytesRead = 0L
     private var chunkBytesRemaining = C.LENGTH_UNSET.toLong()
+    private var prematureEofRetries = 0
     private var upstreamOpen = false
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -31,6 +33,7 @@ internal class ChunkedDataSource(
         check(request == null)
         request = dataSpec
         bytesRead = 0L
+        prematureEofRetries = 0
         val resolvedLength = openNextChunk(dataSpec)
         return if (dataSpec.length == C.LENGTH_UNSET.toLong()) resolvedLength else dataSpec.length
     }
@@ -38,31 +41,41 @@ internal class ChunkedDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         val dataSpec = checkNotNull(request)
-        if (dataSpec.length != C.LENGTH_UNSET.toLong() && bytesRead == dataSpec.length) {
-            return C.RESULT_END_OF_INPUT
-        }
-        if (chunkBytesRemaining == 0L) {
-            closeUpstream()
-            openNextChunk(dataSpec.subrange(bytesRead))
-        }
-        val readLength =
-            if (chunkBytesRemaining == C.LENGTH_UNSET.toLong()) {
-                length
-            } else {
-                minOf(length.toLong(), chunkBytesRemaining).toInt()
+        while (true) {
+            if (dataSpec.length != C.LENGTH_UNSET.toLong() && bytesRead == dataSpec.length) {
+                return C.RESULT_END_OF_INPUT
             }
-        val count = upstream.read(buffer, offset, readLength)
-        if (count == C.RESULT_END_OF_INPUT) {
-            if (chunkBytesRemaining > 0L) {
-                throw EOFException("Audio stream ended before the requested range was complete")
+            if (chunkBytesRemaining == 0L) {
+                prematureEofRetries = 0
+                closeUpstream()
+                openNextChunk(dataSpec.subrange(bytesRead))
+            }
+            val readLength =
+                if (chunkBytesRemaining == C.LENGTH_UNSET.toLong()) {
+                    length
+                } else {
+                    minOf(length.toLong(), chunkBytesRemaining).toInt()
+                }
+            val count = upstream.read(buffer, offset, readLength)
+            if (count == C.RESULT_END_OF_INPUT) {
+                if (chunkBytesRemaining > 0L) {
+                    if (chunkBytesRead > 0L && prematureEofRetries < MAX_PREMATURE_EOF_RETRIES) {
+                        prematureEofRetries++
+                        closeUpstream()
+                        openNextChunk(dataSpec.subrange(bytesRead))
+                        continue
+                    }
+                    throw EOFException("Audio stream ended before the requested range was complete")
+                }
+                return count
+            }
+            bytesRead += count
+            chunkBytesRead += count
+            if (chunkBytesRemaining != C.LENGTH_UNSET.toLong()) {
+                chunkBytesRemaining -= count
             }
             return count
         }
-        bytesRead += count
-        if (chunkBytesRemaining != C.LENGTH_UNSET.toLong()) {
-            chunkBytesRemaining -= count
-        }
-        return count
     }
 
     override fun getUri(): Uri? = upstream.uri
@@ -72,7 +85,9 @@ internal class ChunkedDataSource(
     override fun close() {
         request = null
         bytesRead = 0L
+        chunkBytesRead = 0L
         chunkBytesRemaining = C.LENGTH_UNSET.toLong()
+        prematureEofRetries = 0
         closeUpstream()
     }
 
@@ -89,6 +104,7 @@ internal class ChunkedDataSource(
                 )
             }
         val chunkSpec = length?.let { dataSpec.subrange(0L, it) } ?: dataSpec
+        chunkBytesRead = 0L
         chunkBytesRemaining = chunkSpec.length
         upstreamOpen = true
         return upstream.open(chunkSpec)
@@ -98,5 +114,9 @@ internal class ChunkedDataSource(
         if (!upstreamOpen) return
         upstreamOpen = false
         upstream.close()
+    }
+
+    private companion object {
+        const val MAX_PREMATURE_EOF_RETRIES = 2
     }
 }

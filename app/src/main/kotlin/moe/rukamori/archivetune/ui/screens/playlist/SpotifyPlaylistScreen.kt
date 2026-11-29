@@ -3,6 +3,10 @@
  * © Rukamori — github.com/rukamori
  * GPL-3.0 License | Contributors: see git history
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ *
+ * Vibra: Noir Moderno Spotify Playlist screen with pre-blurred cover wash hero, cover-tinted
+ * Noir backdrop, symmetric collapsible 3-slot TopBar (`VibraCollapsibleHeaderState`), and
+ * virtualized glass tracklist.
  */
 
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -10,41 +14,22 @@
 package moe.rukamori.archivetune.ui.screens.playlist
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,61 +37,64 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.detail.DetailOptionItem
+import app.vibra.ui.detail.DetailTrackLeading
+import app.vibra.ui.detail.MediaDetailTopBarMode
+import app.vibra.ui.detail.MediaHeroBackdropMode
+import app.vibra.ui.detail.UnifiedGlassTracklistThreshold
+import app.vibra.ui.detail.VibraDetailOptionsDialog
+import app.vibra.ui.detail.VibraDetailTrackRow
+import app.vibra.ui.detail.VibraDetailTrackRowContent
+import app.vibra.ui.detail.VibraMediaDetailFooter
+import app.vibra.ui.detail.VibraMediaDetailFormat
+import app.vibra.ui.detail.VibraMediaDetailScaffold
+import app.vibra.ui.detail.VibraMediaDetailSkeleton
+import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.rememberDetailSummaryText
+import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import com.google.common.collect.ImmutableList
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.models.MediaMetadata
-import moe.rukamori.archivetune.spotify.SpotifyMapper
 import moe.rukamori.archivetune.spotify.SpotifyDownloadItem
+import moe.rukamori.archivetune.spotify.SpotifyMapper
 import moe.rukamori.archivetune.spotify.SpotifyPlaybackResolver
 import moe.rukamori.archivetune.spotify.SpotifyPlaylistEvent
 import moe.rukamori.archivetune.spotify.SpotifyPlaylistQueue
 import moe.rukamori.archivetune.spotify.SpotifyPlaylistViewModel
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
 import moe.rukamori.archivetune.ui.component.EmptyPlaceholder
-import moe.rukamori.archivetune.ui.component.ExpressivePullToRefreshBox
-import moe.rukamori.archivetune.ui.component.IconButton
-import moe.rukamori.archivetune.ui.component.MediaDetailAction
-import moe.rukamori.archivetune.ui.component.MediaDetailHero
-import moe.rukamori.archivetune.ui.component.MediaDetailIconAction
-import moe.rukamori.archivetune.ui.component.SpotifyTrackListItem
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
-import moe.rukamori.archivetune.ui.utils.HeaderDownloadProgressIndicator
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.resize
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
-import moe.rukamori.archivetune.utils.makeTimeString
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpotifyPlaylistScreen(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
+    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: SpotifyPlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -121,7 +109,6 @@ fun SpotifyPlaylistScreen(
     val playlist = state.playlist
     val tracks = state.tracks
     val lazyListState = rememberLazyListState()
-    val systemBarsTopPadding = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val snackbarHostState = remember { SnackbarHostState() }
     val downloadActionFailedMessage = stringResource(R.string.download_action_failed)
     val latestDownloads by rememberUpdatedState(downloads)
@@ -142,10 +129,7 @@ fun SpotifyPlaylistScreen(
         when (headerDownloadState(songIds, latestDownloads)) {
             HeaderDownloadState.Completed -> {
                 if (removeCompleted) {
-                    sendRemoveDownloads(
-                        context = navController.context,
-                        songIds = songIds,
-                    )
+                    sendRemoveDownloads(context = navController.context, songIds = songIds)
                 }
             }
 
@@ -160,13 +144,7 @@ fun SpotifyPlaylistScreen(
             HeaderDownloadState.None -> {
                 sendAddMissingDownloads(
                     context = navController.context,
-                    songs =
-                        items.map { item ->
-                            HeaderDownloadItem(
-                                id = item.id,
-                                title = item.title,
-                            )
-                        },
+                    songs = items.map { item -> HeaderDownloadItem(id = item.id, title = item.title) },
                     downloads = latestDownloads,
                 )
                 navController.navigate("auto_playlist/downloaded?tab=progress")
@@ -174,11 +152,8 @@ fun SpotifyPlaylistScreen(
         }
     }
 
-    val showTopBarTitle by remember {
-        derivedStateOf { lazyListState.firstVisibleItemIndex > 0 }
-    }
-
     var isSearching by rememberSaveable { mutableStateOf(false) }
+    var showOptionsDialog by remember { mutableStateOf(false) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val focusRequester = remember { FocusRequester() }
@@ -196,37 +171,8 @@ fun SpotifyPlaylistScreen(
             }
         }
 
-    val loadedDurationMs =
-        remember(tracks) {
-            tracks.sumOf { track -> track.durationMs.toLong() }
-        }
-
-    val surfaceColor = MaterialTheme.colorScheme.surface
-
-    val thumbnailUrl =
-        remember(playlist) {
-            playlist?.let { SpotifyMapper.getPlaylistThumbnail(it)?.resize(544, 544) }
-        }
-
-    val transparentAppBar by remember {
-        derivedStateOf { !showTopBarTitle && !isSearching }
-    }
-
-    val topAppBarColors =
-        if (transparentAppBar) {
-            TopAppBarDefaults.topAppBarColors(
-                containerColor = Color.Transparent,
-                scrolledContainerColor = Color.Transparent,
-                navigationIconContentColor = Color.White,
-                titleContentColor = Color.White,
-                actionIconContentColor = Color.White,
-            )
-        } else {
-            TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                scrolledContainerColor = MaterialTheme.colorScheme.surface,
-            )
-        }
+    val loadedDurationSec = remember(tracks) { tracks.sumOf { it.durationMs.toLong() } / 1000L }
+    val thumbnailUrl = remember(playlist) { playlist?.let { SpotifyMapper.getPlaylistThumbnail(it)?.resize(544, 544) } }
 
     LaunchedEffect(isSearching) {
         if (isSearching) focusRequester.requestFocus()
@@ -240,10 +186,7 @@ fun SpotifyPlaylistScreen(
                 }
 
                 is SpotifyPlaylistEvent.DownloadsResolved -> {
-                    handleDownloadAction(
-                        items = event.items,
-                        removeCompleted = false,
-                    )
+                    handleDownloadAction(items = event.items, removeCompleted = false)
                 }
             }
         }
@@ -286,309 +229,209 @@ fun SpotifyPlaylistScreen(
         }
     }
 
-    ExpressivePullToRefreshBox(
-        isRefreshing = state.isLoading,
-        onRefresh = viewModel::reload,
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(surfaceColor),
-    ) {
-        LazyColumn(
-            state = lazyListState,
-            contentPadding =
-                PaddingValues(
-                    bottom =
-                        LocalPlayerAwareWindowInsets.current
-                            .union(WindowInsets.ime)
-                            .asPaddingValues()
-                            .calculateBottomPadding(),
-                ),
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = if (isSearching) systemBarsTopPadding + AppBarHeight else 0.dp,
-                    ),
-        ) {
-            if (!isSearching) {
-                playlist?.let { currentPlaylist ->
-                    item(key = "header") {
-                        val trackCount = currentPlaylist.tracks?.total ?: tracks.size
-                        val metadata =
-                            listOfNotNull(
-                                pluralStringResource(R.plurals.n_song, trackCount, trackCount),
-                                loadedDurationMs
-                                    .takeIf { duration -> duration > 0L }
-                                    ?.let(::makeTimeString),
-                            ).joinToString(MediaDetailMetadataSeparator)
+    val openingPreview = LocalPageFlight.current?.openingMediaPreview()
+    val title = playlist?.name ?: openingPreview?.title?.takeIf(String::isNotBlank) ?: stringResource(R.string.spotify_playlists)
+    val trackCount = playlist?.tracks?.total ?: tracks.size
+    val subtitle =
+        playlist?.let { currentPlaylist ->
+            listOfNotNull(
+                currentPlaylist.owner?.displayName?.takeIf(String::isNotBlank),
+                stringResource(R.string.vibra_detail_playlist),
+                pluralStringResource(R.plurals.n_song, trackCount, trackCount),
+            ).joinToString(" · ")
+        }
+    val footerSummary = rememberDetailSummaryText(songCount = trackCount, totalDurationSeconds = loadedDurationSec)
 
-                        MediaDetailHero(
-                            extraActionsInRow = true,
-                            title = currentPlaylist.name,
-                            thumbnailUrl = thumbnailUrl,
-                            fallbackIcon = R.drawable.queue_music,
-                            systemBarsTopPadding = systemBarsTopPadding,
-                            subtitle =
-                                currentPlaylist.owner
-                                    ?.displayName
-                                    ?.takeIf(String::isNotBlank)
-                                    ?.let(::AnnotatedString),
-                            metadata = metadata,
-                            description = currentPlaylist.description,
-                            isAdded = false,
-                            addContentDescription = R.string.add_to_library,
-                            removeContentDescription = R.string.remove_from_library,
-                            onShuffle =
-                                if (tracks.isNotEmpty()) {
-                                    { playPlaylist(shuffled = true) }
-                                } else {
-                                    null
-                                },
-                            onPlay =
-                                if (tracks.isNotEmpty()) {
-                                    { playPlaylist() }
-                                } else {
-                                    null
-                                },
-                            onToggleAdd = null,
-                            additionalPrimaryActions = { contentColor ->
-                                if (tracks.isNotEmpty()) {
-                                    MediaDetailAction(
-                                        contentDescription =
-                                            if (downloadState == HeaderDownloadState.Completed) {
-                                                R.string.remove_download
-                                            } else {
-                                                R.string.download
-                                            },
-                                        contentColor = contentColor,
-                                        enabled = !state.isLoading && !state.isResolvingDownloads,
-                                        onClick = {
-                                            if (state.downloadItems.isEmpty()) {
-                                                viewModel.resolveDownloads()
-                                            } else {
-                                                handleDownloadAction(state.downloadItems)
-                                            }
-                                        },
-                                    ) {
-                                        if (state.isResolvingDownloads) {
-                                            VibraLoadingIndicator(
-                                                modifier = Modifier.size(22.dp),
-                                            )
+    if (showOptionsDialog) {
+        val isCompleted = downloadState == HeaderDownloadState.Completed
+        VibraDetailOptionsDialog(
+            title = title,
+            options =
+                buildList {
+                    if (tracks.isNotEmpty()) {
+                        add(
+                            DetailOptionItem(
+                                label = stringResource(R.string.vibra_detail_search_in_list),
+                                icon = VibraIcons.Search,
+                                onClick = { isSearching = true },
+                            ),
+                        )
+                        add(
+                            DetailOptionItem(
+                                label = stringResource(if (isCompleted) R.string.remove_download else R.string.download),
+                                icon = if (isCompleted) VibraIcons.Offline else VibraIcons.Download,
+                                onClick = {
+                                    if (!state.isLoading && !state.isResolvingDownloads) {
+                                        if (state.downloadItems.isEmpty()) {
+                                            viewModel.resolveDownloads()
                                         } else {
-                                            when (val currentState = downloadState) {
-                                                HeaderDownloadState.Completed -> {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.offline),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(22.dp),
-                                                    )
-                                                }
-
-                                                is HeaderDownloadState.Partial -> {
-                                                    HeaderDownloadProgressIndicator(
-                                                        progress = currentState.progress,
-                                                        paused = currentState.paused,
-                                                        icon = R.drawable.download,
-                                                    )
-                                                }
-
-                                                HeaderDownloadState.None -> {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.download),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(22.dp),
-                                                    )
-                                                }
-                                            }
+                                            handleDownloadAction(state.downloadItems)
                                         }
                                     }
-                                }
-                                MediaDetailIconAction(
-                                    icon = R.drawable.sync,
-                                    contentDescription = R.string.spotify_reload_playlist,
-                                    contentColor = contentColor,
-                                    onClick = viewModel::reload,
-                                )
-                                if (tracks.isNotEmpty()) {
-                                    MediaDetailIconAction(
-                                        icon = R.drawable.shuffle,
-                                        contentDescription = R.string.shuffle,
-                                        contentColor = contentColor,
-                                        onClick = { playPlaylist(shuffled = true) },
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
-            if (state.isLoading && tracks.isEmpty()) {
-                item(key = "loading") {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .height(160.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        VibraLoadingIndicator()
-                    }
-                }
-            }
-
-            state.errorMessage?.let { error ->
-                item(key = "error") {
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                }
-            }
-
-            if (!state.isLoading && state.errorMessage == null && filteredTracks.isEmpty()) {
-                item(key = "empty") {
-                    EmptyPlaceholder(
-                        icon = R.drawable.music_note,
-                        text =
-                            stringResource(
-                                if (query.text.isBlank()) {
-                                    R.string.spotify_no_tracks
-                                } else {
-                                    R.string.ai_model_no_results
                                 },
                             ),
-                    )
-                }
-            }
-
-            itemsIndexed(
-                items = filteredTracks,
-                key = { index, track -> "spotify_track_${track.id}_$index" },
-                contentType = { _, _ -> "spotify_track" },
-            ) { index, track ->
-                val trackIsActive =
-                    remember(track, mediaMetadata) {
-                        track.isResolvedAs(mediaMetadata)
+                        )
                     }
-                val trackIsResolving = resolvingTrackId == track.id
+                    add(
+                        DetailOptionItem(
+                            label = stringResource(R.string.spotify_reload_playlist),
+                            icon = VibraIcons.Restart,
+                            onClick = viewModel::reload,
+                        ),
+                    )
+                },
+            onDismiss = { showOptionsDialog = false },
+        )
+    }
 
-                SpotifyTrackListItem(
-                    track = track,
-                    isActive = trackIsActive || trackIsResolving,
-                    isPlaying = isPlaying && !trackIsResolving,
-                    trailingContent = {
-                        if (trackIsResolving) {
-                            VibraLoadingIndicator(modifier = Modifier.size(24.dp))
-                        }
-                    },
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = resolvingTrackId == null || trackIsActive) {
-                                if (trackIsActive) {
-                                    playerConnection?.player?.togglePlayPause()
-                                } else {
-                                    val startIndex =
-                                        tracks
-                                            .indexOfFirst { item -> item.id == track.id }
-                                            .takeIf { itemIndex -> itemIndex >= 0 }
-                                            ?: index
-                                    playPlaylist(startIndex = startIndex)
-                                }
-                            },
+    val topBarMode =
+        if (isSearching) {
+            MediaDetailTopBarMode.Search(
+                query = query,
+                onQueryChange = { query = it },
+                onClose = {
+                    isSearching = false
+                    query = TextFieldValue()
+                },
+                focusRequester = focusRequester,
+            )
+        } else {
+            MediaDetailTopBarMode.Normal
+        }
+
+    VibraMediaDetailScaffold(
+        title = title,
+        backdropMode = MediaHeroBackdropMode.PlaylistBlurred,
+        artworkUrls = listOfNotNull(thumbnailUrl?.takeIf(String::isNotBlank) ?: openingPreview?.thumbnailUrl?.takeIf(String::isNotBlank)),
+        listState = lazyListState,
+        onBack = { navController.navigateUp() },
+        onBackLongClick = { navController.backToMain() },
+        subtitle = subtitle,
+        fallbackIcon = R.drawable.queue_music,
+        onPlay = if (tracks.isNotEmpty()) ({ playPlaylist() }) else null,
+        onShuffle = if (tracks.isNotEmpty()) ({ playPlaylist(shuffled = true) }) else null,
+        onMoreClick = { showOptionsDialog = true },
+        topBarMode = topBarMode,
+        isLoading = state.isLoading && tracks.isEmpty(),
+        showHero = playlist != null || openingPreview != null,
+        isRefreshing = state.isLoading,
+        onRefresh = viewModel::reload,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.windowInsetsPadding(LocalPlayerAwareWindowInsets.current.union(WindowInsets.ime)),
+            )
+        },
+    ) {
+        if (state.isLoading && tracks.isEmpty()) {
+            item(key = "spotify_skeleton") {
+                VibraMediaDetailSkeleton(isAlbum = false, showHeroPlaceholder = playlist == null && openingPreview == null)
+            }
+        }
+
+        state.errorMessage?.let { error ->
+            item(key = "error") {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VibraNoir.Danger,
+                    modifier = Modifier.padding(vertical = 12.dp),
                 )
             }
         }
 
-        TopAppBar(
-            colors = topAppBarColors,
-            title = {
-                if (isSearching) {
-                    TextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.search),
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleLarge,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        colors =
-                            TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                            ),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                    )
-                } else if (showTopBarTitle) {
-                    Text(
-                        text = playlist?.name ?: stringResource(R.string.spotify_playlists),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            },
-            navigationIcon = {
-                IconButton(
-                    onClick = {
-                        if (isSearching) {
-                            isSearching = false
-                            query = TextFieldValue()
-                        } else {
-                            navController.navigateUp()
-                        }
-                    },
-                    onLongClick = {
-                        if (!isSearching) navController.backToMain()
-                    },
-                ) {
-                    Icon(
-                        painter =
-                            painterResource(
-                                if (isSearching) R.drawable.close else R.drawable.arrow_back,
-                            ),
-                        contentDescription = null,
-                    )
-                }
-            },
-            actions = {
-                if (!isSearching) {
-                    IconButton(
-                        onClick = { isSearching = true },
-                        onLongClick = {},
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.search),
-                            contentDescription = null,
+        if (!state.isLoading && state.errorMessage == null && filteredTracks.isEmpty()) {
+            item(key = "empty") {
+                EmptyPlaceholder(
+                    icon = R.drawable.music_note,
+                    text =
+                        stringResource(
+                            if (query.text.isBlank()) R.string.spotify_no_tracks else R.string.ai_model_no_results,
+                        ),
+                )
+            }
+        }
+
+        if (filteredTracks.isNotEmpty() && filteredTracks.size <= UnifiedGlassTracklistThreshold) {
+            item(key = "spotify_playlist_card") {
+                VibraTracklistGlassCard {
+                    filteredTracks.forEachIndexed { index, track ->
+                        val trackIsActive = remember(track, mediaMetadata) { track.isResolvedAs(mediaMetadata) }
+                        val trackIsResolving = resolvingTrackId == track.id
+                        val thumb = remember(track) { SpotifyMapper.getTrackThumbnail(track) }
+
+                        VibraDetailTrackRowContent(
+                            title = track.name,
+                            subtitle = track.artists.joinToString { it.name },
+                            leading = DetailTrackLeading.Thumbnail(thumb),
+                            durationText = VibraMediaDetailFormat.formatTrackDurationMs(track.durationMs.toLong()),
+                            isExplicit = track.explicit,
+                            isActive = trackIsActive || trackIsResolving,
+                            isPlaying = isPlaying && !trackIsResolving,
+                            enabled = resolvingTrackId == null || trackIsActive,
+                            trailingContent =
+                                if (trackIsResolving) {
+                                    { VibraLoadingIndicator(modifier = Modifier.size(20.dp), color = VibraNoir.Accent) }
+                                } else {
+                                    null
+                                },
+                            onClick = {
+                                if (trackIsActive) {
+                                    playerConnection?.player?.togglePlayPause()
+                                } else {
+                                    val startIndex =
+                                        tracks.indexOfFirst { item -> item.id == track.id }.takeIf { it >= 0 } ?: index
+                                    playPlaylist(startIndex = startIndex)
+                                }
+                            },
                         )
                     }
                 }
-            },
-            scrollBehavior = scrollBehavior,
-        )
+            }
+        } else {
+            vibraGlassItems(
+                items = filteredTracks,
+                key = { index, track -> "spotify_track_${track.id}_$index" },
+                contentType = { _, _ -> "spotify_track" },
+            ) { index, track, position ->
+                val trackIsActive = remember(track, mediaMetadata) { track.isResolvedAs(mediaMetadata) }
+                val trackIsResolving = resolvingTrackId == track.id
+                val thumb = remember(track) { SpotifyMapper.getTrackThumbnail(track) }
 
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier =
-                Modifier
-                    .windowInsetsPadding(
-                        LocalPlayerAwareWindowInsets.current
-                            .union(WindowInsets.ime),
-                    ).align(Alignment.BottomCenter),
-        )
+                VibraDetailTrackRow(
+                    title = track.name,
+                    subtitle = track.artists.joinToString { it.name },
+                    leading = DetailTrackLeading.Thumbnail(thumb),
+                    position = position,
+                    durationText = VibraMediaDetailFormat.formatTrackDurationMs(track.durationMs.toLong()),
+                    isExplicit = track.explicit,
+                    isActive = trackIsActive || trackIsResolving,
+                    isPlaying = isPlaying && !trackIsResolving,
+                    enabled = resolvingTrackId == null || trackIsActive,
+                    trailingContent =
+                        if (trackIsResolving) {
+                            { VibraLoadingIndicator(modifier = Modifier.size(20.dp), color = VibraNoir.Accent) }
+                        } else {
+                            null
+                        },
+                    onClick = {
+                        if (trackIsActive) {
+                            playerConnection?.player?.togglePlayPause()
+                        } else {
+                            val startIndex =
+                                tracks.indexOfFirst { item -> item.id == track.id }.takeIf { it >= 0 } ?: index
+                            playPlaylist(startIndex = startIndex)
+                        }
+                    },
+                )
+            }
+        }
+
+        if (!isSearching && tracks.isNotEmpty() && footerSummary.isNotBlank()) {
+            item(key = "spotify_footer") {
+                VibraMediaDetailFooter(text = footerSummary)
+            }
+        }
     }
 }
 
@@ -625,5 +468,3 @@ private fun SpotifyTrack.isResolvedAs(mediaMetadata: MediaMetadata?): Boolean {
 
     return titleMatches && durationMatches && albumMatches && artistMatches && thumbnailMatches
 }
-
-private const val MediaDetailMetadataSeparator = "  •  "

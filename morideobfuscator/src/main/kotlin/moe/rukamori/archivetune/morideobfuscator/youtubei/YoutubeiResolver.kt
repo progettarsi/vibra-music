@@ -76,7 +76,7 @@ class YoutubeiResolver(
     }
 
     fun trimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             applicationScope.launch { invalidateSessions() }
         }
     }
@@ -222,6 +222,7 @@ class YoutubeiResolver(
             .put("cookie", cookie)
             .put("visitorData", visitorData)
             .put("dataSyncId", dataSyncId)
+            .put("accountIndex", accountIndex)
             .put("sessionPoToken", sessionPoToken)
             .put("videoPoToken", videoPoToken)
             .put("language", language)

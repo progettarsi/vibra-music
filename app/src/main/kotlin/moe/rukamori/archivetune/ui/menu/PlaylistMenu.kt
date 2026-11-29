@@ -102,6 +102,9 @@ public fun PlaylistMenu(
   songList: List<Song>? = emptyList(),
   onChangeCover: (() -> Unit)? = null,
   onRemoveCover: (() -> Unit)? = null,
+  onSearch: (() -> Unit)? = null,
+  onSort: (() -> Unit)? = null,
+  onSelectSongs: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val database = LocalDatabase.current
@@ -659,6 +662,48 @@ public fun PlaylistMenu(
     )
 
     Column {
+      if (onSearch != null) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_detail_search_in_list)) },
+          leadingContent = {
+            Icon(painter = painterResource(app.vibra.ui.theme.VibraIcons.Search), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              onDismiss()
+              onSearch()
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
+      if (onSort != null) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_detail_sort)) },
+          leadingContent = {
+            Icon(painter = painterResource(app.vibra.ui.theme.VibraIcons.Tuning), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              onDismiss()
+              onSort()
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
+      if (onSelectSongs != null) {
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_detail_select_songs)) },
+          leadingContent = {
+            Icon(painter = painterResource(R.drawable.select_all), contentDescription = null)
+          },
+          modifier =
+            Modifier.clickable {
+              onDismiss()
+              onSelectSongs()
+            },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
       if (autoPlaylist != true && downloadPlaylist != true) {
 
         MediaMenuRow(

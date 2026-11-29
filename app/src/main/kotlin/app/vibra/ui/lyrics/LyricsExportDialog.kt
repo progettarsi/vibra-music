@@ -17,8 +17,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable as foundationClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
@@ -61,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
@@ -78,74 +83,117 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.components.ArtworkAccent
+import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraBottomSheet
 import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.VibraButton
+import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.selectable
 import app.vibra.ui.motion.VibraIconButton
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.theme.VibraNoir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 
 @Composable
 internal fun LyricsSelectionBar(
-    exportTint: Color,
+    @Suppress("UNUSED_PARAMETER") exportTint: Color,
     onCancel: () -> Unit,
     onPreview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
-    val colors = MaterialTheme.colorScheme
-    val controlColor = lerp(colors.inverseSurface, exportTint, 0.22f)
+    val shareInteraction = remember { MutableInteractionSource() }
+    val sharePressed by shareInteraction.collectIsPressedAsState()
+    val shareScale by animateFloatAsState(
+        targetValue = if (sharePressed) 0.94f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "lyricsShareScale",
+    )
+    val cancelInteraction = remember { MutableInteractionSource() }
+    val cancelPressed by cancelInteraction.collectIsPressedAsState()
+    val cancelScale by animateFloatAsState(
+        targetValue = if (cancelPressed) 0.92f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "lyricsCancelScale",
+    )
     Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        modifier = modifier.fillMaxWidth().padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.widthIn(max = 172.dp).heightIn(min = 48.dp)
-                .interactiveSurface(CircleShape, controlColor) {
-                    haptics.press()
-                    onPreview()
-                }.padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier =
+                Modifier
+                    .heightIn(min = 50.dp)
+                    .graphicsLayer {
+                        scaleX = shareScale
+                        scaleY = shareScale
+                    }.vibraGlassSurface(
+                        shape = CircleShape,
+                        blurRadius = VibraBlurTokens.SurfaceBlur,
+                        tint = if (sharePressed) VibraNoir.TappedSurface else VibraNoir.Surface,
+                        strokeColor = VibraNoir.SurfaceStroke,
+                    ).foundationClickable(
+                        interactionSource = shareInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.press()
+                            onPreview()
+                        },
+                    ).padding(horizontal = 22.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier.size(30.dp).background(lerp(exportTint, Color.Black, 0.45f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(R.drawable.vibra_share_nodes),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+            Icon(
+                painterResource(app.vibra.ui.theme.VibraIcons.Share),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
             Text(
                 stringResource(R.string.vibra_lyrics_share),
-                color = colors.inverseOnSurface,
-                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        VibraIconButton(
-            onClick = {
-                haptics.press()
-                onCancel()
-            },
-            modifier = Modifier.size(48.dp),
-            shape = CircleShape,
-            colors = IconButtonDefaults.iconButtonColors(
-                containerColor = controlColor,
-                contentColor = colors.inverseOnSurface,
-            ),
+        Box(
+            modifier =
+                Modifier
+                    .size(50.dp)
+                    .graphicsLayer {
+                        scaleX = cancelScale
+                        scaleY = cancelScale
+                    }.vibraGlassSurface(
+                        shape = CircleShape,
+                        blurRadius = VibraBlurTokens.SurfaceBlur,
+                        tint = if (cancelPressed) VibraNoir.TappedSurface else VibraNoir.Surface,
+                        strokeColor = VibraNoir.SurfaceStroke,
+                    ).foundationClickable(
+                        interactionSource = cancelInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.press()
+                            onCancel()
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(painterResource(R.drawable.close), stringResource(R.string.cancel), Modifier.size(20.dp))
+            Icon(
+                painterResource(app.vibra.ui.theme.VibraIcons.CloseCircleBold),
+                contentDescription = stringResource(R.string.cancel),
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }

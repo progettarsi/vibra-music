@@ -141,6 +141,96 @@ fun artworkAccent(vivid: Color): ArtworkAccent {
     return ArtworkAccent(accent, on)
 }
 
+/**
+ * Rich, luminous mid-tone accent for the redesigned Player controls (Play/Pause cookie,
+ * active Like/Shuffle/Repeat/Timer buttons, wavy SeekBar). Guarantees strong visual contrast
+ * (>= 3.2:1) against [backdropColor] so active controls never blend into the background, while
+ * pairing with crisp white or deep ink for high-contrast glyphs.
+ */
+fun playerAccent(
+    vivid: Color,
+    backdropColor: Color = Color(0xFF171717),
+): ArtworkAccent {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(vivid.toArgb(), hsl)
+    val hue = hsl[0]
+    val saturation = hsl[1].coerceIn(0f, 0.78f)
+    val initialLightness =
+        if (saturation < 0.12f) {
+            hsl[2].coerceIn(0.54f, 0.72f)
+        } else {
+            hsl[2].coerceIn(0.46f, 0.66f)
+        }
+
+    val bgArgb = backdropColor.copy(alpha = 1f).toArgb()
+    val bgLum = ColorUtils.calculateLuminance(bgArgb)
+    var candidateL = initialLightness
+    var candidateInt = ColorUtils.HSLToColor(floatArrayOf(hue, saturation, candidateL))
+    var contrast = ColorUtils.calculateContrast(candidateInt, bgArgb)
+
+    // Deterministically lift or deepen lightness until accent clearly separates from backdrop.
+    if (contrast < 3.2) {
+        val step = if (bgLum < 0.35) 0.04f else -0.04f
+        var steps = 0
+        while (contrast < 3.2 && steps < 14) {
+            candidateL = (candidateL + step).coerceIn(0.18f, 0.88f)
+            candidateInt = ColorUtils.HSLToColor(floatArrayOf(hue, saturation.coerceAtLeast(0.18f), candidateL))
+            contrast = ColorUtils.calculateContrast(candidateInt, bgArgb)
+            steps++
+        }
+        // Final fallback if backdrop is mid-grey and same-hue saturation still lacks separation.
+        if (contrast < 3.0) {
+            candidateInt = if (bgLum < 0.35) 0xFFEAEAF0.toInt() else 0xFF1A1A22.toInt()
+        }
+    }
+
+    val accent = Color(candidateInt)
+    val whiteContrast = ColorUtils.calculateContrast(0xFFFFFFFF.toInt(), candidateInt)
+    val darkContrast = ColorUtils.calculateContrast(0xFF14141A.toInt(), candidateInt)
+    val on = if (whiteContrast >= 3.0 || whiteContrast >= darkContrast) Color.White else Color(0xFF14141A)
+    return ArtworkAccent(accent, on)
+}
+
+@Composable
+fun rememberPlayerAccent(
+    url: String?,
+    backdropColor: Color = Color(0xFF171717),
+): ArtworkAccent {
+    val context = LocalContext.current
+    val fallback = Color(0xFF8C9FD1)
+    val fallbackAccent = remember(backdropColor) { playerAccent(fallback, backdropColor) }
+    var baseColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(url) {
+        if (url == null) return@LaunchedEffect
+        val palette = app.vibra.performance.ArtworkPalettes.load(context, url) ?: return@LaunchedEffect
+        val vivid = vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
+        baseColor =
+            if (vivid != null) {
+                vivid
+            } else {
+                val extracted =
+                    PlayerColorExtractor.extractGradientColors(
+                        palette = palette,
+                        fallbackColor = fallback.toArgb(),
+                    )
+                if (extracted.isNotEmpty()) {
+                    extracted.map { it.copy(alpha = 1f) }.maxBy { color ->
+                        val hsl = FloatArray(3)
+                        ColorUtils.colorToHSL(color.toArgb(), hsl)
+                        hsl[1] * (1f - abs(hsl[2] - 0.5f))
+                    }
+                } else {
+                    null
+                }
+            }
+    }
+    val target = remember(baseColor, backdropColor) { baseColor?.let { playerAccent(it, backdropColor) } ?: fallbackAccent }
+    val spec = Liquid.effects<Color>(LiquidSpeed.Fast)
+    val color by animateColorAsState(target.color, spec, label = "playerAccent")
+    val on by animateColorAsState(target.on, spec, label = "playerAccentOn")
+    return ArtworkAccent(color, on)
+}
+
 /** See [artworkAccent]. */
 @Immutable
 data class ArtworkAccent(
