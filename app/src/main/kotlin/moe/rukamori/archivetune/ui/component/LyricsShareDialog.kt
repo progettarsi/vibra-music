@@ -280,47 +280,21 @@ private fun LyricsShareStudioDialog(
                 usePlatformDefaultWidth = false,
             ),
     ) {
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .imePadding()
-                    .systemBarsPadding(),
-            contentAlignment = Alignment.Center,
-        ) {
-            val outerPadding = if (isCompactLayout) 12.dp else 24.dp
-            val maxDialogHeight = (maxHeight - outerPadding * 2).coerceAtLeast(1.dp)
-            val maxDialogWidth = if (isCompactLayout) 560.dp else 980.dp
-
-            Surface(
-                modifier =
-                    Modifier
-                        .padding(outerPadding)
-                        .fillMaxWidth()
-                        .widthIn(max = maxDialogWidth)
-                        .heightIn(max = maxDialogHeight),
-                shape = MaterialTheme.shapes.extraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 6.dp,
-            ) {
-                LyricsShareStudioScaffold(
-                    mediaMetadata = mediaMetadata,
-                    payload = payload,
-                    options = options,
-                    onOptionsChange = onOptionsChange,
-                    availableStyles = availableStyles,
-                    selectedGlassStyle = selectedGlassStyle,
-                    onStyleSelect = onStyleSelect,
-                    areAdvancedOptionsVisible = areAdvancedOptionsVisible,
-                    onShowAdvancedOptions = onShowAdvancedOptions,
-                    isSharing = isSharing,
-                    isCompactLayout = isCompactLayout,
-                    onShare = onShare,
-                    onDismiss = onDismissRequest,
-                )
-            }
-        }
+        LyricsShareStudioScaffold(
+            mediaMetadata = mediaMetadata,
+            payload = payload,
+            options = options,
+            onOptionsChange = onOptionsChange,
+            availableStyles = availableStyles,
+            selectedGlassStyle = selectedGlassStyle,
+            onStyleSelect = onStyleSelect,
+            areAdvancedOptionsVisible = areAdvancedOptionsVisible,
+            onShowAdvancedOptions = onShowAdvancedOptions,
+            isSharing = isSharing,
+            isCompactLayout = isCompactLayout,
+            onShare = onShare,
+            onDismiss = onDismissRequest,
+        )
     }
 }
 
@@ -330,26 +304,24 @@ private fun LyricsShareLoadingDialog() {
         onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp),
-            modifier = Modifier.padding(24.dp),
+        app.vibra.ui.components.VibraDialogSection(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 22.dp),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                VibraLoadingIndicator(modifier = Modifier.size(40.dp))
+                VibraLoadingIndicator(modifier = Modifier.size(36.dp))
                 Text(
                     text = stringResource(R.string.generating_image),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
                 )
                 Text(
                     text = stringResource(R.string.please_wait),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = app.vibra.ui.theme.VibraNoir.Secondary,
                     textAlign = TextAlign.Center,
                 )
             }

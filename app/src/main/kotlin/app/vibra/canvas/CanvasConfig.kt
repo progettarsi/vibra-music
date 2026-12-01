@@ -29,11 +29,27 @@ object CanvasConfig {
     /** Honest about who is asking; the catalogue hosts decide whether they answer. */
     const val USER_AGENT = "Vibra/1.4 (Android; motion artwork lookup)"
 
+    /** Shared web token source so player Canvas and Album Motion reuse the same Apple Music JWT. */
+    private val sharedAppleTokens: AppleWebTokenSource by lazy { AppleWebTokenSource(OkHttpCanvasHttp) }
+
     /** Priority order: Apple, Tidal, community. */
     fun providers(http: CanvasHttp = OkHttpCanvasHttp): List<CanvasProvider> =
         buildList {
-            if (APPLE_ENABLED) add(AppleMotionProvider(http, AppleWebTokenSource(http)))
+            if (APPLE_ENABLED) {
+                val tokens = if (http === OkHttpCanvasHttp) sharedAppleTokens else AppleWebTokenSource(http)
+                add(AppleMotionProvider(http, tokens))
+            }
             tidalEmbedToken?.let { add(TidalMotionProvider(http, it)) }
             if (COMMUNITY_ENABLED) add(CommunityMotionProvider(http))
+        }
+
+    /** Album-level motion artwork providers in priority order: Apple Music, Tidal. */
+    fun albumProviders(http: CanvasHttp = OkHttpCanvasHttp): List<AlbumMotionProvider> =
+        buildList {
+            if (APPLE_ENABLED) {
+                val tokens = if (http === OkHttpCanvasHttp) sharedAppleTokens else AppleWebTokenSource(http)
+                add(AppleMotionProvider(http, tokens))
+            }
+            tidalEmbedToken?.let { add(TidalMotionProvider(http, it)) }
         }
 }

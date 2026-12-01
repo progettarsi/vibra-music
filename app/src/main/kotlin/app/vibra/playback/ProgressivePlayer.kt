@@ -441,6 +441,15 @@ class ProgressivePlayer(
 
     override fun addMediaItems(items: List<MediaItem>) = addMediaItems(queue.size, items)
 
+    fun mergeShuffledUpcoming(
+        items: List<MediaItem>,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+    ) = edit {
+        if (items.isEmpty()) return@edit
+        val metadata = editMetadata(items)
+        queue.mergeShuffledUpcoming(metadata, random)
+    }
+
     override fun addMediaItem(item: MediaItem) = addMediaItems(listOf(item))
 
     override fun addMediaItem(index: Int, item: MediaItem) = addMediaItems(index, listOf(item))

@@ -561,11 +561,11 @@ fun VibraQueuePanel(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .offset {
-                            val t = ((openProgress() - 0.22f) / 0.56f).coerceIn(0f, 1f)
+                            val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
                             val eased = smootherstep(t)
                             IntOffset(0, ((1f - eased) * actionRisePx).roundToInt())
                         }.graphicsLayer {
-                            val t = ((openProgress() - 0.22f) / 0.56f).coerceIn(0f, 1f)
+                            val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
                             alpha = smootherstep(t)
                         }.padding(bottom = 14.dp),
             )
@@ -581,17 +581,17 @@ fun VibraQueuePanel(
     }
 }
 
-/** Fast, fluid staggered cascade entrance for Queue rows as the overlay opens. */
+/** Smooth staggered cascade entrance for Queue rows as the overlay opens. */
 private fun Modifier.queueCascade(
     openProgress: () -> Float,
     rank: Int,
 ): Modifier =
     graphicsLayer {
-        val start = (0.14f + rank * 0.042f).coerceAtMost(0.56f)
-        val raw = ((openProgress() - start) / 0.38f).coerceIn(0f, 1f)
+        val start = (0.10f + rank * 0.045f).coerceAtMost(0.46f)
+        val raw = ((openProgress() - start) / 0.52f).coerceIn(0f, 1f)
         val eased = smootherstep(raw)
         alpha = eased
-        translationY = (1f - eased) * 20.dp.toPx()
+        translationY = (1f - eased) * 24.dp.toPx()
     }
 
 @Composable
@@ -649,9 +649,9 @@ private fun NowPlayingGlassCard(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val t = smootherstep(((openProgress() - 0.16f) / 0.44f).coerceIn(0f, 1f))
+                    val t = smootherstep(((openProgress() - 0.12f) / 0.60f).coerceIn(0f, 1f))
                     alpha = t
-                    translationY = (1f - t) * 14.dp.toPx()
+                    translationY = (1f - t) * 20.dp.toPx()
                 }.clip(shape)
                 .background(PlayerGlassTokens.CardSurface, shape)
                 .border(1.dp, PlayerGlassTokens.Stroke, shape)
@@ -803,13 +803,12 @@ private fun QueueGlassRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = metadata.artists.joinToString { it.name },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 13.sp,
+                app.vibra.ui.components.VibraTrackSubtitleRow(
+                    subtitle = metadata.artists.joinToString { it.name },
+                    songId = metadata.id,
+                    isExplicit = metadata.explicit,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = PlayerGlassTokens.SecondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (metadata.duration > 0) {

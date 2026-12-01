@@ -114,8 +114,8 @@
     <string name="year_sort">Year</string>
     <string name="duration_sort">Duration</string>
     <string name="featured_album_badge">FEATURED ALBUM</string>
-    <string name="other_versions">Other versions</string>
-    <string name="liked_songs">Liked songs</string>
+    <string name="other_versions">Something similar</string>
+    <string name="liked_songs">Liked</string>
     <string name="downloaded_songs">Downloaded songs</string>
     <string name="playlist_is_empty">The playlist is empty</string>
     <string name="remove_download_playlist_confirm">Do you really want to remove all \"%s\" playlist songs from the Downloaded Songs storage?</string>

@@ -5,34 +5,24 @@
 
 package app.vibra.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import app.vibra.ui.theme.LocalVibraRadii
+import androidx.compose.ui.unit.sp
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
-import moe.rukamori.archivetune.R
 
 enum class ConfirmSeverity {
     /** Full red #FF6B6B for irreversible data loss (Delete playlist, Remove all downloads). */
@@ -46,8 +36,9 @@ enum class ConfirmSeverity {
 }
 
 /**
- * Unified Noir glass confirmation dialog (Figma "dialog confirm" 58808:1418).
- * Hosted inside [LocalVibraModalHost] (same-window blur 14 + 45% scrim + VibraMotion.dialog).
+ * Unified Noir glass confirmation popup anchored at the bottom (Group 1 Stitch + DESIGN.md §7/§9).
+ * Hosted inside [LocalVibraModalHost] with focus scrim blur (`14 dp`), outer shell blur (`34 dp`),
+ * stacked inner section blur (`44 dp`), and calibrated severity button.
  */
 @Composable
 fun VibraConfirmDialog(
@@ -67,9 +58,10 @@ fun VibraConfirmDialog(
             modalHost.show(
                 VibraModalEntry(
                     id = entryId,
+                    alignment = Alignment.BottomCenter,
                     onDismiss = onDismiss,
                     content = {
-                        ConfirmDialogCard(
+                        ConfirmDialogSheet(
                             title = title,
                             body = body,
                             confirmLabel = confirmLabel,
@@ -92,7 +84,7 @@ fun VibraConfirmDialog(
         }
     } else {
         androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-            ConfirmDialogCard(
+            ConfirmDialogSheet(
                 title = title,
                 body = body,
                 confirmLabel = confirmLabel,
@@ -107,7 +99,7 @@ fun VibraConfirmDialog(
 }
 
 @Composable
-private fun ConfirmDialogCard(
+private fun ConfirmDialogSheet(
     title: String,
     body: String,
     confirmLabel: String,
@@ -117,12 +109,11 @@ private fun ConfirmDialogCard(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val radii = LocalVibraRadii.current
     val badgeBg =
         when (severity) {
             ConfirmSeverity.Destructive -> VibraNoir.DangerContainer
             ConfirmSeverity.Moderate -> VibraNoir.DangerSoft.copy(alpha = 0.16f)
-            ConfirmSeverity.Reversible -> Color(0x1AFFFFFF)
+            ConfirmSeverity.Reversible -> VibraNoir.BadgeFill
         }
     val iconTint =
         when (severity) {
@@ -131,84 +122,78 @@ private fun ConfirmDialogCard(
             ConfirmSeverity.Reversible -> VibraNoir.Accent
         }
 
-    Column(
-        modifier =
-            Modifier
-                .widthIn(max = 360.dp)
-                .fillMaxWidth()
-                .vibraGlassSurface(shape = radii.glassCardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        ProvideVibraBlurStack(
-            addedBlur = VibraBlurTokens.SurfaceBlur,
-            addedTint = VibraNoir.Surface,
+    VibraDialogSheet {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(badgeBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(26.dp),
-                )
+            VibraDialogHeader(
+                title = title,
+                iconRes = iconRes,
+                iconTint = iconTint,
+                iconContainerColor = badgeBg,
+            )
+
+            if (body.isNotBlank()) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .vibraGlassSurface(
+                                shape = VibraDialogTokens.SectionShape,
+                                blurRadius = VibraBlurTokens.SurfaceBlur,
+                            )
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                ) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp),
+                        color = Color.White.copy(alpha = 0.86f),
+                    )
+                }
             }
 
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = VibraNoir.Accent,
-                textAlign = TextAlign.Center,
-            )
-
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = VibraNoir.Secondary,
-                textAlign = TextAlign.Center,
-            )
-
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                VibraGlassPillButton(
-                    text = cancelLabel,
-                    icon = null,
+                VibraDialogPillButton(
                     onClick = onDismiss,
+                    primary = false,
                     modifier = Modifier.weight(1f),
-                )
+                ) {
+                    Text(text = cancelLabel, maxLines = 1)
+                }
                 when (severity) {
                     ConfirmSeverity.Destructive ->
-                        VibraDangerButton(
-                            text = confirmLabel,
+                        VibraDialogPillButton(
                             onClick = onConfirm,
-                            containerColor = VibraNoir.Danger,
+                            primary = true,
+                            destructive = true,
                             modifier = Modifier.weight(1f),
-                        )
+                        ) {
+                            Text(text = confirmLabel, maxLines = 1)
+                        }
 
                     ConfirmSeverity.Moderate ->
-                        VibraDangerButton(
-                            text = confirmLabel,
+                        VibraDialogPillButton(
                             onClick = onConfirm,
-                            containerColor = VibraNoir.DangerSoft,
+                            primary = true,
+                            containerColorOverride = VibraNoir.DangerSoft,
+                            contentColorOverride = Color(0xFF1A0909),
                             modifier = Modifier.weight(1f),
-                        )
+                        ) {
+                            Text(text = confirmLabel, maxLines = 1)
+                        }
 
                     ConfirmSeverity.Reversible ->
-                        VibraPrimaryWhiteButton(
-                            text = confirmLabel,
+                        VibraDialogPillButton(
                             onClick = onConfirm,
+                            primary = true,
                             modifier = Modifier.weight(1f),
-                        )
+                        ) {
+                            Text(text = confirmLabel, maxLines = 1)
+                        }
                 }
             }
         }

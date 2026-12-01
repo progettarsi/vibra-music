@@ -14,6 +14,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import app.vibra.backup.VibraBackupManifest
 import moe.rukamori.archivetune.backup.BackupArchiveRepository
 import moe.rukamori.archivetune.db.InternalDatabase
 import okhttp3.Call
@@ -182,6 +183,9 @@ class DriveBackupRepository @Inject constructor(@ApplicationContext private val 
                         if (entry.name == BackupArchiveRepository.SETTINGS_XML_FILENAME && entrySize > MAX_SETTINGS_BYTES) {
                             throw DriveBackupException(DriveBackupFailure.INVALID)
                         }
+                        if (entry.name == VibraBackupManifest.FILENAME && entrySize > VibraBackupManifest.MAX_BYTES) {
+                            throw DriveBackupException(DriveBackupFailure.INVALID)
+                        }
                         if (expandedSize > MAX_EXPANDED_BYTES ||
                             expandedSize + STORAGE_RESERVE_BYTES > context.filesDir.usableSpace
                         ) throw DriveBackupException(DriveBackupFailure.STORAGE)
@@ -268,6 +272,7 @@ class DriveBackupRepository @Inject constructor(@ApplicationContext private val 
         val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
         val ZIP_TYPE = "application/zip".toMediaType()
         val ARCHIVE_ENTRIES = setOf(
+            VibraBackupManifest.FILENAME,
             BackupArchiveRepository.SETTINGS_XML_FILENAME,
             InternalDatabase.DB_NAME,
             "${InternalDatabase.DB_NAME}-wal",

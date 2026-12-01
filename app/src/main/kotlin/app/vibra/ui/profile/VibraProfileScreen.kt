@@ -113,6 +113,7 @@ import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGridLinkCard
 import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraModalEntry
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraPullToRefresh
@@ -122,6 +123,8 @@ import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
+import app.vibra.ui.detail.VibraRevealTokens
 import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.home.HomeSongEntry
@@ -321,7 +324,7 @@ fun VibraProfileScreen(
                             height = 53.dp,
                             iconSize = 20.dp,
                             useRealBlur = true,
-                            enabled = actionsInteractive,
+                            interactive = actionsInteractive,
                             onClick = { showConnectModal = true },
                         )
                         VibraGlassIconButton(
@@ -330,7 +333,7 @@ fun VibraProfileScreen(
                             size = 53.dp,
                             iconSize = 20.dp,
                             useRealBlur = true,
-                            enabled = actionsInteractive,
+                            interactive = actionsInteractive,
                             onClick = { editing = true },
                         )
                     }
@@ -368,10 +371,13 @@ fun VibraProfileScreen(
                     ) {
                         // 1. Dynamic header spacer in view mode (0 recompositions!), or inline Profile · edit
                         item(key = "profile_header") {
-                            AnimatedContent(
+                            VibraAutoDjBlurCrossfade(
                                 targetState = editing,
-                                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-                                label = "profileHeaderMode",
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.TopCenter,
+                                maxBlur = VibraRevealTokens.SubtleBlur,
+                                drift = VibraRevealTokens.SubtleDrift,
+                                durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
                             ) { isEditing ->
                                 if (isEditing) {
                                     ProfileEditHeaderSection(
@@ -437,6 +443,7 @@ fun VibraProfileScreen(
                                                 artworkUrl = song.song.thumbnailUrl,
                                                 onClick = { if (!editing) actions.playSongs(profileSongs, index, null) },
                                                 onLongClick = { if (!editing) actions.showMenu(song) },
+                                                isExplicit = song.song.explicit,
                                             )
                                         }
                                     }
@@ -505,15 +512,17 @@ private fun MorphingProfileHeader(
     var titleWidthPx by remember { mutableIntStateOf(0) }
     var titleHeightPx by remember { mutableIntStateOf(0) }
 
-    val endTitleScale = 18f / 26f // 26 sp Bold in hero -> 18 sp in structured TopBar rail
+    val endTitleScale = 15f / 22f // 22 sp Bold in hero -> 15 sp in structured TopBar rail
     val collapsedGapPx = with(density) { 8.dp.toPx() }
     val minSlotGapPx = with(density) { 12.dp.toPx() }
 
     // Computed exact 3-slot horizontal coordinates on the TopBar rail (centered when room allows,
     // strictly cleared by 12 dp from compacted `< Back` circle and right gutter for longer usernames).
-    val collapsedGroupW = collapsedAvatarSizePx + collapsedGapPx + titleWidthPx * endTitleScale
     val compactBackPx = with(density) { VibraDimens.TopBarButtonHeight.toPx() }
     val minGroupX = gutterPx + compactBackPx + minSlotGapPx
+    val availableCenterW = (viewportWidthPx - gutterPx - minGroupX).coerceAtLeast(64f)
+    val maxScaledTitleW = (availableCenterW - collapsedAvatarSizePx - collapsedGapPx).coerceAtLeast(48f)
+    val collapsedGroupW = collapsedAvatarSizePx + collapsedGapPx + (titleWidthPx * endTitleScale).coerceAtMost(maxScaledTitleW)
     val maxGroupX = (viewportWidthPx - gutterPx - collapsedGroupW).coerceAtLeast(minGroupX)
     val avatarEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(minGroupX, maxGroupX)
     val titleEndX = avatarEndX + collapsedAvatarSizePx + collapsedGapPx
@@ -523,7 +532,11 @@ private fun MorphingProfileHeader(
     val avatarEndY = railCenterY - avatarSizePx * 0.5f
 
     val titleStartX = gutterPx + avatarSizePx + with(density) { 18.dp.toPx() }
-    val titleMaxWidth = (viewportWidth - VibraDimens.Gutter * 2 - avatarSize - 18.dp).coerceAtLeast(120.dp)
+    val titleMaxWidth =
+        minOf(
+            (viewportWidth - VibraDimens.Gutter * 2 - avatarSize - 18.dp).coerceAtLeast(120.dp),
+            with(density) { (maxScaledTitleW / endTitleScale).toDp() }.coerceAtLeast(120.dp),
+        )
     val titleStartY = avatarStartY + (avatarSizePx - titleHeightPx) * 0.5f
     val titleEndY = railCenterY - titleHeightPx * 0.5f
 
@@ -602,18 +615,16 @@ private fun MorphingProfileHeader(
             }
         }
 
-        // Morphing Username: 26 sp Bold (compact enough for longer names) -> 18 sp in TopBar rail
-        Text(
+        // Morphing Username: 22 sp Bold (compact enough for longer names) -> 15 sp in TopBar rail
+        VibraMarquee(
             text = effectiveName,
             style =
                 MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 26.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 30.sp,
+                    lineHeight = 26.sp,
                 ),
             color = VibraNoir.Accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier =
                 Modifier
                     .widthIn(max = titleMaxWidth)
@@ -1077,7 +1088,7 @@ private fun ProfileLibraryBento(
 ) {
     val openLibrary = { if (enabled) navController.navigate(Screens.Library.route) }
     val firstPlaylist = library.playlists.firstOrNull()
-    val primaryTitle = firstPlaylist?.playlist?.name ?: stringResource(R.string.liked_songs)
+    val primaryTitle = firstPlaylist?.playlist?.name ?: stringResource(R.string.liked)
     val primaryThumb =
         firstPlaylist?.thumbnails?.firstOrNull()
             ?: if (library.likedSongs.isNotEmpty()) VibraLikedSongsCoverUri else null
@@ -1183,8 +1194,6 @@ private fun ProfileConnectModal(
     onRestoreBackup: () -> Unit,
 ) {
     val modalHost = LocalVibraModalHost.current ?: return
-    val outerShape = remember { RoundedCornerShape(32.dp) }
-    val innerGroupShape = remember { RoundedCornerShape(19.dp) }
     val logoBoxShape = remember { RoundedCornerShape(13.dp) }
 
     DisposableEffect(Unit) {
@@ -1194,104 +1203,84 @@ private fun ProfileConnectModal(
                 alignment = Alignment.BottomCenter,
                 onDismiss = onDismiss,
                 content = {
-                    Column(
-                        modifier =
-                            Modifier
-                                .widthIn(max = 380.dp)
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .vibraOuterShadow(VibraElevation.Level3, outerShape)
-                                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                                .padding(13.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        // Header
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .size(56.dp)
-                                        .clip(logoBoxShape)
-                                        .background(VibraNoir.Back)
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.12f), logoBoxShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(VibraIcons.VibraLogo),
-                                    contentDescription = null,
-                                    tint = VibraNoir.Accent,
-                                    modifier = Modifier.size(width = 38.dp, height = 26.dp),
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.vibra_profile_connect_title),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-                                    color = VibraNoir.Accent,
-                                )
-                                Text(
-                                    text = stringResource(R.string.vibra_profile_connect_subtitle),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                    color = Color.White.copy(alpha = 0.60f),
-                                )
-                            }
-                        }
-
-                        // Methods grouped box
+                    app.vibra.ui.components.VibraDialogSheet {
                         Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(innerGroupShape)
-                                    .background(Color.White.copy(alpha = 0.04f))
-                                    .border(0.7.dp, VibraNoir.HairlineDivider, innerGroupShape)
-                                    .padding(vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(app.vibra.ui.components.VibraDialogTokens.SectionGap),
                         ) {
-                            ModalConnectRow(
-                                icon = VibraIcons.Headphones,
-                                title = stringResource(R.string.vibra_profile_ytm_title),
-                                subtitle = stringResource(R.string.vibra_profile_ytm_subtitle),
-                                onClick = onYouTubeSignIn,
-                            )
-                            ModalDivider(startInset = 68.dp)
-                            ModalConnectRow(
-                                icon = VibraIcons.MusicNote,
-                                title = stringResource(R.string.vibra_profile_spotify_title),
-                                subtitle = stringResource(R.string.vibra_profile_spotify_subtitle),
-                                onClick = onSpotifyConnect,
-                            )
-                            ModalDivider(startInset = 68.dp)
-                            ModalConnectRow(
-                                icon = VibraIcons.Folder,
-                                title = stringResource(R.string.vibra_profile_backup_title),
-                                subtitle = stringResource(R.string.vibra_profile_backup_subtitle),
-                                onClick = onRestoreBackup,
-                            )
-                        }
+                            // Header
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(52.dp)
+                                            .clip(logoBoxShape)
+                                            .background(VibraNoir.Back)
+                                            .border(1.dp, VibraNoir.SurfaceStroke, logoBoxShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(VibraIcons.VibraLogo),
+                                        contentDescription = null,
+                                        tint = VibraNoir.Accent,
+                                        modifier = Modifier.size(width = 34.dp, height = 24.dp),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.vibra_profile_connect_title),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                                        color = VibraNoir.Accent,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.vibra_profile_connect_subtitle),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                        color = VibraNoir.Muted,
+                                    )
+                                }
+                            }
 
-                        // Cancel footer button
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .clip(innerGroupShape)
-                                    .background(Color.White.copy(alpha = 0.08f))
-                                    .clickable(role = Role.Button, onClick = onDismiss),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(android.R.string.cancel),
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                                color = VibraNoir.Accent,
-                            )
+                            // Methods stacked glass group
+                            app.vibra.ui.components.VibraDialogSection(
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                            ) {
+                                ModalConnectRow(
+                                    icon = VibraIcons.Headphones,
+                                    title = stringResource(R.string.vibra_profile_ytm_title),
+                                    subtitle = stringResource(R.string.vibra_profile_ytm_subtitle),
+                                    onClick = onYouTubeSignIn,
+                                )
+                                ModalDivider(startInset = 68.dp)
+                                ModalConnectRow(
+                                    icon = VibraIcons.MusicNote,
+                                    title = stringResource(R.string.vibra_profile_spotify_title),
+                                    subtitle = stringResource(R.string.vibra_profile_spotify_subtitle),
+                                    onClick = onSpotifyConnect,
+                                )
+                                ModalDivider(startInset = 68.dp)
+                                ModalConnectRow(
+                                    icon = VibraIcons.Folder,
+                                    title = stringResource(R.string.vibra_profile_backup_title),
+                                    subtitle = stringResource(R.string.vibra_profile_backup_subtitle),
+                                    onClick = onRestoreBackup,
+                                )
+                            }
+
+                            // Cancel stacked glass pill
+                            app.vibra.ui.components.VibraDialogPillButton(
+                                onClick = onDismiss,
+                                primary = false,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(text = stringResource(android.R.string.cancel))
+                            }
                         }
                     }
                 },
@@ -1312,8 +1301,6 @@ private fun ProfileAccountModal(
     onDisconnect: () -> Unit,
 ) {
     val modalHost = LocalVibraModalHost.current ?: return
-    val outerShape = remember { RoundedCornerShape(32.dp) }
-    val innerGroupShape = remember { RoundedCornerShape(19.dp) }
 
     DisposableEffect(accountName, avatarUrl) {
         modalHost.show(
@@ -1322,92 +1309,81 @@ private fun ProfileAccountModal(
                 alignment = Alignment.BottomCenter,
                 onDismiss = onDismiss,
                 content = {
-                    Column(
-                        modifier =
-                            Modifier
-                                .widthIn(max = 380.dp)
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .vibraOuterShadow(VibraElevation.Level3, outerShape)
-                                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                                .padding(13.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        // Header
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    app.vibra.ui.components.VibraDialogSheet {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(app.vibra.ui.components.VibraDialogTokens.SectionGap),
                         ) {
-                            VibraArtwork(
-                                url = avatarUrl,
-                                shape = CircleShape,
-                                sizePx = SmallArtworkPx,
-                                fallbackIcon = R.drawable.person,
-                                modifier = Modifier.size(56.dp),
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            // Header
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = accountName,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-                                    color = VibraNoir.Accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                VibraArtwork(
+                                    url = avatarUrl,
+                                    shape = CircleShape,
+                                    sizePx = SmallArtworkPx,
+                                    fallbackIcon = R.drawable.person,
+                                    modifier = Modifier.size(52.dp).border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
                                 )
-                                Text(
-                                    text = stringResource(R.string.vibra_profile_connected_ytm),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                    color = Color.White.copy(alpha = 0.60f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = accountName,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                                        color = VibraNoir.Accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.vibra_profile_connected_ytm),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                        color = VibraNoir.Muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            // Options stacked glass group
+                            app.vibra.ui.components.VibraDialogSection(
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                            ) {
+                                ModalOptionRow(
+                                    title = stringResource(R.string.vibra_profile_switch_account),
+                                    subtitle = null,
+                                    showChevron = true,
+                                    titleColor = VibraNoir.Accent,
+                                    onClick = onSwitchAccount,
+                                )
+                                ModalDivider(startInset = 16.dp)
+                                ModalOptionRow(
+                                    title = stringResource(R.string.vibra_profile_import_spotify),
+                                    subtitle = stringResource(R.string.vibra_profile_import_spotify_sub),
+                                    showChevron = true,
+                                    titleColor = VibraNoir.Accent,
+                                    onClick = onImportSpotify,
+                                )
+                                ModalDivider(startInset = 16.dp)
+                                ModalOptionRow(
+                                    title = stringResource(R.string.vibra_profile_restore_backup),
+                                    subtitle = stringResource(R.string.vibra_profile_restore_backup_sub),
+                                    showChevron = true,
+                                    titleColor = VibraNoir.Accent,
+                                    onClick = onRestoreBackup,
+                                )
+                                ModalDivider(startInset = 16.dp)
+                                ModalOptionRow(
+                                    title = stringResource(R.string.vibra_profile_disconnect),
+                                    subtitle = null,
+                                    showChevron = false,
+                                    titleColor = VibraNoir.Danger,
+                                    onClick = onDisconnect,
                                 )
                             }
-                        }
-
-                        // Options grouped box
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(innerGroupShape)
-                                    .background(Color.White.copy(alpha = 0.04f))
-                                    .border(0.7.dp, VibraNoir.SurfaceStroke, innerGroupShape)
-                                    .padding(vertical = 4.dp),
-                        ) {
-                            ModalOptionRow(
-                                title = stringResource(R.string.vibra_profile_switch_account),
-                                subtitle = null,
-                                showChevron = true,
-                                titleColor = VibraNoir.Accent,
-                                onClick = onSwitchAccount,
-                            )
-                            ModalDivider(startInset = 16.dp)
-                            ModalOptionRow(
-                                title = stringResource(R.string.vibra_profile_import_spotify),
-                                subtitle = stringResource(R.string.vibra_profile_import_spotify_sub),
-                                showChevron = true,
-                                titleColor = VibraNoir.Accent,
-                                onClick = onImportSpotify,
-                            )
-                            ModalDivider(startInset = 16.dp)
-                            ModalOptionRow(
-                                title = stringResource(R.string.vibra_profile_restore_backup),
-                                subtitle = stringResource(R.string.vibra_profile_restore_backup_sub),
-                                showChevron = true,
-                                titleColor = VibraNoir.Accent,
-                                onClick = onRestoreBackup,
-                            )
-                            ModalDivider(startInset = 16.dp)
-                            ModalOptionRow(
-                                title = stringResource(R.string.vibra_profile_disconnect),
-                                subtitle = null,
-                                showChevron = false,
-                                titleColor = Color(0xFFFF6B6B),
-                                onClick = onDisconnect,
-                            )
                         }
                     }
                 },

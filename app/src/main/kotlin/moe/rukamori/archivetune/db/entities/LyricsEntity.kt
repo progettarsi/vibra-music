@@ -19,6 +19,8 @@ data class LyricsEntity(
     val source: String = Source.REMOTE.value,
     @ColumnInfo(defaultValue = "0")
     val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0")
+    val syncOffsetMs: Int = 0,
 ) {
     fun hasGenericSource(): Boolean =
         source == Source.REMOTE.value ||

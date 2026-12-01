@@ -1,91 +1,173 @@
 /*
- * Vibra (2026) — shuffle the whole online playlist with bounded startup work.
+ * Vibra (2026) — shuffle the whole online playlist with instant startup and background expansion.
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 package moe.rukamori.archivetune.playback.queues
 
 import androidx.media3.common.MediaItem
+import app.vibra.playback.lazyMediaItems
+import app.vibra.playback.metadataOf
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.models.MediaMetadata
-import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 
-/** Loads at most 20 pages in 10 seconds, then starts with the collected songs. */
-internal class YouTubePlaylistShuffleQueue(private val playlistId: String) : Queue {
+/**
+ * Starts playback immediately from already-loaded songs (or the first page only when opened from a
+ * menu without preloaded songs), then streams up to 19 continuation pages in the background and
+ * mixes them into the upcoming queue.
+ */
+internal class YouTubePlaylistShuffleQueue(
+    private val playlistId: String,
+    private val initialTitle: String? = null,
+    private val initialSongs: List<SongItem> = emptyList(),
+    private val initialContinuation: String? = null,
+    private val random: Random = Random.Default,
+) : Queue {
     override val preloadItem: MediaMetadata? = null
 
-    override suspend fun getInitialStatus(): Queue.Status = withContext(IO) {
-        val result = loadShuffledPlaylist(
-            first = {
-                val page = YouTube.playlist(playlistId).getOrThrow()
-                ShufflePlaylistPage(page.playlist.title, page.songs,
-                    page.songsContinuation?.takeIf { it.isNotBlank() } ?: page.continuation)
-            },
+    @Volatile
+    private var remainingContinuation: String? = null
+    private val seenKeys = linkedSetOf<String>()
+
+    override suspend fun getInitialStatus(): Queue.Status {
+        val title: String?
+        val firstSongs: List<SongItem>
+        if (initialSongs.isNotEmpty()) {
+            title = initialTitle
+            firstSongs = initialSongs
+            remainingContinuation = initialContinuation?.takeIf { it.isNotBlank() }
+        } else {
+            val page = withContext(IO) { YouTube.playlist(playlistId).getOrThrow() }
+            title = page.playlist.title ?: initialTitle
+            firstSongs = page.songs
+            remainingContinuation =
+                page.songsContinuation?.takeIf { it.isNotBlank() }
+                    ?: page.continuation?.takeIf { it.isNotBlank() }
+        }
+
+        val initialUnique =
+            buildList(firstSongs.size) {
+                for (song in firstSongs) {
+                    if (seenKeys.add(playlistEntryKey(song))) add(song)
+                }
+            }.shuffled(random)
+
+        return Queue.Status(
+            title = title,
+            items = initialUnique.lazyMediaItems { metadataOf(it) },
+            mediaItemIndex = 0,
+        )
+    }
+
+    fun hasRemainingPages(): Boolean = remainingContinuation != null
+
+    suspend fun expandRemainingPages(
+        maxAdditionalPages: Int = DEFAULT_MAX_PAGES - 1,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        onPage: suspend (List<MediaItem>) -> Unit,
+    ) {
+        val startToken = remainingContinuation?.takeIf { it.isNotBlank() } ?: return
+        remainingContinuation = null
+        loadRemainingShuffledPages(
+            initialContinuation = startToken,
+            seenKeys = seenKeys,
             next = { token ->
-                val page = YouTube.playlistContinuation(token, playlistId).getOrThrow()
+                val page = withContext(IO) { YouTube.playlistContinuation(token, playlistId).getOrThrow() }
                 ShufflePlaylistPage(null, page.songs, page.continuation)
             },
-            itemId = { it.setVideoId?.takeIf(String::isNotBlank)?.let { entry -> "entry:$entry" } ?: "video:${it.id}" },
+            itemId = ::playlistEntryKey,
+            maxPages = maxAdditionalPages,
+            timeoutMs = timeoutMs,
+            onPage = { songs ->
+                if (songs.isNotEmpty()) {
+                    onPage(songs.lazyMediaItems { metadataOf(it) })
+                }
+            },
         )
-        Queue.Status(result.title, result.items.map { it.toMediaItem() }, 0)
     }
 
     override fun hasNextPage(): Boolean = false
     override suspend fun nextPage(): List<MediaItem> = throw UnsupportedOperationException()
 
     companion object {
-        fun create(playlistId: String, endpoint: WatchEndpoint): Queue {
+        private const val DEFAULT_MAX_PAGES = 20
+        private const val DEFAULT_TIMEOUT_MS = 10_000L
+
+        private fun playlistEntryKey(song: SongItem): String =
+            song.setVideoId?.takeIf(String::isNotBlank)?.let { entry -> "entry:$entry" } ?: "video:${song.id}"
+
+        fun create(
+            playlistId: String,
+            endpoint: WatchEndpoint,
+            initialTitle: String? = null,
+            initialSongs: List<SongItem> = emptyList(),
+            initialContinuation: String? = null,
+        ): Queue {
             val normalized = playlistId.removePrefix("VL")
             // Radio/mix continuations are generated recommendations, not finite playlists.
             return if (normalized.startsWith("RD")) YouTubeQueue.playlist(endpoint)
-                else YouTubePlaylistShuffleQueue(normalized)
+            else YouTubePlaylistShuffleQueue(
+                playlistId = normalized,
+                initialTitle = initialTitle,
+                initialSongs = initialSongs,
+                initialContinuation = initialContinuation,
+            )
         }
     }
 }
 
 internal data class ShufflePlaylistPage<T>(val title: String?, val items: List<T>, val continuation: String?)
-internal data class ShuffledPlaylist<T>(val title: String?, val items: List<T>, val limited: Boolean)
+internal data class ShuffleExpansionResult(val pagesLoaded: Int, val limited: Boolean)
 
-/** Keeps completed pages when our deadline expires; caller cancellation still propagates. */
-internal suspend fun <T> loadShuffledPlaylist(
-    first: suspend () -> ShufflePlaylistPage<T>,
+/**
+ * Fetches continuation pages up to [maxPages] within [timeoutMs], deduplicating against [seenKeys]
+ * and emitting each page's newly discovered items via [onPage]. Caller cancellation propagates.
+ */
+internal suspend fun <T> loadRemainingShuffledPages(
+    initialContinuation: String?,
+    seenKeys: MutableSet<String>,
     next: suspend (String) -> ShufflePlaylistPage<T>,
     itemId: (T) -> String,
-    maxPages: Int = 20,
+    maxPages: Int = 19,
     timeoutMs: Long = 10_000L,
-    random: Random = Random.Default,
-): ShuffledPlaylist<T> {
-    require(maxPages > 0 && timeoutMs > 0)
-    val items = linkedMapOf<String, T>()
+    onPage: suspend (List<T>) -> Unit,
+): ShuffleExpansionResult {
+    require(maxPages >= 0 && timeoutMs > 0)
+    var token = initialContinuation?.takeIf { it.isNotBlank() } ?: return ShuffleExpansionResult(0, false)
+    if (maxPages == 0) return ShuffleExpansionResult(0, true)
+
     val visited = mutableSetOf<String>()
-    var title: String? = null
     var loaded = 0
-    var continuation: String? = null
+    var remaining: String? = token
     val completed = withTimeoutOrNull(timeoutMs) {
-        var page = first()
-        title = page.title
         while (true) {
-            page.items.forEach { items.putIfAbsent(itemId(it), it) }
-            loaded++
-            continuation = page.continuation?.takeIf { it.isNotBlank() }
-            val token = continuation ?: break
-            if (loaded >= maxPages || !visited.add(token)) break
-            // A later page failing still starts the shuffle with the songs collected so far.
-            page = try {
-                next(token)
-            } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+            val current = remaining ?: break
+            if (loaded >= maxPages || !visited.add(current)) break
+            val page = try {
+                next(current)
+            } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
                 break
             }
+            loaded++
+            val fresh = buildList(page.items.size) {
+                for (item in page.items) {
+                    if (seenKeys.add(itemId(item))) add(item)
+                }
+            }
+            if (fresh.isNotEmpty()) {
+                onPage(fresh)
+            }
+            remaining = page.continuation?.takeIf { it.isNotBlank() }
         }
         true
     } == true
-    if (loaded == 0) throw IOException("Playlist loading timed out")
-    return ShuffledPlaylist(title, items.values.shuffled(random), !completed || continuation != null)
+    return ShuffleExpansionResult(loaded, !completed || remaining != null)
 }

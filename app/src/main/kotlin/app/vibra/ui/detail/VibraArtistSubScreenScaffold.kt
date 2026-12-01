@@ -98,6 +98,7 @@ import app.vibra.ui.components.VibraCollapsibleGlassPillButton
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
@@ -967,7 +968,7 @@ private fun SubScreenBehindHeroContent(
                         height = actionHeight,
                         iconSize = 16.dp,
                         useRealBlur = true,
-                        enabled = heroInteractive,
+                        interactive = heroInteractive,
                         onClick = onPlay,
                         modifier = Modifier.onSizeChanged { onPlayWidthMeasured(it.width) },
                     )
@@ -1017,15 +1018,14 @@ private fun MorphingSubScreenHeader(
     val rightBoundX = viewportWidthPx - gutterPx - (if (hasRightButton) compactBtnPx + minSlotGapPx else 0f)
     val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
 
-    // Title-only centered TopBar (no cover/avatar, matching Home & Library)
-    val targetScale = 17f / 28f
-    val effectiveScale =
-        if (titleWidthPx > 0 && titleWidthPx * targetScale > availableCenterW) {
-            (availableCenterW / titleWidthPx).coerceIn(0.38f, targetScale)
-        } else {
-            targetScale
-        }
-    val scaledTitleW = titleWidthPx * effectiveScale
+    // Title-only centered TopBar (24 sp Bold Hero -> 15 sp centered TopBar; marquee on overflow)
+    val targetScale = 15f / 24f
+    val maxUnscaledTitleW =
+        minOf(
+            (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp),
+            with(density) { (availableCenterW / targetScale).toDp() }.coerceAtLeast(120.dp),
+        )
+    val scaledTitleW = (titleWidthPx * targetScale).coerceAtMost(availableCenterW)
     val maxTitleX = (rightBoundX - scaledTitleW).coerceAtLeast(leftBoundX)
     val titleEndX = ((viewportWidthPx - scaledTitleW) * 0.5f).coerceIn(leftBoundX, maxTitleX)
     val titleEndY = railCenterY - titleHeightPx * 0.5f
@@ -1113,11 +1113,11 @@ private fun MorphingSubScreenHeader(
             }
         }
 
-        // Slot 2 (Title ONLY — morphs cleanly from 28 sp Bold Hero left -> 17 sp centered TopBar)
+        // Slot 2 (Title ONLY — morphs cleanly from 24 sp Bold Hero left -> 15 sp centered TopBar)
         Box(
             modifier =
                 Modifier
-                    .widthIn(max = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp))
+                    .widthIn(max = maxUnscaledTitleW)
                     .onSizeChanged {
                         titleWidthPx = it.width
                         titleHeightPx = it.height
@@ -1126,7 +1126,7 @@ private fun MorphingSubScreenHeader(
                         transformOrigin = TransformOrigin(0f, 0.5f)
                         translationX = gutterPx + (titleEndX - gutterPx) * t
                         translationY = titleStartY + (titleEndY - titleStartY) * t
-                        val s = 1f + (effectiveScale - 1f) * t
+                        val s = 1f + (targetScale - 1f) * t
                         scaleX = s
                         scaleY = s
                     }.clickable(
@@ -1147,21 +1147,19 @@ private fun MorphingSubScreenHeader(
                     VibraSkeletonBox(
                         shape = CircleShape,
                         alpha = skeletonAlpha * 0.48f,
-                        modifier = Modifier.width(156.dp).height(28.dp),
+                        modifier = Modifier.width(156.dp).height(24.dp),
                     )
                 } else {
-                    Text(
+                    VibraMarquee(
                         text = resolvedTitle,
                         style =
                             MaterialTheme.typography.headlineMedium.copy(
-                                fontSize = 28.sp,
-                                lineHeight = 32.sp,
+                                fontSize = 24.sp,
+                                lineHeight = 28.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.3).sp,
+                                letterSpacing = (-0.2).sp,
                             ),
                         color = VibraNoir.Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { heading() },
                     )
                 }

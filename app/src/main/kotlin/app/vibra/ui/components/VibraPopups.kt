@@ -19,8 +19,11 @@ import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -153,6 +156,50 @@ fun VibraBottomSheet(
   handleWidth: Dp = 32.dp,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val modalHost = LocalVibraModalHost.current
+  if (modalHost != null) {
+    val entryId = remember { Any() }
+    val latestDismiss by rememberUpdatedState(onDismissRequest)
+    val latestContent by rememberUpdatedState(content)
+    val latestModifier by rememberUpdatedState(modifier)
+    val latestProps by rememberUpdatedState(properties)
+    val latestGestures by rememberUpdatedState(sheetGesturesEnabled)
+    val latestOpenExpanded by rememberUpdatedState(openExpanded)
+    val entry =
+      remember(entryId) {
+        VibraModalEntry(
+          id = entryId,
+          dismissOnOutsideTap = properties.shouldDismissOnClickOutside,
+          dismissOnBack = properties.shouldDismissOnBackPress,
+          alignment = Alignment.BottomCenter,
+          swipeToDismiss = sheetGesturesEnabled,
+          onDismiss = { latestDismiss() },
+          content = { _ ->
+            VibraDialogSheet(
+              modifier = latestModifier,
+              showDragHandle = true,
+              openExpanded = latestOpenExpanded,
+              contentPadding = PaddingValues(bottom = VibraDialogTokens.ShellBottomPadding),
+              content = latestContent,
+            )
+          },
+        )
+      }
+    androidx.compose.runtime.SideEffect {
+      modalHost.show(
+        entry.copy(
+          dismissOnOutsideTap = latestProps.shouldDismissOnClickOutside,
+          dismissOnBack = latestProps.shouldDismissOnBackPress,
+          swipeToDismiss = latestGestures,
+        )
+      )
+    }
+    DisposableEffect(modalHost, entryId) {
+      onDispose { modalHost.dismiss(entryId) }
+    }
+    return
+  }
+
   val density = LocalDensity.current
   val windowHeight = LocalWindowInfo.current.containerSize.height
   val windowHeightDp = with(density) { windowHeight.toDp() }
@@ -451,7 +498,7 @@ fun VibraDialog(
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
   properties: DialogProperties = DialogProperties(usePlatformDefaultWidth = false),
-  contentPadding: PaddingValues = PaddingValues(24.dp),
+  contentPadding: PaddingValues = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
   groupContent: Boolean = true,
   openExpanded: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
@@ -465,36 +512,31 @@ fun VibraDialog(
     val latestPadding by rememberUpdatedState(contentPadding)
     val latestGroup by rememberUpdatedState(groupContent)
     val latestProps by rememberUpdatedState(properties)
+    val latestOpenExpanded by rememberUpdatedState(openExpanded)
     val entry = remember(entryId) {
       VibraModalEntry(
         id = entryId,
         dismissOnOutsideTap = properties.dismissOnClickOutside,
         dismissOnBack = properties.dismissOnBackPress,
-        alignment = Alignment.Center,
+        alignment = Alignment.BottomCenter,
+        swipeToDismiss = properties.dismissOnClickOutside,
         onDismiss = { latestDismiss() },
         content = { _ ->
-          Column(
-            latestModifier
-              .fillMaxWidth()
-              .padding(horizontal = 20.dp),
+          VibraDialogSheet(
+            modifier = latestModifier,
+            showDragHandle = true,
+            openExpanded = latestOpenExpanded,
           ) {
             if (latestGroup) {
-              val cardShape = androidx.compose.foundation.shape.RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius)
               Column(
-                Modifier
-                  .fillMaxWidth()
-                  .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                  .padding(latestPadding),
-              ) {
-                ProvideVibraBlurStack(
-                  addedBlur = VibraBlurTokens.SurfaceBlur,
-                  addedTint = app.vibra.ui.theme.VibraNoir.Surface,
-                ) {
-                  latestContent()
-                }
-              }
+                modifier = Modifier.fillMaxWidth().padding(latestPadding),
+                content = latestContent,
+              )
             } else {
-              Column(Modifier.fillMaxWidth().padding(latestPadding), content = latestContent)
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(latestPadding),
+                content = latestContent,
+              )
             }
           }
         },
@@ -505,6 +547,7 @@ fun VibraDialog(
         entry.copy(
           dismissOnOutsideTap = latestProps.dismissOnClickOutside,
           dismissOnBack = latestProps.dismissOnBackPress,
+          swipeToDismiss = latestProps.dismissOnClickOutside,
         )
       )
     }
@@ -578,79 +621,109 @@ fun VibraDialogButton(
   shapes: ButtonShapes = ButtonDefaults.shapes(),
   content: @Composable RowScope.() -> Unit,
 ) {
-  val haptics = rememberVibraHaptics()
-  val click = {
-    haptics.press()
-    onClick()
-  }
-  val padding = PaddingValues(horizontal = 22.dp)
-  val label: @Composable RowScope.() -> Unit = {
-    ProvideTextStyle(MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)) {
-      content()
-    }
-  }
-  if (primary) {
-    Button(
-      onClick = click,
-      modifier = modifier.then(LocalDialogActionModifier.current).heightIn(min = 52.dp),
+  val actionStyle = LocalDialogActionStyle.current
+  val effectivePrimary = primary || actionStyle == DialogActionStyle.Confirm
+  val pillShape = androidx.compose.foundation.shape.CircleShape
+  if (effectivePrimary || destructive) {
+    VibraDialogPillButton(
+      onClick = onClick,
+      modifier = modifier.then(LocalDialogActionModifier.current),
       enabled = enabled,
-      shapes = shapes,
-      colors =
-        if (destructive) {
-          ButtonDefaults.buttonColors(
-            containerColor = app.vibra.ui.theme.VibraNoir.Danger,
-            contentColor = app.vibra.ui.theme.VibraNoir.Accent,
-          )
-        } else {
-          ButtonDefaults.buttonColors(
-            containerColor = app.vibra.ui.theme.VibraNoir.Accent,
-            contentColor = app.vibra.ui.theme.VibraNoir.Back,
-          )
-        },
-      contentPadding = padding,
-      content = label,
+      primary = effectivePrimary,
+      destructive = destructive,
+      content = content,
     )
   } else {
-    FilledTonalButton(
-      onClick = click,
-      modifier = modifier.then(LocalDialogActionModifier.current).heightIn(min = 52.dp),
-      enabled = enabled,
-      shapes = shapes,
-      colors =
-        ButtonDefaults.filledTonalButtonColors(
-          containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-          contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-      contentPadding = padding,
-      content = label,
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+      targetValue = if (pressed) 0.96f else 1f,
+      animationSpec = app.vibra.ui.motion.VibraMotion.press(),
+      label = "dialogSecondaryScale",
     )
+    androidx.compose.foundation.layout.Row(
+      modifier =
+        modifier
+          .then(LocalDialogActionModifier.current)
+          .heightIn(min = VibraDialogTokens.FooterButtonHeight)
+          .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+          }
+          .vibraGlassSurface(
+            shape = pillShape,
+            blurRadius = VibraBlurTokens.SurfaceBlur,
+            tint = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface,
+            strokeColor = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
+          )
+          .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClick = {
+              haptics.press()
+              onClick()
+            },
+          )
+          .padding(horizontal = 18.dp, vertical = 10.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      val contentColor = app.vibra.ui.theme.VibraNoir.Accent.copy(alpha = if (enabled) 1f else 0.45f)
+      CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides contentColor) {
+        ProvideTextStyle(
+          MaterialTheme.typography.titleSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+          )
+        ) {
+          content()
+        }
+      }
+    }
   }
 }
 
 /** Shape of the filled text fields used in dialogs and sheets. */
 val VibraFieldShape: Shape @Composable get() = app.vibra.ui.theme.LocalVibraRadii.current.fieldShape
 
-/** Bordered name fields on the playlist form reference; labels sit above the field. */
+/** Bordered Noir translucent fields used across playlist/tag/import forms. */
 @Composable
 fun vibraOutlinedTextFieldColors() =
   androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    focusedBorderColor = MaterialTheme.colorScheme.primary,
-    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    focusedContainerColor = Color(0x660B0C10),
+    unfocusedContainerColor = Color(0x520B0C10),
+    disabledContainerColor = Color(0x330B0C10),
+    focusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
+    unfocusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
+    disabledTextColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    focusedPlaceholderColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    unfocusedPlaceholderColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    focusedLabelColor = app.vibra.ui.theme.VibraNoir.Accent,
+    unfocusedLabelColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    cursorColor = app.vibra.ui.theme.VibraNoir.Accent,
+    focusedBorderColor = Color(0x66FFFFFF),
+    unfocusedBorderColor = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
+    disabledBorderColor = app.vibra.ui.theme.VibraNoir.HairlineDivider,
   )
 
-/** Filled, underline-free field colours (pair with [VibraFieldShape]). */
+/** Filled, underline-free Noir field colours (pair with [VibraFieldShape]). */
 @Composable
 fun vibraTextFieldColors(): TextFieldColors =
   TextFieldDefaults.colors(
-    focusedContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback,
-    unfocusedContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback,
-    disabledContainerColor = app.vibra.ui.theme.VibraNoir.SurfaceFallback.copy(alpha = 0.6f),
+    focusedContainerColor = Color(0x660B0C10),
+    unfocusedContainerColor = Color(0x520B0C10),
+    disabledContainerColor = Color(0x330B0C10),
     errorContainerColor = app.vibra.ui.theme.VibraNoir.DangerContainer,
     focusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
     unfocusedTextColor = app.vibra.ui.theme.VibraNoir.Accent,
+    focusedPlaceholderColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    unfocusedPlaceholderColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    focusedLabelColor = app.vibra.ui.theme.VibraNoir.Accent,
+    unfocusedLabelColor = app.vibra.ui.theme.VibraNoir.Secondary,
+    cursorColor = app.vibra.ui.theme.VibraNoir.Accent,
     focusedIndicatorColor = Color.Transparent,
     unfocusedIndicatorColor = Color.Transparent,
     disabledIndicatorColor = Color.Transparent,

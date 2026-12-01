@@ -9,19 +9,25 @@ package moe.rukamori.archivetune.backup
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.datastore.preferences.core.Preferences
+import app.vibra.backup.VibraBackupManifest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.BuildConfig
 import moe.rukamori.archivetune.db.InternalDatabase
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.zipOutputStream
 import moe.rukamori.archivetune.utils.dataStore
+import java.io.File
 import java.io.FileInputStream
 import java.io.OutputStream
+import java.time.Instant
+import java.util.UUID
 import java.util.zip.ZipEntry
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -61,17 +67,7 @@ class BackupArchiveRepository
                 val includeLibrary = BackupArchiveCategory.LIBRARY in categories
                 val settingsExcludedKeys = if (includeAccount) emptySet() else ACCOUNT_PREFERENCE_KEYS
                 val dbFile = context.getDatabasePath(InternalDatabase.DB_NAME)
-                val dbFiles =
-                    if (includeLibrary) {
-                        listOf(
-                            dbFile,
-                            dbFile.resolveSibling("${InternalDatabase.DB_NAME}-wal"),
-                        ).filter { it.exists() }
-                    } else {
-                        emptyList()
-                    }
-
-                val totalUnits = (if (includeSettings) 1 else 0) + (if (includeLibrary) 1 else 0) + dbFiles.size
+                val totalUnits = (if (includeSettings) 1 else 0) + (if (includeLibrary) 2 else 0)
                 val unitSpan = 100f / totalUnits.coerceAtLeast(1)
                 var completedUnits = 0
                 var lastProgress: BackupArchiveProgress? = null
@@ -98,58 +94,133 @@ class BackupArchiveRepository
                     }
                 }
 
-                val output =
-                    context.contentResolver.openOutputStream(uri, "wt")
-                        ?: throw IllegalStateException("Failed to open backup destination")
-                output.buffered().zipOutputStream().use { zipStream ->
-                    if (includeSettings) {
-                        emit(BackupArchiveStep.EXPORT_SETTINGS, indeterminate = true)
-                        zipStream.putNextEntry(ZipEntry(SETTINGS_XML_FILENAME))
-                        writeSettingsToXml(zipStream, settingsExcludedKeys)
+                val snapshotWorkDir = File(context.cacheDir, "vibra-backup-snapshot-${UUID.randomUUID()}")
+                try {
+                    val output =
+                        context.contentResolver.openOutputStream(uri, "wt")
+                            ?: throw IllegalStateException("Failed to open backup destination")
+                    output.buffered().zipOutputStream().use { zipStream ->
+                        val manifest =
+                            VibraBackupManifest(
+                                appVersion = BuildConfig.VERSION_NAME,
+                                dbVersion = InternalDatabase.SCHEMA_VERSION,
+                                exportedAt = Instant.now().toString(),
+                                sections = categories.map { it.name.lowercase() }.sorted(),
+                            )
+                        zipStream.putNextEntry(ZipEntry(VibraBackupManifest.FILENAME))
+                        zipStream.write(manifest.encodeToJson().toByteArray(Charsets.UTF_8))
                         zipStream.closeEntry()
-                        completedUnits++
-                    }
 
-                    if (includeLibrary) {
-                        emit(BackupArchiveStep.CHECKPOINT_DATABASE, indeterminate = true)
-                        database.awaitIdle()
-                        database.checkpoint()
-                        completedUnits++
+                        if (includeSettings) {
+                            emit(BackupArchiveStep.EXPORT_SETTINGS, indeterminate = true)
+                            zipStream.putNextEntry(ZipEntry(SETTINGS_XML_FILENAME))
+                            writeSettingsToXml(zipStream, settingsExcludedKeys)
+                            zipStream.closeEntry()
+                            completedUnits++
+                        }
 
-                        val buffer = ByteArray(BUFFER_SIZE)
-                        val connection = database.openHelper.writableDatabase
-                        connection.beginTransactionNonExclusive()
-                        try {
-                            listOf(dbFile, dbFile.resolveSibling("${InternalDatabase.DB_NAME}-wal"))
-                                .filter { it.exists() }
-                                .forEach { file ->
-                                    val fileSize = file.length().coerceAtLeast(1L)
-                                    var bytesCopied = 0L
-                                    emit(BackupArchiveStep.COPY_DATABASE_FILE, file.name)
-                                    zipStream.putNextEntry(ZipEntry(file.name))
-                                    FileInputStream(file).use { input ->
-                                        while (true) {
-                                            currentCoroutineContext().ensureActive()
-                                            val read = input.read(buffer)
-                                            if (read <= 0) break
-                                            zipStream.write(buffer, 0, read)
-                                            bytesCopied += read
-                                            emit(
-                                                step = BackupArchiveStep.COPY_DATABASE_FILE,
-                                                fileName = file.name,
-                                                unitFraction = bytesCopied.toFloat() / fileSize.toFloat(),
-                                            )
+                        if (includeLibrary) {
+                            emit(BackupArchiveStep.CHECKPOINT_DATABASE, indeterminate = true)
+                            database.awaitIdle()
+                            database.checkpoint()
+
+                            // Vibra: prefer a clean single-file SQLite snapshot (no -wal sidecar) so the
+                            // archive stays self-contained for both Vibra (mobile/desktop) and external readers.
+                            val cleanSnapshot = createCleanDatabaseSnapshot(snapshotWorkDir)
+                            completedUnits++
+
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            if (cleanSnapshot != null) {
+                                copyFileToZip(
+                                    zipStream = zipStream,
+                                    entryName = InternalDatabase.DB_NAME,
+                                    file = cleanSnapshot,
+                                    buffer = buffer,
+                                    onFraction = { fraction ->
+                                        emit(
+                                            step = BackupArchiveStep.COPY_DATABASE_FILE,
+                                            fileName = InternalDatabase.DB_NAME,
+                                            unitFraction = fraction,
+                                        )
+                                    },
+                                )
+                                completedUnits++
+                            } else {
+                                val connection = database.openHelper.writableDatabase
+                                connection.beginTransactionNonExclusive()
+                                try {
+                                    val filesToCopy =
+                                        listOf(dbFile, dbFile.resolveSibling("${InternalDatabase.DB_NAME}-wal"))
+                                            .filter { it.exists() && (it == dbFile || it.length() > 0L) }
+                                    val totalBytes = filesToCopy.sumOf { it.length() }.coerceAtLeast(1L)
+                                    var totalCopied = 0L
+                                    filesToCopy.forEach { file ->
+                                        emit(BackupArchiveStep.COPY_DATABASE_FILE, file.name)
+                                        zipStream.putNextEntry(ZipEntry(file.name))
+                                        FileInputStream(file).use { input ->
+                                            while (true) {
+                                                currentCoroutineContext().ensureActive()
+                                                val read = input.read(buffer)
+                                                if (read <= 0) break
+                                                zipStream.write(buffer, 0, read)
+                                                totalCopied += read
+                                                emit(
+                                                    step = BackupArchiveStep.COPY_DATABASE_FILE,
+                                                    fileName = file.name,
+                                                    unitFraction = totalCopied.toFloat() / totalBytes.toFloat(),
+                                                )
+                                            }
                                         }
+                                        zipStream.closeEntry()
                                     }
-                                    zipStream.closeEntry()
                                     completedUnits++
+                                } finally {
+                                    connection.endTransaction()
                                 }
-                        } finally {
-                            connection.endTransaction()
+                            }
                         }
                     }
+                } finally {
+                    snapshotWorkDir.deleteRecursively()
                 }
             }
+        }
+
+        private fun createCleanDatabaseSnapshot(workDir: File): File? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+            if (!workDir.mkdirs() && !workDir.isDirectory) return null
+            val target = File(workDir, InternalDatabase.DB_NAME)
+            if (target.exists()) target.delete()
+            return runCatching {
+                val connection = database.openHelper.writableDatabase
+                val escapedPath = target.canonicalPath.replace("'", "''")
+                connection.execSQL("VACUUM INTO '$escapedPath'")
+                target.takeIf { it.isFile && it.length() >= SQLITE_HEADER_BYTES }
+            }.getOrNull()
+        }
+
+        private suspend fun copyFileToZip(
+            zipStream: java.util.zip.ZipOutputStream,
+            entryName: String,
+            file: File,
+            buffer: ByteArray,
+            onFraction: (Float) -> Unit,
+        ) {
+            val fileSize = file.length().coerceAtLeast(1L)
+            var bytesCopied = 0L
+            onFraction(0f)
+            zipStream.putNextEntry(ZipEntry(entryName))
+            FileInputStream(file).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    zipStream.write(buffer, 0, read)
+                    bytesCopied += read
+                    onFraction(bytesCopied.toFloat() / fileSize.toFloat())
+                }
+            }
+            zipStream.closeEntry()
         }
 
         private suspend fun writeSettingsToXml(
@@ -212,6 +283,7 @@ class BackupArchiveRepository
         companion object {
             const val SETTINGS_XML_FILENAME = "settings.xml"
             private const val BUFFER_SIZE = 64 * 1024
+            private const val SQLITE_HEADER_BYTES = 16L
 
             /** Vibra: per-account and runtime Spotify keys carry dynamic suffixes and must never leak into non-account backups. */
             private val ACCOUNT_PREFERENCE_PREFIXES: Set<String> =

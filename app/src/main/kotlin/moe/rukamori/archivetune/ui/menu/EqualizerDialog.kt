@@ -120,7 +120,7 @@ fun EqualizerDialog(
   }
 
   VibraBottomSheet(onDismissRequest = onDismiss) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = VibraDialogTokens.ShellHorizontalPadding)) {
       EqualizerScreen(
         state = state,
         snackbarHostState = snackbarHostState,
@@ -319,7 +319,7 @@ private fun EqualizerContent(
       stringResource(R.string.vibra_menu_profile, menuDisplayText(selectedName)),
       R.drawable.equalizer,
       trailing = {
-        Switch(
+        VibraSwitch(
           checked = model.enabled,
           onCheckedChange = onEnabledChange,
           modifier = Modifier.semantics { contentDescription = equalizerLabel },
@@ -330,54 +330,41 @@ private fun EqualizerContent(
       Row(
         Modifier.fillMaxWidth()
           .horizontalScroll(rememberScrollState())
-          .padding(horizontal = 16.dp, vertical = 8.dp),
+          .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        val chipColors =
-          FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-          )
-        FilterChip(
+        VibraChip(
+          label = stringResource(R.string.eq_flat),
           selected = model.selectedProfileId == "flat",
-          onClick = { onPresetClick("flat") },
-          enabled = model.enabled,
-          label = { Text(stringResource(R.string.eq_flat)) },
-          shape = CircleShape,
-          border = null,
-          colors = chipColors,
+          onClick = { if (model.enabled) onPresetClick("flat") },
         )
         repeat(model.profiles.size) { index ->
           val profile = model.profiles[index]
-          FilterChip(
+          VibraChip(
+            label = menuDisplayText(profile.name),
             selected = profile.isSelected,
-            onClick = { onApplyProfile(profile.id) },
-            enabled = model.enabled,
-            label = { Text(menuDisplayText(profile.name)) },
-            shape = CircleShape,
-            border = null,
-            colors = chipColors,
+            onClick = { if (model.enabled) onApplyProfile(profile.id) },
           )
         }
-        OutlinedButton(onClick = onShowSaveProfile, enabled = model.enabled) {
+        VibraDialogPillButton(
+          onClick = onShowSaveProfile,
+          enabled = model.enabled,
+          primary = false,
+          height = 40.dp,
+        ) {
           Icon(painterResource(R.drawable.add), null, Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
           Text(stringResource(R.string.save))
         }
         repeat(model.presets.size) { index ->
           val preset = model.presets[index]
-          if (preset.id != "flat")
-            FilterChip(
+          if (preset.id != "flat") {
+            VibraChip(
+              label = menuDisplayText(preset.name.orEmpty()),
               selected = preset.isSelected,
-              onClick = { onPresetClick(preset.id) },
-              enabled = model.enabled,
-              label = { Text(menuDisplayText(preset.name.orEmpty())) },
-              shape = CircleShape,
-              border = null,
-              colors = chipColors,
+              onClick = { if (model.enabled) onPresetClick(preset.id) },
             )
+          }
         }
       }
     }
@@ -516,40 +503,41 @@ private fun ToggleSlider(
   onValueChange: (Int) -> Unit,
   onValueChangeFinished: () -> Unit,
 ) {
-  Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(text = title, style = MaterialTheme.typography.titleMedium)
-          Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Switch(
-          checked = enabled,
-          onCheckedChange = onEnabledChange,
-          enabled = controlsEnabled,
-          modifier = Modifier.vibraControlFeedback(enabled = controlsEnabled),
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleMedium,
+          color = app.vibra.ui.theme.VibraNoir.Accent,
+        )
+        Text(
+          text = description,
+          style = MaterialTheme.typography.bodySmall,
+          color = app.vibra.ui.theme.VibraNoir.Secondary,
         )
       }
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        ReferenceSlider(
-          value = value.toFloat(),
-          label = title,
-          valueLabel = valueLabel,
-          onValueChange = { onValueChange(it.roundToInt()) },
-          onValueChangeFinished = onValueChangeFinished,
-          enabled = controlsEnabled && enabled,
-          valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
-          modifier = Modifier.weight(1f),
-        )
-        ValuePill(valueLabel)
-      }
+      VibraSwitch(
+        checked = enabled,
+        onCheckedChange = onEnabledChange,
+        enabled = controlsEnabled,
+      )
+    }
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      ReferenceSlider(
+        value = value.toFloat(),
+        label = title,
+        valueLabel = valueLabel,
+        onValueChange = { onValueChange(it.roundToInt()) },
+        onValueChangeFinished = onValueChangeFinished,
+        enabled = controlsEnabled && enabled,
+        valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
+        modifier = Modifier.weight(1f),
+      )
+      ValuePill(valueLabel)
     }
   }
 }
@@ -562,28 +550,20 @@ private fun SettingsToggle(
   enabled: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
-  SegmentedListItem(
-    onClick = { onCheckedChange(!checked) },
+  VibraDialogOptionRow(
+    title = title,
+    subtitle = description,
     enabled = enabled,
-    shapes = ListItemDefaults.shapes(shape = MaterialTheme.shapes.large),
-    colors =
-      ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
-    supportingContent = { Text(text = description) },
-    content = { Text(text = title) },
+    onClick = { onCheckedChange(!checked) },
+    trailing = {
+      VibraSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+    },
   )
 }
 
 @Composable
 private fun ValuePill(value: String) {
-  Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-    Text(
-      text = value,
-      style = MaterialTheme.typography.labelLarge,
-      color = MaterialTheme.colorScheme.onSecondaryContainer,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-    )
-  }
+  VibraDialogPillBadge(label = value)
 }
 
 @Composable
@@ -655,41 +635,30 @@ private fun ProfileRow(
   onDelete: (String) -> Unit,
   onExport: (String) -> Unit,
 ) {
-  SegmentedListItem(
+  VibraDialogOptionRow(
+    title = profile.name.ifBlank { stringResource(R.string.eq_imported_profile) },
+    subtitle = stringResource(R.string.eq_custom_profile),
+    iconRes = if (profile.isSelected) R.drawable.check else R.drawable.equalizer,
     onClick = { onApply(profile.id) },
-    shapes = ListItemDefaults.shapes(shape = MaterialTheme.shapes.large),
-    colors =
-      ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    leadingContent = {
-      Icon(
-        painter =
-          painterResource(if (profile.isSelected) R.drawable.check else R.drawable.equalizer),
-        contentDescription = null,
-      )
-    },
-    trailingContent = {
-      Row {
+    trailing = {
+      Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         IconButton(onClick = { onExport(profile.id) }) {
           Icon(
             painter = painterResource(R.drawable.share),
             contentDescription = stringResource(R.string.export),
+            tint = app.vibra.ui.theme.VibraNoir.Muted,
+            modifier = Modifier.size(18.dp),
           )
         }
         IconButton(onClick = { onDelete(profile.id) }) {
           Icon(
             painter = painterResource(R.drawable.delete),
             contentDescription = stringResource(R.string.delete),
+            tint = app.vibra.ui.theme.VibraNoir.Danger,
+            modifier = Modifier.size(18.dp),
           )
         }
       }
-    },
-    supportingContent = { Text(text = stringResource(R.string.eq_custom_profile)) },
-    content = {
-      Text(
-        text = profile.name.ifBlank { stringResource(R.string.eq_imported_profile) },
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
     },
   )
 }

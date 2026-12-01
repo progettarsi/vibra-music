@@ -103,7 +103,7 @@
     <string name="year_sort">年</string>
     <string name="duration_sort">期間</string>
     <string name="featured_album_badge">注目のアルバム</string>
-    <string name="other_versions">他のバージョン</string>
+    <string name="other_versions">似たもの</string>
     <string name="liked_songs">好きな曲</string>
     <string name="downloaded_songs">ダウンロードした曲</string>
     <string name="playlist_is_empty">プレイリストが空です</string>

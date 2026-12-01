@@ -1,7 +1,11 @@
 /* Vibra (2026) — GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori). */
 package app.vibra.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,13 +31,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.component.NewAction
 
 private val LocalMenuLayout = compositionLocalOf { MediaMenuLayout.Expanded }
 
-/** The only owner of inter-card spacing and of scrolling, including the header. */
+/**
+ * Unified three-tier media popup layout:
+ * 1. Top: primary media header (artwork, title, subtitle, quick play/like)
+ * 2. Middle: large thumb-friendly quick-action glass tiles (stacked blur + 1 dp stroke)
+ * 3. Bottom: grouped option rows inside a single stacked glass section
+ */
 @Composable
 fun MediaMenuSheet(
   layout: MediaMenuLayout,
@@ -42,37 +53,55 @@ fun MediaMenuSheet(
   modifier: Modifier = Modifier,
   rows: @Composable ColumnScope.() -> Unit,
 ) {
-  val compact = layout == MediaMenuLayout.Compact
   CompositionLocalProvider(LocalMenuLayout provides layout) {
     Column(
-      modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-      verticalArrangement =
-        Arrangement.spacedBy(if (compact) MenuTokens.CompactGap else MenuTokens.ExpandedGap),
+      modifier = modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
     ) {
       header()
-      if (actions.isNotEmpty()) MenuCard { MediaMenuActions(actions, layout) }
-      MenuCard { Column(Modifier.padding(vertical = MenuTokens.CardInset), content = rows) }
+      if (actions.isNotEmpty()) {
+        MediaMenuActions(actions = actions, layout = layout)
+      }
+      val rowsScroll = rememberScrollState()
+      VibraDialogSection(
+        modifier = Modifier.weight(1f, fill = false),
+        contentPadding = PaddingValues(vertical = 4.dp),
+      ) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .vibraScrollEdgeFade(
+                canScrollBackward = rowsScroll.canScrollBackward,
+                canScrollForward = rowsScroll.canScrollForward,
+              )
+              .verticalScroll(rowsScroll),
+          content = rows,
+        )
+      }
     }
   }
 }
 
+/**
+ * Stacked Noir glass surface card inside dialogs & menus.
+ * Inherits [LocalVibraBlurStack] so blur (`44 dp`) and dark opacity stack in ONE GPU pass,
+ * bordered by `1 dp` `VibraNoir.SurfaceStroke`.
+ */
 @Composable
 fun MenuCard(
   modifier: Modifier = Modifier,
-  shape: Shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius),
+  shape: Shape = VibraDialogTokens.SectionShape,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  Surface(
-    modifier.fillMaxWidth(),
+  VibraDialogSection(
+    modifier = modifier,
     shape = shape,
-    color = app.vibra.ui.theme.VibraNoir.Surface,
-    border = androidx.compose.foundation.BorderStroke(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke),
-  ) {
-    Column(content = content)
-  }
+    content = content,
+  )
 }
 
-/** Header geometry follows the selected expanded / compact reference, not list defaults. */
+/** Standard horizontal media header: concentric cover + title + subtitle + optional trailing slot (e.g. duration). */
 @Composable
 fun MediaMenuHeader(
   title: String,
@@ -81,131 +110,115 @@ fun MediaMenuHeader(
   layout: MediaMenuLayout,
   onPlay: (() -> Unit)?,
   modifier: Modifier = Modifier,
-  artworkShape: Shape = RoundedCornerShape(concentric(MenuTokens.CardRadius, MenuTokens.ExpandedHeaderInset)),
-  compactArtwork: Dp = MenuTokens.CompactArtwork,
+  artworkShape: Shape = VibraDialogTokens.BadgeShape,
+  compactArtwork: Dp = 56.dp,
   onArtworkBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
   toggle: @Composable () -> Unit = {},
 ) {
   val compact = layout == MediaMenuLayout.Compact
-  MenuCard(modifier) {
-    // The same margin on all four sides, so the cover sits concentric in the card's corner.
-    Row(
-      Modifier.padding(if (compact) MenuTokens.CompactHeaderInset else MenuTokens.ExpandedHeaderInset),
-      // Expanded: the text column spans the cover, title on its top edge and actions on its bottom.
-      verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
-      horizontalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 18.dp),
-    ) {
-      val playLabel = stringResource(R.string.play) + " " + title
-      VibraArtwork(
-        url = artworkUrl,
-        contentDescription = if (compact && onPlay != null) playLabel else null,
-        shape =
-          if (
-            artworkShape != CircleShape &&
-              artworkShape is androidx.compose.foundation.shape.CornerBasedShape
-          )
-            RoundedCornerShape(concentric(MenuTokens.CardRadius, if (compact) MenuTokens.CompactHeaderInset else MenuTokens.ExpandedHeaderInset))
-          else artworkShape,
-        modifier =
-          Modifier.size(if (compact) compactArtwork else MenuTokens.ExpandedArtwork)
-            .then(
-              if (onArtworkBounds != null)
-                Modifier.onGloballyPositioned { coords ->
-                  onArtworkBounds(coords.boundsInRoot())
-                }
-              else Modifier
-            )
-            .then(
-              if (compact && onPlay != null)
-                Modifier.clickable(role = Role.Button, onClickLabel = playLabel, onClick = onPlay)
-              else Modifier
-            ),
-      )
-      Column(
-        Modifier.weight(1f)
-          .then(if (compact) Modifier else Modifier.heightIn(min = MenuTokens.ExpandedArtwork)),
-        verticalArrangement =
-          if (compact) Arrangement.Top else Arrangement.SpaceBetween,
-      ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            title,
-            fontSize = if (compact) MenuTokens.CompactTitle else MenuTokens.ExpandedTitle,
-            lineHeight = if (compact) 24.sp else 26.sp,
-            // No leading above the first line, so the title starts on the cover's top edge.
-            style =
-              LocalTextStyle.current.copy(
-                lineHeightStyle =
-                  LineHeightStyle(
-                    LineHeightStyle.Alignment.Center,
-                    LineHeightStyle.Trim.FirstLineTop,
-                  )
-              ),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
-          if (subtitle.isNotBlank())
-            Text(
-              subtitle,
-              fontSize = if (compact) 13.sp else 14.sp,
-              lineHeight = 18.sp,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!compact)
-          CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
-            Row(
-              Modifier.padding(top = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Button(
-                onClick = { onPlay?.invoke() },
-                enabled = onPlay != null,
-                modifier = Modifier.weight(1f).height(40.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-              ) {
-                Icon(painterResource(R.drawable.play), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.play), maxLines = 1, fontSize = 15.sp)
-              }
-              toggle()
+  val resolvedArtworkSize = if (compact) compactArtwork.coerceAtMost(54.dp) else 56.dp
+  val resolvedArtworkShape =
+    if (artworkShape == CircleShape) CircleShape else VibraDialogTokens.BadgeShape
+
+  Row(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .padding(horizontal = 2.dp, vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    val playLabel = stringResource(R.string.play) + " " + title
+    VibraArtwork(
+      url = artworkUrl,
+      contentDescription = if (onPlay != null) playLabel else null,
+      shape = resolvedArtworkShape,
+      modifier =
+        Modifier
+          .size(resolvedArtworkSize)
+          .border(1.dp, VibraNoir.SurfaceStroke, resolvedArtworkShape)
+          .then(
+            if (onArtworkBounds != null) {
+              Modifier.onGloballyPositioned { coords -> onArtworkBounds(coords.boundsInRoot()) }
+            } else {
+              Modifier
             }
-          }
+          )
+          .then(
+            if (onPlay != null) {
+              Modifier.clickable(role = Role.Button, onClickLabel = playLabel, onClick = onPlay)
+            } else {
+              Modifier
+            }
+          ),
+    )
+
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+      Text(
+        text = title,
+        fontSize = 18.sp,
+        lineHeight = 23.sp,
+        style =
+          LocalTextStyle.current.copy(
+            lineHeightStyle =
+              LineHeightStyle(
+                LineHeightStyle.Alignment.Center,
+                LineHeightStyle.Trim.FirstLineTop,
+              )
+          ),
+        fontWeight = FontWeight.SemiBold,
+        color = VibraNoir.Accent,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (subtitle.isNotBlank()) {
+        Text(
+          text = subtitle,
+          fontSize = 14.sp,
+          lineHeight = 18.sp,
+          color = VibraNoir.Muted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
-      if (compact) toggle()
     }
+
+    toggle()
   }
 }
 
 @Composable
 fun MediaMenuToggle(selected: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit) {
-  val compact = LocalMenuLayout.current == MediaMenuLayout.Compact
-  CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
-    FilledTonalIconButton(
-      onClick = onClick,
-      modifier = Modifier.size(40.dp),
-      // Expanded, it sits in the card's bottom corner.
-      shape = RoundedCornerShape(concentric(MenuTokens.CardRadius, MenuTokens.ExpandedHeaderInset)),
-      colors =
-        IconButtonDefaults.filledTonalIconButtonColors(
-          containerColor =
-            if (compact) Color.Transparent
-            else if (selected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHighest,
-          contentColor =
-            if (compact && selected) MaterialTheme.colorScheme.primary
-            else if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-        ),
-      content = icon,
-    )
+  val haptics = rememberVibraHaptics()
+  val bg = if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.08f)
+  val tint = if (selected) VibraNoir.OnAccent else VibraNoir.Accent
+  val stroke = if (selected) Color.Transparent else VibraNoir.SurfaceStroke
+  Box(
+    modifier =
+      Modifier
+        .size(40.dp)
+        .clip(CircleShape)
+        .background(bg, CircleShape)
+        .border(1.dp, stroke, CircleShape)
+        .clickable(role = Role.Button) {
+          haptics.toggle(!selected)
+          onClick()
+        },
+    contentAlignment = Alignment.Center,
+  ) {
+    CompositionLocalProvider(LocalContentColor provides tint) {
+      icon()
+    }
   }
 }
 
+/**
+ * Large, thumb-friendly quick-action tiles directly below the media header.
+ * Each tile stacks its own blur (`44 dp`) and dark surface opacity + `1 dp` border over the shell.
+ */
 @Composable
 fun MediaMenuActions(
   actions: List<NewAction>,
@@ -213,80 +226,45 @@ fun MediaMenuActions(
   modifier: Modifier = Modifier,
 ) {
   Row(
-    modifier
-      .fillMaxWidth()
-      .padding(MenuTokens.ActionsInset),
-    horizontalArrangement = Arrangement.SpaceEvenly,
+    modifier = modifier.fillMaxWidth().height(IntrinsicSize.Max),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     actions.forEach { action ->
-      Column(
-        Modifier.weight(1f)
-          .clip(RoundedCornerShape(concentric(MenuTokens.CardRadius, MenuTokens.ActionsInset)))
-          .clickable(
-            enabled = action.enabled,
-            role = Role.Button,
-            onClickLabel = action.text,
-            onClick = action.onClick,
-          )
-          .padding(vertical = if (layout == MediaMenuLayout.Compact) 0.dp else 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Surface(
-          shape = if (action.selected) app.vibra.ui.theme.adaptiveRoundedCornerShape(16.dp) else CircleShape,
-          color =
-            if (action.selected) MaterialTheme.colorScheme.primaryContainer
-            else if (action.backgroundColor == Color.Unspecified)
-              MaterialTheme.colorScheme.secondaryContainer
-            else action.backgroundColor,
-          contentColor =
-            if (action.selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else if (action.contentColor == Color.Unspecified)
-              MaterialTheme.colorScheme.onSecondaryContainer
-            else action.contentColor,
-        ) {
-          Box(
-            Modifier.size(if (layout == MediaMenuLayout.Compact) 48.dp else 52.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            when (action.id) {
-              MenuActionId.Enqueue ->
-                Icon(painterResource(R.drawable.playlist_add), null, Modifier.size(24.dp))
-              MenuActionId.Playlist -> Icon(Icons.Rounded.AddBox, null, Modifier.size(24.dp))
-              else -> action.icon()
-            }
-          }
+      val label =
+        when (action.id) {
+          MenuActionId.PlayNext -> stringResource(R.string.vibra_menu_next)
+          MenuActionId.Enqueue -> stringResource(R.string.vibra_menu_queue)
+          MenuActionId.Playlist -> stringResource(R.string.vibra_menu_playlist)
+          MenuActionId.Download ->
+            stringResource(
+              if (action.selected) R.string.vibra_menu_downloaded
+              else R.string.vibra_menu_download
+            )
+          MenuActionId.Radio -> stringResource(R.string.vibra_menu_radio)
+          MenuActionId.Shuffle -> stringResource(R.string.vibra_menu_shuffle)
+          MenuActionId.Search -> stringResource(R.string.vibra_menu_search)
+          else -> action.text
         }
-        val label =
+      VibraDialogQuickActionTile(
+        label = label,
+        onClick = action.onClick,
+        selected = action.selected,
+        enabled = action.enabled,
+        modifier = Modifier.weight(1f).fillMaxHeight(),
+        icon = {
           when (action.id) {
-            MenuActionId.PlayNext -> stringResource(R.string.vibra_menu_next)
-            MenuActionId.Enqueue -> stringResource(R.string.vibra_menu_queue)
-            MenuActionId.Playlist -> stringResource(R.string.vibra_menu_playlist)
-            MenuActionId.Download ->
-              stringResource(
-                if (action.selected) R.string.vibra_menu_downloaded
-                else R.string.vibra_menu_download
-              )
-            MenuActionId.Radio -> stringResource(R.string.vibra_menu_radio)
-            MenuActionId.Shuffle -> stringResource(R.string.vibra_menu_shuffle)
-            MenuActionId.Search -> stringResource(R.string.vibra_menu_search)
-            else -> action.text
+            MenuActionId.Enqueue ->
+              Icon(painterResource(R.drawable.playlist_add), null, Modifier.size(22.dp))
+            MenuActionId.Playlist -> Icon(Icons.Rounded.AddBox, null, Modifier.size(22.dp))
+            else -> action.icon()
           }
-        Text(
-          label,
-          fontSize = 13.sp,
-          lineHeight = 18.sp,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-          textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-          modifier = Modifier.padding(horizontal = 2.dp),
-        )
-      }
+        },
+      )
     }
   }
 }
 
-/** Rows inherit one card. No row owns an extra surface, divider or outside padding. */
+/** Rows inherit one stacked glass section. No row owns an extra live blur pass. */
 @Composable
 fun MediaMenuActionRows(actions: List<NewAction>, modifier: Modifier = Modifier) {
   Column(modifier) {
@@ -311,38 +289,62 @@ fun MediaMenuRow(
   headlineContent: @Composable () -> Unit,
   modifier: Modifier = Modifier,
   leadingContent: (@Composable () -> Unit)? = null,
-  leadingSize: Dp = MenuTokens.Icon,
+  leadingSize: Dp = 20.dp,
   trailingContent: (@Composable () -> Unit)? = null,
   supportingContent: (@Composable () -> Unit)? = null,
   overlineContent: (@Composable () -> Unit)? = null,
   colors: ListItemColors = ListItemDefaults.colors(),
-  tonalElevation: androidx.compose.ui.unit.Dp = 0.dp,
-  shadowElevation: androidx.compose.ui.unit.Dp = 0.dp,
+  tonalElevation: Dp = 0.dp,
+  shadowElevation: Dp = 0.dp,
 ) {
   val compact = LocalMenuLayout.current == MediaMenuLayout.Compact
-  // The press shape is inset in the card and concentric with it; the content stays where it was.
+  val interactionSource = remember { MutableInteractionSource() }
+  val pressed by interactionSource.collectIsPressedAsState()
   Row(
-    Modifier.fillMaxWidth()
-      .padding(horizontal = MenuTokens.CardInset)
-      .clip(MenuTokens.RowShape)
-      .then(modifier)
-      .heightIn(min = if (compact) MenuTokens.CompactRow else MenuTokens.ExpandedRow)
-      .padding(horizontal = (if (compact) 18.dp else 20.dp) - MenuTokens.CardInset, vertical = 10.dp),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .padding(horizontal = VibraDialogTokens.RowInset, vertical = 1.dp)
+        .clip(VibraDialogTokens.RowShape)
+        .background(if (pressed) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+        .then(modifier)
+        .heightIn(min = if (compact) 46.dp else VibraDialogTokens.RowMinHeight)
+        .padding(horizontal = 12.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement =
-      Arrangement.spacedBy(if (leadingSize > MenuTokens.Icon) 14.dp else 16.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     leadingContent?.let {
-      Box(Modifier.size(leadingSize), contentAlignment = Alignment.Center) { it() }
+      CompositionLocalProvider(LocalContentColor provides VibraNoir.Muted) {
+        Box(Modifier.size(leadingSize), contentAlignment = Alignment.Center) { it() }
+      }
     }
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       overlineContent?.invoke()
-      ProvideTextStyle(
-        MaterialTheme.typography.bodyLarge.copy(fontSize = MenuTokens.RowText, lineHeight = 22.sp)
-      ) {
-        headlineContent()
+      CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
+        ProvideTextStyle(
+          MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Medium,
+            color = VibraNoir.Accent,
+          )
+        ) {
+          headlineContent()
+        }
       }
-      supportingContent?.let { ProvideTextStyle(MaterialTheme.typography.bodySmall) { it() } }
+      supportingContent?.let {
+        CompositionLocalProvider(LocalContentColor provides VibraNoir.Secondary) {
+          ProvideTextStyle(
+            MaterialTheme.typography.bodySmall.copy(
+              fontSize = 12.sp,
+              lineHeight = 16.sp,
+              color = VibraNoir.Secondary,
+            )
+          ) {
+            it()
+          }
+        }
+      }
     }
     trailingContent?.invoke()
   }
@@ -353,26 +355,14 @@ fun MediaMenuNavigationRow(onArtist: (() -> Unit)?, onAlbum: (() -> Unit)?) {
   if (onArtist == null && onAlbum == null) return
   MediaMenuRow(
     headlineContent = { Text(stringResource(R.string.vibra_menu_go_to)) },
-    leadingContent = { Icon(painterResource(R.drawable.arrow_forward), null) },
+    leadingContent = { Icon(painterResource(R.drawable.arrow_forward), null, Modifier.size(20.dp)) },
     trailingContent = {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (onArtist != null) MenuChoicePill(stringResource(R.string.vibra_menu_artist), onArtist)
-        if (onAlbum != null) MenuChoicePill(stringResource(R.string.vibra_menu_album), onAlbum)
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (onArtist != null) VibraDialogPillBadge(stringResource(R.string.vibra_menu_artist), onClick = onArtist)
+        if (onAlbum != null) VibraDialogPillBadge(stringResource(R.string.vibra_menu_album), onClick = onAlbum)
       }
     },
   )
-}
-
-@Composable
-private fun MenuChoicePill(label: String, onClick: () -> Unit) {
-  Surface(
-    onClick = onClick,
-    shape = CircleShape,
-    color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-  ) {
-    Text(label, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
-  }
 }
 
 fun mediaQuickActions(actions: List<NewAction>, kind: MediaMenuKind): List<NewAction> =

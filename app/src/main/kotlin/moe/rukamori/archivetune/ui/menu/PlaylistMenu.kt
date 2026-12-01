@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
+import app.vibra.playback.lazyMediaItems
+import app.vibra.playback.metadataOf
 import app.vibra.ui.components.*
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.motion.VibraTextButton as TextButton
@@ -247,6 +249,7 @@ public fun PlaylistMenu(
       onChangeCover = onChangeCover,
       onRemoveCover = onRemoveCover,
       playlistId = playlist.id,
+      initialCoverUri = playlist.thumbnails.firstOrNull(),
       initialName = playlist.playlist.name,
       onDismiss = { showEditDialog = false },
       onSave = { name ->
@@ -407,7 +410,7 @@ public fun PlaylistMenu(
               playerConnection.playQueue(
                 ListQueue(
                   title = playlist.playlist.name,
-                  items = songs.shuffled().map(Song::toMediaItem),
+                  items = songs.shuffled().lazyMediaItems { metadataOf(it) },
                 )
               )
             }

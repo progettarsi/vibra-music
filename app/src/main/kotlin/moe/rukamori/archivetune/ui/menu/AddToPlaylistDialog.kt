@@ -253,13 +253,19 @@ fun AddToPlaylistDialog(
       Modifier.fillMaxWidth().heightIn(max = app.vibra.ui.components.vibraDialogNaturalMaxHeight()),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      val cleanSubtitle =
+        remember(context?.subtitle) {
+          context?.subtitle
+            .orEmpty()
+            .replace(Regex("""\s*·\s*\d+:\d{2}(?::\d{2})?$"""), "")
+            .trim()
+        }
       MediaMenuHeader(
-        context?.title ?: stringResource(R.string.add_to_playlist),
-        context?.subtitle.orEmpty(),
-        context?.artworkUrl,
-        MediaMenuLayout.Compact,
+        title = context?.title ?: stringResource(R.string.add_to_playlist),
+        subtitle = cleanSubtitle,
+        artworkUrl = context?.artworkUrl,
+        layout = MediaMenuLayout.Expanded,
         onPlay = null,
-        compactArtwork = MenuTokens.CompactArtwork,
       )
       MenuCard(Modifier.weight(1f, fill = false)) {
         if (available.size > 8) {
@@ -283,8 +289,16 @@ fun AddToPlaylistDialog(
               Text(stringResource(R.string.retry))
             }
           }
+        val playlistListState = androidx.compose.foundation.lazy.rememberLazyListState()
         LazyColumn(
-          modifier = Modifier.fillMaxWidth(),
+          state = playlistListState,
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .vibraScrollEdgeFade(
+                canScrollBackward = playlistListState.canScrollBackward,
+                canScrollForward = playlistListState.canScrollForward,
+              ),
           contentPadding = PaddingValues(vertical = app.vibra.ui.components.MenuTokens.CardInset),
         ) {
           item(key = "create") {
@@ -292,10 +306,20 @@ fun AddToPlaylistDialog(
               headlineContent = { Text(stringResource(R.string.new_playlist)) },
               leadingSize = 40.dp,
               leadingContent = {
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                  Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.add), null, Modifier.size(24.dp))
-                  }
+                Box(
+                  Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(app.vibra.ui.theme.VibraNoir.BadgeFill, CircleShape)
+                    .border(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    painterResource(R.drawable.add),
+                    null,
+                    Modifier.size(20.dp),
+                    tint = app.vibra.ui.theme.VibraNoir.Accent,
+                  )
                 }
               },
               modifier = Modifier.clickable { showCreate = true },
@@ -377,7 +401,8 @@ internal fun PlaylistMembershipRow(
       Box(
         Modifier.size(40.dp)
           .clip(rememberPlaylistCoverShape(playlist.id))
-          .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+          .background(app.vibra.ui.theme.VibraNoir.BadgeFill)
+          .border(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke, rememberPlaylistCoverShape(playlist.id)),
         contentAlignment = Alignment.Center,
       ) {
         if (playlist.thumbnails.isNotEmpty()) {
@@ -388,29 +413,34 @@ internal fun PlaylistMembershipRow(
             modifier = Modifier.fillMaxSize(),
           )
         } else {
-          Icon(painterResource(R.drawable.queue_music), contentDescription = null)
+          Icon(
+            painterResource(R.drawable.queue_music),
+            contentDescription = null,
+            tint = app.vibra.ui.theme.VibraNoir.Muted,
+          )
         }
       }
       Column(Modifier.weight(1f)) {
         Text(
           playlist.playlist.name,
-          fontSize = 16.sp,
+          fontSize = 15.sp,
           lineHeight = 20.sp,
+          color = app.vibra.ui.theme.VibraNoir.Accent,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
         Text(
           pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
-          fontSize = 13.sp,
-          lineHeight = 17.sp,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          fontSize = 12.sp,
+          lineHeight = 16.sp,
+          color = app.vibra.ui.theme.VibraNoir.Secondary,
         )
       }
       Box(
-        Modifier.size(26.dp)
+        Modifier.size(24.dp)
           .then(
-            if (checked) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape)
-            else Modifier.border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
+            if (checked) Modifier.background(app.vibra.ui.theme.VibraNoir.Accent, CircleShape)
+            else Modifier.border(1.5.dp, app.vibra.ui.theme.VibraNoir.Secondary, CircleShape)
           ),
         contentAlignment = Alignment.Center,
       ) {
@@ -418,8 +448,8 @@ internal fun PlaylistMembershipRow(
           Icon(
             painterResource(R.drawable.check),
             null,
-            Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onPrimary,
+            Modifier.size(16.dp),
+            tint = app.vibra.ui.theme.VibraNoir.OnAccent,
           )
       }
     }

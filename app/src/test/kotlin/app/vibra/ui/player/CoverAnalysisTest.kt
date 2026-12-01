@@ -46,6 +46,47 @@ class CoverAnalysisTest {
     }
 
     @Test
+    fun dominantColour_followsTheVividHueNotTheDarkMajority() {
+        // A red wall (a third of the picture) around a large near-black bag.
+        val crop = analyze { x, y -> if (x in 25..75 && y in 30..95) 0xFF0A0505.toInt() else if ((x + y) % 2 == 0) red else 0xFF8C0A10.toInt() }
+        assertTrue(crop.dominant.red > 0.45f)
+        assertTrue(crop.dominant.green < 0.15f && crop.dominant.blue < 0.15f)
+    }
+
+    @Test
+    fun dominantColour_ofAGreyPictureFallsBackToTheMean() {
+        val crop = analyze { _, _ -> grey }
+        assertEquals(0x40 / 255f, crop.dominant.red, 0.02f)
+        assertEquals(0x40 / 255f, crop.dominant.blue, 0.02f)
+    }
+
+    @Test
+    fun backdropTint_isTheBottomDominantHueMappedInOkLab() {
+        val redTone = androidx.compose.ui.graphics.Color(0.6f, 0.1f, 0.1f)
+        val redCover = CoverCrop.centered(10, 10).copy(dominant = redTone, bottomDominant = redTone)
+        val tint = redCover.backdropTint()
+        val lab = colorToOkLab(tint)
+        assertEquals(0.13f, lab.l, 0.03f)
+        assertTrue(tint.red > tint.green * 2.5f)
+        val light = redCover.copy(lightBottom = true).backdropTint()
+        assertTrue(light.green > 0.7f)
+    }
+
+    @Test
+    fun bottomDominant_tracksTheLowerEdgeColourIndependentlyOfTheTop() {
+        val blue = 0xFF1544C9.toInt()
+        val crop = analyze { _, y -> if (y < 70) red else blue }
+        assertTrue(crop.bottomDominant.blue > crop.bottomDominant.red * 2f)
+    }
+
+    @Test
+    fun brightHighChromaBottom_staysDarkOklchBackdropInsteadOfBlindingLightMode() {
+        val acidYellow = 0xFFA9E600.toInt()
+        val crop = analyze { _, _ -> acidYellow }
+        assertTrue(!crop.lightBottom)
+    }
+
+    @Test
     fun plainSquareCover_isAPlainBackgroundOnBothSides() {
         val crop = analyze { _, _ -> mid }
         assertEquals(IntRect(0, 0, 100, 100), crop.square)

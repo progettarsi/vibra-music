@@ -150,12 +150,10 @@ fun VibraFloatingTopBar(
                                     )
                                 }
                             }
-                            Text(
+                            VibraMarquee(
                                 text = title,
                                 style = titleStyle,
                                 color = VibraNoir.Accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.semantics { heading() },
                             )
                         }

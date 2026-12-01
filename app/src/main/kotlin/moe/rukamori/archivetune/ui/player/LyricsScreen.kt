@@ -13,8 +13,15 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import app.vibra.ui.lyrics.VibraLiveSyncOffsetBar
 import app.vibra.ui.lyrics.rememberLegacyLyricsCardSaver
+import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -226,15 +233,35 @@ fun LyricsScreen(
         }
     }
 
+    var showLiveSyncOffset by remember(mediaMetadata.id) { mutableStateOf(false) }
+    val latestOnLyricsSyncOffsetChange by rememberUpdatedState(onLyricsSyncOffsetChange)
+
+    LaunchedEffect(mediaMetadata.id, currentLyrics?.syncOffsetMs) {
+        val persisted = currentLyrics?.syncOffsetMs ?: return@LaunchedEffect
+        latestOnLyricsSyncOffsetChange(persisted)
+    }
+
+    val persistSyncOffset =
+        remember(mediaMetadata.id, database) {
+            { offset: Int ->
+                val clamped = offset.coerceIn(-5000, 5000)
+                latestOnLyricsSyncOffsetChange(clamped)
+                database.query {
+                    updateLyricsSyncOffset(mediaMetadata.id, clamped)
+                }
+            }
+        }
+
     val showLyricsMenu = {
         menuState.show {
             LyricsMenu(
                 lyricsProvider = { currentLyrics },
                 mediaMetadataProvider = { mediaMetadata },
                 lyricsSyncOffset = lyricsSyncOffset,
-                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                onLyricsSyncOffsetChange = persistSyncOffset,
                 onDismiss = menuState::dismiss,
                 lyricsRenderViewModel = lyricsRenderViewModel,
+                onOpenLiveSyncOffset = { showLiveSyncOffset = true },
             )
         }
     }
@@ -279,7 +306,8 @@ fun LyricsScreen(
         )
     }
 
-    BackHandler(enabled = backHandlerEnabled, onBack = onBackClick)
+    BackHandler(enabled = showLiveSyncOffset) { showLiveSyncOffset = false }
+    BackHandler(enabled = backHandlerEnabled && !showLiveSyncOffset, onBack = onBackClick)
 
     val embedded = embeddedControlsInset != null
     Box(
@@ -383,6 +411,23 @@ fun LyricsScreen(
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showLiveSyncOffset,
+            enter = fadeIn(Liquid.effects()) + slideInVertically(Liquid.spatial()) { it / 2 },
+            exit = fadeOut(Liquid.effects()) + slideOutVertically(Liquid.spatial()) { it / 2 },
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+                    .padding(horizontal = 16.dp, vertical = if (embedded) 10.dp else 120.dp),
+        ) {
+            VibraLiveSyncOffsetBar(
+                offsetMs = lyricsSyncOffset,
+                onOffsetChange = persistSyncOffset,
+                onClose = { showLiveSyncOffset = false },
+            )
         }
     }
 }

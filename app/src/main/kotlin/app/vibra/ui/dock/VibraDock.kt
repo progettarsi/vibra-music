@@ -51,7 +51,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -1056,19 +1055,6 @@ private fun MiniPlayer(
                         tint = VibraNoir.Accent,
                         modifier = Modifier.size(20.dp),
                     )
-                }
-
-                showBuffering -> {
-                    Box(
-                        modifier = Modifier.matchParentSize().clip(CircleShape).background(Color.Black.copy(alpha = 0.35f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(26.dp),
-                            color = VibraNoir.Accent,
-                            strokeWidth = 2.5.dp,
-                        )
-                    }
                 }
             }
         }

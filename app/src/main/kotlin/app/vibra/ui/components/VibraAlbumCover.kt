@@ -156,6 +156,28 @@ fun VibraAlbumCover(
 
         val isLikedCover = isLikedSongsArtworkUrl(artworkUrl)
         if (!compact && title.isNotBlank()) {
+            val isDenseOverlay = titleSize.value <= 13f
+            val overlayHorizontalPadding =
+                when {
+                    isDenseOverlay && isArtist -> 14.dp
+                    isDenseOverlay -> 8.dp
+                    isArtist -> 18.dp
+                    else -> 14.dp
+                }
+            val overlayVerticalPadding =
+                when {
+                    isDenseOverlay && isArtist -> 10.dp
+                    isDenseOverlay -> 7.dp
+                    isArtist -> 14.dp
+                    else -> 12.dp
+                }
+            val iconSize =
+                when {
+                    titleSize.value >= 20f -> 16.dp
+                    isDenseOverlay -> 11.dp
+                    else -> 13.dp
+                }
+            val iconSpacing = if (isDenseOverlay) 4.dp else 5.dp
             Box(
                 modifier =
                     Modifier
@@ -168,8 +190,8 @@ fun VibraAlbumCover(
                         .align(if (isArtist) Alignment.BottomCenter else Alignment.BottomStart)
                         .fillMaxWidth()
                         .padding(
-                            horizontal = if (isArtist) 18.dp else 14.dp,
-                            vertical = if (isArtist) 14.dp else 12.dp,
+                            horizontal = overlayHorizontalPadding,
+                            vertical = overlayVerticalPadding,
                         ),
                 horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -178,9 +200,9 @@ fun VibraAlbumCover(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement =
                         if (isArtist) {
-                            Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                            Arrangement.spacedBy(iconSpacing, Alignment.CenterHorizontally)
                         } else {
-                            Arrangement.spacedBy(5.dp)
+                            Arrangement.spacedBy(iconSpacing)
                         },
                 ) {
                     val badgeIcon = if (isLikedCover) VibraIcons.HeartFilled else kind.badgeIconRes
@@ -188,7 +210,7 @@ fun VibraAlbumCover(
                         painter = painterResource(badgeIcon),
                         contentDescription = null,
                         tint = VibraNoir.Accent.copy(alpha = 0.88f),
-                        modifier = Modifier.size(if (titleSize.value >= 20f) 16.dp else 13.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                     Text(
                         text = title,
@@ -196,7 +218,7 @@ fun VibraAlbumCover(
                             MaterialTheme.typography.titleMedium.copy(
                                 fontSize = titleSize,
                                 fontWeight = titleWeight,
-                                lineHeight = (titleSize.value + 4f).sp,
+                                lineHeight = (titleSize.value + if (isDenseOverlay) 3f else 4f).sp,
                             ),
                         color = VibraNoir.Accent,
                         maxLines = 1,

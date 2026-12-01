@@ -304,7 +304,7 @@ fun AddToPlaylistDialogOnline(
             }
             item {
               MediaMenuRow(
-                headlineContent = { Text(stringResource(R.string.liked_songs)) },
+                headlineContent = { Text(stringResource(R.string.liked)) },
                 modifier =
                   Modifier.clickable {
                     prepareSongsForReview(targetPlaylist = null, addToLiked = true)

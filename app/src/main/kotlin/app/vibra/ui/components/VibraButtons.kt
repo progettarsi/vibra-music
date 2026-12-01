@@ -372,6 +372,7 @@ fun VibraGlassPillButton(
     height: Dp = VibraDimens.PillButtonHeight,
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
+    interactive: Boolean = true,
     useRealBlur: Boolean = true,
     shadowElevation: VibraElevation = VibraElevation.None,
     contentColor: Color = app.vibra.ui.theme.VibraNoir.Accent,
@@ -405,7 +406,7 @@ fun VibraGlassPillButton(
                 .playbackClickable(
                     interactionSource = interactionSource,
                     indication = null,
-                    enabled = enabled,
+                    enabled = enabled && interactive,
                     role = Role.Button,
                 ) {
                     haptics.press()
@@ -574,6 +575,7 @@ fun VibraGlassIconButton(
     size: Dp = VibraDimens.PillButtonHeight,
     iconSize: Dp = 22.dp,
     enabled: Boolean = true,
+    interactive: Boolean = true,
     useRealBlur: Boolean = true,
     tint: Color = app.vibra.ui.theme.VibraNoir.Accent,
 ) {
@@ -605,7 +607,7 @@ fun VibraGlassIconButton(
                 .playbackClickable(
                     interactionSource = interactionSource,
                     indication = null,
-                    enabled = enabled,
+                    enabled = enabled && interactive,
                     role = Role.Button,
                 ) {
                     haptics.press()

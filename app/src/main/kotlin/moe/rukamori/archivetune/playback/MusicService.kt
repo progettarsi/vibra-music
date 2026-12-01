@@ -233,6 +233,7 @@ import moe.rukamori.archivetune.playback.stream.StreamPurpose
 import moe.rukamori.archivetune.playback.queues.EmptyQueue
 import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.playback.queues.Queue
+import moe.rukamori.archivetune.playback.queues.YouTubePlaylistShuffleQueue
 import moe.rukamori.archivetune.playback.queues.YouTubeQueue
 import moe.rukamori.archivetune.playback.queues.filterBlockedArtists
 import moe.rukamori.archivetune.playback.queues.filterExplicit
@@ -450,6 +451,7 @@ class MusicService :
     private var queueLoadJob: Job? = null
     private var queueLoadGeneration = 0
     private var nextPageJob: Job? = null
+    private var shuffleExpandJob: Job? = null
     var queueTitle: String? = null
     private var blockedArtistIds: Set<String> = emptySet()
     private var hideMusicVideos = false
@@ -3758,7 +3760,39 @@ class MusicService :
                 }
             }
 
-            if (
+            if (queue is YouTubePlaylistShuffleQueue && queue.hasRemainingPages()) {
+                shuffleExpandJob =
+                    scope.launch(SilentHandler) {
+                        try {
+                            queue.expandRemainingPages { pageItems ->
+                                if (generation != queueLoadGeneration || currentQueue !== queue) {
+                                    return@expandRemainingPages
+                                }
+                                val filtered =
+                                    withContext(Dispatchers.IO) {
+                                        pageItems.filterPlaybackContent(hideExplicit, hideVideo)
+                                    }
+                                if (generation != queueLoadGeneration || currentQueue !== queue) {
+                                    return@expandRemainingPages
+                                }
+                                if (filtered.isNotEmpty() && player.playbackState != STATE_IDLE) {
+                                    (player as ProgressivePlayer).mergeShuffledUpcoming(filtered)
+                                }
+                            }
+                        } finally {
+                            if (
+                                generation == queueLoadGeneration &&
+                                currentQueue === queue &&
+                                autoLoadMoreEnabled &&
+                                player.currentMetadata?.isPodcast != true &&
+                                !queue.hasNextPage() &&
+                                player.mediaItemCount - player.currentMediaItemIndex <= 3
+                            ) {
+                                onInfiniteQueueEnabled()
+                            }
+                        }
+                    }
+            } else if (
                 autoLoadMoreEnabled &&
                 player.currentMetadata?.isPodcast != true &&
                 !queue.hasNextPage() &&
@@ -3775,6 +3809,8 @@ class MusicService :
         queueLoadJob = null
         nextPageJob?.cancel()
         nextPageJob = null
+        shuffleExpandJob?.cancel()
+        shuffleExpandJob = null
     }
 
     private fun applyCurrentFirstShuffleOrder() {
@@ -4879,6 +4915,7 @@ class MusicService :
             player.repeatMode == REPEAT_MODE_OFF &&
             player.mediaItemCount - player.currentMediaItemIndex <= 3 &&
             queueLoadJob?.isActive != true &&
+            shuffleExpandJob?.isActive != true &&
             !currentQueue.hasNextPage()
         ) {
             onInfiniteQueueEnabled()

@@ -87,7 +87,7 @@ class AutoPlaylistViewModel
                             MutableStateFlow(emptyList())
                         }
                     }
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
         fun refresh() {
             if (_isRefreshing.value) return

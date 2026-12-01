@@ -39,7 +39,7 @@
     <string name="filter_community_playlists">Kogukonna esitusloendid</string>
     <string name="filter_featured_playlists">Esiletõstetud esitusloendid</string>
     <string name="no_results_found">Tulemusi ei leidu</string>
-    <string name="other_versions">Muud versioonid</string>
+    <string name="other_versions">Midagi sarnast</string>
     <string name="liked_songs">Meeldivaks märgitud lood</string>
     <string name="downloaded_songs">Allalaaditud lood</string>
     <string name="playlist_is_empty">Esitusloend on tühi</string>

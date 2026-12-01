@@ -206,6 +206,33 @@ class LogicalQueue {
         return insert(metadata, at, true)
     }
 
+    /**
+     * Inserts [metadata] shuffled into the upcoming tail strictly after the current entry and any
+     * user-queued entries right after it, leaving already-played, current, and user-queued entries
+     * untouched.
+     */
+    fun mergeShuffledUpcoming(
+        metadata: List<MediaMetadata>,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+    ) {
+        if (metadata.isEmpty()) return
+        val added = metadata.map { QueueEntry(ids.incrementAndGet(), it) }
+        val split = if (size == 0) 0 else (index + 1 + userCount()).coerceAtMost(size)
+        val prefix = content.order.take(split)
+        val existingTail = content.order.drop(split)
+        val mergedTail = (existingTail + added.map { it.uid }).shuffled(random)
+        val order = prefix + mergedTail
+        val canonical =
+            if (!content.shuffled) {
+                val all = byId + added.associateBy { it.uid }
+                order.map { all.getValue(it) }
+            } else {
+                content.canonical + added
+            }
+        publish(content.copy(revision = content.revision + 1, canonical = canonical, order = order))
+        if (currentUid == null) select(0)
+    }
+
     fun userCount(): Int =
         content.order
             .asSequence()

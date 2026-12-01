@@ -207,4 +207,24 @@ class LogicalQueueTest {
         assertEquals(original.content.order[1], restored.currentUid)
         assertTrue(restored.content.shuffled)
     }
+
+    @Test
+    fun mergeShuffledUpcomingPreservesPlayedCurrentAndUserQueuedPrefix() {
+        val queue = LogicalQueue().apply {
+            reset(songs(6), 2)
+            insertUser(songs(2), next = true)
+        }
+        val expectedPrefix = queue.rows.take(5).map { it.uid }
+        val existingTailIds = queue.rows.drop(5).map { it.metadata.id }
+        val extra = (10 until 15).map { idx -> songs(1).first().copy(id = "extra$idx", title = "Extra $idx") }
+
+        queue.mergeShuffledUpcoming(extra, kotlin.random.Random(7))
+
+        assertEquals(13, queue.size)
+        assertEquals(2, queue.index)
+        assertEquals(expectedPrefix, queue.rows.take(5).map { it.uid })
+        val mergedTailIds = queue.rows.drop(5).map { it.metadata.id }
+        assertEquals((existingTailIds + extra.map { it.id }).toSet(), mergedTailIds.toSet())
+        assertEquals(queue.content.order.toSet(), queue.content.canonical.map { it.uid }.toSet())
+    }
 }

@@ -69,6 +69,7 @@ internal fun LiveCoverExtension(
     offsetX: () -> Float = { 0f },
     titleY: Float? = null,
     videoMix: () -> Float = { 1f },
+    overlay: () -> Float = { 0f },
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val playback = video.playback
@@ -90,8 +91,15 @@ internal fun LiveCoverExtension(
     val drawn by remember { derivedStateOf { shown != null || fadeOut.value > 0f } }
     if (!drawn || slot == null) return
     val crop = rememberCoverCrop(url)
-    val pictureLayer = rememberGraphicsLayer()
+    // Un piano di blur in più per ogni livello della sfumatura graduale (vedi drawBackdrop).
+    val pictureLayers = List(BackdropBlurLevels) { rememberGraphicsLayer() }
+    val heavyLayers = listOf(rememberGraphicsLayer())
+    val toneLayer = rememberGraphicsLayer()
+    val heavyToneLayer = rememberGraphicsLayer()
+    val toneShader = remember { StudioAToneShader() }
+    val heavyToneShader = remember { StudioAToneShader() }
     val surface = rememberGraphicsLayer()
+    val heavySurface = rememberGraphicsLayer()
     Canvas(
         modifier
             .fillMaxSize()
@@ -104,31 +112,42 @@ internal fun LiveCoverExtension(
         val small = IntSize((canvas.width * LiveScale).roundToInt().coerceAtLeast(1), (canvas.height * LiveScale).roundToInt().coerceAtLeast(1))
         val blur = BackdropBlur.toPx()
         val top = crop?.topScrim ?: MinTopScrim
-        val bottom = crop?.bottomScrim ?: MinBottomScrim
         val coverWeight = 1f - videoMix().coerceIn(0f, 1f)
         val plainTop = crop?.plainTop?.let { it.copy(weight = it.weight * coverWeight) }
-        val plainBottom = crop?.plainBottom?.let { it.copy(weight = it.weight * coverWeight) }
         val lightTop = crop?.lightTop == true
         val lightBottom = crop?.lightBottom == true
-        surface.record(small) {
-            drawBackdrop(
-                pictureLayer = pictureLayer,
-                slot = slot,
-                canvas = canvas,
-                surfaceScale = LiveScale,
-                blur = blur,
-                plainTop = plainTop,
-                plainBottom = plainBottom,
-                topScrim = top,
-                bottomScrim = bottom,
-                titleY = titleY ?: (slot.bottom + slot.height * 0.06f),
-                topSpread = crop?.topSpread ?: 0.2f,
-                bottomSpread = crop?.bottomSpread ?: 0.2f,
-                lightTop = lightTop,
-                lightBottom = lightBottom,
-            ) { rect, source -> drawCoverContent(content, rect, source) }
-        }
+        val veilSource = crop?.bottomDominant ?: androidx.compose.ui.graphics.Color.Black
+        val overlayAmount = overlay().coerceIn(0f, 1f)
+        fun DrawScope.backdrop(
+            layers: List<GraphicsLayer>,
+            tone: GraphicsLayer,
+            shader: StudioAToneShader,
+            fullField: Boolean,
+        ) = drawBackdrop(
+            pictureLayers = layers,
+            toneLayer = tone,
+            toneShader = shader,
+            slot = slot,
+            canvas = canvas,
+            surfaceScale = LiveScale,
+            blur = blur,
+            plainTop = plainTop,
+            topScrim = top,
+            titleY = titleY ?: (slot.bottom + slot.height * 0.06f),
+            topSpread = crop?.topSpread ?: 0.2f,
+            lightTop = lightTop,
+            lightBottom = lightBottom,
+            veilSource = veilSource,
+            fullField = fullField,
+        ) { rect, source -> drawCoverContent(content, rect, source) }
+        surface.record(small) { backdrop(pictureLayers, toneLayer, toneShader, fullField = false) }
         scale(1f / LiveScale, Offset.Zero) { drawLayer(surface) }
+        // Behind lyrics and queue every level is at full blur (the picture must not show).
+        if (overlayAmount > 0.001f) {
+            heavySurface.alpha = overlayAmount
+            heavySurface.record(small) { backdrop(heavyLayers, heavyToneLayer, heavyToneShader, fullField = true) }
+            scale(1f / LiveScale, Offset.Zero) { drawLayer(heavySurface) }
+        }
     }
 }
 

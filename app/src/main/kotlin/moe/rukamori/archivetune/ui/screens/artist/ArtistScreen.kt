@@ -74,10 +74,10 @@ import app.vibra.ui.components.MediaMenuSheet
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.detail.ArtistDiscographyBento
 import app.vibra.ui.detail.ArtistDiscographyTile
-import app.vibra.ui.detail.ArtistLatestReleaseCard
 import app.vibra.ui.detail.ArtistLatestReleaseCardModel
 import app.vibra.ui.detail.ArtistPopularGlassCard
 import app.vibra.ui.detail.ArtistPopularTrackEntry
+import app.vibra.ui.detail.ArtistReleaseSpotlightSection
 import app.vibra.ui.detail.ArtistSectionHeader
 import app.vibra.ui.detail.VibraArtistDetailScaffold
 import app.vibra.ui.detail.VibraArtistFeedSkeleton
@@ -142,7 +142,8 @@ fun ArtistScreen(
     val blockState by viewModel.blockState.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val appleArt by viewModel.appleArt.collectAsStateWithLifecycle()
-    val artistSignature by viewModel.artistSignature.collectAsStateWithLifecycle()
+    val artistLogo by viewModel.artistLogo.collectAsStateWithLifecycle()
+    val upcomingRelease by viewModel.upcomingRelease.collectAsStateWithLifecycle()
     val showLocal by viewModel.showLocal.collectAsStateWithLifecycle()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
@@ -538,7 +539,7 @@ fun ArtistScreen(
         monthlyListenersText = monthlyListenersHeroText,
         fallbackThumbnailUrl = fallbackThumbnail,
         appleArt = appleArt,
-        signature = artistSignature,
+        artistLogo = artistLogo,
         listState = lazyListState,
         isFollowing = isSubscribed,
         canFollow = !isArtistBlocked && (libraryArtist != null || artistPage != null),
@@ -579,24 +580,29 @@ fun ArtistScreen(
 
                     ArtistPrimaryPhase.Ready -> {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            val hasLatestRelease = latestReleaseCard != null
-                            latestReleaseCard?.let { release ->
-                                ArtistSectionHeader(
-                                    title = stringResource(R.string.vibra_artist_latest_release),
-                                    modifier = Modifier.padding(bottom = 8.dp),
-                                )
-                                ArtistLatestReleaseCard(
-                                    release = release,
-                                    onClick = { navController.navigateToAlbum(release.id) },
-                                    onLongClick = {
-                                        if (showLocal) {
-                                            libraryAlbums.firstOrNull { it.id == release.id }?.let { itemActions.showMenu(it) }
-                                        } else {
-                                            remoteLatestReleaseItem?.let { itemActions.showMenu(it) }
+                            val visibleUpcoming = upcomingRelease.takeUnless { isArtistBlocked }
+                            val hasReleaseSpotlight = latestReleaseCard != null || visibleUpcoming != null
+                            // Vibra: unified side-by-side spotlight (Latest release <-> Upcoming) with blur-dissolve header
+                            ArtistReleaseSpotlightSection(
+                                latestRelease = latestReleaseCard,
+                                upcomingRelease = visibleUpcoming,
+                                onLatestClick = { release -> navController.navigateToAlbum(release.id) },
+                                onLatestLongClick = { release ->
+                                    if (showLocal) {
+                                        libraryAlbums.firstOrNull { it.id == release.id }?.let { itemActions.showMenu(it) }
+                                    } else {
+                                        remoteLatestReleaseItem?.let { itemActions.showMenu(it) }
+                                    }
+                                },
+                                onUpcomingClick =
+                                    visibleUpcoming?.externalUrl?.let { url ->
+                                        {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            }
                                         }
                                     },
-                                )
-                            }
+                            )
 
                             if (popularEntries.isNotEmpty()) {
                                 ArtistSectionHeader(
@@ -605,7 +611,7 @@ fun ArtistScreen(
                                     onActionClick = seeAllSongs,
                                     modifier =
                                         Modifier.padding(
-                                            top = if (hasLatestRelease) 14.dp else 0.dp,
+                                            top = if (hasReleaseSpotlight) 14.dp else 0.dp,
                                             bottom = 8.dp,
                                         ),
                                 )

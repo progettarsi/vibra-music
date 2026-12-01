@@ -40,10 +40,13 @@ import kotlinx.coroutines.launch
  * Shared symmetric two-state interactive collapsing header physics (DESIGN.md §6):
  *  - State `0f`: expanded Hero; State `1f`: compact TopBar.
  *  - Scrubbing down from `0f` or up from `1f` (when [listState] is at `(0, 0)`) follows the finger
- *    with gentle [dragResistance] (`0.72f`).
- *  - Releasing past [snapThreshold] (`34%`) or with a deliberate flick completes smoothly to the
- *    target state via a spring (`dampingRatio = 0.90f`, `stiffness = 380f`); reversing before release
- *    returns with the same resistance. Never stops halfway and triggers zero haptic feedback.
+ *    with light [dragResistance] (`0.86f`) for controlled yet smooth motion.
+ *  - A short flick collapses cleanly to the compact TopBar without overshooting the feed; a
+ *    slightly longer swipe (`progress >= 55%`) or faster fling carries remaining momentum straight
+ *    into scrolling the content like a normal scroll.
+ *  - Releasing past [snapThreshold] (`30%`) or with a deliberate flick completes smoothly to the
+ *    target state via a spring (`dampingRatio = 0.92f`, `stiffness = 360f`); reversing before release
+ *    returns cleanly. Never stops halfway and triggers zero haptic feedback.
  *  - Persists across navigation via `rememberSaveable` and self-heals if the restored list is scrolled.
  */
 @Stable
@@ -53,8 +56,13 @@ class VibraCollapsibleHeaderState internal constructor(
     private val scrollToTop: suspend () -> Unit,
     private val morphDistancePx: Float,
     private val scope: CoroutineScope,
-    val dragResistance: Float = 0.72f,
-    val snapThreshold: Float = 0.34f,
+    internal val isScrollInProgress: () -> Boolean = { false },
+    val dragResistance: Float = 0.86f,
+    val snapThreshold: Float = 0.30f,
+    val flickVelocityThreshold: Float = 360f,
+    val contentFlingVelocityThreshold: Float = 1400f,
+    val extendedSwipeProgressThreshold: Float = 0.55f,
+    val extendedSwipeFlingVelocityThreshold: Float = 650f,
 ) {
     var progress: Float by mutableFloatStateOf(initialProgress.coerceIn(0f, 1f))
         internal set
@@ -65,6 +73,7 @@ class VibraCollapsibleHeaderState internal constructor(
     internal var gestureStartTarget: Float = if (initialProgress >= 0.5f) 1f else 0f
     internal var gestureActive: Boolean = false
     internal var startedFromCollapsed: Boolean = false
+    internal var flingTarget: Float? = null
     internal var settleJob: Job? = null
 
     fun animateTo(
@@ -84,8 +93,8 @@ class VibraCollapsibleHeaderState internal constructor(
                         targetValue = clampedTarget,
                         animationSpec =
                             spring(
-                                dampingRatio = 0.90f,
-                                stiffness = 380f,
+                                dampingRatio = 0.92f,
+                                stiffness = 360f,
                             ),
                         initialVelocity = velocityPerSec.coerceIn(-4f, 4f),
                     ) {
@@ -101,9 +110,9 @@ class VibraCollapsibleHeaderState internal constructor(
         if (p in 0.001f..0.999f) {
             val target =
                 if (gestureStartTarget < 0.5f) {
-                    if (p >= snapThreshold || velocityY < -420f) 1f else 0f
+                    if (p >= snapThreshold || velocityY < -flickVelocityThreshold) 1f else 0f
                 } else {
-                    if (p <= (1f - snapThreshold) || velocityY > 420f) 0f else 1f
+                    if (p <= (1f - snapThreshold) || velocityY > flickVelocityThreshold) 0f else 1f
                 }
             val normalizedVel = (-velocityY * dragResistance) / morphDistancePx.coerceAtLeast(1f)
             animateTo(target, normalizedVel)
@@ -129,6 +138,7 @@ class VibraCollapsibleHeaderState internal constructor(
     fun resetGesture() {
         gestureActive = false
         startedFromCollapsed = false
+        flingTarget = null
     }
 
     val nestedScrollConnection: NestedScrollConnection =
@@ -138,21 +148,19 @@ class VibraCollapsibleHeaderState internal constructor(
                 source: NestedScrollSource,
             ): Offset {
                 if (!enabled || available.y == 0f) return Offset.Zero
-                val atFeedTop = isAtTop()
+                val isUserInput = source == NestedScrollSource.UserInput
 
-                // Ignore fling momentum so scrolling back to top lands cleanly on the compact TopBar
-                if (source != NestedScrollSource.UserInput) {
-                    return Offset.Zero
-                }
-
-                if (!gestureActive) {
+                if (isUserInput && !gestureActive) {
                     settleJob?.cancel()
+                    flingTarget = null
                     gestureActive = true
                     gestureStartTarget = if (progress >= 0.5f) 1f else 0f
                     startedFromCollapsed = gestureStartTarget >= 0.5f
                 }
 
-                // Scrolling DOWN (finger moving UP, available.y < 0): scrub 0f -> 1f with resistance
+                // Scrolling DOWN (finger moving UP, available.y < 0): scrub 0f -> 1f.
+                // Accepts both UserInput and fling momentum so a slightly longer swipe collapses
+                // the header and seamlessly carries remaining velocity into the feed content.
                 if (available.y < 0f && progress < 1f) {
                     val deltaP = (-available.y * dragResistance) / morphDistancePx.coerceAtLeast(1f)
                     val nextP = (progress + deltaP).coerceIn(0f, 1f)
@@ -161,7 +169,13 @@ class VibraCollapsibleHeaderState internal constructor(
                     return Offset(0f, consumedY)
                 }
 
+                // Ignore fling momentum when scrolling back UP so returning to top lands cleanly on the compact TopBar.
+                if (!isUserInput) {
+                    return Offset.Zero
+                }
+
                 // Scrolling UP (finger moving DOWN, available.y > 0) at top of feed: mirror 1f -> 0f
+                val atFeedTop = isAtTop()
                 if (available.y > 0f && atFeedTop) {
                     if (progress > 0f) {
                         val deltaP = (available.y * dragResistance) / morphDistancePx.coerceAtLeast(1f)
@@ -185,9 +199,41 @@ class VibraCollapsibleHeaderState internal constructor(
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (!enabled) return Velocity.Zero
                 val p = progress
+                // Allow fling momentum to carry through into content only on a longer swipe
+                // or a brisk downward fling; short/gentle flicks compact cleanly at the top.
+                val carriesIntoContent =
+                    p < 0.999f &&
+                        (
+                            available.y < -contentFlingVelocityThreshold ||
+                                (p >= extendedSwipeProgressThreshold && available.y < -extendedSwipeFlingVelocityThreshold)
+                        )
+                if (carriesIntoContent) {
+                    settleJob?.cancel()
+                    flingTarget = 1f
+                    gestureActive = false
+                    startedFromCollapsed = false
+                    return Velocity.Zero
+                }
                 if (p in 0.001f..0.999f) {
                     settleIfNeeded(available.y)
                     return Velocity(0f, available.y)
+                }
+                resetGesture()
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity {
+                val pendingTarget = flingTarget
+                flingTarget = null
+                if (enabled && progress in 0.001f..0.999f && settleJob?.isActive != true) {
+                    if (pendingTarget != null) {
+                        animateTo(pendingTarget, 0f)
+                    } else {
+                        settleIfNeeded(0f)
+                    }
                 }
                 resetGesture()
                 return Velocity.Zero
@@ -218,6 +264,7 @@ fun rememberVibraCollapsibleHeaderState(
                 scrollToTop = { listState.animateScrollToItem(0, 0) },
                 morphDistancePx = morphDistancePx,
                 scope = scope,
+                isScrollInProgress = { listState.isScrollInProgress },
             )
         }
     state.enabled = enabled
@@ -235,7 +282,13 @@ fun rememberVibraCollapsibleHeaderState(
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
-                state.settleIfNeeded(0f)
+                val pendingTarget = state.flingTarget
+                state.flingTarget = null
+                if (pendingTarget != null) {
+                    state.animateTo(pendingTarget, 0f)
+                } else {
+                    state.settleIfNeeded(0f)
+                }
             }
         }
     }
@@ -266,6 +319,7 @@ fun rememberVibraCollapsibleHeaderState(
                 scrollToTop = { gridState.animateScrollToItem(0, 0) },
                 morphDistancePx = morphDistancePx,
                 scope = scope,
+                isScrollInProgress = { gridState.isScrollInProgress },
             )
         }
     state.enabled = enabled
@@ -283,7 +337,13 @@ fun rememberVibraCollapsibleHeaderState(
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
-                state.settleIfNeeded(0f)
+                val pendingTarget = state.flingTarget
+                state.flingTarget = null
+                if (pendingTarget != null) {
+                    state.animateTo(pendingTarget, 0f)
+                } else {
+                    state.settleIfNeeded(0f)
+                }
             }
         }
     }
@@ -291,7 +351,7 @@ fun rememberVibraCollapsibleHeaderState(
     return state
 }
 
-/** Pointer-up safety net ensuring [state] never rests halfway if fingers lift without flinging. */
+/** Pointer-up safety net ensuring [state] never rests halfway if fingers lift without an active scroll/fling. */
 fun Modifier.vibraCollapsibleHeaderPointerWatcher(state: VibraCollapsibleHeaderState): Modifier =
     this.pointerInput(state) {
         awaitPointerEventScope {
@@ -299,7 +359,7 @@ fun Modifier.vibraCollapsibleHeaderPointerWatcher(state: VibraCollapsibleHeaderS
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Final)
                 val anyPressed = event.changes.any { it.pressed }
-                if (wasPressed && !anyPressed) {
+                if (wasPressed && !anyPressed && !state.isScrollInProgress()) {
                     if (state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
                         state.settleIfNeeded(0f)
                     } else {

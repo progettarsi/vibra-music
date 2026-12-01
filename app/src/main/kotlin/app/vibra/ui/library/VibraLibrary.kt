@@ -83,8 +83,12 @@ import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGridLinkCard
 import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
+import app.vibra.ui.detail.VibraRevealTokens
+import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
@@ -308,6 +312,7 @@ private fun List<Song>.toSongEntries(actions: VibraItemActions): List<SongEntry>
             duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
             onClick = { actions.playSongs(this, index) },
             onLongClick = { actions.showMenu(song) },
+            isExplicit = song.song.explicit,
         )
     }
 
@@ -459,17 +464,36 @@ fun VibraLibraryScreen(
                         .zIndex(1f)
                         .hazeSource(state = scrollFeedHaze, zIndex = 1f),
             ) {
-                if (isLoading) {
-                    app.vibra.ui.components.VibraLibrarySkeleton(modifier = Modifier.padding(top = topPadding + 72.dp))
-                } else {
-                    VibraVirtualizedGlassGroupBackdrop(
-                        listState = listState,
-                        horizontalPadding = VibraDimens.Gutter,
-                        topContentPadding = topPadding,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides true) {
-                        LazyColumn(
+                VibraAutoDjBlurCrossfade(
+                    targetState = isLoading,
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopStart,
+                    maxBlur = VibraRevealTokens.CrossfadeBlur,
+                    drift = VibraRevealTokens.DefaultDrift,
+                    durationMs = VibraRevealTokens.CrossfadeDurationMs,
+                ) { loading ->
+                    if (loading) {
+                        app.vibra.ui.components.VibraLibrarySkeleton(modifier = Modifier.padding(top = topPadding + 72.dp))
+                    } else {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .vibraBlurRevealOnChange(
+                                        triggerKey = selectedTabName,
+                                        maxBlur = VibraRevealTokens.SubtleBlur,
+                                        drift = VibraRevealTokens.SubtleDrift,
+                                        durationMs = VibraRevealTokens.FastRevealDurationMs,
+                                    ),
+                        ) {
+                            VibraVirtualizedGlassGroupBackdrop(
+                                listState = listState,
+                                horizontalPadding = VibraDimens.Gutter,
+                                topContentPadding = topPadding,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides true) {
+                                LazyColumn(
                         state = listState,
                         contentPadding =
                             PaddingValues(
@@ -532,9 +556,9 @@ fun VibraLibraryScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        // Left 1:1 square: Liked songs matching square album layout
+                                        // Left 1:1 square: Liked matching square album layout
                                         VibraAlbumCover(
-                                            title = stringResource(R.string.liked_songs),
+                                            title = stringResource(R.string.liked),
                                             subtitle = pluralStringResource(R.plurals.n_song, data.likedCount, data.likedCount),
                                             artworkUrl = VibraLikedSongsCoverUri,
                                             onClick = { navController.navigate("auto_playlist/liked") },
@@ -701,7 +725,9 @@ fun VibraLibraryScreen(
                                 }
                             }
                         }
-                    }
+                            }
+                        }
+                        }
                     }
                 }
             }
@@ -817,7 +843,7 @@ private fun LibraryBehindHeroContent(
                         val t = scrollProgress()
                         alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
                     },
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(VibraDimens.PlayShuffleGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             VibraGlassPillButton(
@@ -825,7 +851,7 @@ private fun LibraryBehindHeroContent(
                 icon = VibraIcons.Play,
                 height = 53.dp,
                 useRealBlur = true,
-                enabled = actionsInteractive,
+                interactive = actionsInteractive,
                 onClick = onPlay,
             )
             VibraGlassIconButton(
@@ -833,7 +859,7 @@ private fun LibraryBehindHeroContent(
                 contentDescription = stringResource(R.string.shuffle),
                 size = 53.dp,
                 useRealBlur = true,
-                enabled = actionsInteractive,
+                interactive = actionsInteractive,
                 onClick = onShuffle,
             )
         }
@@ -864,11 +890,17 @@ private fun MorphingLibraryHeader(
     var titleWidthPx by remember { mutableIntStateOf(0) }
     var titleHeightPx by remember { mutableIntStateOf(0) }
 
-    val endTitleScale = 18f / 36f
+    val endTitleScale = 16f / 30f
     val minSlotGapPx = with(density) { 12.dp.toPx() }
     val minCenterX = if (onBack != null) gutterPx + compactBtnPx + minSlotGapPx else gutterPx
     val rightLimitX = viewportWidthPx - gutterPx - compactBtnPx - minSlotGapPx
-    val scaledTitleW = titleWidthPx * endTitleScale
+    val availableCenterW = (rightLimitX - minCenterX).coerceAtLeast(64f)
+    val maxUnscaledTitleW =
+        minOf(
+            (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp),
+            with(density) { (availableCenterW / endTitleScale).toDp() }.coerceAtLeast(120.dp),
+        )
+    val scaledTitleW = (titleWidthPx * endTitleScale).coerceAtMost(availableCenterW)
     val maxCenterX = (rightLimitX - scaledTitleW).coerceAtLeast(minCenterX)
     val titleEndX = ((viewportWidthPx - scaledTitleW) * 0.5f).coerceIn(minCenterX, maxCenterX)
 
@@ -911,16 +943,18 @@ private fun MorphingLibraryHeader(
             }
         }
 
-        // Slot 2 (Center / Morphing Title): 36 sp Bold hero -> 18 sp optically centered between `<` and `+`
-        Text(
+        // Slot 2 (Center / Morphing Title): 30 sp Bold hero -> 16 sp optically centered between `<` and `+`
+        VibraMarquee(
             text = title,
-            style = MaterialTheme.typography.displaySmall,
+            style =
+                MaterialTheme.typography.displaySmall.copy(
+                    fontSize = 30.sp,
+                    lineHeight = 34.sp,
+                ),
             color = VibraNoir.Accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier =
                 Modifier
-                    .widthIn(max = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp))
+                    .widthIn(max = maxUnscaledTitleW)
                     .onSizeChanged {
                         titleWidthPx = it.width
                         titleHeightPx = it.height

@@ -10,6 +10,7 @@
 package moe.rukamori.archivetune.ui.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -35,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,16 +66,14 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.*
-import app.vibra.ui.components.VibraDialogButton
-import app.vibra.ui.components.VibraDialogButtonSpacing
-import app.vibra.ui.components.VibraFieldShape
-import app.vibra.ui.components.vibraTextFieldColors
+import app.vibra.ui.theme.VibraNoir
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.R
 
-// Vibra: every engine dialog is a VibraDialog card (spring entrance, Vibra radius and
-// surface); the optional icon sits in a tonal circle and the actions are pills.
+// Vibra: every engine dialog renders inside the bottom-anchored Noir glass sheet with
+// stacked inner glass sections, crisp stroke outlines, and unified pill actions.
 @Composable
 fun DefaultDialog(
   onDismiss: () -> Unit,
@@ -92,65 +92,99 @@ fun DefaultDialog(
     contentPadding = PaddingValues(0.dp),
     groupContent = false,
   ) {
-    if (icon != null || title != null) {
-      Surface(
-        shape = app.vibra.ui.theme.VibraShapes.Card,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-      ) {
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
+    ) {
+      if (icon != null || title != null) {
         Row(
-          Modifier.fillMaxWidth().padding(20.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          if (icon != null)
+          if (icon != null) {
             Box(
-              Modifier.size(48.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
+              modifier =
+                Modifier
+                  .size(42.dp)
+                  .clip(CircleShape)
+                  .background(VibraNoir.BadgeFill, CircleShape)
+                  .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
               contentAlignment = Alignment.Center,
             ) {
-              CompositionLocalProvider(
-                LocalContentColor provides MaterialTheme.colorScheme.onSecondaryContainer
-              ) {
+              CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
                 icon()
               }
             }
-          if (title != null)
-            ProvideTextStyle(
-              MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
-            ) {
-              Box(Modifier.weight(1f)) { title() }
+          }
+          if (title != null) {
+            CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
+              ProvideTextStyle(
+                MaterialTheme.typography.titleMedium.copy(
+                  fontSize = 19.sp,
+                  lineHeight = 24.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = VibraNoir.Accent,
+                )
+              ) {
+                Box(Modifier.weight(1f)) { title() }
+              }
             }
+          }
         }
       }
-      Spacer(Modifier.height(10.dp))
-    }
-    Surface(
-      modifier =
-        (if (contentScrollable || constrainContentHeight) Modifier.weight(1f, fill = false)
-          else Modifier)
-          .fillMaxWidth(),
-      shape = app.vibra.ui.theme.VibraShapes.Card,
-      color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-      Column(
-        horizontalAlignment = horizontalAlignment,
+
+      val scrollState = if (contentScrollable) rememberScrollState() else null
+      VibraDialogSection(
         modifier =
-          Modifier.then(
-              if (contentScrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
-            )
-            .padding(20.dp),
+          (if (contentScrollable || constrainContentHeight) Modifier.weight(1f, fill = false)
+            else Modifier)
+            .fillMaxWidth(),
       ) {
-        content()
+        Column(
+          horizontalAlignment = horizontalAlignment,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .then(
+                if (scrollState != null) {
+                  Modifier
+                    .vibraScrollEdgeFade(
+                      canScrollBackward = scrollState.canScrollBackward,
+                      canScrollForward = scrollState.canScrollForward,
+                    )
+                    .verticalScroll(scrollState)
+                } else {
+                  Modifier
+                }
+              )
+              .padding(16.dp),
+        ) {
+          val readableBody = Color.White.copy(alpha = 0.86f)
+          CompositionLocalProvider(LocalContentColor provides readableBody) {
+            ProvideTextStyle(
+              MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.5.sp,
+                lineHeight = 22.sp,
+                color = readableBody,
+              )
+            ) {
+              content()
+            }
+          }
+        }
       }
-    }
 
-    if (buttons != null) {
-      Spacer(Modifier.height(10.dp))
-
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) buttonRow@{
-        CompositionLocalProvider(LocalDialogActionModifier provides Modifier.weight(1f)) {
-          this@buttonRow.buttons()
+      if (buttons != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) buttonRow@{
+          CompositionLocalProvider(LocalDialogActionModifier provides Modifier.weight(1f)) {
+            this@buttonRow.buttons()
+          }
         }
       }
     }
@@ -167,38 +201,62 @@ fun ActionPromptDialog(
   onCancel: (() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit = {},
 ) {
-  VibraDialog(onDismissRequest = onDismiss) {
-    if (titleBar != null) {
-      Row { titleBar() }
-      Spacer(Modifier.height(16.dp))
-    } else if (title != null) {
-      Text(
-        text = title,
-        overflow = TextOverflow.Ellipsis,
-        maxLines = 1,
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight.SemiBold,
-      )
-      Spacer(Modifier.height(16.dp))
-    }
-
-    content()
-
-    Spacer(Modifier.height(24.dp))
-
-    FlowRow(
-      horizontalArrangement = VibraDialogButtonSpacing,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+  VibraDialog(
+    onDismissRequest = onDismiss,
+    groupContent = false,
+    contentPadding = PaddingValues(0.dp),
+  ) {
+    Column(
       modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
     ) {
-      if (onReset != null) {
-        VibraDialogButton(onClick = onReset) { Text(stringResource(R.string.reset)) }
+      if (titleBar != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          titleBar()
+        }
+      } else if (title != null) {
+        VibraDialogHeader(title = title)
       }
-      if (onCancel != null) {
-        VibraDialogButton(onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
+
+      VibraDialogSection(
+        modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+      ) {
+        val readableBody = Color.White.copy(alpha = 0.86f)
+        CompositionLocalProvider(LocalContentColor provides readableBody) {
+          ProvideTextStyle(
+            MaterialTheme.typography.bodyLarge.copy(
+              fontSize = 15.5.sp,
+              lineHeight = 22.sp,
+              color = readableBody,
+            )
+          ) {
+            content()
+          }
+        }
       }
-      VibraDialogButton(onClick = onConfirm, primary = true) {
-        Text(stringResource(android.R.string.ok))
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        if (onReset != null) {
+          VibraDialogButton(onClick = onReset, modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        if (onCancel != null) {
+          VibraDialogButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+            Text(stringResource(android.R.string.cancel), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        VibraDialogButton(onClick = onConfirm, primary = true, modifier = Modifier.weight(1f)) {
+          Text(stringResource(android.R.string.ok), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
       }
     }
   }
@@ -210,12 +268,29 @@ fun ListDialog(
   modifier: Modifier = Modifier,
   content: LazyListScope.() -> Unit,
 ) {
+  val listState = rememberLazyListState()
   VibraDialog(
     onDismissRequest = onDismiss,
     modifier = modifier,
-    contentPadding = PaddingValues(vertical = 24.dp),
+    groupContent = false,
+    contentPadding = PaddingValues(0.dp),
   ) {
-    LazyColumn(content = content)
+    VibraDialogSection(
+      modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+      contentPadding = PaddingValues(VibraDialogTokens.RowInset),
+    ) {
+      LazyColumn(
+        state = listState,
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .vibraScrollEdgeFade(
+              canScrollBackward = listState.canScrollBackward,
+              canScrollForward = listState.canScrollForward,
+            ),
+        content = content,
+      )
+    }
   }
 }
 
@@ -228,12 +303,13 @@ fun InfoLabel(text: String) =
     Icon(
       painter = painterResource(id = R.drawable.info),
       contentDescription = null,
-      tint = MaterialTheme.colorScheme.secondary,
-      modifier = Modifier.padding(4.dp),
+      tint = VibraNoir.Secondary,
+      modifier = Modifier.padding(4.dp).size(18.dp),
     )
     Text(
       text = text,
       style = MaterialTheme.typography.bodySmall,
+      color = VibraNoir.Muted,
       modifier = Modifier.padding(horizontal = 4.dp),
     )
   }
@@ -275,24 +351,132 @@ fun TextFieldDialog(
     }
   }
 
-  DefaultDialog(
-    onDismiss = onDismiss,
+  // Single-layer input layout (no redundant nested glass card around the text field)
+  VibraDialog(
+    onDismissRequest = onDismiss,
     modifier = modifier,
-    icon = icon,
-    title = title,
-    contentScrollable = true,
-    buttons = {
-      VibraDialogButton(onClick = onDismiss) {
-        Text(text = stringResource(android.R.string.cancel))
+    contentPadding = PaddingValues(0.dp),
+    groupContent = false,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
+    ) {
+      if (icon != null || title != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          if (icon != null) {
+            Box(
+              modifier =
+                Modifier
+                  .size(42.dp)
+                  .clip(CircleShape)
+                  .background(VibraNoir.BadgeFill, CircleShape)
+                  .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
+              contentAlignment = Alignment.Center,
+            ) {
+              CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) { icon() }
+            }
+          }
+          if (title != null) {
+            CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
+              ProvideTextStyle(
+                MaterialTheme.typography.titleMedium.copy(
+                  fontSize = 18.sp,
+                  lineHeight = 23.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = VibraNoir.Accent,
+                )
+              ) {
+                Box(Modifier.weight(1f)) { title() }
+              }
+            }
+          }
+        }
+      }
+
+      Column(
+        modifier =
+          Modifier
+            .weight(1f, fill = false)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        if (textFields != null) {
+          textFields.forEachIndexed { index, (label, value) ->
+            androidx.compose.material3.OutlinedTextField(
+              value = value,
+              onValueChange = { onTextFieldsChange?.invoke(index, it) },
+              placeholder = { Text(label) },
+              enabled = enabled,
+              singleLine = singleLine,
+              maxLines = maxLines,
+              shape = VibraDialogTokens.SectionShape,
+              colors = vibraOutlinedTextFieldColors(),
+              keyboardOptions = keyboardOptions,
+              visualTransformation = visualTransformation,
+              keyboardActions =
+                KeyboardActions(
+                  onDone = {
+                    val areFieldsValid = textFields.all { isInputValid(it.second.text) }
+                    if (enabled && areFieldsValid && onDoneMultiple != null) {
+                      onDoneMultiple(textFields.map { it.second.text })
+                      if (dismissOnDone) {
+                        onDismiss()
+                      }
+                    }
+                  }
+                ),
+              modifier =
+                Modifier.fillMaxWidth()
+                  .then(if (index == 0) Modifier.focusRequester(focusRequester) else Modifier),
+            )
+          }
+        } else {
+          androidx.compose.material3.OutlinedTextField(
+            value = currentLegacyValue,
+            onValueChange = { value ->
+              if (onTextFieldValueChange != null) {
+                onTextFieldValueChange(value)
+              } else {
+                legacyFieldState.value = TextFieldValue(value)
+              }
+            },
+            placeholder = placeholder,
+            enabled = enabled,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            shape = VibraDialogTokens.SectionShape,
+            colors = vibraOutlinedTextFieldColors(),
+            keyboardOptions = keyboardOptions,
+            visualTransformation = visualTransformation,
+            keyboardActions =
+              KeyboardActions(
+                onDone = {
+                  if (enabled && isInputValid(currentLegacyValue)) {
+                    onDone(currentLegacyValue)
+                    if (dismissOnDone) {
+                      onDismiss()
+                    }
+                  }
+                }
+              ),
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+          )
+        }
+
+        extraContent?.invoke()
       }
 
       val isValid =
         textFields?.all { isInputValid(it.second.text) } ?: isInputValid(currentLegacyValue)
-
-      VibraDialogButton(
-        primary = true,
-        enabled = enabled && isValid,
-        onClick = {
+      VibraDialogFooter(
+        primaryLabel = stringResource(android.R.string.ok),
+        onPrimaryClick = {
           if (textFields != null && onDoneMultiple != null) {
             onDoneMultiple(textFields.map { it.second.text })
           } else {
@@ -302,77 +486,10 @@ fun TextFieldDialog(
             onDismiss()
           }
         },
-      ) {
-        Text(text = stringResource(android.R.string.ok))
-      }
-    },
-  ) {
-    Column {
-      if (textFields != null) {
-        textFields.forEachIndexed { index, (label, value) ->
-          TextField(
-            value = value,
-            onValueChange = { onTextFieldsChange?.invoke(index, it) },
-            placeholder = { Text(label) },
-            enabled = enabled,
-            singleLine = singleLine,
-            maxLines = maxLines,
-            shape = VibraFieldShape,
-            colors = vibraTextFieldColors(),
-            keyboardOptions = keyboardOptions,
-            visualTransformation = visualTransformation,
-            keyboardActions =
-              KeyboardActions(
-                onDone = {
-                  val areFieldsValid = textFields.all { isInputValid(it.second.text) }
-                  if (enabled && areFieldsValid && onDoneMultiple != null) {
-                    onDoneMultiple(textFields.map { it.second.text })
-                    if (dismissOnDone) {
-                      onDismiss()
-                    }
-                  }
-                }
-              ),
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(bottom = 12.dp)
-                .then(if (index == 0) Modifier.focusRequester(focusRequester) else Modifier),
-          )
-        }
-      } else {
-        TextField(
-          value = currentLegacyValue,
-          onValueChange = { value ->
-            if (onTextFieldValueChange != null) {
-              onTextFieldValueChange(value)
-            } else {
-              legacyFieldState.value = TextFieldValue(value)
-            }
-          },
-          placeholder = placeholder,
-          enabled = enabled,
-          singleLine = singleLine,
-          maxLines = maxLines,
-          shape = VibraFieldShape,
-          colors = vibraTextFieldColors(),
-          keyboardOptions = keyboardOptions,
-          visualTransformation = visualTransformation,
-          keyboardActions =
-            KeyboardActions(
-              onDone = {
-                if (enabled && isInputValid(currentLegacyValue)) {
-                  onDone(currentLegacyValue)
-                  if (dismissOnDone) {
-                    onDismiss()
-                  }
-                }
-              }
-            ),
-          modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-        )
-      }
-
-      extraContent?.invoke()
+        primaryEnabled = enabled && isValid,
+        secondaryLabel = stringResource(android.R.string.cancel),
+        onSecondaryClick = onDismiss,
+      )
     }
   }
 }
@@ -383,13 +500,14 @@ fun EditPlaylistDialog(
   onDismiss: () -> Unit,
   onSave: (name: String) -> Unit,
   playlistId: String? = null,
+  initialCoverUri: String? = null,
   onChangeCover: (() -> Unit)? = null,
   onRemoveCover: (() -> Unit)? = null,
 ) {
   val (savedStyle, setSavedStyle) =
     moe.rukamori.archivetune.utils.rememberPreference(
       app.vibra.ui.components.playlistCoverStyleKey(playlistId.orEmpty()),
-      app.vibra.ui.components.PlaylistCoverStyle.Pentagon.name,
+      app.vibra.ui.components.PlaylistCoverStyle.Rounded.name,
     )
   var selectedStyle by rememberSaveable(playlistId) { mutableStateOf(savedStyle) }
   val saveStyle = { if (playlistId != null) setSavedStyle(selectedStyle) }
@@ -409,89 +527,59 @@ fun EditPlaylistDialog(
   ) {
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      ControlSheetHeader(
-        stringResource(R.string.edit_playlist),
-        initialName,
-        R.drawable.edit,
+      if (playlistId != null || onChangeCover != null || onRemoveCover != null) {
+        PlaylistCoverHeroEditor(
+          coverUri = initialCoverUri,
+          selectedStyle = parsePlaylistCoverStyle(selectedStyle),
+          onStyleChange = { selectedStyle = it.name },
+          onPickCover = onChangeCover,
+          onRemoveCover = onRemoveCover,
+          modifier = Modifier.padding(top = 6.dp),
+        )
+      } else {
+        ControlSheetHeader(
+          stringResource(R.string.edit_playlist),
+          initialName,
+          R.drawable.edit,
+        )
+      }
+
+      val nameLabel = stringResource(R.string.playlist_name)
+      androidx.compose.material3.OutlinedTextField(
+        value = nameField,
+        onValueChange = { nameField = it },
+        singleLine = true,
+        placeholder = { Text(nameLabel) },
+        shape = VibraDialogTokens.SectionShape,
+        colors = vibraOutlinedTextFieldColors(),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions =
+          KeyboardActions(
+            onDone = {
+              if (!canSave) return@KeyboardActions
+              keyboardController?.hide()
+              saveStyle()
+              onSave(nameField.text.trim())
+              onDismiss()
+            }
+          ),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = nameLabel },
       )
-      MenuCard {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          val nameLabel = stringResource(R.string.playlist_name)
-          Text(
-            nameLabel,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          androidx.compose.material3.OutlinedTextField(
-            value = nameField,
-            onValueChange = { nameField = it },
-            singleLine = true,
-            shape = VibraFieldShape,
-            colors = vibraOutlinedTextFieldColors(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions =
-              KeyboardActions(
-                onDone = {
-                  if (!canSave) return@KeyboardActions
-                  keyboardController?.hide()
-                  saveStyle()
-                  onSave(nameField.text.trim())
-                  onDismiss()
-                }
-              ),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = nameLabel },
-          )
-        }
-      }
-      if (playlistId != null || onChangeCover != null || onRemoveCover != null)
-        MenuCard {
-          // Same order and wording as "Create playlist": shape first, then the picture.
-          Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (playlistId != null)
-              PlaylistCoverStylePicker(
-                parsePlaylistCoverStyle(selectedStyle),
-                onChange = { selectedStyle = it.name },
-              )
-            if (onChangeCover != null || onRemoveCover != null)
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                onChangeCover?.let { change ->
-                  VibraDialogButton(onClick = change) {
-                    Text(
-                      stringResource(
-                        if (onRemoveCover == null) R.string.vibra_choose_cover
-                        else R.string.vibra_change_cover
-                      )
-                    )
-                  }
-                }
-                onRemoveCover?.let { remove ->
-                  VibraDialogButton(onClick = remove, destructive = true) {
-                    Text(stringResource(R.string.vibra_remove_cover))
-                  }
-                }
-              }
-          }
-        }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        VibraDialogButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-          Text(stringResource(android.R.string.cancel))
-        }
-        VibraDialogButton(
-          onClick = {
-            keyboardController?.hide()
-            saveStyle()
-            onSave(nameField.text.trim())
-            onDismiss()
-          },
-          primary = true,
-          enabled = canSave,
-          modifier = Modifier.weight(1f),
-        ) {
-          Text(stringResource(R.string.save))
-        }
-      }
+
+      VibraDialogFooter(
+        primaryLabel = stringResource(R.string.save),
+        onPrimaryClick = {
+          keyboardController?.hide()
+          saveStyle()
+          onSave(nameField.text.trim())
+          onDismiss()
+        },
+        primaryEnabled = canSave,
+        secondaryLabel = stringResource(android.R.string.cancel),
+        onSecondaryClick = onDismiss,
+      )
     }
   }
 }

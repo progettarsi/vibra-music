@@ -71,6 +71,8 @@ import app.vibra.ui.components.VibraGlassCard
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraRow
 import app.vibra.ui.components.VibraSectionHeader
+import app.vibra.ui.detail.VibraRevealTokens
+import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.components.vibraGroupedGlassItem
@@ -240,22 +242,44 @@ fun VibraStatsScreen(navController: NavController) {
                 }
             }
 
-            if (songStats.isEmpty() && weeklyRhythm.totalMinutes == 0) {
+            val statsEmpty = songStats.isEmpty() && weeklyRhythm.totalMinutes == 0
+            val statsRevealKey = "${period.name}_$statsEmpty"
+
+            if (statsEmpty) {
                 item(key = "stats_empty") {
                     VibraMessageCard(
                         title = stringResource(R.string.vibra_your_stats),
                         body = stringResource(R.string.vibra_stats_empty),
+                        modifier =
+                            Modifier.vibraBlurRevealOnChange(
+                                triggerKey = statsRevealKey,
+                                maxBlur = VibraRevealTokens.SubtleBlur,
+                                drift = VibraRevealTokens.SubtleDrift,
+                                durationMs = VibraRevealTokens.FastRevealDurationMs,
+                            ),
                     )
                 }
             } else {
                 // WEEKLY RHYTHM 7-bar card + 3 counters
                 item(key = "stats_weekly_rhythm") {
-                    WeeklyRhythmCard(
-                        rhythm = weeklyRhythm,
-                        tracksCount = periodCounters.tracksPlayed.takeIf { it > 0 } ?: songStats.size,
-                        artistsCount = artists.size,
-                        discoveriesCount = periodCounters.newDiscoveries,
-                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraBlurRevealOnChange(
+                                    triggerKey = statsRevealKey,
+                                    maxBlur = VibraRevealTokens.SubtleBlur,
+                                    drift = VibraRevealTokens.SubtleDrift,
+                                    durationMs = VibraRevealTokens.FastRevealDurationMs,
+                                ),
+                    ) {
+                        WeeklyRhythmCard(
+                            rhythm = weeklyRhythm,
+                            tracksCount = periodCounters.tracksPlayed.takeIf { it > 0 } ?: songStats.size,
+                            artistsCount = artists.size,
+                            discoveriesCount = periodCounters.newDiscoveries,
+                        )
+                    }
                 }
 
                 if (songs.isNotEmpty()) {
@@ -279,8 +303,10 @@ fun VibraStatsScreen(navController: NavController) {
                                 )
                             },
                             subtitle = {
-                                RowSubtitleText(
-                                    song.artists.joinToString { it.name },
+                                app.vibra.ui.components.VibraTrackSubtitleRow(
+                                    subtitle = song.artists.joinToString { it.name },
+                                    songId = song.id,
+                                    isExplicit = song.song.explicit,
                                 )
                             },
                             trailing = {

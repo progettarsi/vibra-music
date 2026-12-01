@@ -10,54 +10,59 @@
 package moe.rukamori.archivetune.ui.component
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.AlertDialogDefaults
-import app.vibra.ui.components.VibraBasicAlertDialog as BasicAlertDialog
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.VibraButton as Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import app.vibra.ui.motion.VibraFilledTonalButton as FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import app.vibra.ui.motion.VibraTextButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.toColorInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.vibra.ui.components.VibraDialog
+import app.vibra.ui.components.VibraDialogFooter
+import app.vibra.ui.components.VibraDialogHeader
+import app.vibra.ui.components.VibraDialogOptionRow
+import app.vibra.ui.components.VibraDialogPillBadge
+import app.vibra.ui.components.VibraDialogPillButton
+import app.vibra.ui.components.VibraDialogSection
+import app.vibra.ui.components.VibraDialogTokens
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.viewmodels.PlaylistTagPlaylistUiModel
 import moe.rukamori.archivetune.viewmodels.PlaylistTagUiModel
@@ -96,7 +101,12 @@ fun AssignTagsDialog(
             )
         }
 
-    PlaylistTagsDialogScaffold(onDismiss = onDismiss) {
+    VibraDialog(
+        onDismissRequest = onDismiss,
+        groupContent = false,
+        contentPadding = PaddingValues(0.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         AssignTagsContent(
             state = state,
             onManageTags = viewModel::openManagement,
@@ -117,167 +127,211 @@ private fun AssignTagsContent(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
+    val selectedBadge =
+        (state as? PlaylistTagsScreenState.Success)?.let { success ->
+            pluralStringResource(
+                R.plurals.n_selected,
+                success.selectedTagIds.size,
+                success.selectedTagIds.size,
+            )
+        }
+
     Column(
-        modifier = Modifier.padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
     ) {
-        AssignTagsHeader(
+        VibraDialogHeader(
             title = stringResource(R.string.assign_tags),
-            subtitle =
-                (state as? PlaylistTagsScreenState.Success)?.let { success ->
-                    pluralStringResource(
-                        R.plurals.n_selected,
-                        success.selectedTagIds.size,
-                        success.selectedTagIds.size,
-                    )
-                },
+            iconRes = R.drawable.style,
+            trailing = selectedBadge?.let { badge -> { VibraDialogPillBadge(label = badge) } },
         )
 
         when (state) {
             PlaylistTagsScreenState.Loading -> {
-                AssignTagsLoadingContent()
+                VibraDialogSection(contentPadding = PaddingValues(24.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        VibraLoadingIndicator(modifier = Modifier.size(32.dp))
+                        Text(
+                            text = stringResource(R.string.loading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VibraNoir.Secondary,
+                        )
+                    }
+                }
             }
 
             PlaylistTagsScreenState.Empty -> {
-                AssignTagsEmptyContent(onManageTags = onManageTags)
+                VibraDialogSection(contentPadding = PaddingValues(20.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.style),
+                            contentDescription = null,
+                            tint = VibraNoir.Secondary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.no_tags_available),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VibraNoir.Muted,
+                        )
+                        VibraDialogPillButton(onClick = onManageTags, primary = false, height = 42.dp) {
+                            Text(text = stringResource(R.string.manage_tags))
+                        }
+                    }
+                }
             }
 
             is PlaylistTagsScreenState.Error -> {
-                AssignTagsErrorContent(messageResId = state.messageResId)
+                VibraDialogSection(
+                    contentPadding = PaddingValues(16.dp),
+                    strokeColor = VibraNoir.Danger.copy(alpha = 0.35f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.error),
+                            contentDescription = null,
+                            tint = VibraNoir.Danger,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = stringResource(state.messageResId),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VibraNoir.Danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             is PlaylistTagsScreenState.Success -> {
-                AssignTagsList(
-                    tags = state.tags,
-                    selectedTagIds = state.selectedTagIds,
-                    onTagToggle = onTagToggle,
+                // Stitch #15 inspired chip selector inside stacked glass section
+                VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.tags.forEach { tag ->
+                            val selected = tag.id in state.selectedTagIds
+                            AssignTagChip(
+                                tag = tag,
+                                selected = selected,
+                                onClick = { onTagToggle(tag.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Secondary quick tools row (Manage tags / Bulk assign)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VibraDialogPillButton(
+                onClick = onManageTags,
+                primary = false,
+                height = 42.dp,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = stringResource(R.string.manage_tags),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            VibraDialogPillButton(
+                onClick = onAssignToPlaylists,
+                enabled = state is PlaylistTagsScreenState.Success,
+                primary = false,
+                height = 42.dp,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = stringResource(R.string.assign_tags_to_playlists),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = onManageTags,
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(R.string.manage_tags))
-                }
-
-                TextButton(
-                    enabled = state is PlaylistTagsScreenState.Success,
-                    onClick = onAssignToPlaylists,
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(R.string.assign_tags_to_playlists))
-                }
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = onDismiss,
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-
-                Button(
-                    enabled = state is PlaylistTagsScreenState.Success,
-                    onClick = onSave,
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(R.string.save))
-                }
-            }
-        }
+        VibraDialogFooter(
+            primaryLabel = stringResource(R.string.save),
+            onPrimaryClick = onSave,
+            primaryEnabled = state is PlaylistTagsScreenState.Success,
+            secondaryLabel = stringResource(android.R.string.cancel),
+            onSecondaryClick = onDismiss,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 
 @Composable
-private fun AssignTagsList(
-    tags: List<PlaylistTagUiModel>,
-    selectedTagIds: Set<String>,
-    onTagToggle: (String) -> Unit,
-) {
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-    ) {
-        itemsIndexed(
-            items = tags,
-            key = { _, tag -> tag.id },
-            contentType = { _, _ -> "assign_tag_row" },
-        ) { index, tag ->
-            val tagClick = remember(tag.id, onTagToggle) { { onTagToggle(tag.id) } }
-
-            AssignTagRow(
-                tag = tag,
-                index = index,
-                count = tags.size,
-                selected = tag.id in selectedTagIds,
-                onClick = tagClick,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AssignTagRow(
+private fun AssignTagChip(
     tag: PlaylistTagUiModel,
-    index: Int,
-    count: Int,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    SegmentedListItem(
-        selected = selected,
-        onClick = onClick,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors =
-            ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            ),
-        leadingContent = {
-            TagColorSwatch(
-                color = tag.color,
-                selected = selected,
-            )
-        },
-        trailingContent = {
-            Icon(
-                painter =
-                    painterResource(
-                        if (selected) R.drawable.check else R.drawable.add,
-                    ),
-                contentDescription = null,
-                tint =
-                    if (selected) {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                modifier = Modifier.size(24.dp),
-            )
-        },
+    val haptics = rememberVibraHaptics()
+    val swatchColor = rememberTagColor(tag.color)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.07f),
+        animationSpec = VibraMotion.screen(),
+        label = "assignTagChipBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) VibraNoir.OnAccent else VibraNoir.Accent,
+        animationSpec = VibraMotion.screen(),
+        label = "assignTagChipText",
+    )
+
+    Row(
+        modifier =
+            Modifier
+                .clip(CircleShape)
+                .background(bgColor, CircleShape)
+                .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
+                .clickable(role = Role.Checkbox) {
+                    haptics.toggle(!selected)
+                    onClick()
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
+        if (selected) {
+            Icon(
+                painter = painterResource(R.drawable.check),
+                contentDescription = null,
+                tint = textColor,
+                modifier = Modifier.size(15.dp),
+            )
+        } else {
+            Box(
+                modifier =
+                    Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(swatchColor, CircleShape),
+            )
+        }
         Text(
             text = tag.name,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -292,113 +346,73 @@ private fun AssignTagsToPlaylistsDialog(
     onPlaylistToggle: (String) -> Unit,
     onSave: () -> Unit,
 ) {
-    PlaylistTagsDialogScaffold(onDismiss = onDismiss) {
+    val selectedBadge =
+        pluralStringResource(
+            R.plurals.n_selected,
+            state.selectedBulkPlaylistIds.size,
+            state.selectedBulkPlaylistIds.size,
+        )
+
+    VibraDialog(
+        onDismissRequest = onDismiss,
+        groupContent = false,
+        contentPadding = PaddingValues(0.dp),
+        openExpanded = true,
+    ) {
         Column(
-            modifier = Modifier.padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
         ) {
-            AssignTagsHeader(
+            VibraDialogHeader(
                 title = stringResource(R.string.assign_tags_to_playlists),
-                subtitle =
-                    pluralStringResource(
-                        R.plurals.n_selected,
-                        state.selectedBulkPlaylistIds.size,
-                        state.selectedBulkPlaylistIds.size,
-                    ),
+                iconRes = R.drawable.style,
+                trailing = { VibraDialogPillBadge(label = selectedBadge) },
             )
 
-            AssignTagsBulkSection(
-                tags = state.tags,
-                selectedTagIds = state.selectedBulkTagIds,
-                onTagToggle = onTagToggle,
-            )
-
-            AssignPlaylistsBulkSection(
-                playlists = state.playlists,
-                selectedPlaylistIds = state.selectedBulkPlaylistIds,
-                onPlaylistToggle = onPlaylistToggle,
-            )
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = onDismiss,
-                    shapes = ButtonDefaults.shapes(),
+            VibraDialogSection(contentPadding = PaddingValues(12.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-
-                Button(
-                    enabled = state.selectedBulkPlaylistIds.isNotEmpty() && state.selectedBulkTagIds.isNotEmpty(),
-                    onClick = onSave,
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(text = stringResource(R.string.save))
+                    state.tags.forEach { tag ->
+                        AssignTagChip(
+                            tag = tag,
+                            selected = tag.id in state.selectedBulkTagIds,
+                            onClick = { onTagToggle(tag.id) },
+                        )
+                    }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun AssignTagsBulkSection(
-    tags: List<PlaylistTagUiModel>,
-    selectedTagIds: Set<String>,
-    onTagToggle: (String) -> Unit,
-) {
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 220.dp),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-    ) {
-        itemsIndexed(
-            items = tags,
-            key = { _, tag -> tag.id },
-            contentType = { _, _ -> "bulk_tag_row" },
-        ) { index, tag ->
-            val tagClick = remember(tag.id, onTagToggle) { { onTagToggle(tag.id) } }
-            AssignTagRow(
-                tag = tag,
-                index = index,
-                count = tags.size,
-                selected = tag.id in selectedTagIds,
-                onClick = tagClick,
-            )
-        }
-    }
-}
+            VibraDialogSection(
+                modifier = Modifier.weight(1f, fill = false),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                ) {
+                    items(
+                        items = state.playlists,
+                        key = { playlist -> playlist.id },
+                        contentType = { "bulk_playlist_row" },
+                    ) { playlist ->
+                        AssignPlaylistRow(
+                            playlist = playlist,
+                            selected = playlist.id in state.selectedBulkPlaylistIds,
+                            onClick = { onPlaylistToggle(playlist.id) },
+                        )
+                    }
+                }
+            }
 
-@Composable
-private fun AssignPlaylistsBulkSection(
-    playlists: List<PlaylistTagPlaylistUiModel>,
-    selectedPlaylistIds: Set<String>,
-    onPlaylistToggle: (String) -> Unit,
-) {
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 300.dp),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-    ) {
-        itemsIndexed(
-            items = playlists,
-            key = { _, playlist -> playlist.id },
-            contentType = { _, _ -> "bulk_playlist_row" },
-        ) { index, playlist ->
-            val playlistClick = remember(playlist.id, onPlaylistToggle) { { onPlaylistToggle(playlist.id) } }
-
-            AssignPlaylistRow(
-                playlist = playlist,
-                index = index,
-                count = playlists.size,
-                selected = playlist.id in selectedPlaylistIds,
-                onClick = playlistClick,
+            VibraDialogFooter(
+                primaryLabel = stringResource(R.string.save),
+                onPrimaryClick = onSave,
+                primaryEnabled = state.selectedBulkPlaylistIds.isNotEmpty() && state.selectedBulkTagIds.isNotEmpty(),
+                secondaryLabel = stringResource(android.R.string.cancel),
+                onSecondaryClick = onDismiss,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
@@ -407,295 +421,41 @@ private fun AssignPlaylistsBulkSection(
 @Composable
 private fun AssignPlaylistRow(
     playlist: PlaylistTagPlaylistUiModel,
-    index: Int,
-    count: Int,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    SegmentedListItem(
-        selected = selected,
+    VibraDialogOptionRow(
+        title = playlist.name,
+        subtitle = pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
+        iconRes = R.drawable.queue_music,
         onClick = onClick,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors =
-            ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            ),
-        leadingContent = {
-            Surface(
-                shape = if (selected) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.large,
-                color =
-                    if (selected) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                modifier = Modifier.size(48.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.queue_music),
-                        contentDescription = null,
-                        tint =
-                            if (selected) {
-                                MaterialTheme.colorScheme.onTertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-        },
-        supportingContent = {
-            Text(
-                text =
-                    pluralStringResource(
-                        R.plurals.n_song,
-                        playlist.songCount,
-                        playlist.songCount,
-                    ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        trailingContent = {
-            Icon(
-                painter =
-                    painterResource(
-                        if (selected) R.drawable.check else R.drawable.add,
-                    ),
-                contentDescription = null,
-                tint =
-                    if (selected) {
-                        MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                modifier = Modifier.size(24.dp),
-            )
-        },
-    ) {
-        Text(
-            text = playlist.name,
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun AssignTagsHeader(
-    title: String,
-    subtitle: String?,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.style),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                subtitle?.let { text ->
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssignTagsLoadingContent() {
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        VibraLoadingIndicator(modifier = Modifier.size(40.dp))
-        Text(
-            text = stringResource(R.string.loading),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun AssignTagsEmptyContent(onManageTags: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.style),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(36.dp),
-            )
-            Text(
-                text = stringResource(R.string.no_tags_available),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FilledTonalButton(
-                onClick = onManageTags,
-                shapes = ButtonDefaults.shapes(),
-            ) {
-                Text(text = stringResource(R.string.manage_tags))
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssignTagsErrorContent(messageResId: Int) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.error),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(28.dp),
-            )
-            Text(
-                text = stringResource(messageResId),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TagColorSwatch(
-    color: String,
-    selected: Boolean,
-) {
-    val motionScheme = MaterialTheme.motionScheme
-    val swatchColor = rememberTagColor(color)
-    val borderColor by animateColorAsState(
-        targetValue =
-            if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outline
-            },
-        animationSpec = motionScheme.defaultEffectsSpec(),
-        label = "assignTagSwatchBorder",
-    )
-
-    Surface(
-        modifier = Modifier.size(48.dp),
-        shape = if (selected) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.large,
-        color = swatchColor,
-        border = BorderStroke(2.dp, borderColor),
-    ) {
-        if (selected) {
-            Box(contentAlignment = Alignment.Center) {
-                Surface(
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.check),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlaylistTagsDialogScaffold(
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    BasicAlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(24.dp)
-                    .imePadding()
-                    .navigationBarsPadding(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
+        trailing = {
+            Box(
                 modifier =
                     Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight),
-                shape = AlertDialogDefaults.shape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = AlertDialogDefaults.TonalElevation,
-                content = content,
-            )
-        }
-    }
+                        .size(24.dp)
+                        .then(
+                            if (selected) Modifier.background(VibraNoir.Accent, CircleShape)
+                            else Modifier.border(1.5.dp, VibraNoir.Secondary, CircleShape),
+                        ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        painter = painterResource(R.drawable.check),
+                        contentDescription = null,
+                        tint = VibraNoir.OnAccent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        },
+    )
 }
 
 @Composable
 private fun rememberTagColor(color: String): Color {
-    val fallback = MaterialTheme.colorScheme.primary
+    val fallback = VibraNoir.Accent
     return remember(color, fallback) {
         runCatching { Color(color.toColorInt()) }.getOrDefault(fallback)
     }

@@ -55,6 +55,7 @@ import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraRadio
 import app.vibra.ui.components.VibraSkeletonBox
+import app.vibra.ui.components.VibraTrackSubtitleRow
 import app.vibra.ui.components.rememberSkeletonAlpha
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraGroupedGlassItem
@@ -122,8 +123,11 @@ fun VibraDetailTrackRowContent(
     leading: DetailTrackLeading,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    songId: String? = null,
     durationText: String? = null,
     isExplicit: Boolean = false,
+    isLiked: Boolean? = null,
+    downloadState: Int? = null,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     isSelectionMode: Boolean = false,
@@ -259,30 +263,15 @@ fun VibraDetailTrackRowContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotBlank() || isExplicit) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (isExplicit) {
-                        Icon(
-                            painter = painterResource(R.drawable.explicit),
-                            contentDescription = null,
-                            tint = VibraNoir.Secondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
-                            color = VibraNoir.Secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+            VibraTrackSubtitleRow(
+                subtitle = subtitle,
+                songId = songId,
+                isExplicit = isExplicit,
+                isLiked = isLiked,
+                downloadState = downloadState,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+                color = VibraNoir.Secondary,
+            )
         }
 
         if (isSelectionMode) {
@@ -323,8 +312,11 @@ fun VibraDetailTrackRow(
     position: GroupedItemPosition,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    songId: String? = null,
     durationText: String? = null,
     isExplicit: Boolean = false,
+    isLiked: Boolean? = null,
+    downloadState: Int? = null,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     isSelectionMode: Boolean = false,
@@ -363,8 +355,11 @@ fun VibraDetailTrackRow(
             subtitle = subtitle,
             leading = leading,
             onClick = onClick,
+            songId = songId,
             durationText = durationText,
             isExplicit = isExplicit,
+            isLiked = isLiked,
+            downloadState = downloadState,
             isActive = isActive,
             isPlaying = isPlaying,
             isSelectionMode = isSelectionMode,

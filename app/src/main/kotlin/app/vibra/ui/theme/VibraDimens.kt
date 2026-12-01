@@ -68,6 +68,9 @@ object VibraDimens {
     /** Round icon buttons in action rows (56 dp). */
     val ActionButton = 56.dp
 
+    /** Gap between paired Play and Shuffle buttons in hero action rows. */
+    val PlayShuffleGap = 6.dp
+
     /** Large primary action height (56 dp in Noir redesign). */
     val PrimaryActionHeight = 56.dp
 

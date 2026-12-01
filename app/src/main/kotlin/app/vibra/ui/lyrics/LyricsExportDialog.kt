@@ -63,7 +63,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -220,12 +222,13 @@ internal fun LyricsExportDialog(
     val primary = accent.color
     val onPrimary = accent.on
     var format by rememberSaveable { mutableStateOf(LyricsCardFormat.Square) }
+    var style by rememberSaveable { mutableStateOf(LyricsCardStyle.Cover) }
     var cover by remember(content) { mutableStateOf<Bitmap?>(null) }
     var coverReady by remember(content) { mutableStateOf(false) }
-    var preview by remember(content, format, primary, onPrimary) { mutableStateOf<CardPreview>(CardPreview.Loading) }
+    var preview by remember(content, format, style, primary, onPrimary) { mutableStateOf<CardPreview>(CardPreview.Loading) }
     var lastReady by remember(content, primary, onPrimary) { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember(content, format) { mutableStateOf<Int?>(null) }
+    var status by remember(content, format, style) { mutableStateOf<Int?>(null) }
     var attempt by remember { mutableStateOf(0) }
 
     LaunchedEffect(content) {
@@ -238,11 +241,11 @@ internal fun LyricsExportDialog(
         }
         coverReady = true
     }
-    LaunchedEffect(content, format, coverReady, primary, onPrimary, attempt) {
+    LaunchedEffect(content, format, style, coverReady, primary, onPrimary, attempt) {
         if (coverReady) {
             preview = CardPreview.Loading
             preview = try {
-                renderLyricsCard(context, content, format, cover, primary, onPrimary)
+                renderLyricsCard(context, content, format, cover, primary, onPrimary, style)
                     ?.let {
                         lastReady = it
                         CardPreview.Ready(it)
@@ -282,7 +285,18 @@ internal fun LyricsExportDialog(
 
     val card = preview
     val formatControls: @Composable () -> Unit = {
-        LyricsFormatSelector(format, enabled = !busy, onSelect = { format = it })
+        app.vibra.ui.components.VibraDialogSection(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LyricsFormatSelector(format, enabled = !busy, onSelect = { format = it })
+                LyricsStyleSelector(style, primary = primary, enabled = !busy, onSelect = { style = it })
+            }
+        }
     }
     val artwork: @Composable (Modifier) -> Unit = { modifier ->
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
@@ -429,12 +443,12 @@ private fun LyricsFormatSelector(
     enabled: Boolean,
     onSelect: (LyricsCardFormat) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val haptics = rememberVibraHaptics()
     BoxWithConstraints(
         Modifier.widthIn(max = 284.dp).fillMaxWidth()
-            .background(colors.surfaceContainerHighest, CircleShape)
-            .padding(4.dp).selectableGroup(),
+            .background(Color.White.copy(alpha = 0.06f), CircleShape)
+            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+            .padding(3.dp).selectableGroup(),
     ) {
         val segmentWidth = maxWidth / 2
         val offset by animateDpAsState(
@@ -445,7 +459,7 @@ private fun LyricsFormatSelector(
         Box(Modifier.matchParentSize()) {
             Box(
                 Modifier.offset(x = offset).width(segmentWidth).fillMaxHeight()
-                    .background(colors.secondaryContainer, CircleShape),
+                    .background(VibraNoir.Accent, CircleShape),
             )
         }
         Row {
@@ -453,7 +467,7 @@ private fun LyricsFormatSelector(
                 val selected = format == option
                 val story = option == LyricsCardFormat.Story
                 val ink by animateColorAsState(
-                    if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    if (selected) VibraNoir.OnAccent else VibraNoir.Muted,
                     Liquid.effects(),
                     label = "lyrics format label",
                 )
@@ -483,6 +497,82 @@ private fun LyricsFormatSelector(
 }
 
 @Composable
+private fun LyricsStyleSelector(
+    style: LyricsCardStyle,
+    primary: Color,
+    enabled: Boolean,
+    onSelect: (LyricsCardStyle) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = rememberVibraHaptics()
+    Row(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (option in LyricsCardStyle.entries) {
+            val selected = style == option
+            val labelRes =
+                when (option) {
+                    LyricsCardStyle.Cover -> R.string.vibra_lyrics_style_cover
+                    LyricsCardStyle.Atmosphere -> R.string.vibra_lyrics_style_atmosphere
+                    LyricsCardStyle.Dark -> R.string.vibra_lyrics_style_dark
+                    LyricsCardStyle.Light -> R.string.vibra_lyrics_style_light
+                }
+            val bgColor by animateColorAsState(
+                if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.06f),
+                Liquid.effects(),
+                label = "lyrics style bg",
+            )
+            val ink by animateColorAsState(
+                if (selected) VibraNoir.OnAccent else VibraNoir.Muted,
+                Liquid.effects(),
+                label = "lyrics style label",
+            )
+            Row(
+                modifier =
+                    Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(CircleShape)
+                        .background(bgColor, CircleShape)
+                        .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
+                        .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) {
+                            if (!selected) {
+                                haptics.toggle(true)
+                                onSelect(option)
+                            }
+                        }.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val swatchModifier =
+                    Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, ink.copy(alpha = 0.35f), CircleShape)
+                when (option) {
+                    LyricsCardStyle.Cover -> Box(swatchModifier.background(primary))
+                    LyricsCardStyle.Atmosphere ->
+                        Box(
+                            swatchModifier.background(
+                                Brush.linearGradient(listOf(primary, Color(0xFF141418))),
+                            ),
+                        )
+                    LyricsCardStyle.Dark -> Box(swatchModifier.background(Color(0xFF121215)))
+                    LyricsCardStyle.Light -> Box(swatchModifier.background(Color(0xFFF5F3EF)))
+                }
+                Text(
+                    text = stringResource(labelRes),
+                    color = ink,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LyricsExportAction(
     label: String,
     icon: Int,
@@ -491,24 +581,15 @@ private fun LyricsExportAction(
     enabled: Boolean,
     primary: Boolean,
 ) {
-    val colors = MaterialTheme.colorScheme
-    VibraButton(
+    app.vibra.ui.components.VibraDialogPillButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 56.dp),
+        modifier = modifier,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (primary) colors.primary else colors.surfaceContainerHighest,
-            contentColor = if (primary) colors.onPrimary else colors.onSurface,
-        ),
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        primary = primary,
+        height = 50.dp,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(icon), contentDescription = null, Modifier.size(22.dp))
-            Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
+        Icon(painterResource(icon), contentDescription = null, Modifier.size(18.dp))
+        Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

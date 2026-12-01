@@ -176,65 +176,45 @@ fun PlaybackErrorDialog(
                 usePlatformDefaultWidth = false,
             ),
     ) {
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                modifier =
-                    Modifier
-                        .widthIn(max = PlaybackErrorDialogMaxWidth)
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight),
-                shape = AlertDialogDefaults.shape,
-                color = AlertDialogDefaults.containerColor,
-                tonalElevation = AlertDialogDefaults.TonalElevation,
-            ) {
-                BoxWithConstraints {
-                    val useExpandedLayout =
-                        maxWidth >= PlaybackErrorExpandedMinWidth &&
-                            maxHeight >= PlaybackErrorExpandedMinHeight
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useExpandedLayout =
+                maxWidth >= PlaybackErrorExpandedMinWidth &&
+                    maxHeight >= PlaybackErrorExpandedMinHeight
 
-                    if (useExpandedLayout) {
-                        PlaybackErrorExpandedContent(
-                            title = title,
-                            reason = reason,
-                            detailsLabel = detailsText,
-                            details = details,
-                            retryText = retryText,
-                            closeText = closeText,
-                            copyText = copyText,
-                            loginText = loginText,
-                            showLoginAction = showLoginAction,
-                            onRetry = onRetry,
-                            onClose = onClose,
-                            onCopy = onCopyClick,
-                            onLogin = onLogin,
-                            onNext = onNext,
-                        )
-                    } else {
-                        PlaybackErrorCompactContent(
-                            title = title,
-                            reason = reason,
-                            detailsLabel = detailsText,
-                            details = details,
-                            retryText = retryText,
-                            closeText = closeText,
-                            copyText = copyText,
-                            loginText = loginText,
-                            showLoginAction = showLoginAction,
-                            onRetry = onRetry,
-                            onClose = onClose,
-                            onCopy = onCopyClick,
-                            onLogin = onLogin,
-                            onNext = onNext,
-                        )
-                    }
-                }
+            if (useExpandedLayout) {
+                PlaybackErrorExpandedContent(
+                    title = title,
+                    reason = reason,
+                    detailsLabel = detailsText,
+                    details = details,
+                    retryText = retryText,
+                    closeText = closeText,
+                    copyText = copyText,
+                    loginText = loginText,
+                    showLoginAction = showLoginAction,
+                    onRetry = onRetry,
+                    onClose = onClose,
+                    onCopy = onCopyClick,
+                    onLogin = onLogin,
+                    onNext = onNext,
+                )
+            } else {
+                PlaybackErrorCompactContent(
+                    title = title,
+                    reason = reason,
+                    detailsLabel = detailsText,
+                    details = details,
+                    retryText = retryText,
+                    closeText = closeText,
+                    copyText = copyText,
+                    loginText = loginText,
+                    showLoginAction = showLoginAction,
+                    onRetry = onRetry,
+                    onClose = onClose,
+                    onCopy = onCopyClick,
+                    onLogin = onLogin,
+                    onNext = onNext,
+                )
             }
         }
     }

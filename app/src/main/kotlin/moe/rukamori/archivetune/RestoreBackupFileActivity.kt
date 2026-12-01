@@ -48,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.vibra.backup.ExternalBackupPreview
+import app.vibra.backup.ExternalBackupSource
 import app.vibra.ui.components.VibraDialogButton
 import dagger.hilt.android.AndroidEntryPoint
 import moe.rukamori.archivetune.ui.component.DefaultDialog
@@ -84,6 +86,11 @@ private sealed class BackupScreenState {
         val availableCategories: Set<BackupCategory>,
     ) : BackupScreenState()
 
+    data class ExternalReady(
+        val source: ExternalBackupSource,
+        val preview: ExternalBackupPreview,
+    ) : BackupScreenState()
+
     data class Error(
         val message: String,
     ) : BackupScreenState()
@@ -107,9 +114,15 @@ private fun RestoreBackupFileScreen(
     LaunchedEffect(uri) {
         val result = viewModel.validateBackup(context, uri)
         if (result.isValid) {
-            selectedCategories = result.availableCategories
-            screenState = BackupScreenState.Ready(availableCategories = result.availableCategories)
-            showRestoreDialog = true
+            val externalSource = result.externalSource
+            val externalPreview = result.externalPreview
+            if (externalSource != null && externalPreview != null) {
+                screenState = BackupScreenState.ExternalReady(source = externalSource, preview = externalPreview)
+            } else {
+                selectedCategories = result.availableCategories
+                screenState = BackupScreenState.Ready(availableCategories = result.availableCategories)
+                showRestoreDialog = true
+            }
         } else {
             screenState = BackupScreenState.Error(result.errorMessage ?: context.getString(R.string.restore_corrupted))
         }
@@ -143,6 +156,60 @@ private fun RestoreBackupFileScreen(
             ) {
                 Text(
                     text = state.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        is BackupScreenState.ExternalReady -> {
+            val summaryLine =
+                if (state.preview.playlistCount > 0 || state.preview.historyCount == 0) {
+                    stringResource(
+                        R.string.vibra_external_import_preview_songs_playlists,
+                        state.preview.songCount,
+                        state.preview.playlistCount,
+                    )
+                } else {
+                    stringResource(
+                        R.string.vibra_external_import_preview_songs_history,
+                        state.preview.songCount,
+                        state.preview.historyCount,
+                    )
+                }
+            DefaultDialog(
+                onDismiss = onNavigateBack,
+                title = { Text(stringResource(R.string.vibra_external_import_title, state.source.displayName)) },
+                buttons = {
+                    VibraDialogButton(onClick = onNavigateBack, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                    VibraDialogButton(
+                        primary = true,
+                        onClick = {
+                            screenState = BackupScreenState.Restoring
+                            viewModel.importExternalBackup(
+                                context = context,
+                                uri = uri,
+                                source = state.source,
+                                onFinished = { onNavigateBack() },
+                            )
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text(stringResource(R.string.vibra_external_import_confirm))
+                    }
+                },
+            ) {
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.vibra_external_import_desc),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

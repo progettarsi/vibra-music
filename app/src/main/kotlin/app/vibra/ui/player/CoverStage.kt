@@ -277,8 +277,8 @@ fun Modifier.coverEdgeFade(
 
 /**
  * Colour stops over the cover's height: [colour] of the cover's opacity a (1 across the crisp
- * upper ~68% from the very top edge, then dissolving smoothly across the bottom ~32% into the
- * cover-tinted backdrop — matching the Album & Playlist detail backdrop dissolve).
+ * upper ~86% from the very top edge, then dissolving smoothly across the bottom ~14% into the
+ * Studio A+ OKLCH spatial backdrop).
  */
 private inline fun edgeRamp(colour: (Float) -> Color): Array<Pair<Float, Color>> =
     Array(FadeSteps + 2) { i ->
@@ -291,7 +291,7 @@ private inline fun edgeRamp(colour: (Float) -> Color): Array<Pair<Float, Color>>
         }
     }
 
-/** Upper ~68% stays 100% crisp from the top edge; bottom ~32% dissolves smoothly (Album/Playlist curve). */
+/** Upper ~86% stays 100% crisp from the top edge; bottom ~14% dissolves smoothly (Studio A+). */
 internal fun coverOpacity(fraction: Float): Float = when {
     fraction <= EdgeFadeBottom -> 1f
     else -> smootherstep((1f - fraction) / (1f - EdgeFadeBottom))
@@ -363,11 +363,15 @@ fun CoverExtension(
     modifier: Modifier = Modifier,
     offsetX: () -> Float = { 0f },
     dissolve: () -> Boolean = { true },
+    overlay: () -> Float = { 0f },
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val baked = baker.bitmap(url)
+    val bakedBlurred = baker.blurredBitmap(url)
     var from by remember { mutableStateOf<ImageBitmap?>(null) }
     var to by remember { mutableStateOf(baked) }
+    var fromBlurred by remember { mutableStateOf<ImageBitmap?>(null) }
+    var toBlurred by remember { mutableStateOf(bakedBlurred) }
     val mix = remember { Animatable(1f) }
     val animationsDisabled = LocalAnimationsDisabled.current
     // Decided in the composition that changes the track: the baked image arrives later, when
@@ -377,13 +381,18 @@ fun CoverExtension(
         if (baked == null || baked === to) return@LaunchedEffect
         if (to != null && dissolveThisChange && !animationsDisabled) {
             from = to
+            fromBlurred = toBlurred
             to = baked
+            toBlurred = baker.blurredBitmap(url)
             mix.snapTo(0f)
             mix.animateTo(1f, tween(DissolveMillis, easing = FastOutSlowInEasing))
             from = null
+            fromBlurred = null
         } else {
             from = null
+            fromBlurred = null
             to = baked
+            toBlurred = baker.blurredBitmap(url)
             mix.snapTo(1f)
         }
     }
@@ -399,6 +408,12 @@ fun CoverExtension(
         // The new image fades in over the old one, which stays fully opaque below it.
         from?.let { drawStretched(it) }
         to?.let { drawStretched(it, alpha = mix.value) }
+        // Behind lyrics and queue the whole field is heavily blurred (the cover must not show).
+        val over = overlay()
+        if (over > 0.001f) {
+            fromBlurred?.let { drawStretched(it, alpha = over) }
+            toBlurred?.let { drawStretched(it, alpha = over * mix.value) }
+        }
     }
 }
 
@@ -431,13 +446,18 @@ class BackdropBaker internal constructor(
     private val platformContext: PlatformContext,
 ) {
     private val baked = mutableStateMapOf<String, ImageBitmap>()
+    private val bakedBlurred = mutableStateMapOf<String, ImageBitmap>()
     private val order = ArrayDeque<String>()
     private val mutex = Mutex()
+    private val toneShader = StudioAToneShader()
     private var generation = 0
     private var geometry: Triple<Rect, IntSize, Float>? = null
 
     /** The baked backdrop of [url], or null while it is being made. */
     fun bitmap(url: String?): ImageBitmap? = url?.let { baked[it] }
+
+    /** The same backdrop with every level at full blur (behind lyrics and queue), or null while it is being made. */
+    fun blurredBitmap(url: String?): ImageBitmap? = url?.let { bakedBlurred[it] }
 
     /** Drops every bake if the geometry changed, then bakes [urls] (current track first). */
     suspend fun bake(
@@ -452,6 +472,7 @@ class BackdropBaker internal constructor(
             geometry = nextGeometry
             generation++
             baked.clear()
+            bakedBlurred.clear()
             order.clear()
         }
         val wanted = urls.filterNotNull().distinct()
@@ -463,6 +484,7 @@ class BackdropBaker internal constructor(
         order.filter { it != url }.forEach { other ->
             order.remove(other)
             baked.remove(other)
+            bakedBlurred.remove(other)
         }
     }
 
@@ -476,48 +498,58 @@ class BackdropBaker internal constructor(
         if (baked.containsKey(url)) return
         val started = generation
         val (image, crop) = loadCover(platformContext, url) ?: return
-        val bitmap = mutex.withLock { render(image, crop, slot, size, titleY) }
+        val (bitmap, blurred) = mutex.withLock { render(image, crop, slot, size, titleY, levels = BackdropBlurLevels) to render(image, crop, slot, size, titleY, levels = 1) }
         if (started != generation) return
         // Uploaded to the GPU now, not in the first frame that shows it.
         bitmap.prepareToDraw()
+        blurred.prepareToDraw()
+        bakedBlurred[url] = blurred
         baked[url] = bitmap
         order.addLast(url)
         while (order.size > MaxBakes) {
             val oldest = order.firstOrNull { it !in keep } ?: break
             order.remove(oldest)
             baked.remove(oldest)
+            bakedBlurred.remove(oldest)
         }
     }
 
-    /** Campo continuo, lati uniformi e scurimento, composti una sola volta a [BakeScale]. */
+    /**
+     * Copertina, flusso spaziale 2D a blur graduale e tone mapping OKLCH + velo inferiore
+     * (Studio A+), composti una sola volta a [BakeScale]. Con [levels] = 1 tutto il campo ha il
+     * blur massimo (dietro testi e coda).
+     */
     private suspend fun render(
         image: ImageBitmap,
         crop: CoverCrop,
         slot: Rect,
         size: IntSize,
         titleY: Float,
+        levels: Int,
     ): ImageBitmap {
-        val pictureLayer = graphicsContext.createGraphicsLayer()
+        val pictureLayers = List(levels) { graphicsContext.createGraphicsLayer() }
+        val toneLayer = graphicsContext.createGraphicsLayer()
         val root = graphicsContext.createGraphicsLayer()
         try {
             val small = IntSize((size.width * BakeScale).roundToInt().coerceAtLeast(1), (size.height * BakeScale).roundToInt().coerceAtLeast(1))
             val blur = with(density) { BackdropBlur.toPx() }
             root.record(density, LayoutDirection.Ltr, small) {
                 drawBackdrop(
-                    pictureLayer = pictureLayer,
+                    pictureLayers = pictureLayers,
+                    toneLayer = toneLayer,
+                    toneShader = toneShader,
                     slot = slot,
                     canvas = size.toSize(),
                     surfaceScale = BakeScale,
                     blur = blur,
                     plainTop = crop.plainTop,
-                    plainBottom = crop.plainBottom,
                     topScrim = crop.topScrim,
-                    bottomScrim = crop.bottomScrim,
                     titleY = titleY,
                     topSpread = crop.topSpread,
-                    bottomSpread = crop.bottomSpread,
                     lightTop = crop.lightTop,
                     lightBottom = crop.lightBottom,
+                    veilSource = crop.bottomDominant,
+                    fullField = levels == 1,
                 ) { rect, source ->
                     drawImage(
                         image,
@@ -539,59 +571,141 @@ class BackdropBaker internal constructor(
             }
             return root.toImageBitmap()
         } finally {
-            graphicsContext.releaseGraphicsLayer(pictureLayer)
+            pictureLayers.forEach { graphicsContext.releaseGraphicsLayer(it) }
+            graphicsContext.releaseGraphicsLayer(toneLayer)
             graphicsContext.releaseGraphicsLayer(root)
         }
     }
 }
 
-/** Blur uniforme, espresso nello spazio dello schermo prima del rendering ridotto. */
-internal val BackdropBlur = 48.dp
+/** Blur massimo (a distanza piena dalla copertina), espresso nello spazio dello schermo prima del rendering ridotto. */
+internal val BackdropBlur = 96.dp
+
+/** Piani di blur progressivo Studio A+: raggio (quota di [BackdropBlur]) e fascia sotto la copertina in cui sfumano nel successivo. */
+private val BlurLevelRadius = floatArrayOf(0.10f, 0.28f, 0.58f)
+private val BlurLevelFadeStart = floatArrayOf(-0.02f, 0.06f, 0.20f)
+private val BlurLevelFadeEnd = floatArrayOf(0.12f, 0.26f, 0.48f)
+
+/** Numero di piani di blur che [drawBackdrop] usa: chi lo chiama ne fornisce altrettanti. */
+internal const val BackdropBlurLevels = 4
 
 /**
- * Un campo continuo dai bordi della copertina, composto e sfocato a risoluzione ridotta. [blur] arriva già in
- * pixel: leggere la densità dentro GraphicsLayer.record annidati causa StackOverflow.
- * Copertine e video usano la stessa geometria, senza lettura dei frame dalla GPU.
+ * Lo sfondo Studio A+ sotto la copertina: la copertina resta nitida fino all'86% e intatta,
+ * prosegue in un flusso spaziale 2D a progressive blur (senza riflesso specchiato) e passa in
+ * un unico pass AGSL OKLCH (vibrance +30%, clamp percettivo L ≤ 0.28, velo quasi-flat dal basso
+ * al 64% tinto dal bordo inferiore, micro-dithering OLED). Su API 31–32 usa un fallback OKLab.
+ * [blur] arriva già in pixel: leggere la densità dentro GraphicsLayer.record annidati causa
+ * StackOverflow. Copertine e video usano la stessa geometria, senza lettura dei frame dalla GPU.
  */
 internal fun DrawScope.drawBackdrop(
-    pictureLayer: GraphicsLayer,
+    pictureLayers: List<GraphicsLayer>,
+    toneLayer: GraphicsLayer,
+    toneShader: StudioAToneShader,
     slot: Rect,
     canvas: Size,
     surfaceScale: Float,
     blur: Float,
     plainTop: PlainEdge?,
-    plainBottom: PlainEdge?,
     topScrim: Float,
-    bottomScrim: Float,
     titleY: Float,
     topSpread: Float = 0.2f,
-    bottomSpread: Float = 0.2f,
     lightTop: Boolean = false,
     lightBottom: Boolean = false,
+    veilSource: Color = Color.Black,
+    fullField: Boolean = false,
     picture: DrawScope.(Rect, Rect) -> Unit,
 ) = scale(surfaceScale, Offset.Zero) {
     val small = IntSize((canvas.width * surfaceScale).roundToInt().coerceAtLeast(1), (canvas.height * surfaceScale).roundToInt().coerceAtLeast(1))
-    val radius = blur * surfaceScale
-    pictureLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-    pictureLayer.record(small) {
-        scale(surfaceScale, Offset.Zero) {
-            drawArtworkField(slot, canvas, topSpread, bottomSpread, picture)
+    val last = pictureLayers.lastIndex
+    pictureLayers.forEachIndexed { level, layer ->
+        val radius = blur * surfaceScale * (if (level == last) 1f else BlurLevelRadius[level.coerceAtMost(BlurLevelRadius.lastIndex)])
+        layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+        layer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+        layer.record(small) {
+            scale(surfaceScale, Offset.Zero) {
+                drawArtworkField(slot, canvas, topSpread, picture)
+                // Ogni piano nitido vale dalla copertina in giù e cede al più sfocato; il più sfocato copre tutto.
+                if (level < last) {
+                    drawRect(
+                        Brush.verticalGradient(
+                            colorStops = blurMaskStops(slot, canvas.height, level),
+                            startY = 0f,
+                            endY = canvas.height,
+                        ),
+                        size = canvas,
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
         }
     }
-    scale(1f / surfaceScale, Offset.Zero) { drawLayer(pictureLayer) }
-    drawPlainSides(slot, canvas, plainTop, plainBottom)
-    drawBackdropScrims(
-        slot = slot,
-        canvas = canvas,
-        top = topScrim,
-        bottom = bottomScrim,
-        titleY = titleY,
-        lightTop = lightTop,
-        lightBottom = lightBottom,
-        topColor = if (lightTop) lightScrimColor(plainTop) else Color.Black,
-        bottomColor = if (lightBottom) lightScrimColor(plainBottom) else Color.Black,
-    )
+    val toneEffect =
+        toneShader.buildRenderEffect(
+            surfaceHeight = small.height.toFloat(),
+            slotTop = slot.top * surfaceScale,
+            slotHeight = slot.height * surfaceScale,
+            sourceColor = veilSource,
+            lightBottom = lightBottom,
+            fullField = fullField,
+        )
+    toneLayer.renderEffect = toneEffect
+    toneLayer.record(small) {
+        for (level in last downTo 0) drawLayer(pictureLayers[level])
+        if (plainTop != null) {
+            scale(surfaceScale, Offset.Zero) {
+                drawPlainSides(slot, canvas, plainTop, null)
+            }
+        }
+    }
+    scale(1f / surfaceScale, Offset.Zero) { drawLayer(toneLayer) }
+    if (toneEffect == null) {
+        drawFallbackStudioAVeil(
+            slot = slot,
+            canvas = canvas,
+            source = veilSource,
+            lightBottom = lightBottom,
+            fullField = fullField,
+        )
+    }
+    if (topScrim > 0.001f && slot.top > 0f) {
+        drawBackdropScrims(
+            slot = slot,
+            canvas = canvas,
+            top = topScrim,
+            bottom = 0f,
+            titleY = titleY,
+            lightTop = lightTop,
+            lightBottom = false,
+            topColor = if (lightTop) lightScrimColor(plainTop) else Color.Black,
+        )
+    }
 }
+
+/** Opacità del piano [level]: 0 sopra la copertina, 1 fino all'inizio della sua fascia, poi 0 dove cede al successivo. */
+private fun blurMaskStops(
+    slot: Rect,
+    height: Float,
+    level: Int,
+): Array<Pair<Float, Color>> {
+    val from = slot.bottom + slot.height * BlurLevelFadeStart[level]
+    val to = slot.bottom + slot.height * BlurLevelFadeEnd[level]
+    val ys =
+        buildList {
+            add(0f)
+            if (slot.top > 1f) add(slot.top - 1f)
+            add(slot.top)
+            for (i in 0..FadeSteps) add(from + (to - from) * i / FadeSteps)
+            add(height)
+        }
+    return alphaStops(ys, height) { y -> if (y < slot.top) 0f else 1f - smootherstep((y - from) / (to - from)) }
+}
+
+/**
+ * Il colore con cui il velo inferiore Studio A+ ancora la parte bassa del player: ricavato in
+ * OKLab dal colore predominante del bordo inferiore (scurito a L = 0.13 con chroma preservata,
+ * oppure pastello pulito sulle copertine chiare).
+ */
+internal fun CoverCrop.backdropTint(): Color = studioAVeilColor(bottomDominant, lightBottom)
 
 /** A plain background's colour above and below the cover, reaching under the cover's dissolving edges. */
 private fun DrawScope.drawPlainSides(
@@ -902,8 +1016,8 @@ private const val MaxBakes = 6
 /** Stops per eased ramp (sampled finely enough to look continuous). */
 private const val FadeSteps = 12
 
-/** Where a full-bleed cover starts its silky bottom dissolve into the backdrop (Album/Playlist ~68%). */
-private const val EdgeFadeBottom = 0.68f
+/** Where a full-bleed cover starts its silky bottom dissolve into the Studio A+ backdrop (86%). */
+internal const val EdgeFadeBottom = 0.86f
 
 /** Opacità relativa richiesta da Augusto; lo SVG guida la curva, non una tinta fissa. */
 internal const val BottomScrimOpacity = 0.85f

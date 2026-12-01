@@ -43,7 +43,7 @@
     <string name="vibra_open_profile">Apri il tuo profilo</string>
     <string name="vibra_for_you_explore">Esplora stati d\'animo e generi</string>
     <string name="vibra_on_repeat">I più ascoltati della settimana</string>
-    <string name="vibra_liked_songs_count">Brani preferiti · %1$d</string>
+    <string name="vibra_liked_songs_count">Mi piace · %1$d</string>
     <string name="vibra_library_empty">La tua libreria è ancora vuota. Aggiungi brani ai preferiti, salva album o crea una playlist: li troverai qui, organizzati in base a ciò che ascolti di più.</string>
     <string name="vibra_listening_summary">I tuoi ascolti</string>
     <plurals name="vibra_minutes_this_week">
@@ -258,6 +258,10 @@
     <string name="vibra_lyrics_share_failed">Impossibile aprire la condivisione. Riprova.</string>
     <string name="vibra_lyrics_story_format">Storia 9:16</string>
     <string name="vibra_lyrics_square_format">Quadrato 1:1</string>
+    <string name="vibra_lyrics_style_cover">Copertina</string>
+    <string name="vibra_lyrics_style_atmosphere">Sfocato</string>
+    <string name="vibra_lyrics_style_dark">Scuro</string>
+    <string name="vibra_lyrics_style_light">Chiaro</string>
     <string name="vibra_algo_moment">Per questo momento</string>
     <string name="vibra_algo_discoveries">Scoperte per te</string>
     <string name="vibra_algo_rotation">Di nuovo in rotazione</string>
@@ -401,6 +405,17 @@
     <string name="vibra_artist_follow">Segui</string>
     <string name="vibra_artist_following">Seguito</string>
     <string name="vibra_artist_latest_release">Ultima uscita</string>
+    <string name="vibra_artist_upcoming_release">In arrivo</string>
+    <string name="vibra_artist_upcoming_tomorrow">Domani</string>
+    <string name="vibra_artist_upcoming_album">Album</string>
+    <plurals name="vibra_artist_upcoming_days">
+        <item quantity="one">Tra %d giorno</item>
+        <item quantity="other">Tra %d giorni</item>
+    </plurals>
+    <plurals name="vibra_artist_upcoming_tracks">
+        <item quantity="one">%d brano</item>
+        <item quantity="other">%d brani</item>
+    </plurals>
     <string name="vibra_artist_popular">Popolari</string>
     <string name="vibra_artist_discography">Discografia</string>
     <string name="vibra_artist_more_albums">Altri album</string>
@@ -417,4 +432,18 @@
     <string name="vibra_timer_minutes_compact">%1$dm</string>
     <string name="vibra_timer_hours_minutes_compact">%1$dh %2$dm</string>
     <string name="vibra_queue_cleared">Coda svuotata</string>
+
+    <!-- Import backup esterni -->
+    <string name="vibra_external_import_title">Importa da %1$s</string>
+    <string name="vibra_external_import_confirm">Importa</string>
+    <string name="vibra_external_import_desc">La tua libreria esistente e le impostazioni di Vibra non verranno toccate. Brani, playlist e cronologia di ascolto saranno uniti automaticamente.</string>
+    <string name="vibra_external_import_preview_songs_playlists">Rilevati %1$d brani e %2$d playlist.</string>
+    <string name="vibra_external_import_preview_songs_history">Rilevati %1$d brani e %2$d voci di cronologia ascolti.</string>
+    <string name="vibra_external_import_in_progress">Importazione libreria</string>
+    <string name="vibra_external_import_step_reading">Lettura backup di %1$s…</string>
+    <string name="vibra_external_import_step_merging">Unione nella libreria…</string>
+    <string name="vibra_external_import_success">Importato da %1$s: %2$d nuovi brani, %3$d playlist</string>
+    <string name="vibra_external_import_success_history">Importato da %1$s: %2$d brani, %3$d voci cronologia</string>
+    <string name="vibra_external_import_failed">Impossibile importare il backup</string>
+    <string name="vibra_external_import_too_large">Questo file di backup è troppo grande per essere importato in sicurezza.</string>
 </resources>

@@ -39,7 +39,7 @@
     <string name="filter_community_playlists">Topluluk çalma listeleri</string>
     <string name="filter_featured_playlists">Öne çıkan çalma listeleri</string>
     <string name="no_results_found">Sonuç bulunamadı</string>
-    <string name="other_versions">Diğer sürümler</string>
+    <string name="other_versions">Benzer bir şey</string>
     <string name="liked_songs">Beğenilen şarkılar</string>
     <string name="downloaded_songs">İndirilen şarkılar</string>
     <string name="playlist_is_empty">Çalma listesi boş</string>

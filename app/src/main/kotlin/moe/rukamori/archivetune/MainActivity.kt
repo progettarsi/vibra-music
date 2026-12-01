@@ -624,11 +624,21 @@ class MainActivity : ComponentActivity() {
                 val appHazeState = rememberHazeState()
                 val modalHostState = rememberVibraModalHostState()
                 val queueFlight = remember { QueueFlightController() }
+                val likedSongIdsState =
+                    remember(database) {
+                        database.likedSongIds().map { it.toHashSet() }
+                    }.collectAsStateWithLifecycle(initialValue = emptySet())
+                val downloadsState = downloadUtil.downloads.collectAsStateWithLifecycle()
+                val trackStatusStore =
+                    remember(likedSongIdsState, downloadsState) {
+                        app.vibra.ui.components.VibraTrackStatusStore(likedSongIdsState, downloadsState)
+                    }
 
                 CompositionLocalProvider(
                     LocalVibraHazeState provides appHazeState,
                     LocalVibraModalHost provides modalHostState,
                     LocalQueueFlight provides queueFlight,
+                    app.vibra.ui.components.LocalVibraTrackStatus provides trackStatusStore,
                     LocalHapticFeedback provides customHaptic,
                     LocalAnimationsDisabled provides disableAnimations,
                     LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),

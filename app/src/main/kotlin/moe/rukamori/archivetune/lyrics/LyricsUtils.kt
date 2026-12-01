@@ -701,14 +701,43 @@ object LyricsUtils {
         if (entries.isEmpty()) return entries
         val result = mutableListOf<LyricsEntry>()
         insertIntroInstrumentalIfNeeded(entries, result)
-        result.addAll(entries)
+        var lastVocalEndMs: Long? = null
+        for (entry in entries) {
+            if (!entry.isInstrumental && entry.time >= 0L && entry.text.isNotBlank()) {
+                val prevEnd = lastVocalEndMs
+                if (prevEnd != null) {
+                    val gapMs = entry.time - prevEnd
+                    if (gapMs >= INSTRUMENTAL_GAP_THRESHOLD_MS) {
+                        result.add(
+                            LyricsEntry(
+                                time = prevEnd,
+                                text = "",
+                                isInstrumental = true,
+                                durationMs = gapMs,
+                            ),
+                        )
+                    }
+                }
+                val estimatedEnd = estimatedVocalEndMs(entry)
+                lastVocalEndMs = maxOf(lastVocalEndMs ?: 0L, estimatedEnd)
+            }
+            result.add(entry)
+        }
         insertOutroInstrumentalIfNeeded(entries, songDurationMs, result)
         return result
     }
 
     private const val INSTRUMENTAL_GAP_THRESHOLD_MS = 5000L
     private const val INSTRUMENTAL_INTRO_START_MS = 1000L
+    private const val INSTRUMENTAL_ESTIMATED_LINE_MS = 3000L
     private const val INSTRUMENTAL_OUTRO_VOCAL_TAIL_MS = 2500L
+
+    private fun estimatedVocalEndMs(entry: LyricsEntry): Long =
+        when {
+            entry.durationMs > 0L -> entry.time + entry.durationMs
+            !entry.words.isNullOrEmpty() -> (entry.words.maxOf { it.endTime } * 1000.0).toLong().coerceAtLeast(entry.time)
+            else -> entry.time + INSTRUMENTAL_ESTIMATED_LINE_MS
+        }
 
     private fun insertIntroInstrumentalIfNeeded(
         entries: List<LyricsEntry>,
@@ -735,7 +764,13 @@ object LyricsUtils {
     ) {
         if (songDurationMs <= 0L) return
         val lastVocalEntry = entries.lastOrNull { it.text.isNotBlank() } ?: return
-        val outroStartMs = lastVocalEntry.time + INSTRUMENTAL_OUTRO_VOCAL_TAIL_MS
+        val outroStartMs =
+            when {
+                lastVocalEntry.durationMs > 0L -> lastVocalEntry.time + lastVocalEntry.durationMs
+                !lastVocalEntry.words.isNullOrEmpty() ->
+                    (lastVocalEntry.words.maxOf { it.endTime } * 1000.0).toLong().coerceAtLeast(lastVocalEntry.time)
+                else -> lastVocalEntry.time + INSTRUMENTAL_OUTRO_VOCAL_TAIL_MS
+            }
         val outroDurationMs = songDurationMs - outroStartMs
         if (outroDurationMs < INSTRUMENTAL_GAP_THRESHOLD_MS) return
 

@@ -17,7 +17,7 @@ class CoverExtensionTest {
 
     @Test
     fun cover_keepsArtworkAndSubtitlesSharpInsideTheSquare() {
-        for (fraction in listOf(0f, 0.08f, 0.25f, 0.5f, 0.68f)) {
+        for (fraction in listOf(0f, 0.08f, 0.25f, 0.5f, 0.68f, 0.86f)) {
             assertEquals("content at $fraction", 1f, coverOpacity(fraction), 0.001f)
         }
         assertEquals(0f, coverOpacity(1f), 0.001f)
@@ -90,16 +90,66 @@ class CoverExtensionTest {
         assertEquals(0f, coverOpacity(1f), 0f)
         assertEquals(0f, coverOpacity(1.2f), 0f)
 
-        for (i in 0..68) {
+        for (i in 0..86) {
             assertEquals(1f, coverOpacity(i / 100f), 0.0001f)
         }
         var prevBottom = 1f
-        for (i in 1..31) {
-            val f = 0.68f + i * 0.01f
+        for (i in 1..13) {
+            val f = 0.86f + i * 0.01f
             val v = coverOpacity(f)
             assertTrue("bottom fade should fall strictly at $f", v < prevBottom)
             prevBottom = v
         }
+    }
+
+    @Test
+    fun spatialFlow_startsAtBottomEdgeWithoutMirroring() {
+        val start = spatialFlowSource(0f)
+        assertEquals(1f, start.bottom, 0.0001f)
+        assertEquals(0f, start.left, 0.0001f)
+        assertEquals(1f, start.right, 0.0001f)
+        assertTrue(start.top < start.bottom && start.top >= 0.9f)
+
+        var prevBottom = start.bottom
+        for (i in 1..20) {
+            val s = spatialFlowSource(i / 20f)
+            assertTrue(s.left >= 0f && s.right <= 1f && s.width > 0.8f)
+            assertTrue(s.top >= 0f && s.bottom <= prevBottom + 0.0001f && s.height > 0.02f)
+            prevBottom = s.bottom
+        }
+    }
+
+    @Test
+    fun studioAVeil_risesMonotonicallyFromStartToEndAndClampsAtMaxOpacity() {
+        assertEquals(0f, studioAVeilAlphaAt(0f, height), 0.0001f)
+        assertEquals(0f, studioAVeilAlphaAt(height * StudioAVeilStartFraction, height), 0.0001f)
+        var prev = 0f
+        for (i in 44..100) {
+            val a = studioAVeilAlphaAt(height * (i / 100f), height)
+            assertTrue("veil dropped at $i%", a >= prev - 1e-6f)
+            prev = a
+        }
+        assertEquals(StudioAVeilAlpha, studioAVeilAlphaAt(height * StudioAVeilEndFraction, height), 0.001f)
+        assertEquals(StudioAVeilAlpha, studioAVeilAlphaAt(height, height), 0.001f)
+    }
+
+    @Test
+    fun studioAToneMap_preservesWhiteContrastAndChromaOnHarshColors() {
+        val whitePixel = androidx.compose.ui.graphics.Color.White
+        val cobalt = androidx.compose.ui.graphics.Color(0.08f, 0.27f, 0.79f)
+        val acidYellow = androidx.compose.ui.graphics.Color(0.66f, 0.90f, 0f)
+
+        // Pure white strip behind title must clamp below target lightness so white ink stays WCAG >= 7:1
+        val clampedWhite = toneMapPixelStudioA(whitePixel, cobalt, zoneT = 1f, bottomT = 1f, veilMix = 0.4f, lightBottom = false)
+        assertTrue("Expected white patch darkened in OKLab, got $clampedWhite", colorToOkLab(clampedWhite).l <= StudioAMaxOklchL + 0.01f)
+
+        // Electric blue keeps real chromatic presence (blue stays dominant, not crushed to pitch black)
+        val deepBlue = toneMapPixelStudioA(cobalt, cobalt, zoneT = 1f, bottomT = 1f, veilMix = StudioAVeilAlpha, lightBottom = false)
+        assertTrue("Expected blue hue preserved, got $deepBlue", deepBlue.blue > deepBlue.red * 2f && deepBlue.blue > 0.14f)
+
+        // Acid yellow stays rich green-lime instead of grey/brown mud
+        val deepLime = toneMapPixelStudioA(acidYellow, acidYellow, zoneT = 1f, bottomT = 1f, veilMix = StudioAVeilAlpha, lightBottom = false)
+        assertTrue("Expected lime hue preserved, got $deepLime", deepLime.green > deepLime.blue * 2f)
     }
 
     @Test

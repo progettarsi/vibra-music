@@ -27,7 +27,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.common.collect.ImmutableList
 import dagger.hilt.android.lifecycle.HiltViewModel
+import app.vibra.backup.DetectedBackup
+import app.vibra.backup.ExternalBackupPreview
+import app.vibra.backup.ExternalBackupReader
+import app.vibra.backup.ExternalBackupSource
+import app.vibra.backup.ExternalLibraryMerger
+import app.vibra.backup.InvalidBackupReason
 import app.vibra.backup.RestoreTransaction
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -104,7 +111,12 @@ data class BackupValidationResult(
     val isValid: Boolean,
     val availableCategories: Set<BackupCategory>,
     val errorMessage: String?,
-)
+    val externalSource: ExternalBackupSource? = null,
+    val externalPreview: ExternalBackupPreview? = null,
+) {
+    val isExternalImport: Boolean
+        get() = externalSource != null
+}
 
 sealed interface ScheduledBackupScreenState {
     data object Loading : ScheduledBackupScreenState
@@ -1019,75 +1031,179 @@ class BackupRestoreViewModel
             return songs
         }
 
+        fun importExternalBackup(
+            context: Context,
+            uri: Uri,
+            source: ExternalBackupSource,
+            onFinished: ((Boolean) -> Unit)? = null,
+        ) {
+            if (restoreJob?.isActive == true || manualBackupJob?.isActive == true) return
+            restoreJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    backupOperationCoordinator.withLock {
+                        val title = context.getString(R.string.vibra_external_import_in_progress)
+                        val workDir = File(context.cacheDir, "vibra-external-import-${UUID.randomUUID()}")
+                        try {
+                            emitProgress(
+                                title = title,
+                                step = context.getString(R.string.vibra_external_import_step_reading, source.displayName),
+                                percent = 15,
+                                indeterminate = true,
+                            )
+                            val stagedFile = copyUriToTempFile(context, uri, workDir)
+                                ?: throw IllegalStateException(context.getString(R.string.restore_file_not_found))
+
+                            val snapshot = ExternalBackupReader.readExternalSnapshot(stagedFile, workDir)
+
+                            emitProgress(
+                                title = title,
+                                step = context.getString(R.string.vibra_external_import_step_merging),
+                                percent = 65,
+                                indeterminate = true,
+                            )
+                            val summary =
+                                database.withTransaction {
+                                    ExternalLibraryMerger.merge(
+                                        db = database.openHelper.writableDatabase,
+                                        snapshot = snapshot,
+                                    )
+                                }
+
+                            val totalSongsTouched = summary.songsAdded + summary.songsUpdated
+                            val historyTouched = summary.eventsAdded + summary.playCountsMerged
+                            val msg =
+                                if (summary.playlistsImported > 0 || historyTouched == 0) {
+                                    context.getString(
+                                        R.string.vibra_external_import_success,
+                                        summary.source.displayName,
+                                        summary.songsAdded,
+                                        summary.playlistsImported,
+                                    )
+                                } else {
+                                    context.getString(
+                                        R.string.vibra_external_import_success_history,
+                                        summary.source.displayName,
+                                        totalSongsTouched,
+                                        historyTouched,
+                                    )
+                                }
+                            _backupEvent.tryEmit(msg)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                onFinished?.invoke(true)
+                            }
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (e: Exception) {
+                            reportException(e)
+                            val msg = context.getString(R.string.vibra_external_import_failed)
+                            _backupEvent.tryEmit(msg)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                onFinished?.invoke(false)
+                            }
+                        } finally {
+                            _backupRestoreProgress.value = null
+                            workDir.deleteRecursively()
+                        }
+                    }
+                }
+        }
+
+        private fun copyUriToTempFile(
+            context: Context,
+            uri: Uri,
+            workDir: File,
+        ): File? {
+            val stream = context.applicationContext.contentResolver.openInputStream(uri) ?: return null
+            workDir.mkdirs()
+            val target = File(workDir, "backup.input")
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            stream.use { input ->
+                target.outputStream().buffered().use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_IMPORT_FILE_BYTES) {
+                            throw IllegalStateException(context.getString(R.string.vibra_external_import_too_large))
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            return target
+        }
+
         suspend fun validateBackup(
             context: Context,
             uri: Uri,
         ): BackupValidationResult =
             withContext(Dispatchers.IO) {
+                val workDir = File(context.cacheDir, "vibra-backup-inspect-${UUID.randomUUID()}")
                 try {
-                    val stream =
-                        context.applicationContext.contentResolver.openInputStream(uri)
-                    if (stream == null) {
-                        return@withContext BackupValidationResult(
-                            isValid = false,
-                            availableCategories = emptySet(),
-                            errorMessage = context.getString(R.string.restore_file_not_found),
-                        )
-                    }
-                    stream.use { inputStream ->
-                        val zipStream = inputStream.zipInputStream()
-                        val entryNames = mutableSetOf<String>()
-                        zipStream.use { zip ->
-                            var entry = zip.nextEntry
-                            while (entry != null) {
-                                entryNames.add(entry.name)
-                                entry = zip.nextEntry
-                            }
-                        }
-                        if (entryNames.isEmpty()) {
-                            return@withContext BackupValidationResult(
+                    val stagedFile =
+                        copyUriToTempFile(context, uri, workDir)
+                            ?: return@withContext BackupValidationResult(
                                 isValid = false,
                                 availableCategories = emptySet(),
-                                errorMessage = context.getString(R.string.restore_invalid_file),
+                                errorMessage = context.getString(R.string.restore_file_not_found),
+                            )
+
+                    when (val detected = ExternalBackupReader.inspect(stagedFile, workDir)) {
+                        is DetectedBackup.NativeVibra -> {
+                            BackupValidationResult(
+                                isValid = true,
+                                availableCategories =
+                                    detected.availableCategories
+                                        .mapTo(linkedSetOf()) { BackupCategory.valueOf(it.name) },
+                                errorMessage = null,
                             )
                         }
-                        val categories = mutableSetOf<BackupCategory>()
-                        val hasSettings = SETTINGS_XML_FILENAME in entryNames || SETTINGS_FILENAME in entryNames
-                        val hasDb = entryNames.any { it.startsWith(InternalDatabase.DB_NAME) }
-                        if (hasSettings) {
-                            categories.add(BackupCategory.SETTINGS)
-                            categories.add(BackupCategory.ACCOUNT)
+
+                        is DetectedBackup.External -> {
+                            BackupValidationResult(
+                                isValid = true,
+                                availableCategories = setOf(BackupCategory.LIBRARY),
+                                errorMessage = null,
+                                externalSource = detected.source,
+                                externalPreview = detected.preview,
+                            )
                         }
-                        if (hasDb) {
-                            categories.add(BackupCategory.LIBRARY)
-                            categories.add(BackupCategory.DOWNLOADS)
-                        }
-                        if (categories.isEmpty()) {
-                            return@withContext BackupValidationResult(
+
+                        is DetectedBackup.Invalid -> {
+                            val errorMsg =
+                                when (detected.reason) {
+                                    InvalidBackupReason.FILE_NOT_FOUND -> context.getString(R.string.restore_file_not_found)
+                                    InvalidBackupReason.UNSUPPORTED_FORMAT -> context.getString(R.string.restore_invalid_file)
+                                    InvalidBackupReason.MISSING_CONTENT -> context.getString(R.string.restore_missing_content)
+                                    InvalidBackupReason.TOO_LARGE -> context.getString(R.string.vibra_external_import_too_large)
+                                    InvalidBackupReason.CORRUPTED -> context.getString(R.string.restore_corrupted)
+                                }
+                            BackupValidationResult(
                                 isValid = false,
                                 availableCategories = emptySet(),
-                                errorMessage = context.getString(R.string.restore_missing_content),
+                                errorMessage = errorMsg,
                             )
                         }
-                        BackupValidationResult(
-                            isValid = true,
-                            availableCategories = categories,
-                            errorMessage = null,
-                        )
                     }
                 } catch (e: Exception) {
                     reportException(e)
                     BackupValidationResult(
                         isValid = false,
                         availableCategories = emptySet(),
-                        errorMessage = context.getString(R.string.restore_corrupted),
+                        errorMessage = e.message ?: context.getString(R.string.restore_corrupted),
                     )
+                } finally {
+                    workDir.deleteRecursively()
                 }
             }
 
         companion object {
             const val SETTINGS_FILENAME = "settings.preferences_pb"
             const val SETTINGS_XML_FILENAME = BackupArchiveRepository.SETTINGS_XML_FILENAME
+            private const val MAX_IMPORT_FILE_BYTES = 600L * 1024L * 1024L
 
             val ACCOUNT_PREF_KEYS: Set<String> = BackupArchiveRepository.ACCOUNT_PREFERENCE_KEYS
         }

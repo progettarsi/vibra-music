@@ -155,10 +155,13 @@ class PlaybackPositionState internal constructor(
     }
 
     /** Updates [progress] immediately on user seek to prevent a 1-frame snap-back before ExoPlayer reports the new position. */
-    fun updateOptimistic(positionMs: Long) {
-        val duration = progress.durationMs
+    fun updateOptimistic(
+        positionMs: Long,
+        fallbackDurationMs: Long = 0L,
+    ) {
+        val duration = if (progress.durationMs > 0L) progress.durationMs else fallbackDurationMs
         val clamped = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
-        progress = progress.copy(positionMs = clamped)
+        progress = progress.copy(positionMs = clamped, durationMs = duration)
     }
 
     private fun sample() =
@@ -185,7 +188,15 @@ fun rememberPlaybackPosition(
                 if (!activeNow) return@collectLatest
                 val listener = object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) {
-                        if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) state.resample()
+                        if (events.containsAny(
+                                Player.EVENT_POSITION_DISCONTINUITY,
+                                Player.EVENT_TIMELINE_CHANGED,
+                                Player.EVENT_PLAYBACK_STATE_CHANGED,
+                                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                            )
+                        ) {
+                            state.resample()
+                        }
                     }
                 }
                 player.addListener(listener)

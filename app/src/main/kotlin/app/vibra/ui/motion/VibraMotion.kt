@@ -48,6 +48,14 @@ object VibraMotion {
     fun <T> dialogSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 1500f)
 
+    /** Smooth critically-damped spring for bottom-anchored modal popups & sheets. */
+    fun <T> sheetSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.94f, stiffness = 460f)
+
+    /** Faster exit spring so closing popups feels decisive and never drags. */
+    fun <T> sheetExitSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 680f)
+
     fun <T> flySpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 200f)
 

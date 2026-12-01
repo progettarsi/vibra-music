@@ -568,7 +568,7 @@ class MediaLibrarySessionCallback
                                     ),
                                     queueMediaItem(
                                         MusicService.LIKED,
-                                        context.getString(R.string.liked_songs),
+                                        context.getString(R.string.liked),
                                         null,
                                         drawableUri(R.drawable.favorite),
                                     ),
@@ -613,7 +613,7 @@ class MediaLibrarySessionCallback
                         MusicService.LIBRARY -> listOf(
                             queueMediaItem(
                                 MusicService.LIKED,
-                                context.getString(R.string.liked_songs),
+                                context.getString(R.string.liked),
                                 null,
                                 drawableUri(R.drawable.favorite),
                             ),
@@ -810,7 +810,7 @@ class MediaLibrarySessionCallback
                             listOf(
                                 queueMediaItem(
                                     "${MusicService.PLAYLIST}/${PlaylistEntity.LIKED_PLAYLIST_ID}",
-                                    context.getString(R.string.liked_songs),
+                                    context.getString(R.string.liked),
                                     context.resources.getQuantityString(
                                         R.plurals.n_song,
                                         likedSongCount,
@@ -1065,7 +1065,7 @@ class MediaLibrarySessionCallback
                         LibraryResult.ofItem(
                             queueMediaItem(
                                 MusicService.LIKED,
-                                context.getString(R.string.liked_songs),
+                                context.getString(R.string.liked),
                                 null,
                                 drawableUri(R.drawable.favorite),
                                 MediaMetadata.MEDIA_TYPE_PLAYLIST,
@@ -1691,7 +1691,7 @@ class MediaLibrarySessionCallback
                     val count = database.likedSongsCount().first()
                     queueMediaItem(
                         "${MusicService.PLAYLIST}/$playlistId",
-                        context.getString(R.string.liked_songs),
+                        context.getString(R.string.liked),
                         context.resources.getQuantityString(R.plurals.n_song, count, count),
                         drawableUri(R.drawable.favorite),
                         MediaMetadata.MEDIA_TYPE_PLAYLIST,

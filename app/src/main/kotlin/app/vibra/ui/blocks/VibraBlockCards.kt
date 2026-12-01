@@ -111,6 +111,7 @@ data class SongEntry(
     val isActive: Boolean = false,
     /** An artist in a mixed list: round artwork instead of the square cover. */
     val circular: Boolean = false,
+    val isExplicit: Boolean = false,
 )
 
 /** A cookie beside the For You blob: a dedicated mix, started with one tap. */
@@ -424,7 +425,13 @@ fun SongsBlock(
                             modifier = Modifier.fillMaxSize(),
                         )
                     },
-                    subtitle = { RowSubtitleText(song.subtitle) },
+                    subtitle = {
+                        app.vibra.ui.components.VibraTrackSubtitleRow(
+                            subtitle = song.subtitle,
+                            songId = if (song.circular) null else song.key,
+                            isExplicit = song.isExplicit,
+                        )
+                    },
                     trailing = { if (size != BlockSize.Small) song.duration?.let { RowDurationText(it) } },
                     bounceOnTap = true,
                     interactionModifier = Modifier.combinedClickable(onClick = song.onClick, onLongClick = song.onLongClick),

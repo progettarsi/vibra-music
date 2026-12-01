@@ -116,7 +116,6 @@ internal data class PageOrigin(
     val hostId: String,
     val window: IntSize,
     val corners: WindowCornerPixels = WindowCornerPixels.uniform(cornerPx),
-    val fullPill: Boolean = false,
 )
 
 /** A page's part in the transition it last joined: the page that moves, or the one beneath. */
@@ -184,7 +183,6 @@ class PageMotion {
                 initialProgress = if (returning) 1f else 0f,
                 originCornerPx = origin.cornerPx,
                 originCorners = origin.corners,
-                fullPillOrigin = origin.fullPill,
                 returning = returning,
             ).also { session ->
                 if (previousProgress != null) session.progress = previousProgress
@@ -324,7 +322,6 @@ class PageMotion {
                 hostId = fromId,
                 window = window,
                 corners = resolvedCorners,
-                fullPill = source.fullPill(),
             )
         }
             ?: if (toIsSearchResults) null else takeTapOrigin(hostId = fromId)
@@ -681,7 +678,12 @@ private fun GraphicsLayerScope.poseContainer(
 
         role.style == PageStyle.Origin && origin != null -> {
             val rect = PagePose.originRect(origin.bounds.translate(-windowOffset), size, progress)
-            shape = RoundedRectClip(rect, screenCorners, origin.corners, progress, origin.fullPill)
+            shape = RoundedRectClip(
+                rect,
+                screenCorners,
+                origin.corners,
+                PagePose.cornerProgress(progress),
+            )
             clip = true
             alpha = PagePose.originDissolveAlpha(progress)
         }
@@ -725,7 +727,6 @@ private class RoundedRectClip(
     private val corners: WindowCornerPixels,
     private val from: WindowCornerPixels = WindowCornerPixels.uniform(0f),
     private val progress: Float = 1f,
-    private val fullPillOrigin: Boolean = false,
 ) : Shape {
     override fun createOutline(
         size: Size,
@@ -735,7 +736,7 @@ private class RoundedRectClip(
         if (rect.width <= 0f || rect.height <= 0f) {
             RectangleShape.createOutline(Size.Zero, layoutDirection, density)
         } else {
-            Outline.Rounded(corners.roundRect(rect, from, progress, fullPillOrigin))
+            Outline.Rounded(corners.roundRect(rect, from, progress))
         }
 }
 
@@ -744,6 +745,9 @@ private class RoundedRectClip(
  * (0 = away, 1 = at rest), so they can be tested and shared by both pages of a transition.
  */
 internal object PagePose {
+    /** Progress at which corners finish morphing from the origin shape to the physical display corners. */
+    const val CornerMorphEnd = 0.85f
+
     /** Distance (fraction of the width) a pushed page travels from/to the right. */
     const val PushTravel = 0.25f
 
@@ -793,6 +797,14 @@ internal object PagePose {
         stop: Float,
         fraction: Float,
     ): Float = start + (stop - start) * fraction
+
+    /**
+     * Corner radii morph smoothly from the origin element's shape to the physical display shape,
+     * reaching the display curvature at [CornerMorphEnd] so the final settle frames match the
+     * bezel cleanly. Using pose progress makes the same curve run backwards when the page closes.
+     */
+    fun cornerProgress(progress: Float): Float =
+        (progress.coerceIn(0f, 1f) / CornerMorphEnd).coerceIn(0f, 1f)
 
     /** The container of a page between its [origin] (0) and the full [page] (1). */
     fun originRect(

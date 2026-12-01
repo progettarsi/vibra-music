@@ -57,21 +57,18 @@ data class WindowCornerPixels(val topLeft: Float, val topRight: Float, val botto
 
     /**
      * Interpolates per-corner radii from an origin element's exact corners [from] to the window's
-     * display corners. When [fullPillOrigin] is true (e.g. a circular Artist card or full pill),
-     * the origin corner tracks 50% of the shrinking rect's shorter side so the closing frame
-     * morphs smoothly into a true 100% circle/pill instead of staying boxy until the final frame.
+     * display corners. Clamps to half the rect's shorter side so small containers never acquire
+     * overlapping corner arcs, while circular/pill origins (whose [from] already equals half their
+     * resting shorter side) morph monotonically into the display corners without inflating mid-flight.
      */
     fun roundRect(
         rect: Rect,
         from: WindowCornerPixels,
         progress: Float = 1f,
-        fullPillOrigin: Boolean = false,
     ): RoundRect {
         val limit = minOf(rect.width, rect.height).coerceAtLeast(0f) / 2f
-        fun corner(start: Float, end: Float): CornerRadius {
-            val effectiveStart = if (fullPillOrigin) limit else start
-            return CornerRadius((effectiveStart + (end - effectiveStart) * progress).coerceIn(0f, limit))
-        }
+        fun corner(start: Float, end: Float): CornerRadius =
+            CornerRadius((start + (end - start) * progress).coerceIn(0f, limit))
         return RoundRect(
             rect.left,
             rect.top,
@@ -85,6 +82,8 @@ data class WindowCornerPixels(val topLeft: Float, val topRight: Float, val botto
     }
 
     companion object {
+        val Zero = WindowCornerPixels(0f, 0f, 0f, 0f)
+
         fun uniform(radiusPx: Float): WindowCornerPixels =
             WindowCornerPixels(radiusPx, radiusPx, radiusPx, radiusPx)
     }
@@ -111,7 +110,7 @@ internal fun rememberDeviceCorners(): DeviceCorners {
         val contentRoot = view.rootView.findViewById<View>(android.R.id.content)
         fun refresh() { corners = readDeviceCorners(view, density) }
         fun refreshWindow(insets: WindowInsets?) {
-            val window = readWindowCorners(insets, density)
+            val window = readWindowCorners(insets, density, corners.displayRadiiPx)
             if (window != corners.window) corners = corners.copy(window = window)
         }
         val attach = object : View.OnAttachStateChangeListener {
@@ -168,12 +167,22 @@ private val CornerPositions = intArrayOf(
 private fun readDeviceCorners(view: View, density: Density): DeviceCorners {
     val display = view.display
     val radii = display?.let { CornerPositions.map { position -> it.getRoundedCorner(position)?.radius } }.orEmpty()
-    return DeviceCorners(radii, readWindowCorners(view.rootWindowInsets, density))
+    return DeviceCorners(radii, readWindowCorners(view.rootWindowInsets, density, radii))
 }
 
 @androidx.annotation.RequiresApi(31)
-private fun readWindowCorners(insets: WindowInsets?, density: Density): WindowCornerRadii {
-    if (insets == null) return WindowCornerRadii()
-    fun at(position: Int) = with(density) { (insets.getRoundedCorner(position)?.radius ?: 0).toDp() }
-    return WindowCornerRadii(at(CornerPositions[0]), at(CornerPositions[1]), at(CornerPositions[2]), at(CornerPositions[3]))
+private fun readWindowCorners(
+    insets: WindowInsets?,
+    density: Density,
+    displayRadiiPx: List<Int?>,
+): WindowCornerRadii {
+    fun at(index: Int): Dp {
+        // Match the physical screen exactly. Window insets can report a smaller app-window
+        // radius; use them only on displays that do not expose physical corner geometry.
+        val radiusPx = displayRadiiPx.getOrNull(index)
+            ?: insets?.getRoundedCorner(CornerPositions[index])?.radius
+            ?: 0
+        return with(density) { radiusPx.toDp() }
+    }
+    return WindowCornerRadii(at(0), at(1), at(2), at(3))
 }

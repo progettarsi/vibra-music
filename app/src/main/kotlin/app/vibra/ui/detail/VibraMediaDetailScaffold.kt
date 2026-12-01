@@ -8,7 +8,11 @@
 package app.vibra.ui.detail
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -63,6 +68,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -76,18 +83,23 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.vibra.canvas.TitleLogo
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraSkeletonBox
+import app.vibra.ui.components.rememberSkeletonAlpha
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraCollapsibleGlassPillButton
 import app.vibra.ui.components.VibraCollapsibleHeaderState
@@ -108,6 +120,7 @@ import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
+import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 
@@ -162,6 +175,9 @@ fun VibraMediaDetailScaffold(
     listState: LazyListState,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    titleLogo: TitleLogo? = null,
+    motionVideoUrl: String? = null,
+    motionFallbackUrl: String? = null,
     onBackLongClick: (() -> Unit)? = null,
     subtitle: String? = null,
     annotatedSubtitle: AnnotatedString? = null,
@@ -214,8 +230,19 @@ fun VibraMediaDetailScaffold(
         // Full-bleed 1:1 square cover from top of screen (y = 0) down to the subtitle baseline;
         // compact, dense title/subtitle/actions block sits right beneath without cropping the cover.
         val coverHeight = viewportWidth.coerceIn(320.dp, 412.dp)
-        val heroHeight = (coverHeight - topPadding + 52.dp).coerceAtLeast(308.dp)
-        val morphDistance = (heroHeight - compactHeight).coerceAtLeast(160.dp)
+        val baseHeroHeight = (coverHeight - topPadding + 52.dp).coerceAtLeast(308.dp)
+        val morphDistance = (baseHeroHeight - compactHeight).coerceAtLeast(160.dp)
+        // When a title logo is present, the whole hero text stack (logo, subtitle, actions) sits slightly
+        // lower so the logo lands mid-way through the cover fade, where it reads best. The feed spacer
+        // grows by the same amount, so the gap above the tracklist is unchanged.
+        val animationsDisabledForLogo = LocalAnimationsDisabled.current
+        val logoHeroDrop by animateFloatAsState(
+            targetValue = if (titleLogo?.bitmap != null) 26f else 0f,
+            animationSpec = tween(durationMillis = if (animationsDisabledForLogo) 0 else 480, easing = FastOutSlowInEasing),
+            label = "albumLogoHeroDrop",
+        )
+        val heroHeight = baseHeroHeight + logoHeroDrop.dp
+        val spacerMorphDistance = morphDistance + logoHeroDrop.dp
 
         val headerState =
             rememberVibraCollapsibleHeaderState(
@@ -254,6 +281,8 @@ fun VibraMediaDetailScaffold(
                         scrollProgress = { if (inNormalHeroMode) headerState.progress.coerceIn(0f, 1f) else 1f },
                         fallbackIcon = fallbackIcon,
                         isLoading = isLoading,
+                        motionVideoUrl = motionVideoUrl,
+                        motionFallbackUrl = motionFallbackUrl,
                     )
                 }
 
@@ -275,7 +304,9 @@ fun VibraMediaDetailScaffold(
                             heroHeight = heroHeight,
                             subtitle = subtitle,
                             annotatedSubtitle = annotatedSubtitle,
+                            hasLogo = titleLogo?.bitmap != null,
                             headerState = headerState,
+                            isLoading = isLoading,
                             showActionRow = showHero && !isLoading,
                             onPlay = onPlay,
                             onShuffle = onShuffle,
@@ -291,7 +322,13 @@ fun VibraMediaDetailScaffold(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .then(travelMod),
+                                .then(travelMod)
+                                .vibraBlurRevealOnChange(
+                                    triggerKey = isLoading,
+                                    maxBlur = VibraRevealTokens.CrossfadeBlur,
+                                    drift = VibraRevealTokens.DefaultDrift,
+                                    durationMs = VibraRevealTokens.CrossfadeDurationMs,
+                                ),
                     ) {
                         VibraVirtualizedGlassGroupBackdrop(
                             listState = listState,
@@ -322,7 +359,7 @@ fun VibraMediaDetailScaffold(
                                                 .vibraCollapsibleHeaderSpacer(
                                                     state = headerState,
                                                     compactHeight = compactHeight,
-                                                    morphDistance = morphDistance,
+                                                    morphDistance = spacerMorphDistance,
                                                 ),
                                         )
                                     } else {
@@ -370,6 +407,7 @@ fun VibraMediaDetailScaffold(
                                 heroHeight = heroHeight,
                                 tintedBackColor = tintedBackColor,
                                 title = title,
+                                titleLogo = titleLogo,
                                 hasSubtitle = isLoading || !subtitle.isNullOrBlank() || (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty()),
                                 thumbnailUrl = primaryArtUrl,
                                 fallbackIcon = fallbackIcon,
@@ -417,7 +455,9 @@ private fun MediaDetailBehindHeroContent(
     heroHeight: Dp,
     subtitle: String?,
     annotatedSubtitle: AnnotatedString?,
+    hasLogo: Boolean,
     headerState: VibraCollapsibleHeaderState,
+    isLoading: Boolean,
     showActionRow: Boolean,
     onPlay: (() -> Unit)?,
     onShuffle: (() -> Unit)?,
@@ -436,103 +476,170 @@ private fun MediaDetailBehindHeroContent(
 
     val hasSubtitle = !subtitle.isNullOrBlank() || (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty())
     val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
-    val heroInteractive by remember(headerState) {
-        derivedStateOf { headerState.progress < 0.08f }
+    val heroInteractive by remember(headerState, isLoading) {
+        derivedStateOf { !isLoading && headerState.progress < 0.08f }
     }
+    val skeletonAlpha = rememberSkeletonAlpha()
 
     Box(modifier = modifier.fillMaxWidth()) {
-        if (hasSubtitle) {
-            val subtitleMod =
+        val subtitleState =
+            when {
+                annotatedSubtitle != null && annotatedSubtitle.isNotEmpty() ->
+                    DetailHeroSubtitleState.Annotated(annotatedSubtitle, centered = hasLogo)
+
+                !subtitle.isNullOrBlank() -> DetailHeroSubtitleState.Plain(subtitle, centered = hasLogo)
+                isLoading -> DetailHeroSubtitleState.Loading
+                else -> DetailHeroSubtitleState.Empty
+            }
+        Box(
+            modifier =
                 Modifier
-                    .widthIn(max = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp))
+                    .fillMaxWidth()
+                    .padding(horizontal = VibraDimens.Gutter)
                     .offset {
                         val t = scrollProgress()
-                        IntOffset(gutterPx.roundToInt(), lerpFloat(subtitleStartY, subtitleEndY, t).roundToInt())
+                        IntOffset(0, lerpFloat(subtitleStartY, subtitleEndY, t).roundToInt())
                     }.graphicsLayer {
                         val t = scrollProgress()
                         alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
-                    }
+                    },
+        ) {
+            val subtitleShadowBlurPx = with(density) { 5.dp.toPx() }.coerceAtMost(16f)
             val subStyle =
                 MaterialTheme.typography.bodySmall.copy(
                     fontSize = 12.5.sp,
                     lineHeight = 16.sp,
                     fontWeight = FontWeight.Medium,
-                    shadow = Shadow(color = Color.Black.copy(alpha = 0.40f), offset = Offset(0f, 1f), blurRadius = 8f),
+                    shadow = Shadow(color = Color.Black.copy(alpha = 0.18f), offset = Offset(0f, 1f), blurRadius = subtitleShadowBlurPx),
                 )
-            if (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty()) {
-                Text(
-                    text = annotatedSubtitle,
-                    style = subStyle,
-                    color = VibraNoir.Accent.copy(alpha = 0.86f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = subtitleMod,
-                )
-            } else if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = subStyle,
-                    color = VibraNoir.Accent.copy(alpha = 0.86f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = subtitleMod,
-                )
+            VibraAutoDjBlurCrossfade(
+                targetState = subtitleState,
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart,
+                maxBlur = VibraRevealTokens.SubtleBlur,
+                drift = VibraRevealTokens.SubtleDrift,
+                durationMs = VibraRevealTokens.RevealDurationMs,
+            ) { state ->
+                when (state) {
+                    DetailHeroSubtitleState.Empty -> Unit
+                    DetailHeroSubtitleState.Loading -> {
+                        VibraSkeletonBox(
+                            shape = CircleShape,
+                            alpha = skeletonAlpha * 0.45f,
+                            modifier = Modifier.width(132.dp).height(13.dp),
+                        )
+                    }
+
+                    is DetailHeroSubtitleState.Annotated -> {
+                        Text(
+                            text = state.text,
+                            style = subStyle,
+                            color = VibraNoir.Accent.copy(alpha = 0.86f),
+                            textAlign = if (state.centered) TextAlign.Center else TextAlign.Start,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    is DetailHeroSubtitleState.Plain -> {
+                        Text(
+                            text = state.text,
+                            style = subStyle,
+                            color = VibraNoir.Accent.copy(alpha = 0.86f),
+                            textAlign = if (state.centered) TextAlign.Center else TextAlign.Start,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
         }
 
-        if (showActionRow && (onPlay != null || onShuffle != null || trailingHeroAction != null)) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = VibraDimens.Gutter)
-                        .offset {
-                            val t = scrollProgress()
-                            IntOffset(0, lerpFloat(actionsStartY, actionsEndY, t).roundToInt())
-                        }.graphicsLayer {
-                            val t = scrollProgress()
-                            alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
-                        },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (onPlay != null) {
-                    VibraGlassPillButton(
-                        text = stringResource(R.string.play),
-                        icon = VibraIcons.Play,
-                        height = actionButtonHeight,
-                        iconSize = 18.dp,
-                        useRealBlur = true,
-                        enabled = heroInteractive,
-                        onClick = onPlay,
-                    )
-                }
-                if (onShuffle != null) {
-                    VibraGlassIconButton(
-                        icon = VibraIcons.Shuffle,
-                        contentDescription = stringResource(R.string.shuffle),
-                        size = actionButtonHeight,
-                        iconSize = 19.dp,
-                        useRealBlur = true,
-                        enabled = heroInteractive,
-                        onClick = onShuffle,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                trailingHeroAction?.let { action ->
-                    VibraGlassPillButton(
-                        text = action.label,
-                        icon = action.icon,
-                        height = actionButtonHeight,
-                        iconSize = 18.dp,
-                        useRealBlur = true,
-                        enabled = heroInteractive && action.enabled,
-                        onClick = action.onClick,
-                    )
+        val hasActions = showActionRow && (onPlay != null || onShuffle != null || trailingHeroAction != null)
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = VibraDimens.Gutter)
+                    .offset {
+                        val t = scrollProgress()
+                        IntOffset(0, lerpFloat(actionsStartY, actionsEndY, t).roundToInt())
+                    }.graphicsLayer {
+                        val t = scrollProgress()
+                        alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
+                    },
+        ) {
+            VibraAutoDjBlurCrossfade(
+                targetState = hasActions,
+                modifier = Modifier.fillMaxWidth(),
+                maxBlur = VibraRevealTokens.SubtleBlur,
+                drift = VibraRevealTokens.SubtleDrift,
+                durationMs = VibraRevealTokens.RevealDurationMs,
+            ) { ready ->
+                if (ready) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(VibraDimens.PlayShuffleGap),
+                    ) {
+                        if (onPlay != null) {
+                            VibraGlassPillButton(
+                                text = stringResource(R.string.play),
+                                icon = VibraIcons.Play,
+                                height = actionButtonHeight,
+                                iconSize = 18.dp,
+                                useRealBlur = true,
+                                interactive = heroInteractive,
+                                onClick = onPlay,
+                            )
+                        }
+                        if (onShuffle != null) {
+                            VibraGlassIconButton(
+                                icon = VibraIcons.Shuffle,
+                                contentDescription = stringResource(R.string.shuffle),
+                                size = actionButtonHeight,
+                                iconSize = 19.dp,
+                                useRealBlur = true,
+                                interactive = heroInteractive,
+                                onClick = onShuffle,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        trailingHeroAction?.let { action ->
+                            VibraGlassPillButton(
+                                text = action.label,
+                                icon = action.icon,
+                                height = actionButtonHeight,
+                                iconSize = 18.dp,
+                                useRealBlur = true,
+                                enabled = action.enabled,
+                                interactive = heroInteractive,
+                                onClick = action.onClick,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private sealed interface DetailHeroSubtitleState {
+    data object Empty : DetailHeroSubtitleState
+
+    data object Loading : DetailHeroSubtitleState
+
+    data class Plain(
+        val text: String,
+        val centered: Boolean = false,
+    ) : DetailHeroSubtitleState
+
+    data class Annotated(
+        val text: AnnotatedString,
+        val centered: Boolean = false,
+    ) : DetailHeroSubtitleState
 }
 
 @Composable
@@ -542,6 +649,7 @@ private fun MorphingMediaDetailHeader(
     heroHeight: Dp,
     tintedBackColor: Color,
     title: String,
+    titleLogo: TitleLogo?,
     hasSubtitle: Boolean,
     thumbnailUrl: String?,
     @DrawableRes fallbackIcon: Int,
@@ -554,9 +662,11 @@ private fun MorphingMediaDetailHeader(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val animationsDisabled = LocalAnimationsDisabled.current
     val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
     val viewportWidthPx = with(density) { viewportWidth.toPx() }
     val statusTopPx = with(density) { topPadding.toPx() }
+    val titleBlurPx = with(density) { 10.dp.toPx() }
 
     // Structured 48 dp TopBar rail midline (statusTop + 10 dp + 24 dp = statusTop + 34 dp)
     val railTopPx = statusTopPx + with(density) { 10.dp.toPx() }
@@ -572,15 +682,24 @@ private fun MorphingMediaDetailHeader(
     val actionsStartY = statusTopPx + with(density) { (heroHeight - actionButtonHeight - 12.dp).toPx() }
     val subtitleStartY = actionsStartY - with(density) { 24.dp.toPx() }
 
+    val logoBitmap = titleLogo?.bitmap
+    val hasLogo = titleLogo != null && logoBitmap != null
+    val logoReveal by animateFloatAsState(
+        targetValue = if (hasLogo) 1f else 0f,
+        animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 480, easing = FastOutSlowInEasing),
+        label = "albumLogoBlend",
+    )
+
     var titleWidthPx by remember { mutableIntStateOf(0) }
+    var compactTitleWidthPx by remember { mutableIntStateOf(0) }
 
     val titleHeroGapAboveSubtitlePx = with(density) { (if (hasSubtitle) 3.dp else 10.dp).toPx() }
     val titleAnchorBottomY = (if (hasSubtitle) subtitleStartY else actionsStartY) - titleHeroGapAboveSubtitlePx
     val titleStartX = gutterPx
 
-    // Uniform scale across every Album & Playlist: 26 sp Bold in hero -> 16 sp in TopBar rail.
-    // Long titles scroll smoothly via VibraMarquee instead of shrinking unevenly.
-    val endTitleScale = 16f / 26f
+    // Uniform scale across every Album & Playlist: 22 sp Bold in hero -> 14 sp in TopBar rail.
+    // Compact scale lets longer titles fit cleanly; excessively long ones scroll smoothly via VibraMarquee.
+    val endTitleScale = 14f / 22f
     val hasRightButton = onMoreClick != null
     val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
     val rightBoundX = viewportWidthPx - gutterPx - (if (hasRightButton) compactBtnPx + minSlotGapPx else 0f)
@@ -592,7 +711,12 @@ private fun MorphingMediaDetailHeader(
             (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp),
             with(density) { (maxScaledTitleW / endTitleScale).toDp() }.coerceAtLeast(120.dp),
         )
-    val scaledTitleW = (titleWidthPx * endTitleScale).coerceAtMost(maxScaledTitleW)
+    val scaledTitleW =
+        if (hasLogo) {
+            compactTitleWidthPx.toFloat().coerceAtMost(maxScaledTitleW)
+        } else {
+            (titleWidthPx * endTitleScale).coerceAtMost(maxScaledTitleW)
+        }
     val collapsedGroupW = coverSizePx + coverGapPx + scaledTitleW
     val maxGroupX = (rightBoundX - collapsedGroupW).coerceAtLeast(leftBoundX)
     val coverEndX = ((viewportWidthPx - collapsedGroupW) * 0.5f).coerceIn(leftBoundX, maxGroupX)
@@ -673,7 +797,7 @@ private fun MorphingMediaDetailHeader(
                             val s = lerpFloat(1.14f, 1f, reveal)
                             scaleX = s
                             scaleY = s
-                            alpha = if (titleWidthPx > 0) reveal else 0f
+                            alpha = if (scaledTitleW > 0f) reveal else 0f
                         }.clip(coverShape)
                         .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape)
                         .clickable(
@@ -693,48 +817,137 @@ private fun MorphingMediaDetailHeader(
                 )
             }
 
-            // Slot 2b (Morphing Title): uniform 26 sp Bold hero -> 16 sp beside mini-cover,
-            // with smooth VibraMarquee scrolling when a title overflows the available rail width.
-            VibraMarquee(
-                text = title,
-                style =
-                    MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 30.sp,
-                        shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset(0f, 2f), blurRadius = 10f),
-                    ),
-                color = VibraNoir.Accent,
-                modifier =
-                    Modifier
-                        .widthIn(max = maxUnscaledTitleW)
-                        .onSizeChanged {
-                            if (titleWidthPx != it.width) titleWidthPx = it.width
-                        }.graphicsLayer {
-                            val t = scrollProgress()
-                            // Compute from measured draw-phase size so frame 1 never jumps.
-                            val measuredW = size.width
-                            val measuredH = size.height
-                            val liveScaledW = (measuredW * endTitleScale).coerceAtMost(maxScaledTitleW)
-                            val liveGroupW = coverSizePx + coverGapPx + liveScaledW
-                            val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
-                            val liveCoverEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
-                            val liveTitleEndX = liveCoverEndX + coverSizePx + coverGapPx
-                            val liveTitleStartY = titleAnchorBottomY - measuredH
-                            val liveTitleEndY = railCenterY - measuredH * 0.5f
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            translationX = lerpFloat(titleStartX, liveTitleEndX, t)
-                            translationY = lerpFloat(liveTitleStartY, liveTitleEndY, t)
-                            val s = lerpFloat(1f, endTitleScale, t)
-                            scaleX = s
-                            scaleY = s
-                        }.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            enabled = topBarInteractive,
-                            onClick = onExpandToHero,
-                        ).semantics { heading() },
-            )
+            // Hero Album Logo — centered above subtitle/actions, enters with Auto DJ blur-dissolve
+            if (logoBitmap != null && logoReveal > 0.005f) {
+                val aspect = titleLogo.aspect.coerceIn(0.45f, 6f)
+                val maxLogoHeightPx = with(density) { 74.dp.toPx() }
+                val maxLogoWidthPx = (viewportWidthPx * 0.74f).coerceAtMost(with(density) { 276.dp.toPx() })
+                val logoH = minOf(maxLogoWidthPx / aspect, maxLogoHeightPx).roundToInt().coerceAtLeast(1)
+                val logoW = (logoH * aspect).roundToInt().coerceAtLeast(1)
+                val logoStartX = (viewportWidthPx - logoW) * 0.5f
+                val logoBottomGapPx = with(density) { (if (hasSubtitle) 6.dp else 10.dp).toPx() }
+                val logoStartY = (if (hasSubtitle) subtitleStartY else actionsStartY) - logoBottomGapPx - logoH
+
+                Image(
+                    bitmap = logoBitmap,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier =
+                        Modifier
+                            .layout { measurable, _ ->
+                                val placeable = measurable.measure(Constraints.fixed(logoW, logoH))
+                                layout(logoW, logoH) { placeable.place(0, 0) }
+                            }.graphicsLayer {
+                                val t = scrollProgress()
+                                val scrollFade = (1f - t * 3.4f).coerceIn(0f, 1f)
+                                val enter = logoReveal
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                translationX = logoStartX
+                                translationY = logoStartY + (1f - enter) * 10.dp.toPx() - t * 24.dp.toPx()
+                                val s = lerpFloat(0.955f, 1f, enter) * lerpFloat(1f, 0.85f, t)
+                                scaleX = s
+                                scaleY = s
+                                alpha = enter * scrollFade
+                                renderEffect =
+                                    if (enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
+                            },
+                )
+            }
+
+            // Slot 2b (Morphing Title): uniform 22 sp Bold hero -> 14 sp beside mini-cover,
+            // left-aligned when no album logo; blur-dissolves out smoothly if album logo arrives.
+            if (logoReveal < 0.995f) {
+                val titleShadowBlurPx = with(density) { 6.dp.toPx() }.coerceAtMost(20f)
+                Box(
+                    modifier =
+                        Modifier
+                            .widthIn(max = maxUnscaledTitleW)
+                            .onSizeChanged {
+                                if (titleWidthPx != it.width) titleWidthPx = it.width
+                            }.graphicsLayer {
+                                val t = scrollProgress()
+                                val outFactor = logoReveal * (1f - t)
+                                // Compute from measured draw-phase size so frame 1 never jumps.
+                                val measuredW = size.width
+                                val measuredH = size.height
+                                val liveScaledW = (measuredW * endTitleScale).coerceAtMost(maxScaledTitleW)
+                                val liveGroupW = coverSizePx + coverGapPx + liveScaledW
+                                val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
+                                val liveCoverEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
+                                val liveTitleEndX = liveCoverEndX + coverSizePx + coverGapPx
+                                val liveTitleStartY = titleAnchorBottomY - measuredH
+                                val liveTitleEndY = railCenterY - measuredH * 0.5f
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                translationX = lerpFloat(titleStartX, liveTitleEndX, t)
+                                translationY = lerpFloat(liveTitleStartY, liveTitleEndY, t) - outFactor * 10.dp.toPx()
+                                val s = lerpFloat(1f, endTitleScale, t) * (1f - 0.035f * outFactor)
+                                scaleX = s
+                                scaleY = s
+                                alpha = (1f - outFactor).coerceIn(0f, 1f)
+                                renderEffect =
+                                    if (outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
+                            }.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = topBarInteractive,
+                                onClick = onExpandToHero,
+                            ).semantics { heading() },
+                ) {
+                    VibraAutoDjBlurCrossfade(
+                        targetState = title,
+                        maxBlur = VibraRevealTokens.SubtleBlur,
+                        drift = VibraRevealTokens.SubtleDrift,
+                        durationMs = VibraRevealTokens.RevealDurationMs,
+                    ) { shownTitle ->
+                        VibraMarquee(
+                            text = shownTitle,
+                            style =
+                                MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 26.sp,
+                                    shadow = Shadow(color = Color.Black.copy(alpha = 0.22f), offset = Offset(0f, 1f), blurRadius = titleShadowBlurPx),
+                                ),
+                            color = VibraNoir.Accent,
+                        )
+                    }
+                }
+            }
+
+            // Compact TopBar title layer when album logo owns the hero (glides cleanly into rail on scroll)
+            if (logoReveal > 0.005f) {
+                VibraMarquee(
+                    text = title,
+                    style =
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    color = VibraNoir.Accent,
+                    modifier =
+                        Modifier
+                            .widthIn(max = with(density) { maxScaledTitleW.toDp() })
+                            .onSizeChanged {
+                                if (compactTitleWidthPx != it.width) compactTitleWidthPx = it.width
+                            }.graphicsLayer {
+                                val t = scrollProgress()
+                                val reveal = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                                val liveTitleW = size.width.coerceAtMost(maxScaledTitleW)
+                                val liveGroupW = coverSizePx + coverGapPx + liveTitleW
+                                val liveMaxGroupX = (rightBoundX - liveGroupW).coerceAtLeast(leftBoundX)
+                                val liveCoverEndX = ((viewportWidthPx - liveGroupW) * 0.5f).coerceIn(leftBoundX, liveMaxGroupX)
+                                translationX = liveCoverEndX + coverSizePx + coverGapPx
+                                translationY = (railCenterY - size.height * 0.5f) + (1f - reveal) * 10.dp.toPx()
+                                alpha = reveal * logoReveal
+                            }.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = topBarInteractive,
+                                onClick = onExpandToHero,
+                            ).semantics { heading() },
+                )
+            }
         }
     }
 }

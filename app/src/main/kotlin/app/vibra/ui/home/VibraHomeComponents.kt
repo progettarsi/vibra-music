@@ -8,11 +8,7 @@
 package app.vibra.ui.home
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,14 +27,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.PagerSnapDistance
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
@@ -62,14 +52,12 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.MediaCardKind
@@ -83,7 +71,6 @@ import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
-import kotlin.math.abs
 import moe.rukamori.archivetune.R
 
 @Immutable
@@ -103,10 +90,11 @@ data class HomeSongEntry(
     val id: String,
     val title: String,
     val artist: String,
-    val duration: String?,
     val artworkUrl: String?,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
+    val duration: String? = null,
+    val isExplicit: Boolean = false,
 )
 
 @Immutable
@@ -231,37 +219,61 @@ private fun GridSlot(
     }
 }
 
+private val HomeQuickGridInnerPadding = 10.dp
+
 /**
- * 1:1 Figma "+songs" (Node 58783:1250):
- * Unified frosted glass card (radius 22 dp, padding 7 dp) holding rows of 63 dp height.
+ * Song rows block:
+ * - [framed] = true (default, e.g. Profile): unified frosted glass card (radius 22 dp, padding 7 dp).
+ * - [framed] = false (Home): frameless rows with horizontal content inset matching
+ *   [HomeQuickGridCard]'s inner tiles (10 dp inside the screen gutter) and open trailing space
+ *   when [showDuration] = false.
  */
 @Composable
 fun HomeSongsCard(
     songs: List<HomeSongEntry>,
     modifier: Modifier = Modifier,
+    artworkSize: Dp = 42.dp,
+    rowHeight: Dp = VibraDimens.RowHeight,
+    rowSpacing: Dp = 0.dp,
+    showDuration: Boolean = true,
+    framed: Boolean = true,
 ) {
     if (songs.isEmpty()) return
     val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
-    val thumbShape = remember { RoundedCornerShape(12.dp) }
-
-    Column(
-        modifier =
+    val thumbShape = remember(artworkSize) { RoundedCornerShape(if (artworkSize >= 52.dp) 13.dp else 12.dp) }
+    val containerMod =
+        if (framed) {
+            val outerPadding = if (rowSpacing > 0.dp) 9.dp else 7.dp
             modifier
                 .fillMaxWidth()
                 .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(7.dp),
+                .padding(outerPadding)
+        } else {
+            modifier.fillMaxWidth()
+        }
+
+    Column(
+        modifier = containerMod,
+        verticalArrangement = Arrangement.spacedBy(rowSpacing),
     ) {
         songs.forEach { song ->
             val haptics = rememberVibraHaptics()
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
             val rowShape = remember { RoundedCornerShape(15.dp) }
+            val rowStartPadding = if (framed) 10.dp else HomeQuickGridInnerPadding
+            val rowEndPadding =
+                when {
+                    !framed -> HomeQuickGridInnerPadding
+                    showDuration -> 10.dp
+                    else -> 20.dp
+                }
 
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(VibraDimens.RowHeight)
+                        .height(rowHeight)
                         .combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
@@ -280,9 +292,9 @@ fun HomeSongsCard(
                                 },
                         ).clip(rowShape)
                         .background(if (pressed) VibraNoir.TappedSurface else Color.Transparent)
-                        .padding(horizontal = 10.dp),
+                        .padding(start = rowStartPadding, end = rowEndPadding),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (artworkSize >= 52.dp) 14.dp else 12.dp),
             ) {
                 VibraArtwork(
                     url = song.artworkUrl,
@@ -291,7 +303,7 @@ fun HomeSongsCard(
                     fallbackIcon = R.drawable.music_note,
                     modifier =
                         Modifier
-                            .size(42.dp)
+                            .size(artworkSize)
                             .border(0.75.dp, VibraNoir.SurfaceStroke, thumbShape),
                 )
                 Column(
@@ -305,17 +317,17 @@ fun HomeSongsCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (song.artist.isNotBlank()) {
-                        Text(
-                            text = song.artist,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                            color = VibraNoir.Secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    app.vibra.ui.components.VibraTrackSubtitleRow(
+                        subtitle = song.artist,
+                        songId = song.id,
+                        isExplicit = song.isExplicit,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                        color = VibraNoir.Secondary,
+                        badgeSize = 12.dp,
+                        explicitBadgeSize = 13.dp,
+                    )
                 }
-                if (!song.duration.isNullOrBlank()) {
+                if (showDuration && !song.duration.isNullOrBlank()) {
                     Text(
                         text = song.duration,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
@@ -346,7 +358,7 @@ fun HomeQuickGridCard(
             modifier
                 .fillMaxWidth()
                 .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(10.dp),
+                .padding(HomeQuickGridInnerPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         rows.forEach { rowItems ->
@@ -359,13 +371,14 @@ fun HomeQuickGridCard(
                     if (item != null) {
                         VibraAlbumCover(
                             title = item.title,
-                            subtitle = item.subtitle,
+                            subtitle = null,
                             artworkUrl = item.artworkUrl,
                             onClick = item.onClick,
                             onLongClick = item.onLongClick,
                             kind = item.kind,
-                            compact = true,
+                            compact = false,
                             cornerRadius = 12.dp,
+                            titleSize = 12.sp,
                             fallbackIcon = item.fallbackIcon,
                             modifier = Modifier.weight(1f),
                         )
@@ -590,105 +603,6 @@ fun HomeQuadGridCard(
                 }
                 if (rowItems.size < 2) {
                     Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-/**
- * Multi-block horizontal deck (Augusto's weighted horizontal block row):
- * Lets multiple matched-height Vibra glass blocks live on the same row and be swiped horizontally
- * with deliberate, weighted snap resistance (`snapPositionalThreshold = 0.42f` + `0.76x` drag weight)
- * so vertical scrolling never triggers accidental swipes while intentional swipes feel solid & tactile.
- */
-@Composable
-fun HomeBlockPagerDeck(
-    pageCount: Int,
-    modifier: Modifier = Modifier,
-    pageContent: @Composable (page: Int) -> Unit,
-) {
-    if (pageCount <= 0) return
-    val pagerState = rememberPagerState(pageCount = { pageCount })
-
-    // Heavy deliberate horizontal feel: consumes ~24% of raw horizontal drag to add tactile weight
-    val heavyHorizontalDrag =
-        remember {
-            object : NestedScrollConnection {
-                override fun onPreScroll(
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    if (source == NestedScrollSource.UserInput && abs(available.x) > abs(available.y)) {
-                        return Offset(available.x * 0.24f, 0f)
-                    }
-                    return Offset.Zero
-                }
-            }
-        }
-
-    val weightedFling =
-        PagerDefaults.flingBehavior(
-            state = pagerState,
-            pagerSnapDistance = PagerSnapDistance.atMost(1),
-            snapPositionalThreshold = 0.42f,
-            snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-        )
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),
-            pageSpacing = 10.dp,
-            flingBehavior = weightedFling,
-            beyondViewportPageCount = 0,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .nestedScroll(heavyHorizontalDrag),
-        ) { page ->
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            val pageOffset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
-                            val s = 1f - 0.045f * pageOffset
-                            scaleX = s
-                            scaleY = s
-                            alpha = 1f - 0.28f * pageOffset
-                        },
-            ) {
-                pageContent(page)
-            }
-        }
-
-        if (pageCount > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                repeat(pageCount) { idx ->
-                    val selected = pagerState.currentPage == idx
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (selected) 18.dp else 5.dp,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
-                        label = "deckDotWidth",
-                    )
-                    Box(
-                        modifier =
-                            Modifier
-                                .height(5.dp)
-                                .width(dotWidth)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) VibraNoir.Accent.copy(alpha = 0.82f) else VibraNoir.Accent.copy(alpha = 0.22f),
-                                ),
-                    )
                 }
             }
         }

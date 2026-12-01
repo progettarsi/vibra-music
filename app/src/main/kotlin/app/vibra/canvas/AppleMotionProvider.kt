@@ -40,6 +40,14 @@ internal data class AppleSong(
     val motion: AppleMotion?,
 )
 
+internal data class AppleAlbum(
+    val id: String?,
+    val title: String,
+    val artist: String,
+    val motion: AppleMotion?,
+    val hasEditorialVideoField: Boolean,
+)
+
 /**
  * Apple Music motion artwork. The catalogue is searched for the song, the hit is verified with
  * [CanvasMatcher] (title, lead artist, album), and only then is its album's `editorialVideo` read.
@@ -49,8 +57,41 @@ class AppleMotionProvider(
     private val http: CanvasHttp,
     private val tokens: AppleTokenSource,
     private val storefront: String = defaultStorefront(),
-) : CanvasProvider {
+) : CanvasProvider, AlbumMotionProvider {
     override val source = CanvasSource.APPLE
+
+    override suspend fun findAlbum(query: AlbumMotionQuery): AlbumMotionCandidate? {
+        val token = tokens.token() ?: return null
+        val artist = query.artists.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val term =
+            buildString {
+                if (!query.albumTitle.contains(artist, ignoreCase = true)) append(artist).append(' ')
+                append(query.albumTitle)
+            }
+        val url =
+            "$AMP/$storefront/search".toHttpUrl().newBuilder()
+                .addQueryParameter("term", term)
+                .addQueryParameter("types", "albums")
+                .addQueryParameter("limit", "10")
+                .addQueryParameter("extend", "editorialVideo")
+                .build().toString()
+        val body = authorized(url, token) ?: return null
+        for (album in parseAlbums(body)) {
+            if (isCompilation(album.title)) continue
+            if (!CanvasMatcher.acceptsAlbum(query.albumTitle, query.artists, album.title, album.artist)) continue
+            val motion =
+                album.motion
+                    ?: album.id?.takeUnless { album.hasEditorialVideoField }?.let { fetchAlbumMotion(it, album.title, token) }
+                    ?: continue
+            return AlbumMotionCandidate(
+                url = motion.primary,
+                fallbackUrl = motion.alternate,
+                artist = album.artist,
+                album = album.title,
+            )
+        }
+        return null
+    }
 
     override suspend fun find(query: CanvasQuery): CanvasCandidate? {
         val token = tokens.token() ?: return null
@@ -150,6 +191,27 @@ class AppleMotionProvider(
                     album = attributes.string("albumName").orEmpty(),
                     albumId = albumId(song, attributes),
                     motion = motionOf(attributes["editorialVideo"] as? JsonObject),
+                )
+            }
+        }
+
+        internal fun parseAlbums(body: String): List<AppleAlbum> {
+            val data = runCatching {
+                JSON.parseToJsonElement(body).jsonObject["results"]?.jsonObject
+                    ?.get("albums")?.jsonObject?.get("data")?.jsonArray
+            }.getOrNull() ?: return emptyList()
+            return data.mapNotNull { element ->
+                val album = element as? JsonObject ?: return@mapNotNull null
+                val attributes = album["attributes"] as? JsonObject ?: return@mapNotNull null
+                val title = attributes.string("name") ?: return@mapNotNull null
+                val artist = attributes.string("artistName") ?: return@mapNotNull null
+                val id = album.string("id")?.takeUnless { it.startsWith("pl.") }
+                AppleAlbum(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    motion = motionOf(attributes["editorialVideo"] as? JsonObject),
+                    hasEditorialVideoField = attributes.containsKey("editorialVideo"),
                 )
             }
         }

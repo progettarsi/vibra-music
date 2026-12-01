@@ -28,8 +28,28 @@ class TidalMotionProvider(
     private val http: CanvasHttp,
     private val embedToken: String,
     private val countryCode: String = defaultCountry(),
-) : CanvasProvider {
+) : CanvasProvider, AlbumMotionProvider {
     override val source = CanvasSource.TIDAL
+
+    override suspend fun findAlbum(query: AlbumMotionQuery): AlbumMotionCandidate? {
+        val artist = query.artists.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val q =
+            buildString {
+                if (!query.albumTitle.contains(artist, ignoreCase = true)) append(artist).append(' ')
+                append(query.albumTitle)
+            }
+        val url =
+            SEARCH.toHttpUrl().newBuilder()
+                .addQueryParameter("query", q)
+                .addQueryParameter("limit", "10")
+                .addQueryParameter("types", "ALBUMS")
+                .addQueryParameter("countryCode", countryCode)
+                .build().toString()
+        val response = http.get(url, mapOf("X-Tidal-Token" to embedToken, "User-Agent" to CanvasConfig.USER_AGENT))
+        if (response.code == 404) return null
+        if (!response.isSuccessful) throw IOException("Catalogue answered ${response.code}")
+        return parseAlbum(response.body.orEmpty(), query)
+    }
 
     override suspend fun find(query: CanvasQuery): CanvasCandidate? {
         val artist = query.artists.first()
@@ -75,6 +95,25 @@ class TidalMotionProvider(
                 val cover = album?.get("videoCover")?.jsonPrimitive?.contentOrNull
                 val url = cover?.let(::coverUrl) ?: continue
                 return identity.copy(url = url)
+            }
+            return null
+        }
+
+        internal fun parseAlbum(body: String, query: AlbumMotionQuery): AlbumMotionCandidate? {
+            val items = runCatching { JSON.parseToJsonElement(body).jsonObject["albums"]?.jsonObject?.get("items")?.jsonArray }
+                .getOrNull() ?: return null
+            for (item in items) {
+                val album = item as? JsonObject ?: continue
+                val albumTitle = album["title"]?.jsonPrimitive?.contentOrNull ?: continue
+                val artists = runCatching {
+                    album["artists"]?.jsonArray?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
+                }.getOrNull().orEmpty()
+                if (artists.isEmpty()) continue
+                val artistLine = artists.joinToString(", ")
+                if (!CanvasMatcher.acceptsAlbum(query.albumTitle, query.artists, albumTitle, artistLine)) continue
+                val cover = album["videoCover"]?.jsonPrimitive?.contentOrNull
+                val url = cover?.let(::coverUrl) ?: continue
+                return AlbumMotionCandidate(url = url, fallbackUrl = null, artist = artistLine, album = albumTitle)
             }
             return null
         }

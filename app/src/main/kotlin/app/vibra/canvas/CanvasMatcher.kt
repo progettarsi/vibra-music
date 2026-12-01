@@ -117,6 +117,25 @@ object CanvasMatcher {
         return a.isBlank() || b.isBlank() || a == b
     }
 
+    /** Whether an album lookup has enough metadata to search and verify. */
+    fun isAlbumIdentifiable(albumTitle: String, artists: List<String>): Boolean =
+        albumKey(albumTitle).isNotBlank() && artistSet(artists).isNotEmpty()
+
+    /** Strict album-level verification: both album title and artist credits must match. */
+    fun acceptsAlbum(
+        albumTitle: String,
+        artists: List<String>,
+        candidateAlbum: String?,
+        candidateArtist: String?,
+    ): Boolean {
+        val wantAlbum = albumKey(albumTitle)
+        val gotAlbum = candidateAlbum?.let(::albumKey).orEmpty()
+        val artist = candidateArtist ?: return false
+        return wantAlbum.isNotBlank() &&
+            wantAlbum == gotAlbum &&
+            artistsMatch(artistSet(artists), splitArtists(artist))
+    }
+
     /** Whether [query] can be searched at all. */
     fun isIdentifiable(query: CanvasQuery): Boolean =
         cleanTitle(query.title).isNotBlank() && artistSet(query.artists).isNotEmpty()

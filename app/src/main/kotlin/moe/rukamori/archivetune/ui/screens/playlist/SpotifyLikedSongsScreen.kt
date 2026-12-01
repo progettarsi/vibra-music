@@ -55,7 +55,7 @@ fun SpotifyLikedSongsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current
-    val likedSongsTitle = stringResource(R.string.liked_songs)
+    val likedSongsTitle = stringResource(R.string.liked)
 
     LaunchedEffect(viewModel, playerConnection) {
         viewModel.events.collect { event ->
@@ -155,8 +155,10 @@ private fun SpotifyLikedSongsContent(
                                     title = song.title,
                                     subtitle = song.artistNames.joinToString(),
                                     leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
+                                    songId = song.id,
                                     durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
                                     isExplicit = song.isExplicit,
+                                    isLiked = true,
                                     onClick = { onPlaySong(index) },
                                 )
                             }
@@ -173,8 +175,10 @@ private fun SpotifyLikedSongsContent(
                             subtitle = song.artistNames.joinToString(),
                             leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
                             position = position,
+                            songId = song.id,
                             durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
                             isExplicit = song.isExplicit,
+                            isLiked = true,
                             onClick = { onPlaySong(index) },
                         )
                     }

@@ -58,6 +58,8 @@ import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraSectionHeader
+import app.vibra.ui.detail.VibraRevealTokens
+import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.shell.VibraRoutes
@@ -109,6 +111,14 @@ internal fun VibraClassicHome(
             }
         }
 
+    val classicRevealKey =
+        when (state) {
+            HomeScreenState.Loading -> "loading"
+            HomeScreenState.Empty -> "empty"
+            is HomeScreenState.Error -> "error"
+            is HomeScreenState.Success -> "ready_${ui?.selectedChip?.title.orEmpty()}"
+        }
+
     LazyColumn(
         state = listState,
         contentPadding =
@@ -120,6 +130,12 @@ internal fun VibraClassicHome(
         modifier =
             modifier
                 .fillMaxSize()
+                .vibraBlurRevealOnChange(
+                    triggerKey = classicRevealKey,
+                    maxBlur = VibraRevealTokens.RevealBlur,
+                    drift = VibraRevealTokens.DefaultDrift,
+                    durationMs = VibraRevealTokens.RevealDurationMs,
+                )
                 .testTag(if (success != null) "home_content" else "home_loading")
                 .semantics { testTagsAsResourceId = true },
     ) {

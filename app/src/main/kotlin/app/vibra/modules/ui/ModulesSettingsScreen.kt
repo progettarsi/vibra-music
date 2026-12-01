@@ -35,14 +35,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import app.vibra.ui.components.VibraBottomSheet
+import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraDialogHeader
+import app.vibra.ui.components.VibraDialogTokens
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -511,7 +513,6 @@ private fun AddModuleSheet(
     onInstall: (FormatDetector.DetectionResult) -> Unit,
     onInstalledDone: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var urlInput by remember { mutableStateOf("") }
 
     if (state is AddModuleState.Installed) {
@@ -519,27 +520,19 @@ private fun AddModuleSheet(
         return
     }
 
-    ModalBottomSheet(
+    VibraBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        openExpanded = true,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = VibraDialogTokens.ShellHorizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
         ) {
-            Text(
-                text = stringResource(R.string.vibra_modules_add),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = stringResource(R.string.vibra_modules_add_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            VibraDialogHeader(
+                title = stringResource(R.string.vibra_modules_add),
+                subtitle = stringResource(R.string.vibra_modules_add_hint),
             )
 
             OutlinedTextField(
@@ -548,24 +541,24 @@ private fun AddModuleSheet(
                 singleLine = true,
                 placeholder = { Text("https://…") },
                 modifier = Modifier.fillMaxWidth(),
-                shape = adaptiveRoundedCornerShape(16.dp),
+                shape = VibraDialogTokens.SectionShape,
+                colors = vibraOutlinedTextFieldColors(),
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedButton(
+                VibraDialogButton(
                     onClick = onPickZip,
-                    shape = CircleShape,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.vibra_modules_import_zip), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Button(
+                VibraDialogButton(
                     onClick = { onCheckUrl(urlInput) },
+                    primary = true,
                     enabled = urlInput.isNotBlank() && state !is AddModuleState.Checking,
-                    shape = CircleShape,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.vibra_modules_check), maxLines = 1)

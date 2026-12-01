@@ -140,7 +140,6 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.pages.HomePage
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
-import moe.rukamori.archivetune.utils.makeTimeString
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /*
@@ -313,29 +312,63 @@ fun VibraHomeScreen(
         val displayedFeed = if (holdFeedDuringReload && frozenFeed != null) frozenFeed else liveDynamicFeed
 
         val reloadReveal = remember { Animatable(1f) }
-        LaunchedEffect(isRefreshing) {
+        val homeReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+        val homeRealBlur = app.vibra.ui.components.rememberRealBlurEnabled()
+        var previousHomeStateWasLoading by remember { mutableStateOf(state == HomeScreenState.Loading) }
+        LaunchedEffect(state, homeReducedMotion) {
+            val isNowLoading = state == HomeScreenState.Loading
+            if (previousHomeStateWasLoading && !isNowLoading) {
+                if (homeReducedMotion) {
+                    reloadReveal.snapTo(1f)
+                } else {
+                    reloadReveal.snapTo(0f)
+                    reloadReveal.animateTo(
+                        1f,
+                        tween(
+                            durationMillis = app.vibra.ui.detail.VibraRevealTokens.CrossfadeDurationMs,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+            }
+            previousHomeStateWasLoading = isNowLoading
+        }
+        LaunchedEffect(isRefreshing, homeReducedMotion) {
             if (isRefreshing) {
                 wasRefreshing = true
                 if (frozenFeed == null) frozenFeed = liveDynamicFeed
                 holdFeedDuringReload = true
-                reloadReveal.animateTo(
-                    targetValue = 0.46f,
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 160f),
-                )
+                if (!homeReducedMotion) {
+                    reloadReveal.animateTo(
+                        targetValue = 0.46f,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 160f),
+                    )
+                }
             } else if (wasRefreshing) {
                 wasRefreshing = false
-                // 1. Dissolve old feed completely out to 0% behind soft blur
-                reloadReveal.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
-                // 2. Swap invisibly at alpha == 0f (ZERO visible jump!)
-                refreshGeneration++
-                holdFeedDuringReload = false
-                frozenFeed = null
-                // 3. Rise smoothly into crystal focus
-                reloadReveal.animateTo(1f, tween(durationMillis = 440, easing = FastOutSlowInEasing))
+                if (homeReducedMotion) {
+                    refreshGeneration++
+                    holdFeedDuringReload = false
+                    frozenFeed = null
+                    reloadReveal.snapTo(1f)
+                } else {
+                    // 1. Dissolve old feed completely out to 0% behind soft blur
+                    reloadReveal.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                    // 2. Swap invisibly at alpha == 0f (ZERO visible jump!)
+                    refreshGeneration++
+                    holdFeedDuringReload = false
+                    frozenFeed = null
+                    // 3. Rise smoothly into crystal focus
+                    reloadReveal.animateTo(1f, tween(durationMillis = 440, easing = FastOutSlowInEasing))
+                }
             } else if (reloadReveal.value < 1f) {
                 holdFeedDuringReload = false
                 frozenFeed = null
-                reloadReveal.animateTo(1f, tween(durationMillis = 300, easing = FastOutSlowInEasing))
+                if (homeReducedMotion) {
+                    reloadReveal.snapTo(1f)
+                } else {
+                    reloadReveal.animateTo(1f, tween(durationMillis = 300, easing = FastOutSlowInEasing))
+                }
             }
         }
 
@@ -442,7 +475,7 @@ fun VibraHomeScreen(
                                 top = topPadding,
                                 bottom = bottomPadding + 24.dp,
                             ),
-                        verticalArrangement = Arrangement.spacedBy(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
                         modifier =
                             Modifier
                                 .fillMaxSize()
@@ -450,12 +483,14 @@ fun VibraHomeScreen(
                                 .then(travel)
                                 .graphicsLayer {
                                     val r = reloadReveal.value
+                                    if (r >= 0.999f) return@graphicsLayer
                                     alpha = r
+                                    translationY = (1f - r) * app.vibra.ui.detail.VibraRevealTokens.DefaultDrift.toPx()
                                     val s = lerpFloat(0.982f, 1f, r)
                                     scaleX = s
                                     scaleY = s
                                     renderEffect =
-                                        if (r < 0.995f) {
+                                        if (homeRealBlur && r < 0.995f) {
                                             app.vibra.ui.detail.cachedDetailBlurEffect(((1f - r) * 12.dp.toPx()).coerceAtLeast(0.5f))
                                         } else {
                                             null
@@ -529,7 +564,7 @@ fun VibraHomeScreen(
                                 val feed = displayedFeed ?: return@LazyColumn
                                 val ui = current.uiState
 
-                                // 100% dynamic Vibra blocks + weighted horizontal multi-block decks (ZERO carousels!)
+                                // 100% dynamic vertical Vibra blocks (ZERO carousels, ZERO horizontal decks)
                                 feed.modules.forEach { module ->
                                     item(key = module.key) {
                                         val animMod =
@@ -538,27 +573,10 @@ fun VibraHomeScreen(
                                                 fadeOutSpec = tween(200),
                                                 placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             )
-                                        when (module) {
-                                            is DynamicHomeModule.BlockDeck -> {
-                                                HomeBlockPagerDeck(
-                                                    pageCount = module.pages.size,
-                                                    modifier = animMod,
-                                                ) { page ->
-                                                    RenderSingleHomeBlock(
-                                                        block = module.pages[page],
-                                                        horizontalPadding = false,
-                                                    )
-                                                }
-                                            }
-
-                                            else -> {
-                                                RenderSingleHomeBlock(
-                                                    block = module,
-                                                    horizontalPadding = true,
-                                                    modifier = animMod,
-                                                )
-                                            }
-                                        }
+                                        RenderSingleHomeBlock(
+                                            block = module,
+                                            modifier = animMod,
+                                        )
                                     }
                                 }
 
@@ -680,18 +698,18 @@ private fun MorphingHomeHeader(
         }
 
         // 2. "For You" title:
-        //    Hero left (36 sp Bold) -> glides & scales smoothly onto the structured TopBar rail midline
+        //    Hero left (30 sp Bold) -> glides & scales smoothly onto the structured TopBar rail midline (18 sp)
         val titleStartX = gutterPx
         val titleStartY = statusTopPx + with(density) { 178.dp.toPx() }
-        val endTitleScale = 0.72f
+        val endTitleScale = 18f / 30f
         val endPlayScale = 48f / 56f
         Text(
             text = stringResource(R.string.vibra_for_you),
             style =
                 MaterialTheme.typography.displaySmall.copy(
-                    fontSize = 36.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 40.sp,
+                    lineHeight = 34.sp,
                 ),
             color = VibraNoir.Accent,
             modifier =
@@ -766,10 +784,9 @@ private fun lerpFloat(
 @Composable
 private fun RenderSingleHomeBlock(
     block: DynamicHomeModule,
-    horizontalPadding: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val cardMod = if (horizontalPadding) Modifier.padding(horizontal = VibraDimens.Gutter) else Modifier
+    val cardMod = Modifier.padding(horizontal = VibraDimens.Gutter)
     when (block) {
         is DynamicHomeModule.QuickGrid -> {
             HomeQuickGridCard(
@@ -789,6 +806,11 @@ private fun RenderSingleHomeBlock(
         is DynamicHomeModule.SongsShelf -> {
             HomeSongsCard(
                 songs = block.songs,
+                artworkSize = VibraDimens.RowThumbnail,
+                rowHeight = 58.dp,
+                rowSpacing = 4.dp,
+                showDuration = false,
+                framed = false,
                 modifier = modifier.then(cardMod),
             )
         }
@@ -806,17 +828,14 @@ private fun RenderSingleHomeBlock(
                 modifier = modifier.then(cardMod),
             )
         }
-
-        is DynamicHomeModule.BlockDeck -> Unit
     }
 }
 
-// ── Dynamic Feed Data Assembly (Zero Fixed Blocks · Zero Carousels · Weighted Block Decks) ──
+// ── Dynamic Feed Data Assembly (Zero Fixed Blocks · Zero Carousels · Pure Vertical Feed) ──
 
 private sealed interface DynamicHomeModule {
     val key: String
     val visualFamily: Int
-    val deckCompatibilityGroup: Int
     val headerTitle: String? get() = null
     val headerSeeAll: (() -> Unit)? get() = null
 
@@ -825,7 +844,6 @@ private sealed interface DynamicHomeModule {
         val items: List<HomeMediaCard>,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 1
-        override val deckCompatibilityGroup: Int = 10
     }
 
     data class MixGrid(
@@ -834,8 +852,6 @@ private sealed interface DynamicHomeModule {
         val secondary: List<HomeMixEntry>,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 2
-        // Same 1 + 2×2 bento geometry as LargeGridShelf — pairs seamlessly in a BlockDeck!
-        override val deckCompatibilityGroup: Int = 20
     }
 
     data class SongsShelf(
@@ -845,7 +861,6 @@ private sealed interface DynamicHomeModule {
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 3
-        override val deckCompatibilityGroup: Int = 30
         override val headerTitle: String? get() = title
         override val headerSeeAll: (() -> Unit)? get() = onSeeAll
     }
@@ -857,7 +872,6 @@ private sealed interface DynamicHomeModule {
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 4
-        override val deckCompatibilityGroup: Int = 20
         override val headerTitle: String? get() = title
         override val headerSeeAll: (() -> Unit)? get() = onSeeAll
     }
@@ -869,17 +883,8 @@ private sealed interface DynamicHomeModule {
         val onSeeAll: (() -> Unit)?,
     ) : DynamicHomeModule {
         override val visualFamily: Int = 5
-        override val deckCompatibilityGroup: Int = 40
         override val headerTitle: String? get() = title
         override val headerSeeAll: (() -> Unit)? get() = onSeeAll
-    }
-
-    data class BlockDeck(
-        override val key: String,
-        val pages: List<DynamicHomeModule>,
-    ) : DynamicHomeModule {
-        override val visualFamily: Int = pages.firstOrNull()?.visualFamily ?: 6
-        override val deckCompatibilityGroup: Int = -1
     }
 }
 
@@ -906,6 +911,7 @@ private fun buildDynamicHomeFeed(
     navController: NavController,
 ): DynamicHomeFeed {
     val seenIds = HashSet<String>()
+    val likedTitle = stringResource(R.string.liked)
 
     fun HomeMediaCard.takeIfFresh(): HomeMediaCard? = if (seenIds.add(id)) this else null
 
@@ -948,15 +954,15 @@ private fun buildDynamicHomeFeed(
                     yt.toHomeMediaCard(actions)
                 })
     val speedDialPlaylists =
-        (ui.keepListening.filterIsInstance<Playlist>().map { it.toHomeMediaCard(actions) } +
-            ui.accountPlaylists.map { it.toHomeMediaCard(actions) } +
+        (ui.keepListening.filterIsInstance<Playlist>().map { it.toHomeMediaCard(actions, likedTitle) } +
+            ui.accountPlaylists.map { it.toHomeMediaCard(actions, likedTitle) } +
             blendedShelves
                 .filterNot { it.isPersonalMixShelf }
                 .flatMap { it.items }
                 .mapNotNull {
                     when (it) {
-                        is HomeShelfItem.YouTube -> (it.item as? PlaylistItem)?.toHomeMediaCard(actions)
-                        is HomeShelfItem.Spotify -> it.toHomeMediaCard(actions, onOpenSpotify)
+                        is HomeShelfItem.YouTube -> (it.item as? PlaylistItem)?.toHomeMediaCard(actions, likedTitle)
+                        is HomeShelfItem.Spotify -> it.toHomeMediaCard(actions, onOpenSpotify, likedTitle)
                     }
                 })
     val speedDialArtists =
@@ -983,7 +989,7 @@ private fun buildDynamicHomeFeed(
     // B. Featured Album/Playlist Bento (1 + 2x2)
     val albumCandidates =
         buildList {
-            ui.keepListening.filter { it is Album || it is Playlist }.forEach { add(it.toHomeMediaCard(actions)) }
+            ui.keepListening.filter { it is Album || it is Playlist }.forEach { add(it.toHomeMediaCard(actions, likedTitle)) }
             blendedShelves
                 .filterNot { it.isPersonalMixShelf }
                 .flatMap { it.items }
@@ -993,7 +999,7 @@ private fun buildDynamicHomeFeed(
                             is HomeShelfItem.YouTube -> shelfItem.item is AlbumItem || shelfItem.item is PlaylistItem
                             is HomeShelfItem.Spotify -> true
                         }
-                    if (isCollection) add(shelfItem.toHomeMediaCard(actions, onOpenSpotify))
+                    if (isCollection) add(shelfItem.toHomeMediaCard(actions, onOpenSpotify, likedTitle))
                 }
             ui.keepListening.filterIsInstance<Artist>().forEach { add(it.toHomeMediaCard(actions)) }
             ui.keepListening.filterIsInstance<Song>().forEach { add(it.toHomeMediaCard(actions)) }
@@ -1011,10 +1017,10 @@ private fun buildDynamicHomeFeed(
                         id = meta.id,
                         title = meta.title,
                         artist = meta.artists.joinToString { it.name },
-                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                         artworkUrl = meta.thumbnailUrl,
                         onClick = { actions.playPick(meta) },
                         onLongClick = null,
+                        isExplicit = meta.explicit,
                     ),
                 )
             }
@@ -1024,10 +1030,10 @@ private fun buildDynamicHomeFeed(
                         id = song.id,
                         title = song.song.title,
                         artist = song.artists.joinToString { it.name },
-                        duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                         artworkUrl = song.song.thumbnailUrl,
                         onClick = { actions.playSongs(localPicks, idx) },
                         onLongClick = { actions.showMenu(song) },
+                        isExplicit = song.song.explicit,
                     ),
                 )
             }
@@ -1037,10 +1043,10 @@ private fun buildDynamicHomeFeed(
                         id = item.id,
                         title = item.title,
                         artist = item.artists.joinToString { it.name },
-                        duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                         artworkUrl = item.thumbnail,
                         onClick = { actions.open(item) },
                         onLongClick = { actions.showMenu(item) },
+                        isExplicit = item.explicit,
                     ),
                 )
             }
@@ -1206,10 +1212,10 @@ private fun buildDynamicHomeFeed(
                         id = meta.id,
                         title = meta.title,
                         artist = meta.artists.joinToString { it.name },
-                        duration = meta.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                         artworkUrl = meta.thumbnailUrl,
                         onClick = { actions.playPick(meta) },
                         onLongClick = null,
+                        isExplicit = meta.explicit,
                     )
                 }.mapNotNull { it.takeIfFresh() }
                 .take(4)
@@ -1245,10 +1251,10 @@ private fun buildDynamicHomeFeed(
                             id = item.id,
                             title = item.title,
                             artist = item.artists.joinToString { it.name },
-                            duration = item.duration?.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                             artworkUrl = item.thumbnail,
                             onClick = { actions.open(item) },
                             onLongClick = { actions.showMenu(item) },
+                            isExplicit = item.explicit,
                         )
                     }.mapNotNull { it.takeIfFresh() }
                     .take(4)
@@ -1272,42 +1278,15 @@ private fun buildDynamicHomeFeed(
 
         val freshCards =
             shelf.items
-                .map { it.toHomeMediaCard(actions, onOpenSpotify) }
+                .map { it.toHomeMediaCard(actions, onOpenSpotify, likedTitle) }
                 .mapNotNull { it.takeIfFresh() }
         if (freshCards.isEmpty()) return@forEachIndexed
 
-        // Zero flat carousels & ZERO sparse/single-item blocks:
-        //  - 10+ items -> 2-page LargeGrid BlockDeck
-        //  - 5..9 items -> full 1+2×2 LargeGrid (leftovers go to looseCards)
+        // Zero flat carousels, ZERO horizontal block decks & ZERO sparse/single-item blocks:
+        //  - 5+ items -> full 1+2×2 LargeGrid (leftovers stay on Home via looseCards consolidation)
         //  - 4 items -> full 2×2 QuadGrid
         //  - 1..3 items -> folded into looseCards to form full blocks (never wasted as single-item blocks!)
         when {
-            freshCards.size >= 10 -> {
-                val pageA =
-                    DynamicHomeModule.LargeGridShelf(
-                        key = "shelf_grid_${shelf.key}_a",
-                        title = shelf.title,
-                        items = freshCards.take(5),
-                        onSeeAll = onSeeAll,
-                    )
-                val pageB =
-                    DynamicHomeModule.LargeGridShelf(
-                        key = "shelf_grid_${shelf.key}_b",
-                        title = shelf.title,
-                        items = freshCards.drop(5).take(5),
-                        onSeeAll = onSeeAll,
-                    )
-                pool +=
-                    ScoredHomeModule(
-                        module =
-                            DynamicHomeModule.BlockDeck(
-                                key = "deck_split_${shelf.key}",
-                                pages = listOf(pageA, pageB),
-                            ),
-                        score = baseScore,
-                    )
-            }
-
             freshCards.size >= 5 -> {
                 pool +=
                     ScoredHomeModule(
@@ -1352,10 +1331,10 @@ private fun buildDynamicHomeFeed(
                     id = song.id,
                     title = song.song.title,
                     artist = song.artists.joinToString { it.name },
-                    duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                     artworkUrl = song.song.thumbnailUrl,
                     onClick = { actions.playSongs(ui.forgottenFavorites, idx, forgottenTitle) },
                     onLongClick = { actions.showMenu(song) },
+                    isExplicit = song.song.explicit,
                 )
             }.mapNotNull { it.takeIfFresh() }
             .take(4)
@@ -1420,62 +1399,24 @@ private fun buildDynamicHomeFeed(
         }
     }
 
-    // Sort by algorithmic score, then pair selected height-matched blocks into horizontal weighted
-    // BlockDecks (2–3 blocks per row) and anti-clump consecutive rows for organic rhythm!
-    val sorted = pool.sortedBy { it.score }.map { it.module }
-    val consumed = BooleanArray(sorted.size)
-    val combined = mutableListOf<DynamicHomeModule>()
-    for (i in sorted.indices) {
-        if (consumed[i]) continue
-        val current = sorted[i]
-        consumed[i] = true
-        // Keep QuickGrid solo near the top; compatible blocks (LargeGrid/MixGrid, Songs, QuadGrid)
-        // can organically combine with 1–2 nearby height-matched siblings into a weighted horizontal deck!
-        val canPair =
-            current !is DynamicHomeModule.QuickGrid &&
-                current !is DynamicHomeModule.BlockDeck &&
-                current.deckCompatibilityGroup > 0 &&
-                (combined.size >= 1) &&
-                rng.nextFloat() < 0.62f
-        if (canPair) {
-            val pages = mutableListOf(current)
-            for (j in (i + 1) until sorted.size) {
-                if (pages.size >= 3) break
-                if (consumed[j]) continue
-                val candidate = sorted[j]
-                if (candidate.deckCompatibilityGroup == current.deckCompatibilityGroup) {
-                    consumed[j] = true
-                    pages += candidate
+    // Sort by algorithmic score, keeping every block directly in the vertical Home feed,
+    // and anti-clump consecutive rows so identical visual families don't stack back-to-back.
+    val ordered = pool.sortedBy { it.score }.map { it.module }.toMutableList()
+    for (i in 1 until ordered.size) {
+        if (ordered[i].visualFamily == ordered[i - 1].visualFamily) {
+            val swapIdx =
+                ((i + 1) until minOf(ordered.size, i + 4)).firstOrNull { j ->
+                    ordered[j].visualFamily != ordered[i - 1].visualFamily
                 }
-            }
-            combined +=
-                if (pages.size > 1) {
-                    DynamicHomeModule.BlockDeck(
-                        key = "deck_${pages.joinToString("_") { it.key }}",
-                        pages = pages,
-                    )
-                } else {
-                    current
-                }
-        } else {
-            combined += current
-        }
-    }
-
-    for (i in 1 until combined.size) {
-        if (combined[i].visualFamily == combined[i - 1].visualFamily) {
-            val swapIdx = ((i + 1) until minOf(combined.size, i + 4)).firstOrNull { j ->
-                combined[j].visualFamily != combined[i - 1].visualFamily
-            }
             if (swapIdx != null) {
-                val tmp = combined[i]
-                combined[i] = combined[swapIdx]
-                combined[swapIdx] = tmp
+                val tmp = ordered[i]
+                ordered[i] = ordered[swapIdx]
+                ordered[swapIdx] = tmp
             }
         }
     }
 
-    return DynamicHomeFeed(modules = combined)
+    return DynamicHomeFeed(modules = ordered)
 }
 
 /** Round-robin interleaving across buckets so Speed Dial always mixes songs, albums, playlists & artists. */
@@ -1492,6 +1433,7 @@ private fun <T> interleaveBuckets(buckets: List<List<T>>): List<T> {
 
 private fun moe.rukamori.archivetune.innertube.models.YTItem.toHomeMediaCard(
     actions: VibraItemActions,
+    likedTitle: String? = null,
 ): HomeMediaCard {
     val entry = toShelfEntry(actions)
     val kind =
@@ -1502,15 +1444,12 @@ private fun moe.rukamori.archivetune.innertube.models.YTItem.toHomeMediaCard(
             is PlaylistItem -> MediaCardKind.Playlist
             else -> MediaCardKind.Album
         }
-    val resolvedArt =
-        if (isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)) {
-            VibraLikedSongsCoverUri
-        } else {
-            entry.thumbnailUrl
-        }
+    val isLikedPlaylist = isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)
+    val resolvedArt = if (isLikedPlaylist) VibraLikedSongsCoverUri else entry.thumbnailUrl
+    val resolvedTitle = if (isLikedPlaylist && !likedTitle.isNullOrBlank()) likedTitle else entry.title
     return HomeMediaCard(
         id = id,
-        title = entry.title,
+        title = resolvedTitle,
         subtitle = entry.subtitle,
         artworkUrl = resolvedArt,
         kind = kind,
@@ -1519,7 +1458,10 @@ private fun moe.rukamori.archivetune.innertube.models.YTItem.toHomeMediaCard(
     )
 }
 
-private fun LocalItem.toHomeMediaCard(actions: VibraItemActions): HomeMediaCard {
+private fun LocalItem.toHomeMediaCard(
+    actions: VibraItemActions,
+    likedTitle: String? = null,
+): HomeMediaCard {
     val entry = toShelfEntry(actions)
     val kind =
         when (this) {
@@ -1528,15 +1470,12 @@ private fun LocalItem.toHomeMediaCard(actions: VibraItemActions): HomeMediaCard 
             is Artist -> MediaCardKind.Artist
             is Playlist -> MediaCardKind.Playlist
         }
-    val resolvedArt =
-        if (isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)) {
-            VibraLikedSongsCoverUri
-        } else {
-            entry.thumbnailUrl
-        }
+    val isLikedPlaylist = isLikedSongsPlaylistId(id) || isLikedSongsArtworkUrl(entry.thumbnailUrl)
+    val resolvedArt = if (isLikedPlaylist) VibraLikedSongsCoverUri else entry.thumbnailUrl
+    val resolvedTitle = if (isLikedPlaylist && !likedTitle.isNullOrBlank()) likedTitle else entry.title
     return HomeMediaCard(
         id = id,
-        title = entry.title,
+        title = resolvedTitle,
         subtitle = entry.subtitle,
         artworkUrl = resolvedArt,
         kind = kind,
@@ -1548,9 +1487,10 @@ private fun LocalItem.toHomeMediaCard(actions: VibraItemActions): HomeMediaCard 
 private fun HomeShelfItem.toHomeMediaCard(
     actions: VibraItemActions,
     onOpenSpotify: (SpotifyHomeFeedItem) -> Unit,
+    likedTitle: String? = null,
 ): HomeMediaCard =
     when (this) {
-        is HomeShelfItem.YouTube -> item.toHomeMediaCard(actions)
+        is HomeShelfItem.YouTube -> item.toHomeMediaCard(actions, likedTitle)
         is HomeShelfItem.Spotify -> {
             val entry = item.toShelfEntry(onClick = { onOpenSpotify(item) })
             val kind =

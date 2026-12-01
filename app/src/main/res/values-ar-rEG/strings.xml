@@ -62,7 +62,7 @@
     <string name="details">تفاصيل</string>
     <string name="shuffle">تشغيل عشوائي</string>
     <string name="playlist_is_empty">البلاي ليست فاضية</string>
-    <string name="other_versions">إصدارات تانية</string>
+    <string name="other_versions">حاجة شبه كده</string>
     <string name="remove_download_playlist_confirm">متأكد إنك عايز تشيل كل أغاني البلاي ليست \"%s\" من التنزيلات؟</string>
     <string name="delete_playlist_confirm">متأكد إنك عايز تمسح البلاي ليست \"%s\"؟</string>
     <string name="change_playlist_cover">تغيير غلاف البلاي ليست</string>

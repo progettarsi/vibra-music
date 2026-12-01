@@ -77,7 +77,7 @@ class PrepareLyricsUseCase
             return try {
                 val prepared =
                     when {
-                        LyricsUtils.isTtml(source) -> prepareTtml(source, preferences)
+                        LyricsUtils.isTtml(source) -> prepareTtml(source, durationMs, preferences)
                         LyricsUtils.isLineSyncedLrc(source) -> prepareSyncedText(source, durationMs, preferences)
                         else -> preparePlainText(source, preferences)
                     }
@@ -90,13 +90,15 @@ class PrepareLyricsUseCase
 
         private suspend fun prepareTtml(
             source: String,
+            durationMs: Long,
             preferences: LyricsRenderingPreferences,
         ): PreparedLyrics {
             val document = TTMLParser.parseDocument(source).getOrThrow()
-            val lines =
+            val vocalLines =
                 document.lines.map { line ->
                     line.toPreparedLine(document, preferences.romanization)
                 }
+            val lines = insertTtmlInstrumentalBreaks(vocalLines, durationMs)
             return PreparedLyrics(
                 sourceFormat = LyricsSourceFormat.TTML,
                 syncType = if (document.timingMode == TtmlTimingMode.WORD) LyricsSyncType.WORD else LyricsSyncType.LINE,
@@ -104,6 +106,56 @@ class PrepareLyricsUseCase
                 preferences = preferences,
             )
         }
+
+        private fun insertTtmlInstrumentalBreaks(
+            lines: List<PreparedLyricsLine>,
+            songDurationMs: Long,
+        ): List<PreparedLyricsLine> {
+            if (lines.isEmpty()) return lines
+            val result = mutableListOf<PreparedLyricsLine>()
+            val first = lines.firstOrNull { it.startMs >= 0L && it.text.isNotBlank() }
+            if (first != null) {
+                val introGap = first.startMs - INSTRUMENTAL_INTRO_START_MS
+                if (introGap >= INSTRUMENTAL_GAP_THRESHOLD_MS) {
+                    result += instrumentalPreparedLine("ttml:intro", INSTRUMENTAL_INTRO_START_MS, first.startMs)
+                }
+            }
+            var lastEndMs: Long? = null
+            lines.forEachIndexed { index, line ->
+                val prevEnd = lastEndMs
+                if (prevEnd != null && line.startMs - prevEnd >= INSTRUMENTAL_GAP_THRESHOLD_MS) {
+                    result += instrumentalPreparedLine("ttml:break:$index", prevEnd, line.startMs)
+                }
+                result += line
+                val lineEnd = maxOf(line.endMs, line.startMs)
+                lastEndMs = maxOf(lastEndMs ?: 0L, lineEnd)
+            }
+            val finalEnd = lastEndMs
+            if (songDurationMs > 0L && finalEnd != null && songDurationMs - finalEnd >= INSTRUMENTAL_GAP_THRESHOLD_MS) {
+                result += instrumentalPreparedLine("ttml:outro", finalEnd, songDurationMs)
+            }
+            return result
+        }
+
+        private fun instrumentalPreparedLine(
+            id: String,
+            startMs: Long,
+            endMs: Long,
+        ): PreparedLyricsLine =
+            PreparedLyricsLine(
+                id = id,
+                startMs = startMs,
+                endMs = endMs,
+                text = "",
+                alignment = LyricsLineAlignment.START,
+                direction = LyricsTextDirection.LTR,
+                main = PreparedLyricsTrack("", null, ImmutableList.of()),
+                backgrounds = ImmutableList.of(),
+                translation = null,
+                romanizedText = null,
+                phonetics = ImmutableList.of(),
+                isInstrumental = true,
+            )
 
         private suspend fun TtmlLine.toPreparedLine(
             document: TtmlDocument,
@@ -359,6 +411,8 @@ class PrepareLyricsUseCase
 
         private companion object {
             const val DEFAULT_LINE_DURATION_MS = 4000L
+            const val INSTRUMENTAL_GAP_THRESHOLD_MS = 5000L
+            const val INSTRUMENTAL_INTRO_START_MS = 1000L
             const val LYRICS_NOT_FOUND = "LYRICS_NOT_FOUND"
             const val TTML_ROOT_SCAN_LENGTH = 4096
             val WHITESPACE_REGEX = Regex("\\s+")

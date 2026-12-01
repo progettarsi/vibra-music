@@ -340,6 +340,9 @@ interface DatabaseDao {
     @Query("SELECT id, likedDate FROM song WHERE liked AND likedDate IS NOT NULL AND id IN (:songIds)")
     suspend fun likedSongDates(songIds: List<String>): List<LikedSongDate>
 
+    @Query("SELECT id FROM song WHERE liked")
+    fun likedSongIds(): Flow<List<String>>
+
     fun likedSongs(
         sortType: SongSortType,
         descending: Boolean,
@@ -2475,6 +2478,12 @@ interface DatabaseDao {
             ),
         )
     }
+
+    @Query("UPDATE lyrics SET syncOffsetMs = :syncOffsetMs WHERE id = :id")
+    fun updateLyricsSyncOffset(
+        id: String,
+        syncOffsetMs: Int,
+    )
 
     @Upsert
     fun upsert(format: FormatEntity)

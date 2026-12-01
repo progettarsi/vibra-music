@@ -8,6 +8,7 @@ package app.vibra.ui.lyrics
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.combinedClickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -35,10 +37,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -65,7 +69,9 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import moe.rukamori.archivetune.LocalAnimationsDisabled
@@ -112,6 +118,10 @@ internal fun VibraLyricsList(
     openProgress: () -> Float = { 1f },
 ) {
     val lines = lyrics.lines
+    val hasDuet =
+        remember(lines) {
+            lines.any { (it as? KaraokeLine)?.alignment == KaraokeAlignment.End }
+        }
     val position = rememberUpdatedState(currentPosition)
     val latestEntrance = rememberUpdatedState(entrance)
     val revealRows = entrance?.shouldReveal == true
@@ -206,6 +216,7 @@ internal fun VibraLyricsList(
                     index = index,
                     distance = lineDistance(index, follow.active),
                     deltaFromActive = index - follow.active,
+                    hasDuet = hasDuet,
                     openProgress = openProgress,
                     follow = follow,
                     position = position.value,
@@ -231,6 +242,7 @@ private fun LyricLine(
     index: Int,
     distance: Int,
     deltaFromActive: Int,
+    hasDuet: Boolean,
     openProgress: () -> Float,
     follow: LyricsFollow,
     position: () -> Int,
@@ -245,6 +257,7 @@ private fun LyricLine(
     enabled: Boolean,
 ) {
     val active = distance == 0
+    val isInstrumental = line.isInstrumentalBreak()
     val lit =
         animateFloatAsState(
             targetValue = if (active) 1f else 0f,
@@ -261,6 +274,8 @@ private fun LyricLine(
 
     val endAligned = (line as? KaraokeLine)?.alignment == KaraokeAlignment.End
     val align = if (endAligned) TextAlign.End else TextAlign.Start
+    val duetStartPad = if (!selected && hasDuet && endAligned) DuetIndentStart else if (selected) 14.dp else 4.dp
+    val duetEndPad = if (!selected && hasDuet && !endAligned && !isInstrumental) DuetIndentEnd else if (selected) 14.dp else 4.dp
     Column(
         modifier =
             Modifier
@@ -290,8 +305,10 @@ private fun LyricLine(
                         }
                     val openScale = if (deltaFromActive == 0) lerp(0.88f, 1f, revealFactor) else 1f
                     val openDy = if (deltaFromActive == 0) 0f else (1f - revealFactor) * (if (deltaFromActive > 0) 18.dp.toPx() else -12.dp.toPx())
+                    // Subtle micro-lift as a vocal line becomes active.
+                    val activeLift = if (isInstrumental) 0f else -ActiveLiftDp.toPx() * lit.value
                     alpha = revealFactor
-                    translationY = follow.offset(index) + openDy
+                    translationY = follow.offset(index) + openDy + activeLift
                     scaleX = scale.value * openScale
                     scaleY = scale.value * openScale
                     transformOrigin = TransformOrigin(if (endAligned) 1f else 0f, 0.5f)
@@ -309,13 +326,38 @@ private fun LyricLine(
                     onLongClickLabel = stringResource(R.string.vibra_lyrics_select_verse),
                     onLongClick = onLongClick,
                     // The gap between lines is part of each line, so there is nowhere to tap in vain.
-                ).padding(horizontal = if (selected) 14.dp else 4.dp, vertical = LineGap / 2),
+                ).padding(start = duetStartPad, end = duetEndPad, top = LineGap / 2, bottom = LineGap / 2),
     ) {
+        if (isInstrumental) {
+            InstrumentalDots(
+                start = line.start,
+                end = line.end,
+                color = textColor,
+                base = base,
+                lit = { lit.value },
+                position = position,
+            )
+            return@Column
+        }
+        val activeStyle =
+            remember(textStyle, textColor, active) {
+                if (active) {
+                    textStyle.copy(
+                        shadow = Shadow(
+                            color = textColor.copy(alpha = 0.28f),
+                            offset = Offset.Zero,
+                            blurRadius = 18f,
+                        ),
+                    )
+                } else {
+                    textStyle
+                }
+            }
         val syllables = (line as? KaraokeLine)?.syllables
         if (!syllables.isNullOrEmpty()) {
             SungText(
                 syllables = syllables,
-                style = textStyle,
+                style = activeStyle,
                 color = textColor,
                 align = align,
                 base = base,
@@ -325,7 +367,7 @@ private fun LyricLine(
         } else {
             Text(
                 text = line.plainText(),
-                style = textStyle,
+                style = activeStyle,
                 color = textColor,
                 textAlign = align,
                 modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = glow() },
@@ -334,15 +376,39 @@ private fun LyricLine(
         val backing = (line as? KaraokeLine.MainKaraokeLine)?.accompanimentLines.orEmpty()
         val translation = line.translationText()?.takeIf { showTranslation && it.isNotBlank() }
         if (backing.isNotEmpty() || translation != null) {
-            Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = SecondaryAlpha * glow() }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 backing.forEach { accompaniment ->
-                    Text(
-                        text = accompaniment.syllables.joinToString("") { it.content },
-                        style = accompanimentStyle,
-                        color = textColor,
-                        textAlign = align,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    )
+                    val bgSyllables = accompaniment.syllables
+                    if (bgSyllables.isNotEmpty()) {
+                        SungText(
+                            syllables = bgSyllables,
+                            style = accompanimentStyle,
+                            color = textColor.copy(alpha = SecondaryAlpha),
+                            align = align,
+                            base = base,
+                            lit = {
+                                val lineLit = lit.value
+                                if (lineLit <= 0.001f) {
+                                    0f
+                                } else {
+                                    val now = position()
+                                    val fadeIn = ((now - (accompaniment.start - 180)) / 240f).coerceIn(0f, 1f)
+                                    val fadeOut = (((accompaniment.end + 300) - now) / 300f).coerceIn(0f, 1f)
+                                    lineLit * minOf(fadeIn, fadeOut)
+                                }
+                            },
+                            position = position,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    } else {
+                        Text(
+                            text = accompaniment.syllables.joinToString("") { it.content },
+                            style = accompanimentStyle,
+                            color = textColor,
+                            textAlign = align,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp).graphicsLayer { alpha = SecondaryAlpha * glow() },
+                        )
+                    }
                 }
                 if (translation != null) {
                     Text(
@@ -350,10 +416,65 @@ private fun LyricLine(
                         style = accompanimentStyle,
                         color = textColor,
                         textAlign = align,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = SecondaryAlpha * glow() },
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Apple Music-style 3-dot instrumental break indicator, animated entirely in the draw phase:
+ * each dot fills across its third of [start]‥[end] with a gentle breathing pulse, then shrinks
+ * smoothly right before the next verse begins.
+ */
+@Composable
+private fun InstrumentalDots(
+    start: Int,
+    end: Int,
+    color: Color,
+    base: () -> Float,
+    lit: () -> Float,
+    position: () -> Int,
+) {
+    Canvas(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(28.dp),
+    ) {
+        val litValue = lit()
+        val baseAlpha = base() * 0.55f
+        val dotRadius = 5.5.dp.toPx()
+        val dotSpacing = 18.dp.toPx()
+        val centerY = size.height / 2f
+
+        if (litValue <= 0.001f) {
+            val inactiveRadius = dotRadius * 0.8f
+            val inactiveColor = color.copy(alpha = color.alpha * baseAlpha)
+            for (i in 0 until 3) {
+                drawCircle(
+                    color = inactiveColor,
+                    radius = inactiveRadius,
+                    center = Offset(dotRadius + i * dotSpacing, centerY),
+                )
+            }
+            return@Canvas
+        }
+
+        val now = position()
+        val exitScale = instrumentalExitScale(start, end, now)
+        val breathe = 1f + 0.08f * sin((now - start).toDouble() / 420.0 * PI).toFloat()
+        val groupScale = lerp(0.8f, breathe * exitScale, litValue)
+        for (i in 0 until 3) {
+            val dotAlpha = lerp(baseAlpha, instrumentalDotAlpha(i, start, end, now), litValue)
+            val dotScale = groupScale * lerp(0.88f, 1.08f, ((dotAlpha - 0.28f) / 0.72f).coerceIn(0f, 1f))
+            drawCircle(
+                color = color.copy(alpha = color.alpha * dotAlpha * exitScale.coerceAtLeast(0.15f)),
+                radius = dotRadius * dotScale,
+                center = Offset(dotRadius + i * dotSpacing, centerY),
+            )
         }
     }
 }
@@ -373,6 +494,7 @@ private fun SungText(
     base: () -> Float,
     lit: () -> Float,
     position: () -> Int,
+    modifier: Modifier = Modifier,
 ) {
     val words = remember(syllables) { SungWords(syllables) }
     Text(
@@ -382,7 +504,7 @@ private fun SungText(
         textAlign = align,
         onTextLayout = words::onLayout,
         modifier =
-            Modifier.fillMaxWidth().drawWithContent {
+            modifier.fillMaxWidth().drawWithContent {
                 val layout = words.layout
                 if (layout == null) drawContent() else words.draw(this, layout, color, base(), lit(), position)
             },
@@ -431,7 +553,10 @@ private class SungWords(
         }
     }
 
-    /** Each word's brightness between its left and right edge (one colour when the row is even). */
+    /**
+     * Smooth left-to-right karaoke wipe across each word on a visual row (falls back to a single
+     * [SolidColor] when the whole row is uniformly unlit or fully sung).
+     */
     private fun rowBrush(
         row: Int,
         spans: List<WordSpan>,
@@ -445,53 +570,90 @@ private class SungWords(
         val cache =
             rowCaches.getOrNull(row)
                 ?: RowBrushCache(spans.size).also { if (row in rowCaches.indices) rowCaches[row] = it }
-        val alphas = cache.scratch
-        var changed = cache.brush == null || cache.color != color || cache.width != width
-        var uniform = true
+        val fills = cache.scratch
+        var changed = cache.brush == null || cache.color != color || cache.width != width || cache.base != base || cache.lit != lit
+        var allZero = true
+        var allFull = true
         for (i in spans.indices) {
             val word = syllables[spans[i].syllable]
-            val a = lerp(base, 1f, wordFill(word.start, word.end, position) * lit)
-            if (a != alphas[i]) {
-                alphas[i] = a
+            val f = wordFill(word.start, word.end, position)
+            if (f != fills[i]) {
+                fills[i] = f
                 changed = true
             }
-            if (i > 0 && a != alphas[0]) uniform = false
+            if (f > 0.001f) allZero = false
+            if (f < 0.999f) allFull = false
         }
         if (!changed) return cache.brush!!
+        val litAlpha = lerp(base, 1f, lit)
         val brush =
-            if (uniform) {
-                SolidColor(color.copy(alpha = color.alpha * alphas[0]))
-            } else {
-                val stops = cache.stops
-                stops.clear()
-                var last = 0f
-                fun stop(
-                    x: Float,
-                    alpha: Float,
-                ) {
-                    last = (x / width).coerceIn(last, 1f)
-                    stops += last to color.copy(alpha = color.alpha * alpha)
+            when {
+                allZero -> SolidColor(color.copy(alpha = color.alpha * base))
+                allFull -> SolidColor(color.copy(alpha = color.alpha * litAlpha))
+                else -> {
+                    val stops = cache.stops
+                    stops.clear()
+                    var last = 0f
+                    fun stop(
+                        x: Float,
+                        alpha: Float,
+                    ) {
+                        last = (x / width).coerceIn(last, 1f)
+                        stops += last to color.copy(alpha = color.alpha * alpha)
+                    }
+                    val firstAlpha = if (fills[0] >= 0.999f) litAlpha else base
+                    stop(0f, firstAlpha)
+                    for (i in spans.indices) {
+                        val span = spans[i]
+                        val f = fills[i]
+                        when {
+                            f <= 0.001f -> {
+                                stop(span.left, base)
+                                stop(span.right, base)
+                            }
+                            f >= 0.999f -> {
+                                stop(span.left, litAlpha)
+                                stop(span.right, litAlpha)
+                            }
+                            else -> {
+                                val spanWidth = (span.right - span.left).coerceAtLeast(1f)
+                                val feather = minOf(spanWidth * 0.35f, 24f).coerceAtLeast(1f)
+                                val sweep = lerp(span.left - feather, span.right + feather, f)
+                                val featherStart = sweep - feather
+                                val featherEnd = sweep + feather
+                                val leftAlpha = lerp(litAlpha, base, ((span.left - featherStart) / (2f * feather)).coerceIn(0f, 1f))
+                                val rightAlpha = lerp(litAlpha, base, ((span.right - featherStart) / (2f * feather)).coerceIn(0f, 1f))
+                                stop(span.left, leftAlpha)
+                                if (featherStart > span.left && featherStart < span.right) {
+                                    stop(featherStart, litAlpha)
+                                }
+                                if (featherEnd > span.left && featherEnd < span.right) {
+                                    stop(featherEnd, base)
+                                }
+                                stop(span.right, rightAlpha)
+                            }
+                        }
+                    }
+                    val lastAlpha = if (fills[spans.lastIndex] >= 0.999f) litAlpha else base
+                    stop(width, lastAlpha)
+                    Brush.horizontalGradient(*stops.toTypedArray(), startX = 0f, endX = width)
                 }
-                stop(0f, alphas[0])
-                for (i in spans.indices) {
-                    val span = spans[i]
-                    stop(span.left, alphas[i])
-                    stop(span.right, alphas[i])
-                }
-                stop(width, alphas[spans.lastIndex])
-                Brush.horizontalGradient(*stops.toTypedArray(), startX = 0f, endX = width)
             }
         cache.color = color
         cache.width = width
+        cache.base = base
+        cache.lit = lit
         cache.brush = brush
         return brush
     }
 
     private class RowBrushCache(spanCount: Int) {
         val scratch = FloatArray(spanCount) { Float.NaN }
-        val stops = ArrayList<Pair<Float, Color>>(spanCount * 2 + 2)
+        val stops = ArrayList<Pair<Float, Color>>(spanCount * 4 + 2)
         var color: Color = Color.Unspecified
         var width: Float = Float.NaN
+        var base: Float = Float.NaN
+        var lit: Float = Float.NaN
         var brush: Brush? = null
     }
 
@@ -542,6 +704,9 @@ private fun lyricBlurEffect(px: Float): RenderEffect? {
         ?: BlurEffect(rounded, rounded, TileMode.Decal).also { LyricBlurCache.put(key, it) }
 }
 
+private fun ISyncedLine.isInstrumentalBreak(): Boolean =
+    this is SyncedLine && content.isEmpty() && end > start
+
 private fun ISyncedLine.plainText(): String =
     when (this) {
         is KaraokeLine -> syllables.joinToString("") { it.content }
@@ -557,6 +722,9 @@ private fun ISyncedLine.translationText(): String? =
     }
 
 private val LineGap = 18.dp
+private val ActiveLiftDp = 2.dp
+private val DuetIndentStart = 36.dp
+private val DuetIndentEnd = 28.dp
 private const val InactiveScale = 0.94f
 
 /** Brightness of every line that is not lit while the reader browses: even, and easy to read. */

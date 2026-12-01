@@ -485,8 +485,13 @@ private fun VibraDockHost(
                 active = { nowPlaying.hasMedia && dock.mode != DockMode.Search && !playerSheet.isOpenOrOpening },
             )
         }
-    val canSeek by remember(dockPosition) {
-        derivedStateOf { (dockPosition?.progress?.durationMs ?: 0L) > 0L }
+    val metadataDurationMs = (nowPlaying.metadata?.duration ?: 0).coerceAtLeast(0) * 1000L
+    val effectiveDurationMs: () -> Long = {
+        val playerDuration = dockPosition?.progress?.durationMs ?: 0L
+        if (playerDuration > 0L) playerDuration else metadataDurationMs
+    }
+    val canSeek by remember(dockPosition, metadataDurationMs) {
+        derivedStateOf { effectiveDurationMs() > 0L }
     }
     val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
     val profileStyle = app.vibra.ui.profile.rememberProfileStyle()
@@ -502,13 +507,21 @@ private fun VibraDockHost(
             },
         playerSheet = playerSheet,
         playerProgress = { playerSheet.progress },
-        playbackProgress = { dockPosition?.progress?.fraction ?: 0f },
+        playbackProgress = {
+            val pos = dockPosition?.progress
+            when {
+                pos == null -> 0f
+                pos.durationMs > 0L -> pos.fraction
+                metadataDurationMs > 0L -> (pos.positionMs.toFloat() / metadataDurationMs.toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        },
         canSeek = canSeek,
         onSeekToFraction = { fraction ->
-            val durationMs = dockPosition?.progress?.durationMs ?: 0L
+            val durationMs = effectiveDurationMs()
             if (durationMs > 0L) {
                 val targetMs = kotlin.math.round(durationMs * fraction.coerceIn(0f, 1f).toDouble()).toLong()
-                dockPosition?.updateOptimistic(targetMs)
+                dockPosition?.updateOptimistic(targetMs, durationMs)
                 connection?.seekTo(targetMs)
             }
         },

@@ -368,6 +368,7 @@ fun LocalPlaylistScreen(
         playlist?.let { playlistData ->
             EditPlaylistDialog(
                 playlistId = playlistData.id,
+                initialCoverUri = playlistData.thumbnails.firstOrNull(),
                 initialName = playlistData.playlist.name,
                 onChangeCover =
                     if (playlistData.playlist.isEditable == true && coverState !is PlaylistCoverState.Loading) {
@@ -452,12 +453,18 @@ fun LocalPlaylistScreen(
     val openingPreview = LocalPageFlight.current?.openingMediaPreview()
     val currentPlaylist = playlist
     val isLoading = currentPlaylist == null
-    val title = currentPlaylist?.playlist?.name ?: openingPreview?.title.orEmpty()
+    val isLikedPlaylist = app.vibra.ui.components.isLikedSongsPlaylistId(currentPlaylist?.playlist?.browseId)
+    val title =
+        if (isLikedPlaylist) {
+            stringResource(R.string.liked)
+        } else {
+            currentPlaylist?.playlist?.name ?: openingPreview?.title.orEmpty()
+        }
 
     val artworkUrls =
-        remember(currentPlaylist, songs, openingPreview) {
+        remember(currentPlaylist, songs, openingPreview, isLikedPlaylist) {
             val primary =
-                if (app.vibra.ui.components.isLikedSongsPlaylistId(currentPlaylist?.playlist?.browseId)) {
+                if (isLikedPlaylist) {
                     app.vibra.ui.components.VibraLikedSongsCoverUri
                 } else {
                     currentPlaylist?.playlist?.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -736,6 +743,7 @@ fun LocalPlaylistScreen(
                                 title = song.song.song.title,
                                 subtitle = song.song.artists.joinToString { it.name },
                                 leading = DetailTrackLeading.Thumbnail(song.song.song.thumbnailUrl),
+                                songId = song.song.id,
                                 durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.song.duration),
                                 isExplicit = song.song.song.explicit,
                                 isActive = song.song.id == mediaMetadata?.id,
@@ -852,6 +860,7 @@ fun LocalPlaylistScreen(
                                     subtitle = song.song.artists.joinToString { it.name },
                                     leading = DetailTrackLeading.Thumbnail(song.song.song.thumbnailUrl),
                                     position = position,
+                                    songId = song.song.id,
                                     durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.song.duration),
                                     isExplicit = song.song.song.explicit,
                                     isActive = song.song.id == mediaMetadata?.id,

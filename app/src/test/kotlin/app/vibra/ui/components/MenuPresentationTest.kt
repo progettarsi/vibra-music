@@ -74,15 +74,15 @@ class MenuPresentationTest {
   fun quickOrderUsesIdentityRatherThanTranslatedLabels() {
     val actions =
       listOf(
-        action(MenuActionId.Share, "Playlist"),
+        action(MenuActionId.Share, "Share"),
         action(MenuActionId.Download, "Scaricato"),
         action(MenuActionId.Enqueue, "Ajouter"),
-        action(MenuActionId.Playlist, "Salva"),
+        action(MenuActionId.Like, "Mi piace"),
         action(MenuActionId.PlayNext, "Next"),
       )
     val quick = mediaQuickActions(actions, MediaMenuKind.Song)
     assertEquals(quickActionIds(MediaMenuKind.Song), quick.map { it.id })
-    assertEquals(listOf(MenuActionId.Share), mediaRemainingActions(actions, quick).map { it.id })
+    assertEquals(listOf(MenuActionId.Download), mediaRemainingActions(actions, quick).map { it.id })
   }
 
   @Test
@@ -197,5 +197,16 @@ class MenuPresentationTest {
     assertEquals(0f, timerBlockReveal(0, 0f))
     for (order in 0..4) assertEquals(1f, timerBlockReveal(order, 1f))
     for (order in 1..4) assertTrue(timerBlockReveal(order - 1, 0.4f) > timerBlockReveal(order, 0.4f))
+  }
+
+  @Test
+  fun sleepTimerDialScalesExponentiallyWithDragVelocity() {
+    val slow = moe.rukamori.archivetune.ui.player.sleepTimerDragDeltaMinutes(-40f, 80f)
+    val medium = moe.rukamori.archivetune.ui.player.sleepTimerDragDeltaMinutes(-40f, 550f)
+    val fast = moe.rukamori.archivetune.ui.player.sleepTimerDragDeltaMinutes(-40f, 1300f)
+    assertTrue("Slow drag should advance ~1 min per 40px (got $slow)", slow in 0.8f..1.5f)
+    assertTrue("Medium drag ($medium) must exceed slow ($slow)", medium > slow * 2f)
+    assertTrue("Fast drag ($fast) must scale exponentially beyond medium ($medium)", fast > medium * 4f)
+    assertEquals(0f, moe.rukamori.archivetune.ui.player.sleepTimerDragDeltaMinutes(0f, 500f), 0.0001f)
   }
 }

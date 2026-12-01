@@ -172,6 +172,12 @@ private fun CreatePlaylistDialogContent(
   onDismiss: () -> Unit,
 ) {
   val enabled = !isLoading && !data.isSubmitting
+  val pickCover =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      uri?.let { onCoverUriChange(it.toString()) }
+    }
+  val nameLabel = stringResource(R.string.playlist_name)
+
   VibraDialog(
     onDismissRequest = onDismiss,
     groupContent = false,
@@ -184,46 +190,48 @@ private fun CreatePlaylistDialogContent(
   ) {
     Column(
       Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      ControlSheetHeader(stringResource(R.string.create_playlist), "", R.drawable.add)
-      MenuCard {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-          val nameLabel = stringResource(R.string.playlist_name)
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              nameLabel,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-              value = data.name,
-              onValueChange = onNameChange,
-              enabled = enabled,
-              singleLine = true,
-              placeholder = { Text(stringResource(R.string.vibra_menu_playlist_name_hint)) },
-              modifier = Modifier.fillMaxWidth().semantics { contentDescription = nameLabel },
-              shape = VibraFieldShape,
-              colors = vibraOutlinedTextFieldColors(),
-            )
-          }
-          // Without a YouTube account the switch could never turn on: leave it out.
-          if (data.allowSyncing && data.isSignedIn)
-            SyncPlaylistSection(data, enabled, onSyncRequestedChange)
-          if (errorMessageResId != null)
-            Text(stringResource(errorMessageResId), color = MaterialTheme.colorScheme.error)
-        }
+      // 1. Hero cover + horizontal shape strip (Cover > Forma)
+      PlaylistCoverHeroEditor(
+        coverUri = data.coverUri,
+        selectedStyle = parsePlaylistCoverStyle(data.coverStyle),
+        onStyleChange = { onCoverStyleChange(it.name) },
+        onPickCover = { pickCover.launch(arrayOf("image/*")) },
+        onRemoveCover = if (data.coverUri != null) ({ onCoverUriChange(null) }) else null,
+        enabled = enabled,
+        modifier = Modifier.padding(top = 6.dp),
+      )
+
+      // 2. Direct single-layer name input (no redundant enclosing card)
+      OutlinedTextField(
+        value = data.name,
+        onValueChange = onNameChange,
+        enabled = enabled,
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.vibra_menu_playlist_name_hint)) },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = nameLabel },
+        shape = VibraDialogTokens.SectionShape,
+        colors = vibraOutlinedTextFieldColors(),
+      )
+
+      // Without a YouTube account the switch could never turn on: leave it out.
+      if (data.allowSyncing && data.isSignedIn) {
+        SyncPlaylistSection(data, enabled, onSyncRequestedChange)
       }
-      MenuCard {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          PlaylistCoverStylePicker(
-            parsePlaylistCoverStyle(data.coverStyle),
-            onChange = { onCoverStyleChange(it.name) },
-          )
-          CreatePlaylistCoverImage(data, enabled, onCoverUriChange)
-        }
+      if (errorMessageResId != null) {
+        Text(
+          stringResource(errorMessageResId),
+          style = MaterialTheme.typography.bodySmall,
+          color = app.vibra.ui.theme.VibraNoir.Danger,
+        )
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+      // 3. Clean concentric pill actions
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         VibraDialogButton(
           onClick = onDismiss,
           enabled = !data.isSubmitting,
@@ -242,49 +250,14 @@ private fun CreatePlaylistDialogContent(
           enabled = enabled,
           modifier = Modifier.weight(1f),
         ) {
-          if (data.isSubmitting)
+          if (data.isSubmitting) {
             VibraLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
-          else Text(stringResource(R.string.vibra_menu_create))
+          } else {
+            Text(stringResource(R.string.vibra_menu_create))
+          }
         }
       }
     }
-  }
-}
-
-/** The image is only remembered here and applied once the playlist exists (same path as Edit). */
-@Composable
-private fun CreatePlaylistCoverImage(
-  data: CreatePlaylistUiData,
-  enabled: Boolean,
-  onCoverUriChange: (String?) -> Unit,
-) {
-  val pickCover =
-    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-      uri?.let { onCoverUriChange(it.toString()) }
-    }
-  Row(
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    data.coverUri?.let { uri ->
-      AsyncImage(
-        model = uri,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.size(48.dp).clip(parsePlaylistCoverStyle(data.coverStyle).shape()),
-      )
-    }
-    VibraDialogButton(onClick = { pickCover.launch(arrayOf("image/*")) }, enabled = enabled) {
-      Text(
-        stringResource(
-          if (data.coverUri == null) R.string.vibra_choose_cover else R.string.vibra_change_cover
-        )
-      )
-    }
-    if (data.coverUri != null)
-      VibraDialogButton(onClick = { onCoverUriChange(null) }, enabled = enabled, destructive = true) {
-        Text(stringResource(R.string.vibra_remove_cover))
-      }
   }
 }
 
@@ -328,11 +301,10 @@ private fun SyncPlaylistSection(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
-    Switch(
+    VibraSwitch(
       checked = data.syncRequested,
       onCheckedChange = onSyncRequestedChange,
       enabled = enabled,
-      modifier = Modifier.vibraControlFeedback(enabled = enabled),
     )
   }
 }

@@ -10,32 +10,26 @@
 package moe.rukamori.archivetune.ui.menu
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.VibraButton as Button
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import app.vibra.ui.motion.VibraIconButton as IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import app.vibra.ui.motion.VibraOutlinedButton as OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import app.vibra.ui.motion.VibraTextButton as TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,14 +38,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.vibra.ui.components.VibraWindowDialog as Dialog
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.vibra.ui.components.VibraArtwork
+import app.vibra.ui.components.VibraDialog
+import app.vibra.ui.components.VibraDialogHeader
+import app.vibra.ui.components.VibraDialogPillButton
+import app.vibra.ui.components.VibraDialogSection
+import app.vibra.ui.components.VibraDialogTokens
+import app.vibra.ui.components.VibraFieldShape
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
+import app.vibra.ui.theme.VibraNoir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,89 +128,71 @@ fun SongSourceReplacementDialog(
     }
 
     BackHandler(enabled = !isSaving, onBack = onDismiss)
-    Dialog(
-        onDismissRequest = {
-            if (!isSaving) onDismiss()
-        },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    VibraDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        groupContent = false,
+        contentPadding = PaddingValues(0.dp),
+        openExpanded = true,
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = !isSaving,
+                dismissOnClickOutside = !isSaving,
+            ),
     ) {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = { Text(stringResource(R.string.change_song_source)) },
-                        navigationIcon = {
-                            IconButton(
-                                onClick = onDismiss,
-                                enabled = !isSaving,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.close),
-                                    contentDescription = stringResource(android.R.string.cancel),
-                                )
-                            }
-                        },
-                    )
-                },
-                bottomBar = {
-                    Surface(tonalElevation = 3.dp) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(
-                                onClick = onDismiss,
-                                enabled = !isSaving,
-                            ) {
-                                Text(stringResource(android.R.string.cancel))
-                            }
-                            Button(
-                                onClick = { selectedSong?.let(onConfirm) },
-                                enabled =
-                                    selectedSong != null &&
-                                        selectedSong?.id != currentSong.id &&
-                                        !isSaving,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (isSaving) {
-                                    VibraLoadingIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        color = LocalContentColor.current,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.replace_song))
-                            }
-                        }
-                    }
-                },
-            ) { contentPadding ->
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .padding(contentPadding)
-                            .padding(horizontal = 16.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
+        ) {
+            VibraDialogHeader(
+                title = stringResource(R.string.change_song_source),
+                subtitle = stringResource(R.string.change_song_source_desc),
+                iconRes = R.drawable.swap_horiz,
+            )
+
+            // Current source comparison card
+            VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = currentSong.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val coverShape = RoundedCornerShape(10.dp)
+                    VibraArtwork(
+                        url = currentSong.song.thumbnailUrl,
+                        contentDescription = null,
+                        shape = coverShape,
+                        modifier =
+                            Modifier
+                                .size(44.dp)
+                                .border(1.dp, VibraNoir.SurfaceStroke, coverShape),
                     )
-                    Text(
-                        text = currentSong.artistText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = currentSong.title,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = VibraNoir.Accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = currentSong.artistText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VibraNoir.Secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Search query & quick source actions
+            VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = {
@@ -219,18 +204,19 @@ fun SongSourceReplacementDialog(
                         label = { Text(stringResource(R.string.import_search_query)) },
                         singleLine = true,
                         enabled = searchingSource == null && !isSaving,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp),
+                        shape = VibraFieldShape,
+                        colors = vibraOutlinedTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
-                        modifier = Modifier.padding(top = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
+                        VibraDialogPillButton(
                             onClick = ::searchLocal,
                             enabled = query.isNotBlank() && searchingSource == null && !isSaving,
+                            primary = false,
+                            height = 44.dp,
                             modifier = Modifier.weight(1f),
                         ) {
                             SearchButtonContent(
@@ -238,9 +224,11 @@ fun SongSourceReplacementDialog(
                                 text = stringResource(R.string.import_search_local),
                             )
                         }
-                        Button(
+                        VibraDialogPillButton(
                             onClick = ::searchYouTube,
                             enabled = query.isNotBlank() && searchingSource == null && !isSaving,
+                            primary = true,
+                            height = 44.dp,
                             modifier = Modifier.weight(1f),
                         ) {
                             SearchButtonContent(
@@ -249,39 +237,75 @@ fun SongSourceReplacementDialog(
                             )
                         }
                     }
+                }
+            }
+
+            if (searchMessage != null || candidates.isNotEmpty()) {
+                VibraDialogSection(
+                    modifier = Modifier.weight(1f, fill = false),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                ) {
                     searchMessage?.let { message ->
                         Text(
                             text = message,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 10.dp),
+                            color = VibraNoir.Secondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         )
                     }
-                    LazyColumn(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                        contentPadding =
-                            androidx.compose.foundation.layout.PaddingValues(
-                                top = 4.dp,
-                                bottom = 16.dp,
-                            ),
-                    ) {
-                        items(
-                            items = candidates,
-                            key = { candidate -> candidate.id },
-                        ) { candidate ->
-                            ImportCandidateItem(
-                                song = candidate,
-                                showArtwork = candidateSource == ReplacementSource.YOUTUBE,
-                                selected = selectedSong?.id == candidate.id,
-                                onClick = {
-                                    if (!isSaving) selectedSong = candidate
-                                },
-                            )
+                    if (candidates.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            items(
+                                items = candidates,
+                                key = { candidate -> candidate.id },
+                            ) { candidate ->
+                                ImportCandidateItem(
+                                    song = candidate,
+                                    showArtwork = candidateSource == ReplacementSource.YOUTUBE,
+                                    selected = selectedSong?.id == candidate.id,
+                                    onClick = {
+                                        if (!isSaving) selectedSong = candidate
+                                    },
+                                )
+                            }
                         }
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                VibraDialogPillButton(
+                    onClick = onDismiss,
+                    enabled = !isSaving,
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                VibraDialogPillButton(
+                    onClick = { selectedSong?.let(onConfirm) },
+                    enabled =
+                        selectedSong != null &&
+                            selectedSong?.id != currentSong.id &&
+                            !isSaving,
+                    primary = true,
+                    modifier = Modifier.weight(1.3f),
+                ) {
+                    if (isSaving) {
+                        VibraLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LocalContentColor.current,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(R.string.replace_song), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

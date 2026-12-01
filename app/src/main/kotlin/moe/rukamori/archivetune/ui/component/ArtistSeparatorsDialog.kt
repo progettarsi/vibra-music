@@ -9,36 +9,26 @@
 
 package moe.rukamori.archivetune.ui.component
 
-// Vibra: independent radii follow the global rounding style.
-import app.vibra.ui.theme.adaptiveRoundedCornerShape
-
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import app.vibra.ui.motion.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import app.vibra.ui.components.VibraAlertDialog as AlertDialog
-import androidx.compose.material3.AlertDialogDefaults
-import app.vibra.ui.motion.VibraButton as Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import app.vibra.ui.motion.VibraTextButton as TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,14 +38,22 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.vibra.ui.components.VibraWindowDialog as Dialog
-import androidx.compose.ui.window.DialogProperties
-import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraDialog
+import app.vibra.ui.components.VibraDialogFooter
+import app.vibra.ui.components.VibraDialogHeader
+import app.vibra.ui.components.VibraDialogPillBadge
+import app.vibra.ui.components.VibraDialogPillButton
+import app.vibra.ui.components.VibraDialogSection
+import app.vibra.ui.components.VibraDialogTokens
 import app.vibra.ui.components.VibraFieldShape
-import app.vibra.ui.components.vibraTextFieldColors
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
+import app.vibra.ui.motion.clickable
+import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,136 +67,113 @@ fun ArtistSeparatorsDialog(
         remember(currentSeparators) {
             currentSeparators.toList().map { it.toString() }.toMutableStateList()
         }
-
-    var showAddSymbolDialog by remember { mutableStateOf(false) }
     var newSymbolInput by remember { mutableStateOf("") }
 
-    if (showAddSymbolDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddSymbolDialog = false },
-            title = { Text(stringResource(R.string.add_symbol)) },
-            text = {
-                TextField(
-                    shape = VibraFieldShape,
-                    colors = vibraTextFieldColors(),
-                    value = newSymbolInput,
-                    onValueChange = {
-                        if (it.length <= 1) {
-                            newSymbolInput = it
-                        }
-                    },
-                    label = { Text(stringResource(R.string.enter_symbol)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (newSymbolInput.isNotEmpty() && !separatorsList.contains(newSymbolInput)) {
-                            separatorsList.add(newSymbolInput)
-                        }
-                        newSymbolInput = ""
-                        showAddSymbolDialog = false
-                    },
-                    enabled = newSymbolInput.isNotEmpty(),
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(stringResource(R.string.add_symbol))
-                }
-            },
-            dismissButton = {
-                VibraDialogButton(onClick = {
-                    newSymbolInput = ""
-                    showAddSymbolDialog = false
-                }, shapes = ButtonDefaults.shapes()) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-        )
+    fun addSymbol() {
+        val sym = newSymbolInput
+        if (sym.isNotEmpty() && !separatorsList.contains(sym)) {
+            separatorsList.add(sym)
+        }
+        newSymbolInput = ""
     }
 
-    Dialog(
+    val sampleMetadata = "Kairo Vance, Luna & Solis; Nova"
+    val previewArtists =
+        remember(separatorsList.toList()) {
+            if (separatorsList.isEmpty()) {
+                listOf(sampleMetadata)
+            } else {
+                val pattern = "[${Regex.escape(separatorsList.joinToString(""))}]".toRegex()
+                sampleMetadata.split(pattern).map { it.trim() }.filter { it.isNotEmpty() }
+            }
+        }
+
+    VibraDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        groupContent = false,
+        contentPadding = PaddingValues(0.dp),
     ) {
-        Surface(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.artist_separators),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+            VibraDialogHeader(
+                title = stringResource(R.string.artist_separators),
+                iconRes = R.drawable.artist,
+            )
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    separatorsList.forEach { symbol ->
-                        SeparatorChip(
-                            symbol = symbol,
-                            onRemove = { separatorsList.remove(symbol) },
-                        )
+            // Removable separator chips + inline symbol input
+            VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        separatorsList.forEach { symbol ->
+                            SeparatorChip(
+                                symbol = symbol,
+                                onRemove = { separatorsList.remove(symbol) },
+                            )
+                        }
                     }
 
-                    // Add button chip
-                    Surface(
-                        modifier =
-                            Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .clickable { showAddSymbolDialog = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(40.dp),
+                        OutlinedTextField(
+                            value = newSymbolInput,
+                            onValueChange = { if (it.length <= 1) newSymbolInput = it },
+                            placeholder = { Text(stringResource(R.string.enter_symbol)) },
+                            singleLine = true,
+                            shape = VibraFieldShape,
+                            colors = vibraOutlinedTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        VibraDialogPillButton(
+                            onClick = ::addSymbol,
+                            enabled = newSymbolInput.isNotEmpty(),
+                            primary = false,
+                            height = 48.dp,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.add),
                                 contentDescription = stringResource(R.string.add_symbol),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Button(
-                        onClick = { onSave(separatorsList.joinToString("")) },
-                        shapes = ButtonDefaults.shapes(),
+            // Live parsing preview (inspired by Stitch #19)
+            VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "\"$sampleMetadata\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VibraNoir.Secondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(stringResource(R.string.save))
+                        previewArtists.forEach { artist ->
+                            VibraDialogPillBadge(label = artist)
+                        }
                     }
                 }
             }
+
+            VibraDialogFooter(
+                primaryLabel = stringResource(R.string.save),
+                onPrimaryClick = { onSave(separatorsList.joinToString("")) },
+                secondaryLabel = stringResource(android.R.string.cancel),
+                onSecondaryClick = onDismiss,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }
@@ -208,39 +183,37 @@ private fun SeparatorChip(
     symbol: String,
     onRemove: () -> Unit,
 ) {
-    Surface(
-        shape = adaptiveRoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    Row(
+        modifier =
+            Modifier
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f), CircleShape)
+                .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = "\"$symbol\"",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = VibraNoir.Accent,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier =
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                    .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "\"$symbol\"",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Icon(
+                painter = painterResource(R.drawable.close),
+                contentDescription = null,
+                tint = VibraNoir.Muted,
+                modifier = Modifier.size(13.dp),
             )
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            Box(
-                modifier =
-                    Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRemove)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.close),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
         }
     }
 }

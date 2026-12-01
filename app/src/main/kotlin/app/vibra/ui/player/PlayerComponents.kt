@@ -14,7 +14,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,8 +82,11 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +122,8 @@ import app.vibra.ui.theme.VibraNoir
 import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.ceil
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -340,7 +351,7 @@ internal fun PlayerUnifiedTopBar(
                         modifier =
                             Modifier
                                 .graphicsLayer {
-                                    val p = smootherstep(((queueProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f))
+                                    val p = smootherstep(((queueProgress() - 0.14f) / 0.58f).coerceIn(0f, 1f))
                                     alpha = p
                                     translationY = -(1f - p) * 10.dp.toPx()
                                 }.semantics { heading() },
@@ -610,9 +621,9 @@ internal fun PlayerSubScreenTopBar(
 
 /**
  * Single-line live synced lyrics preview (or "Show lyrics" trigger for unsynced lyrics) sitting
- * directly under the artist name on the main Player. Hidden with 0 dp height while loading or
- * unavailable; when valid lyrics arrive, smoothly expands to lift title + artist and reveals
- * with fade + blur + upward rise matching [app.vibra.ui.detail.VibraBlurReveal].
+ * directly under the artist name on the main Player. A compact three-dot indicator occupies the
+ * slot while lyrics are being fetched; unavailable lyrics leave it at 0 dp. When lyrics arrive,
+ * the slot reveals them with fade + blur + upward rise matching [app.vibra.ui.detail.VibraBlurReveal].
  */
 @Composable
 internal fun LiveLyricsPreviewRow(
@@ -637,13 +648,16 @@ internal fun LiveLyricsPreviewRow(
         }
 
     var parsedEntries by remember(metadata.id) { mutableStateOf<List<LyricsEntry>>(emptyList()) }
+    var syncOffsetMs by remember(metadata.id) { mutableIntStateOf(0) }
     var hasUnsyncedLyrics by remember(metadata.id) { mutableStateOf(false) }
+    var isLoadingLyrics by remember(metadata.id) { mutableStateOf(false) }
     var retriedInvalidCache by remember(metadata.id) { mutableStateOf(false) }
 
     LaunchedEffect(metadata.id) {
         if (metadata.isPodcast) {
             parsedEntries = emptyList()
             hasUnsyncedLyrics = false
+            isLoadingLyrics = false
             return@LaunchedEffect
         }
         val artistsStr = metadata.artists.joinToString { it.name }
@@ -654,6 +668,7 @@ internal fun LiveLyricsPreviewRow(
                 hasUnsyncedLyrics = false
                 // Lazily fetch lyrics in the background once the player is open.
                 snapshotFlow { latestActive() }.first { it }
+                isLoadingLyrics = true
                 try {
                     val fetched = withContext(Dispatchers.IO) { lyricsHelper.getFetchedLyrics(metadata) }
                     if (fetched.shouldPersist) {
@@ -664,13 +679,17 @@ internal fun LiveLyricsPreviewRow(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                } finally {
+                    isLoadingLyrics = false
                 }
                 return@collectLatest
             }
             val raw = entity?.lyrics.orEmpty()
+            syncOffsetMs = entity?.syncOffsetMs ?: 0
             if (raw.isBlank() || raw == LyricsEntity.LYRICS_NOT_FOUND) {
                 parsedEntries = emptyList()
                 hasUnsyncedLyrics = false
+                isLoadingLyrics = false
                 return@collectLatest
             }
             val validForTrack =
@@ -683,6 +702,7 @@ internal fun LiveLyricsPreviewRow(
                 if (!retriedInvalidCache) {
                     retriedInvalidCache = true
                     snapshotFlow { latestActive() }.first { it }
+                    isLoadingLyrics = true
                     try {
                         val fetched =
                             withContext(Dispatchers.IO) {
@@ -696,26 +716,37 @@ internal fun LiveLyricsPreviewRow(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                    } finally {
+                        isLoadingLyrics = false
                     }
                 }
                 return@collectLatest
             }
+            val songDurationMs = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: 0L
             val (synced, hasPlain) =
                 withContext(Dispatchers.Default) {
                     when {
                         LyricsUtils.isTtml(raw) -> {
-                            val entries =
+                            val vocal =
                                 runCatching { LyricsUtils.parseTtml(raw) }
                                     .getOrElse { emptyList() }
                                     .filter { it.text.isNotBlank() && !it.isInstrumental }
+                            val entries =
+                                LyricsUtils
+                                    .insertInstrumentalBreaks(vocal, songDurationMs)
+                                    .sortedBy { it.time }
                             entries to false
                         }
 
                         LyricsUtils.isLineSyncedLrc(raw) || raw.startsWith("[") -> {
-                            val entries =
+                            val vocal =
                                 runCatching { LyricsUtils.parseLyrics(raw) }
                                     .getOrElse { emptyList() }
                                     .filter { it.text.isNotBlank() && !it.isInstrumental }
+                            val entries =
+                                LyricsUtils
+                                    .insertInstrumentalBreaks(vocal, songDurationMs)
+                                    .sortedBy { it.time }
                             entries to false
                         }
 
@@ -737,12 +768,20 @@ internal fun LiveLyricsPreviewRow(
                 }
             parsedEntries = synced
             hasUnsyncedLyrics = synced.isEmpty() && hasPlain
+            isLoadingLyrics = false
         }
     }
 
-    val currentLine by produceState<String?>(initialValue = null, metadata.id, parsedEntries, lifecycleOwner) {
+    val currentPreview by produceState<LiveLyricsPreviewContent>(
+        initialValue = LiveLyricsPreviewContent.None,
+        metadata.id,
+        connection,
+        parsedEntries,
+        syncOffsetMs,
+        lifecycleOwner,
+    ) {
         if (parsedEntries.isEmpty()) {
-            value = null
+            value = LiveLyricsPreviewContent.None
             return@produceState
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -750,32 +789,56 @@ internal fun LiveLyricsPreviewRow(
                 if (!visible) return@collectLatest
                 while (true) {
                     if (!connection.isDisposed) {
-                        val posMs = connection.player.currentPosition.coerceAtLeast(0L) + 250L
-                        val matched =
-                            parsedEntries.lastOrNull { it.time <= posMs }?.text
-                                ?: parsedEntries.firstOrNull()?.text
-                        if (value != matched) value = matched
+                        val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
+                        val next = liveLyricsPreviewContentAt(parsedEntries, posMs)
+                        if (value != next) value = next
                     }
-                    delay(300L)
+                    delay(200L)
                 }
             }
         }
     }
 
-    val syncedText = currentLine?.takeIf { it.isNotBlank() }
-    val isSynced = parsedEntries.isNotEmpty() && syncedText != null
-    val visible = isSynced || hasUnsyncedLyrics
+    val isInstrumental = parsedEntries.isNotEmpty() && currentPreview is LiveLyricsPreviewContent.Instrumental
+    val syncedText = (currentPreview as? LiveLyricsPreviewContent.Line)?.text?.takeIf { it.isNotBlank() }
+    val isSynced = parsedEntries.isNotEmpty() && (syncedText != null || isInstrumental)
+    val visible = isSynced || hasUnsyncedLyrics || isLoadingLyrics
     val unsyncedLabel = stringResource(R.string.vibra_show_lyrics)
-    val displayLine = if (isSynced) syncedText!! else unsyncedLabel
+    val displayLine = syncedText ?: unsyncedLabel
 
     LiveLyricsPreviewSlot(
         visible = visible,
         displayLine = displayLine,
         isSynced = isSynced,
+        isInstrumental = isInstrumental,
+        loading = isLoadingLyrics,
         onClick = onClick,
         topSpacing = topSpacing,
         modifier = modifier,
     )
+}
+
+internal sealed interface LiveLyricsPreviewContent {
+    data object None : LiveLyricsPreviewContent
+    data object Instrumental : LiveLyricsPreviewContent
+    data class Line(val text: String) : LiveLyricsPreviewContent
+}
+
+internal fun liveLyricsPreviewContentAt(
+    entries: List<LyricsEntry>,
+    positionMs: Long,
+): LiveLyricsPreviewContent {
+    val current = entries.lastOrNull { it.time <= positionMs }
+    return when {
+        current == null ->
+            if (entries.any { !it.isInstrumental && it.text.isNotBlank() }) {
+                LiveLyricsPreviewContent.Instrumental
+            } else {
+                LiveLyricsPreviewContent.None
+            }
+        current.isInstrumental || current.text.isBlank() -> LiveLyricsPreviewContent.Instrumental
+        else -> LiveLyricsPreviewContent.Line(current.text)
+    }
 }
 
 private fun previewSmootherstep(x: Float): Float {
@@ -793,6 +856,8 @@ internal fun LiveLyricsPreviewSlot(
     visible: Boolean,
     displayLine: String,
     isSynced: Boolean,
+    isInstrumental: Boolean = false,
+    loading: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     topSpacing: Dp = 6.dp,
@@ -806,9 +871,11 @@ internal fun LiveLyricsPreviewSlot(
     val reveal = remember { Animatable(if (animationsDisabled && visible) 1f else 0f) }
     var lastLine by remember { mutableStateOf(displayLine) }
     var lastSynced by remember { mutableStateOf(isSynced) }
-    if (visible) {
+    var lastInstrumental by remember { mutableStateOf(isInstrumental) }
+    if (visible && !loading) {
         lastLine = displayLine
         lastSynced = isSynced
+        lastInstrumental = isInstrumental
     }
 
     LaunchedEffect(visible, animationsDisabled) {
@@ -823,8 +890,10 @@ internal fun LiveLyricsPreviewSlot(
 
     if (!visible && reveal.value <= 0.001f) return
 
-    val shownLine = if (visible) displayLine else lastLine
-    val shownSynced = if (visible) isSynced else lastSynced
+    val shownLine = if (visible && !loading) displayLine else lastLine
+    val shownSynced = if (visible && !loading) isSynced else lastSynced
+    val shownInstrumental = if (visible && !loading) isInstrumental else lastInstrumental
+    val ink = LocalPlayerPalette.current.onBackdrop
     val lineFadeSpec = Liquid.effects<Float>(LiquidSpeed.Fast)
     val lineSlideSpec = Liquid.spatial<androidx.compose.ui.unit.IntOffset>(LiquidSpeed.Fast)
 
@@ -850,62 +919,134 @@ internal fun LiveLyricsPreviewSlot(
                     renderEffect = if (t < 0.995f) cachedDetailBlurEffect((1f - t) * maxBlurPx) else null
                 },
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = topSpacing)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(
-                        enabled = visible && reveal.value > 0.5f,
-                        role = Role.Button,
-                        onClick = {
-                            haptics.press()
-                            onClick()
-                        },
-                    ).padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                painter = painterResource(VibraIcons.LyricsBubble),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = if (shownSynced) 0.78f else 0.64f),
-                modifier = Modifier.size(16.dp),
-            )
-            AnimatedContent(
-                targetState = shownLine,
-                transitionSpec = {
-                    (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
-                        .togetherWith(
-                            fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
-                        )
-                },
-                label = "liveLyricLine",
-                modifier = Modifier.weight(1f, fill = false),
-            ) { line ->
-                Text(
-                    text = line,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = if (shownSynced) 0.88f else 0.74f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        AnimatedContent(
+            targetState = loading,
+            transitionSpec = {
+                (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
+                    .togetherWith(
+                        fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
+                    )
+            },
+            label = "liveLyricsLoadingHandoff",
+            modifier = Modifier.fillMaxWidth(),
+        ) { isLoading ->
+            if (isLoading) {
+                LyricsLoadingDots(
+                    color = ink.copy(alpha = 0.76f),
+                    description = stringResource(R.string.vibra_lyrics_loading),
+                    modifier = Modifier.fillMaxWidth().padding(top = topSpacing),
                 )
+            } else {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = topSpacing)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(
+                                enabled = visible && reveal.value > 0.5f,
+                                role = Role.Button,
+                                onClick = {
+                                    haptics.press()
+                                    onClick()
+                                },
+                            ).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(VibraIcons.LyricsBubble),
+                        contentDescription = null,
+                        tint = ink.copy(alpha = if (shownSynced) 0.78f else 0.64f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    AnimatedContent(
+                        targetState = if (shownInstrumental) null else shownLine,
+                        transitionSpec = {
+                            (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
+                                .togetherWith(
+                                    fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
+                                )
+                        },
+                        label = "liveLyricLine",
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) { line ->
+                        if (line == null) {
+                            LyricsLoadingDots(
+                                color = ink.copy(alpha = 0.82f),
+                                description = stringResource(R.string.vibra_lyrics_loading),
+                            )
+                        } else {
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ink.copy(alpha = if (shownSynced) 0.88f else 0.74f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Icon(
+                        painter = painterResource(VibraIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = ink.copy(alpha = 0.64f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
-            Icon(
-                painter = painterResource(VibraIcons.ChevronRight),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.64f),
-                modifier = Modifier.size(14.dp),
+        }
+    }
+}
+
+@Composable
+private fun LyricsLoadingDots(
+    color: Color,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val animationsDisabled = LocalAnimationsDisabled.current
+    val phase =
+        if (animationsDisabled) {
+            0f
+        } else {
+            val transition = rememberInfiniteTransition(label = "lyricsLoadingDots")
+            val animatedPhase by
+                transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(1_050, easing = LinearEasing), RepeatMode.Restart),
+                    label = "lyricsLoadingDotsPhase",
+                )
+            animatedPhase
+        }
+    Row(
+        modifier =
+            modifier
+                .height(24.dp)
+                .semantics {
+                    contentDescription = description
+                    progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                    liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        repeat(3) { index ->
+            val pulse = if (animationsDisabled) 0.7f else (0.5 + 0.5 * sin((phase * 2f * PI) - index * 2f * PI / 3f)).toFloat()
+            Box(
+                Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = color.alpha * (0.32f + 0.68f * pulse))),
             )
         }
     }
 }
 
 /**
- * Center pill of the Player bottom row: next track's rounded cover thumbnail + "Up next" eyebrow +
+ * Center pill of the Player bottom row: next track's circular cover thumbnail + "Up next" eyebrow +
  * next track title + Solar queue icon. Opens the Queue overlay on tap.
  */
 @Composable
@@ -949,7 +1090,7 @@ internal fun UpNextGlassPill(
         if (nextTrack != null) {
             VibraArtwork(
                 url = nextTrack.thumbnailUrl,
-                shape = RoundedCornerShape(10.dp),
+                shape = CircleShape,
                 sizePx = SmallArtworkPx,
                 modifier = Modifier.size(38.dp),
             )

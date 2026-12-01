@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 44
+private const val CURRENT_VERSION = 45
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -118,6 +118,25 @@ internal val ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42: Migration = object : Migra
         cleanupDuplicatePlaylists(db)
         db.execSQL("DROP INDEX IF EXISTS index_playlist_browseId")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId)")
+    }
+}
+
+// Vibra: per-track persisted lyrics sync offset (v45).
+internal val LYRICS_SYNC_OFFSET_MIGRATION_44_45: Migration = object : Migration(44, 45) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        var hasColumn = false
+        db.query("PRAGMA table_info(lyrics)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == "syncOffsetMs") {
+                    hasColumn = true
+                    break
+                }
+            }
+        }
+        if (!hasColumn) {
+            db.execSQL("ALTER TABLE lyrics ADD COLUMN syncOffsetMs INTEGER NOT NULL DEFAULT 0")
+        }
     }
 }
 
@@ -257,6 +276,7 @@ abstract class InternalDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "song.db"
+        const val SCHEMA_VERSION = CURRENT_VERSION
 
         // Vibra: signals SpotifySyncRepository to clear DataStore delta cursors on post-restore boot.
         @Volatile
@@ -284,6 +304,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
                         app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
                         app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
+                        LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -378,6 +399,8 @@ abstract class InternalDatabase : RoomDatabase() {
                             PLAYLIST_BROWSE_ID_INDEX_MIGRATION,
                             ALGO_AND_PLAYLIST_INDEX_MIGRATION_41_42,
                             app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
+                            app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
+                            LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                             *universalMigrations,
                         )
                         .build()

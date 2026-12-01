@@ -322,7 +322,15 @@ fun VibraPlayerSheet(
         return
     }
 
-    val queueSheet = rememberLiquidSheetState()
+    val queueSheet =
+        rememberLiquidSheetState(
+            spec =
+                Liquid.container(
+                    minimumDurationScale = 0.85f,
+                    stiffness = QueueSheetStiffness,
+                    visibilityThreshold = 0.001f,
+                ),
+        )
     // The sleep timer opens inside the player, out of its button (see SleepTimerOverlay).
     val timerPanel = remember { SleepTimerPanelState() }
     var lyricsVisible by rememberSaveable { mutableStateOf(false) }
@@ -776,6 +784,7 @@ fun VibraPlayerSheet(
                             offsetX = { coverSwipe.offsetPx },
                             // After a completed swipe the new page is already on screen: no second fade.
                             dissolve = { fadingUrl != null },
+                            overlay = overlayMode,
                         )
                         LiveCoverExtension(
                             video = currentVideo,
@@ -785,10 +794,11 @@ fun VibraPlayerSheet(
                             titleY = titleSlot?.top,
                             visibility = { backdropVisibility() * canvasDjAlpha() },
                             videoMix = { videoVisibility() * canvasDjAlpha() * (currentVideo.playback?.reveal?.value ?: 0f) },
+                            overlay = overlayMode,
                             offsetX = { coverSwipe.offsetPx },
                         )
                         revealed?.let { url ->
-                            CoverExtension(url = url, baker = backdropBaker, visibility = backdropVisibility, offsetX = revealedOffset)
+                            CoverExtension(url = url, baker = backdropBaker, visibility = backdropVisibility, offsetX = revealedOffset, overlay = overlayMode)
                         }
                         // No artwork (often a local file): the backdrop has nothing to continue,
                         // so the cover's place gets a music note instead of staying empty.
@@ -2414,7 +2424,7 @@ private val BackdropContainer = Color.White.copy(alpha = 0.14f)
  * covers; the glass buttons stay dark with white icons, so contrast holds constant.
  */
 @Immutable
-private data class PlayerPalette(
+internal data class PlayerPalette(
     val onBackdrop: Color,
     val onBackdropMuted: Color,
 )
@@ -2436,7 +2446,7 @@ private val DarkBackdropInk = Color(0xFF141218)
 private val DefaultPlayerPalette = PlayerPalette(onBackdrop = OnBackdrop, onBackdropMuted = OnBackdropMuted)
 
 /** Adaptive ink for the current player backdrop. */
-private val LocalPlayerPalette = compositionLocalOf { DefaultPlayerPalette }
+internal val LocalPlayerPalette = compositionLocalOf { DefaultPlayerPalette }
 
 /** Dark veil behind buttons that sit on the cover itself (top bar); deeper on bright covers. */
 private val CoverScrim = Color.Black.copy(alpha = 0.28f)
@@ -2469,6 +2479,7 @@ private val LyricsControlsInset = 166.dp
 private val LyricsCoverBlur = 44.dp
 private const val LyricsBackdropDim = 0.34f
 private val LyricsDrop = 72.dp
+private const val QueueSheetStiffness = 130f
 
 /** Blur the previous cover reaches while it dissolves after a track change. */
 private val CrossfadeBlur = 18.dp

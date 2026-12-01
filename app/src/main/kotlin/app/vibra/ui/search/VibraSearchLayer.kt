@@ -121,6 +121,9 @@ import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.components.vibraGroupedGlassItem
+import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
+import app.vibra.ui.detail.VibraRevealTokens
+import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.dock.SearchPhase
 import app.vibra.ui.dock.VibraDockState
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -380,11 +383,13 @@ fun VibraSearchLayer(
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        AnimatedContent(
+        VibraAutoDjBlurCrossfade(
             targetState = presentationMode,
-            transitionSpec = { fadeIn(modeTransitionSpec) togetherWith fadeOut(modeTransitionSpec) },
-            label = "searchPresentationMode",
             modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopStart,
+            maxBlur = VibraRevealTokens.RevealBlur,
+            drift = VibraRevealTokens.SubtleDrift,
+            durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
         ) { mode ->
             when (mode) {
                 SearchPresentationMode.Idle -> {
@@ -770,6 +775,14 @@ private fun SearchTypingSuggestionsContent(
                     detectTapGestures(onTap = { onBackdropTap() })
                 },
     ) {
+        val typingPhase =
+            when {
+                hasContent -> 1
+                isLoading -> 0
+                hasError -> 2
+                else -> 3
+            }
+
         // Scrollable LazyColumn anchored toward the bottom thumb zone when content fits the viewport.
         LazyColumn(
             state = listState,
@@ -784,7 +797,13 @@ private fun SearchTypingSuggestionsContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = searchFeedHaze),
+                    .hazeSource(state = searchFeedHaze)
+                    .vibraBlurRevealOnChange(
+                        triggerKey = typingPhase,
+                        maxBlur = VibraRevealTokens.SubtleBlur,
+                        drift = VibraRevealTokens.SubtleDrift,
+                        durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
+                    ),
         ) {
             if (hasContent) {
                 item(key = "typing_suggestions_card") {
@@ -1016,6 +1035,26 @@ private fun SearchClassicResultsContent(
     }
 
     val chipsBottomClearance = bottomPadding + VibraDimens.ChipHeight + 28.dp
+    val allFailure = if (vmMatchesQuery) viewModel.allModeFailure() else null
+    val resultsRevealKey =
+        when {
+            isAllMode -> {
+                val stillLoadingAll = !overview.hasAnyResult && (effectiveSummary == null || liveLoading) && allFailure == null
+                "all_${if (stillLoadingAll) "loading" else if (overview.hasAnyResult) "ready" else "empty"}"
+            }
+
+            selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE -> {
+                val loadingExt = viewModel.externalLoading && viewModel.externalTracks.isEmpty()
+                "ext_${if (loadingExt) "loading" else "ready"}"
+            }
+
+            else -> {
+                val activeFilter = selectedFilter
+                val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
+                val loadingCat = activeCategoryItems.isEmpty() && !filterLoaded
+                "flt_${activeFilter?.value}_${if (loadingCat) "loading" else "ready"}"
+            }
+        }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1027,13 +1066,18 @@ private fun SearchClassicResultsContent(
                     top = 14.dp,
                     bottom = chipsBottomClearance,
                 ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = if (isAllMode) Arrangement.spacedBy(12.dp) else Arrangement.Top,
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = searchFeedHaze),
+                    .hazeSource(state = searchFeedHaze)
+                    .vibraBlurRevealOnChange(
+                        triggerKey = resultsRevealKey,
+                        maxBlur = VibraRevealTokens.RevealBlur,
+                        drift = VibraRevealTokens.SubtleDrift,
+                        durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
+                    ),
         ) {
-            val allFailure = if (vmMatchesQuery) viewModel.allModeFailure() else null
             if (isAllMode && allFailure != null && !overview.hasAnyResult) {
                 item(key = "offline_error") {
                     VibraMessageCard(
@@ -1257,6 +1301,11 @@ private fun SearchClassicResultsContent(
             }
 
             // Mood cards grid at the bottom of the scrollable results list
+            if (!isAllMode) {
+                item(key = "res_mood_spacer") {
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
             moodGridItems(
                 moodSpecs = moodSpecs,
                 keyPrefix = "res_mood",
@@ -1631,13 +1680,23 @@ private fun SearchResultItemRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = VibraNoir.Secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (item is SongItem) {
+                app.vibra.ui.components.VibraTrackSubtitleRow(
+                    subtitle = subtitle,
+                    songId = item.id,
+                    isExplicit = item.explicit,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    color = VibraNoir.Secondary,
+                )
+            } else {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VibraNoir.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1814,29 +1873,37 @@ private fun SearchBottomEdgeBlur(
     )
 }
 
+private val MoodGridSpacing = 8.dp
+
 private fun LazyListScope.moodGridItems(
     moodSpecs: List<NoirMoodSpec>,
     keyPrefix: String,
     onMoodClick: (String) -> Unit,
 ) {
     val pairs = moodSpecs.chunked(2)
-    items(
-        items = pairs,
-        key = { pair -> "${keyPrefix}_${pair.joinToString("_") { it.title }}" },
-        contentType = { "vibra_mood_row" },
-    ) { pair ->
-        Row(
+    item(
+        key = "${keyPrefix}_grid",
+        contentType = "vibra_mood_grid",
+    ) {
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(MoodGridSpacing),
         ) {
-            pair.forEach { mood ->
-                MoodGlassCard(
-                    mood = mood,
-                    onClick = { onMoodClick(mood.title) },
-                    modifier = Modifier.weight(1f),
-                )
+            pairs.forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MoodGridSpacing),
+                ) {
+                    pair.forEach { mood ->
+                        MoodGlassCard(
+                            mood = mood,
+                            onClick = { onMoodClick(mood.title) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
             }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -1844,8 +1911,8 @@ private fun LazyListScope.moodGridItems(
 /**
  * Mood card matching the reference 1:1:
  * - Smoked Noir glass container (22 dp corners, 1 dp specular rim) cleanly clipping contents.
- * - Oversized MD3 Expressive shape radiating from and cropped cleanly at bottom-left with luminous
- *   white-to-pastel gradient.
+ * - Oversized MD3 Expressive shape radiating from and cropped cleanly at bottom-left with a
+ *   vibrant, luminous highlight-to-color gradient.
  * - Clean title vertically centered on the right half with uniform, balanced padding.
  */
 @Composable
@@ -1867,8 +1934,8 @@ private fun MoodGlassCard(
     val shapeBrush =
         remember(mood.baseColor, mood.highlightColor) {
             Brush.linearGradient(
-                0.00f to Color.White,
-                0.42f to mood.highlightColor,
+                0.00f to mood.highlightColor,
+                0.38f to mood.baseColor,
                 1.00f to mood.baseColor,
                 start = Offset(Float.POSITIVE_INFINITY, 0f),
                 end = Offset(0f, Float.POSITIVE_INFINITY),

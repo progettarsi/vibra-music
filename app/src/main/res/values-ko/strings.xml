@@ -40,7 +40,7 @@
     <string name="filter_featured_playlists">추천 재생목록</string>
     <string name="no_results_found">검색 결과가 없습니다.</string>
     <string name="top_results">가장 일치하는 검색결과</string>
-    <string name="other_versions">다른 버전</string>
+    <string name="other_versions">비슷한 항목</string>
     <string name="liked_songs">좋아요 표시한 음악</string>
     <string name="downloaded_songs">오프라인 저장한 음악</string>
     <string name="playlist_is_empty">재생목록이 비어 있습니다.</string>

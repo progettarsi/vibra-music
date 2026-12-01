@@ -166,6 +166,7 @@ fun ArtistItemsScreen(
                             subtitle = song.artists.joinToString { it.name },
                             leading = DetailTrackLeading.Thumbnail(song.thumbnail),
                             position = position,
+                            songId = song.id,
                             durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration),
                             isExplicit = song.explicit,
                             isActive = song.id == mediaMetadata?.id,

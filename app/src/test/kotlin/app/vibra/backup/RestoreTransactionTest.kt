@@ -150,6 +150,16 @@ class RestoreTransactionTest {
         assertFalse(nextStart.recover())
     }
 
+    @Test fun stageRejectsPathTraversalEntries() {
+        assertThrows(IllegalArgumentException::class.java) {
+            transaction.stage("../song.db", ByteArrayInputStream(newDb))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            transaction.stage("sub/song.db", ByteArrayInputStream(newDb))
+        }
+        assertOriginalIntact()
+    }
+
     @Test fun previousDatabaseIsKeptUntilTheRestoredOneOpens() {
         transaction.stage("song.db", ByteArrayInputStream(newDb))
         transaction.commit()

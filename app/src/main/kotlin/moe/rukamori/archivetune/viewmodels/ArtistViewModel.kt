@@ -15,8 +15,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.vibra.canvas.AppleArtistArt
 import app.vibra.canvas.AppleArtistArtRepository
-import app.vibra.canvas.ArtistSignature
-import app.vibra.canvas.ArtistSignatureRepository
+import app.vibra.canvas.ArtistLogoRepository
+import app.vibra.canvas.ArtistUpcomingReleaseRepository
+import app.vibra.canvas.TitleLogo
+import app.vibra.canvas.UpcomingRelease
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -123,8 +125,12 @@ class ArtistViewModel
         private val _appleArt = MutableStateFlow(AppleArtistArtRepository.shared.cached(artistId))
         val appleArt: StateFlow<AppleArtistArt?> = _appleArt.asStateFlow()
 
-        private val _artistSignature = MutableStateFlow<ArtistSignature?>(null)
-        val artistSignature: StateFlow<ArtistSignature?> = _artistSignature.asStateFlow()
+        private val _artistLogo = MutableStateFlow<TitleLogo?>(null)
+        val artistLogo: StateFlow<TitleLogo?> = _artistLogo.asStateFlow()
+
+        // Vibra: upcoming announced release (iTunes pre-order + MusicBrainz fallback)
+        private val _upcomingRelease = MutableStateFlow(ArtistUpcomingReleaseRepository.shared.cached(artistId))
+        val upcomingRelease: StateFlow<UpcomingRelease?> = _upcomingRelease.asStateFlow()
 
         private var fetchJob: Job? = null
         private var enrichmentJob: Job? = null
@@ -184,7 +190,8 @@ class ArtistViewModel
                     }
             }
 
-            // Enrich hero portrait/video (Apple Music) and handwritten signature (Wikidata P109)
+            // Enrich hero portrait/video (Apple Music) and official artist title logo
+            // (Apple Music artistLogo primary, Wikidata P154 + Wikimedia Commons fallback)
             // as soon as artist identity & catalogue titles settle from remote or local library.
             viewModelScope.launch {
                 combine(artistPage, libraryArtist, librarySongs, libraryAlbums) { page, localArtist, songs, albums ->
@@ -218,11 +225,14 @@ class ArtistViewModel
                 }.distinctUntilChanged().collect { input ->
                     if (input.artistName.isBlank()) return@collect
                     // Instant memory-cache hits avoid any flicker on revisit
-                    ArtistSignatureRepository.shared.cached(artistId, input.artistName)?.let {
-                        _artistSignature.value = it
+                    ArtistLogoRepository.shared.cached(artistId, input.artistName)?.let {
+                        _artistLogo.value = it
                     }
                     AppleArtistArtRepository.shared.cached(artistId)?.let {
                         _appleArt.value = it
+                    }
+                    ArtistUpcomingReleaseRepository.shared.cached(artistId)?.let {
+                        _upcomingRelease.value = it
                     }
                     val key = "${input.artistName}|${input.catalogueTitles.size}|${input.channelIds.size}"
                     if (key == lastEnrichedKey) return@collect
@@ -236,43 +246,39 @@ class ArtistViewModel
             enrichmentJob?.cancel()
             enrichmentJob =
                 viewModelScope.launch {
-                    // Start signature lookup immediately (can settle before Apple page finishes)
-                    val initialSigJob =
-                        launch {
-                            val sig =
-                                ArtistSignatureRepository.shared.signatureFor(
-                                    browseId = artistId,
-                                    artistName = input.artistName,
-                                    youtubeChannelIds = input.channelIds,
-                                    appleArtistId = _appleArt.value?.appleArtistId,
-                                )
-                            if (sig != null) _artistSignature.value = sig
-                        }
-
-                    // Fetch verified Apple Music artist hero portrait & looping motion video
-                    if (input.catalogueTitles.isNotEmpty()) {
-                        val art =
+                    val art =
+                        if (input.catalogueTitles.isNotEmpty()) {
                             AppleArtistArtRepository.shared.artFor(
                                 browseId = artistId,
                                 artistName = input.artistName,
                                 catalogueTitles = input.catalogueTitles,
-                            )
-                        if (art != null) {
-                            _appleArt.value = art
-                            // If initial signature lookup missed (e.g., needed Apple ID to confirm),
-                            // give signature lookup one refinement pass with the verified Apple artist ID.
-                            initialSigJob.join()
-                            if (_artistSignature.value == null) {
-                                val refined =
-                                    ArtistSignatureRepository.shared.signatureFor(
-                                        browseId = artistId,
-                                        artistName = input.artistName,
-                                        youtubeChannelIds = input.channelIds,
-                                        appleArtistId = art.appleArtistId,
-                                    )
-                                if (refined != null) _artistSignature.value = refined
-                            }
+                            )?.also { _appleArt.value = it }
+                        } else {
+                            _appleArt.value
                         }
+
+                    // Vibra: fetch upcoming release in parallel so it never delays logo reveal
+                    launch {
+                        val upcoming =
+                            ArtistUpcomingReleaseRepository.shared.upcomingFor(
+                                browseId = artistId,
+                                artistName = input.artistName,
+                                appleArtistId = art?.appleArtistId,
+                            )
+                        _upcomingRelease.value = upcoming
+                    }
+
+                    val logo =
+                        ArtistLogoRepository.shared.logoFor(
+                            browseId = artistId,
+                            artistName = input.artistName,
+                            appleLogoUrl = art?.logoUrl,
+                            appleLogoAspect = art?.logoAspect ?: 2.5f,
+                            youtubeChannelIds = input.channelIds,
+                            appleArtistId = art?.appleArtistId,
+                        )
+                    if (logo != null) {
+                        _artistLogo.value = logo
                     }
                 }
         }

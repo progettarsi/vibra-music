@@ -268,8 +268,8 @@ fun PlayerMenu(
     }
 
   Column(
-    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
   ) {
     MediaMenuHeader(
       nowPlayingTitle,
@@ -279,8 +279,18 @@ fun PlayerMenu(
       onPlay = null,
     )
     if (isQueueTrigger != true) PlayerVolumeControl()
-    MenuCard {
-      Column(Modifier.padding(vertical = 12.dp)) {
+    val menuScroll = rememberScrollState()
+    MenuCard(modifier = Modifier.weight(1f, fill = false)) {
+      Column(
+        Modifier
+          .fillMaxWidth()
+          .vibraScrollEdgeFade(
+            canScrollBackward = menuScroll.canScrollBackward,
+            canScrollForward = menuScroll.canScrollForward,
+          )
+          .verticalScroll(menuScroll)
+          .padding(vertical = 4.dp),
+      ) {
         castPlayerMenuAction?.let { MediaMenuActionRows(listOf(it)) }
 
         if (splitArtists.isNotEmpty() || mediaMetadata.album != null) {

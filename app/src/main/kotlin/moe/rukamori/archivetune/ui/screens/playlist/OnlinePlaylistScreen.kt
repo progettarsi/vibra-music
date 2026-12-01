@@ -179,8 +179,9 @@ fun OnlinePlaylistScreen(
 
     val headerPlaylist = playlist.takeUnless { isLoading }
     val rawThumb = if (headerPlaylist != null) headerPlaylist.thumbnail else openingPreview?.thumbnailUrl
+    val isLikedPlaylist = isLikedSongsPlaylistId(headerPlaylist?.id) || isLikedSongsArtworkUrl(rawThumb)
     val resolvedThumb =
-        if (isLikedSongsPlaylistId(headerPlaylist?.id) || isLikedSongsArtworkUrl(rawThumb)) {
+        if (isLikedPlaylist) {
             VibraLikedSongsCoverUri
         } else {
             rawThumb
@@ -193,7 +194,12 @@ fun OnlinePlaylistScreen(
             }.distinct().take(4)
         }
 
-    val title = headerPlaylist?.title ?: openingPreview?.title.orEmpty()
+    val title =
+        if (isLikedPlaylist) {
+            stringResource(R.string.liked)
+        } else {
+            headerPlaylist?.title ?: openingPreview?.title.orEmpty()
+        }
     val playlistWord = stringResource(R.string.vibra_detail_playlist)
     val annotatedSubtitle =
         headerPlaylist?.let { loaded ->
@@ -345,7 +351,13 @@ fun OnlinePlaylistScreen(
             headerPlaylist?.shuffleEndpoint?.let { shuffleEndpoint ->
                 {
                     playerConnection.playQueue(
-                        YouTubePlaylistShuffleQueue.create(headerPlaylist.id, shuffleEndpoint),
+                        YouTubePlaylistShuffleQueue.create(
+                            playlistId = headerPlaylist.id,
+                            endpoint = shuffleEndpoint,
+                            initialTitle = headerPlaylist.title,
+                            initialSongs = songs,
+                            initialContinuation = viewModel.continuation,
+                        ),
                     )
                 }
             },
@@ -357,6 +369,7 @@ fun OnlinePlaylistScreen(
                         YouTubePlaylistMenu(
                             playlist = loaded,
                             songs = songs,
+                            continuation = viewModel.continuation,
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss,
                             selectAction = { selection = true },
@@ -407,6 +420,7 @@ fun OnlinePlaylistScreen(
                                     title = songItem.title,
                                     subtitle = songItem.artists.joinToString { it.name },
                                     leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
+                                    songId = songItem.id,
                                     durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
                                     isExplicit = songItem.explicit,
                                     isActive = mediaMetadata?.id == songItem.id,
@@ -463,6 +477,7 @@ fun OnlinePlaylistScreen(
                             subtitle = songItem.artists.joinToString { it.name },
                             leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
                             position = position,
+                            songId = songItem.id,
                             durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
                             isExplicit = songItem.explicit,
                             isActive = mediaMetadata?.id == songItem.id,

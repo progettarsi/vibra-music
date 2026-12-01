@@ -33,7 +33,6 @@ class ExpansionSource internal constructor(internal val owner: String, internal 
     internal var color = Color.Transparent
     internal var cornerRadius: () -> Float? = { null }
     internal var cornerRadii: () -> WindowCornerPixels? = { null }
-    internal var fullPill: () -> Boolean = { false }
     internal val focus = FocusRequester()
     internal var coordinates: LayoutCoordinates? = null
     internal val bounds: Rect? get() = coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
@@ -75,7 +74,6 @@ class ExpansionSession internal constructor(
     initialProgress: Float = 0f,
     internal val originCornerPx: Float = 0f,
     internal val originCorners: WindowCornerPixels = WindowCornerPixels.uniform(originCornerPx),
-    internal val fullPillOrigin: Boolean = false,
     internal val returning: Boolean = false,
 ) {
     internal var source by mutableStateOf(source)
@@ -216,20 +214,6 @@ internal fun Modifier.expandingClick(
             }
         }
     }
-    source?.fullPill = {
-        val size = source.coordinates?.size
-        val radii = source.cornerRadii()
-        if (size == null || radii == null || size.width <= 0 || size.height <= 0) {
-            false
-        } else {
-            val halfMin = minOf(size.width, size.height) / 2f
-            val threshold = (halfMin - 1f).coerceAtLeast(1f)
-            radii.topLeft >= threshold &&
-                radii.topRight >= threshold &&
-                radii.bottomRight >= threshold &&
-                radii.bottomLeft >= threshold
-        }
-    }
     source?.cornerRadius = { source.cornerRadii()?.topLeft }
     val sourceMod = if (hosted != null) this else this.expansionSource(source)
     sourceMod.build {
@@ -270,8 +254,7 @@ fun ExpansionOverlay(session: ExpansionSession?, offset: () -> Offset, modifier:
                     corners.roundRect(
                         rect = frame,
                         from = session.originCorners,
-                        progress = p,
-                        fullPillOrigin = session.fullPillOrigin,
+                        progress = PagePose.cornerProgress(p),
                     ),
                 )
                 clipPath(clip) {

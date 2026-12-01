@@ -190,6 +190,7 @@ fun ArchiveTuneTheme(
         LocalArchiveTuneFontPreference provides fontPreference,
         LocalArchiveTuneFontFamily provides resolvedFontFamily,
         app.vibra.ui.theme.LocalVibraRadii provides radii,
+        app.vibra.ui.theme.LocalWindowCorners provides deviceCorners.window,
     ) {
         MaterialExpressiveTheme(
             colorScheme = animatedColorScheme,

@@ -374,68 +374,67 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
         }
       }
     else null
-  val mediaExtraActions = listOfNotNull(mediaDownloadAction)
+  val isLiked = librarySong?.song?.liked == true
+  val mediaLikeAction =
+    NewAction(
+      id = MenuActionId.Like,
+      selected = isLiked,
+      icon = {
+        Icon(
+          painter =
+            painterResource(
+              if (isLiked) app.vibra.ui.theme.VibraIcons.HeartFilled
+              else app.vibra.ui.theme.VibraIcons.Heart
+            ),
+          contentDescription = null,
+          modifier = Modifier.size(22.dp),
+        )
+      },
+      text = stringResource(R.string.liked),
+      onClick = {
+        coroutineScope.launch(Dispatchers.IO) {
+          try {
+            syncUtils.libraryActions.changeSong(song.id, song.toMediaMetadata()) { it.toggleLike() }.onFailure { error ->
+              Timber.w(error, "Failed to update liked song ${song.id}")
+              withContext(Dispatchers.Main) {
+                Toast.makeText(context, R.string.error_unknown, Toast.LENGTH_SHORT).show()
+              }
+            }
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            Timber.e(error, "Failed to prepare liked song ${song.id}")
+            withContext(Dispatchers.Main) {
+              Toast.makeText(context, R.string.error_unknown, Toast.LENGTH_SHORT).show()
+            }
+          }
+        }
+      },
+    )
+  val mediaExtraActions = listOfNotNull(mediaLikeAction, mediaDownloadAction)
   val mediaQuickActions = mediaQuickActions(primaryActions + mediaExtraActions, MediaMenuKind.Song)
   val mediaLayout = rememberMediaMenuLayout()
-  val mediaPlayText = stringResource(R.string.play)
+  val durationText =
+    song.duration
+      ?.takeIf { it > 0 }
+      ?.let { moe.rukamori.archivetune.utils.makeTimeString(it * 1000L) }
   MediaMenuSheet(
     layout = mediaLayout,
     header = {
       MediaMenuHeader(
         title = song.title,
-        subtitle =
-          menuSubtitle(
-            song.artists.joinToString { it.name },
-            song.duration
-              ?.takeIf { it > 0 }
-              ?.let { moe.rukamori.archivetune.utils.makeTimeString(it * 1000L) },
-          ),
+        subtitle = song.artists.joinToString { it.name },
         artworkUrl = song.thumbnail,
         onArtworkBounds = { artworkBounds = it },
         layout = mediaLayout,
-        onPlay = {
-          onDismiss()
-          playerConnection.playQueue(
-            moe.rukamori.archivetune.playback.queues.ListQueue(
-              title = song.title,
-              items = listOf(song.toMediaMetadata().toMediaItem()),
-            )
-          )
-        },
-        artworkShape = app.vibra.ui.theme.VibraShapes.AlbumCover,
+        onPlay = null,
+        artworkShape = VibraDialogTokens.BadgeShape,
         toggle = {
-          MediaMenuToggle(
-            selected = librarySong?.song?.liked == true,
-            onClick = {
-              coroutineScope.launch(Dispatchers.IO) {
-                try {
-                  syncUtils.libraryActions.changeSong(song.id, song.toMediaMetadata()) { it.toggleLike() }.onFailure { error ->
-                    Timber.w(error, "Failed to update liked song ${song.id}")
-                    withContext(Dispatchers.Main) {
-                      Toast.makeText(context, R.string.error_unknown, Toast.LENGTH_SHORT).show()
-                    }
-                  }
-                } catch (error: CancellationException) {
-                  throw error
-                } catch (error: Exception) {
-                  Timber.e(error, "Failed to prepare liked song ${song.id}")
-                  withContext(Dispatchers.Main) {
-                    Toast.makeText(context, R.string.error_unknown, Toast.LENGTH_SHORT).show()
-                  }
-                }
-              }
-            },
-          ) {
-            Icon(
-              painter =
-                painterResource(
-                  if (librarySong?.song?.liked == true) {
-                    R.drawable.favorite
-                  } else {
-                    R.drawable.favorite_border
-                  }
-                ),
-              contentDescription = stringResource(R.string.vibra_toggle_saved),
+          durationText?.let { duration ->
+            Text(
+              text = duration,
+              style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+              color = app.vibra.ui.theme.VibraNoir.Secondary,
             )
           }
         },
@@ -445,7 +444,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
   ) {
     MediaMenuActionRows(
       mediaRemainingActions(primaryActions + mediaExtraActions, mediaQuickActions).filter {
-        it.id == MenuActionId.Radio || it.id == MenuActionId.Playlist
+        it.id == MenuActionId.Playlist || it.id == MenuActionId.Download || it.id == MenuActionId.Radio
       }
     )
     MediaMenuNavigationRow(
@@ -475,7 +474,10 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
     )
     MediaMenuActionRows(
       mediaRemainingActions(primaryActions + mediaExtraActions, mediaQuickActions).filter {
-        it.id != MenuActionId.Share && it.id != MenuActionId.Radio && it.id != MenuActionId.Playlist
+        it.id != MenuActionId.Share &&
+          it.id != MenuActionId.Radio &&
+          it.id != MenuActionId.Playlist &&
+          it.id != MenuActionId.Download
       }
     )
 

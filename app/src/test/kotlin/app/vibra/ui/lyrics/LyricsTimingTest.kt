@@ -83,4 +83,23 @@ class LyricsTimingTest {
         assertTrue(staggerMillis(index = 4, target = 5, forward = false) > 0L)
         assertEquals(MaxStaggerMillis, staggerMillis(index = 0, target = 40, forward = false))
     }
+
+    @Test
+    fun instrumentalDotAlpha_fillsEachThirdSequentially() {
+        // 0..9000ms instrumental break: dot 0 fills 0..3000, dot 1 fills 3000..6000, dot 2 fills 6000..9000.
+        assertEquals(0.28f, instrumentalDotAlpha(0, 0, 9_000, 0), 1e-4f)
+        assertTrue(instrumentalDotAlpha(0, 0, 9_000, 1_500) > 0.5f)
+        assertEquals(0.28f, instrumentalDotAlpha(1, 0, 9_000, 1_500), 1e-4f)
+        assertEquals(1f, instrumentalDotAlpha(0, 0, 9_000, 3_000), 1e-4f)
+        assertTrue(instrumentalDotAlpha(1, 0, 9_000, 4_500) > 0.5f)
+        assertEquals(1f, instrumentalDotAlpha(2, 0, 9_000, 9_000), 1e-4f)
+    }
+
+    @Test
+    fun instrumentalExitScale_shrinksOnlyBeforeTheEnd() {
+        assertEquals(1f, instrumentalExitScale(0, 10_000, 5_000), 0f)
+        assertEquals(1f, instrumentalExitScale(0, 10_000, 9_650), 0f)
+        assertTrue(instrumentalExitScale(0, 10_000, 9_850) in 0.1f..0.9f)
+        assertEquals(0f, instrumentalExitScale(0, 10_000, 10_000), 1e-4f)
+    }
 }

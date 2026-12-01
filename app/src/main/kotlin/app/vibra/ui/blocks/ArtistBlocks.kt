@@ -48,6 +48,7 @@ fun artistRemoteBlocks(
                             duration = song.duration?.let { makeTimeString(it * 1000L) },
                             onClick = { actions.open(song) },
                             onLongClick = { actions.showMenu(song) },
+                            isExplicit = song.explicit,
                         )
                     }
                 VibraBlock(key = key, relevance = 0.95f, minSize = BlockSize.Medium) { size, modifier ->
@@ -84,6 +85,7 @@ fun artistLibraryBlocks(
                         duration = song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
                         onClick = { actions.playSongs(songs, index) },
                         onLongClick = { actions.showMenu(song) },
+                        isExplicit = song.song.explicit,
                     )
                 }
             add(

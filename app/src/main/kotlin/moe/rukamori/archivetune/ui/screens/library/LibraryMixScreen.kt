@@ -253,9 +253,9 @@ fun LibraryMixScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            // Liked Songs
+                            // Liked
                             ShortcutCard(
-                                title = stringResource(R.string.liked_songs),
+                                title = stringResource(R.string.liked),
                                 countText = "$likedSongsCount ${stringResource(R.string.tracks_label)}",
                                 iconRes = R.drawable.favorite,
                                 containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),

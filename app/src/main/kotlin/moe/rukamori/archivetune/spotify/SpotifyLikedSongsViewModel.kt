@@ -92,7 +92,7 @@ class SpotifyLikedSongsViewModel
                 SpotifyLikedSongsEvent.PlaybackRequested(
                     queue =
                         SpotifyPlaylistQueue(
-                            title = context.getString(R.string.liked_songs),
+                            title = context.getString(R.string.liked),
                             initialTracks = songs.map(SpotifyLikedSong::toPlaybackTrack),
                             startIndex = startIndex,
                         ),

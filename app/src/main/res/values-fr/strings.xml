@@ -40,7 +40,7 @@
     <string name="filter_community_playlists">Playlists Communautaires</string>
     <string name="filter_featured_playlists">Playlists en Vedette</string>
     <string name="no_results_found">Aucun résultat trouvé</string>
-    <string name="other_versions">Autres versions</string>
+    <string name="other_versions">Quelque chose de similaire</string>
     <string name="liked_songs">Titres favoris</string>
     <string name="downloaded_songs">Titres téléchargés</string>
     <string name="playlist_is_empty">La playlist est vide</string>

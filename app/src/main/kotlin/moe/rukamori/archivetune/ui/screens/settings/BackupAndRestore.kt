@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.backup.ExternalBackupPreview
+import app.vibra.backup.ExternalBackupSource
 import app.vibra.ui.components.VibraDialogButton
 import com.google.common.collect.ImmutableList
 import java.time.Instant
@@ -135,6 +137,8 @@ fun BackupAndRestore(
     var pendingBackupCategories by remember { mutableStateOf(BackupCategory.entries.toSet()) }
     var pendingRestoreCategories by remember { mutableStateOf(BackupCategory.entries.toSet()) }
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingExternalSource by remember { mutableStateOf<ExternalBackupSource?>(null) }
+    var pendingExternalPreview by remember { mutableStateOf<ExternalBackupPreview?>(null) }
 
     val backupRestoreProgress by viewModel.backupRestoreProgress.collectAsStateWithLifecycle()
     val scheduledBackupState by viewModel.scheduledBackupState.collectAsStateWithLifecycle()
@@ -172,9 +176,16 @@ fun BackupAndRestore(
                 coroutineScope.launch {
                     val result = viewModel.validateBackup(context, uri)
                     if (result.isValid) {
-                        pendingRestoreCategories = result.availableCategories
                         pendingRestoreUri = uri
-                        showRestoreOptionsDialog = true
+                        if (result.isExternalImport) {
+                            pendingExternalSource = result.externalSource
+                            pendingExternalPreview = result.externalPreview
+                        } else {
+                            pendingExternalSource = null
+                            pendingExternalPreview = null
+                            pendingRestoreCategories = result.availableCategories
+                            showRestoreOptionsDialog = true
+                        }
                     } else {
                         restoreValidationErrorMessage = result.errorMessage ?: context.getString(R.string.restore_corrupted)
                         showRestoreValidationError = true
@@ -290,15 +301,26 @@ fun BackupAndRestore(
             )
 
             GoogleDriveBackupSection(
-                enabled = backupRestoreProgress == null && !showRestoreOptionsDialog && !showBackupOptionsDialog,
+                enabled =
+                    backupRestoreProgress == null &&
+                        !showRestoreOptionsDialog &&
+                        !showBackupOptionsDialog &&
+                        pendingExternalSource == null,
                 onRestoreReady = remember(viewModel, context) {
                     { uri ->
                         coroutineScope.launch {
                             val result = viewModel.validateBackup(context, uri)
                             if (result.isValid) {
-                                pendingRestoreCategories = result.availableCategories
                                 pendingRestoreUri = uri
-                                showRestoreOptionsDialog = true
+                                if (result.isExternalImport) {
+                                    pendingExternalSource = result.externalSource
+                                    pendingExternalPreview = result.externalPreview
+                                } else {
+                                    pendingExternalSource = null
+                                    pendingExternalPreview = null
+                                    pendingRestoreCategories = result.availableCategories
+                                    showRestoreOptionsDialog = true
+                                }
                             } else {
                                 restoreValidationErrorMessage = result.errorMessage ?: context.getString(R.string.restore_corrupted)
                                 showRestoreValidationError = true
@@ -323,7 +345,7 @@ fun BackupAndRestore(
                         title = { Text(stringResource(R.string.action_restore)) },
                         description = stringResource(R.string.restore_select_backup),
                         icon = { Icon(painterResource(R.drawable.restore), null) },
-                        onClick = { restoreLauncher.launch(arrayOf("application/octet-stream", "application/zip")) },
+                        onClick = { restoreLauncher.launch(arrayOf("*/*")) },
                     )
                 }
 
@@ -422,6 +444,71 @@ fun BackupAndRestore(
             },
             onDismiss = { showBackupOptionsDialog = false },
         )
+    }
+
+    val externalSource = pendingExternalSource
+    val externalPreview = pendingExternalPreview
+    val externalUri = pendingRestoreUri
+    if (externalSource != null && externalPreview != null && externalUri != null && !showRestoreOptionsDialog) {
+        val summaryLine =
+            if (externalPreview.playlistCount > 0 || externalPreview.historyCount == 0) {
+                stringResource(
+                    R.string.vibra_external_import_preview_songs_playlists,
+                    externalPreview.songCount,
+                    externalPreview.playlistCount,
+                )
+            } else {
+                stringResource(
+                    R.string.vibra_external_import_preview_songs_history,
+                    externalPreview.songCount,
+                    externalPreview.historyCount,
+                )
+            }
+        DefaultDialog(
+            onDismiss = {
+                pendingExternalSource = null
+                pendingExternalPreview = null
+                pendingRestoreUri = null
+            },
+            title = { Text(stringResource(R.string.vibra_external_import_title, externalSource.displayName)) },
+            buttons = {
+                VibraDialogButton(
+                    onClick = {
+                        pendingExternalSource = null
+                        pendingExternalPreview = null
+                        pendingRestoreUri = null
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                VibraDialogButton(
+                    primary = true,
+                    onClick = {
+                        pendingExternalSource = null
+                        pendingExternalPreview = null
+                        pendingRestoreUri = null
+                        viewModel.importExternalBackup(context, externalUri, externalSource)
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(R.string.vibra_external_import_confirm))
+                }
+            },
+        ) {
+            Text(
+                text = summaryLine,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.vibra_external_import_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
     if (showRestoreOptionsDialog) {

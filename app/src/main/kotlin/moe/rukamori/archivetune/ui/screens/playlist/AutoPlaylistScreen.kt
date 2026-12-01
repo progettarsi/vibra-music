@@ -60,6 +60,7 @@ import app.vibra.ui.detail.VibraDetailTrackRowContent
 import app.vibra.ui.detail.VibraMediaDetailFooter
 import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
+import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.theme.VibraIcons
@@ -110,7 +111,9 @@ fun AutoPlaylistScreen(
     val playlist =
         if (viewModel.playlist == "liked") stringResource(R.string.liked) else stringResource(R.string.offline)
 
-    val songs by viewModel.likedSongs.collectAsStateWithLifecycle()
+    val loadedSongs by viewModel.likedSongs.collectAsStateWithLifecycle()
+    val isLoading = loadedSongs == null
+    val songs = loadedSongs.orEmpty()
 
     var isSearching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf(TextFieldValue()) }
@@ -416,9 +419,14 @@ fun AutoPlaylistScreen(
             },
         onMoreClick = if (songs.isNotEmpty()) ({ showOptionsDialog = true }) else null,
         topBarMode = topBarMode,
-        showHero = songs.isNotEmpty(),
+        isLoading = isLoading,
+        showHero = isLoading || songs.isNotEmpty(),
     ) {
-        if (songs.isEmpty()) {
+        if (isLoading) {
+            item(key = "auto_playlist_skeleton") {
+                VibraMediaDetailSkeleton(isAlbum = false, showHeroPlaceholder = false)
+            }
+        } else if (songs.isEmpty()) {
             item(key = "empty", contentType = CONTENT_TYPE_EMPTY) {
                 EmptyPlaceholder(
                     icon = R.drawable.music_note,
@@ -442,6 +450,7 @@ fun AutoPlaylistScreen(
                                 title = song.song.title,
                                 subtitle = song.artists.joinToString { it.name },
                                 leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
+                                songId = song.song.id,
                                 durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
                                 isExplicit = song.song.explicit,
                                 isActive = song.song.id == mediaMetadata?.id,
@@ -495,6 +504,7 @@ fun AutoPlaylistScreen(
                         subtitle = song.artists.joinToString { it.name },
                         leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
                         position = position,
+                        songId = song.song.id,
                         durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
                         isExplicit = song.song.explicit,
                         isActive = song.song.id == mediaMetadata?.id,

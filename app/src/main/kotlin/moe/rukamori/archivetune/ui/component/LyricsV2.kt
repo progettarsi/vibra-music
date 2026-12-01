@@ -941,96 +941,50 @@ fun LyricsV2(
     if (showShareDialog && shareDialogData != null) {
         val (lyricsText, songTitle, artists) = shareDialogData!!
         BasicAlertDialog(onDismissRequest = { showShareDialog = false }) {
-            Card(
-                shape = adaptiveRoundedCornerShape(28.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                modifier =
-                    Modifier
-                        .padding(16.dp)
-                        .fillMaxWidth(0.85f),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(app.vibra.ui.components.VibraDialogTokens.SectionGap),
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = stringResource(R.string.share_lyrics),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
+                app.vibra.ui.components.VibraDialogHeader(
+                    title = stringResource(R.string.share_lyrics),
+                    iconRes = R.drawable.share,
+                )
+
+                app.vibra.ui.components.VibraDialogSection(
+                    contentPadding =
+                        androidx.compose.foundation.layout.PaddingValues(
+                            app.vibra.ui.components.VibraDialogTokens.RowInset,
+                        ),
+                ) {
+                    app.vibra.ui.components.VibraDialogOptionRow(
+                        title = stringResource(R.string.share_as_text),
+                        iconRes = R.drawable.share,
+                        onClick = {
+                            shareLyricsAsText(
+                                context = context,
+                                payload = LyricsSharePayload(lyricsText, songTitle, artists),
+                                songId = mediaMetadata?.id,
+                            )
+                            showShareDialog = false
+                        },
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    app.vibra.ui.components.VibraDialogDivider(startIndent = 48.dp)
+                    app.vibra.ui.components.VibraDialogOptionRow(
+                        title = stringResource(R.string.share_as_image),
+                        iconRes = R.drawable.share,
+                        onClick = {
+                            shareDialogData = Triple(lyricsText, songTitle, artists)
+                            showShareImageDialog = true
+                            showShareDialog = false
+                        },
+                    )
+                }
 
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    shareLyricsAsText(
-                                        context = context,
-                                        payload = LyricsSharePayload(lyricsText, songTitle, artists),
-                                        songId = mediaMetadata?.id,
-                                    )
-                                    showShareDialog = false
-                                }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.share),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.share_as_text),
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    shareDialogData = Triple(lyricsText, songTitle, artists)
-                                    showShareImageDialog = true
-                                    showShareDialog = false
-                                }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.share),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.share_as_image),
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.cancel),
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Medium,
-                            modifier =
-                                Modifier
-                                    .clickable { showShareDialog = false }
-                                    .padding(vertical = 8.dp, horizontal = 12.dp),
-                        )
-                    }
+                app.vibra.ui.components.VibraDialogButton(
+                    onClick = { showShareDialog = false },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = stringResource(R.string.cancel))
                 }
             }
         }

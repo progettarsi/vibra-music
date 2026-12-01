@@ -73,7 +73,7 @@ fun BottomSheetMenu(modifier: Modifier = Modifier, state: MenuState) {
       modifier = modifier,
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
     ) {
-      Column(modifier = Modifier.fillMaxWidth().padding(horizontal = VibraDimens.Gutter)) {
+      Column(modifier = Modifier.fillMaxWidth().padding(horizontal = app.vibra.ui.components.VibraDialogTokens.ShellHorizontalPadding)) {
         state.content(this)
       }
     }

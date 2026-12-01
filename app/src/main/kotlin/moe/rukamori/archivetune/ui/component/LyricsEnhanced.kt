@@ -634,7 +634,27 @@ private fun buildSyncedLyrics(
 
     entries.forEachIndexed { index, entry ->
         if (entry.time < 0L) return@forEachIndexed
-        if (entry.isInstrumental) return@forEachIndexed
+        if (entry.isInstrumental) {
+            val lineStart = entry.time.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            val nextEntry = entries.getOrNull(index + 1)
+            val lineEnd =
+                when {
+                    entry.durationMs > 0L -> (entry.time + entry.durationMs).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                    nextEntry != null && nextEntry.time > entry.time -> nextEntry.time.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                    else -> lineStart + 5000
+                }
+            if (lineEnd > lineStart) {
+                lines.add(
+                    SyncedLine(
+                        content = "",
+                        translation = null,
+                        start = lineStart,
+                        end = lineEnd,
+                    ),
+                )
+            }
+            return@forEachIndexed
+        }
         if (entry.text.isBlank() && entry.words.isNullOrEmpty()) return@forEachIndexed
 
         if (isWordSynced && entry.words != null) {

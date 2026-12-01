@@ -77,7 +77,7 @@ fun SpotifyLikedSongsListItem(
     val openLikedSongs = remember(navController) { { navController.navigate("spotify_liked_songs") } }
 
     ListItem(
-        title = stringResource(R.string.liked_songs),
+        title = stringResource(R.string.liked),
         subtitle = stringResource(R.string.spotify_account),
         thumbnailContent = {
             app.vibra.ui.components.VibraArtwork(

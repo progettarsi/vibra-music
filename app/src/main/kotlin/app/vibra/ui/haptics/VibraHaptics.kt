@@ -39,6 +39,15 @@ class VibraHaptics internal constructor(
     /** Discrete step while scrubbing, cycling a mode or snapping in a list. */
     fun tick() = feedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
 
+    /** Subtle, crisp, fast micro-tick for every minor notch on precision dials. */
+    fun dialTick() = feedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+
+    /** Sharper mechanical click for intermediate (5-min) notches on precision dials. */
+    fun dialMajorTick() = feedback.performHapticFeedback(HapticFeedbackType.SegmentTick)
+
+    /** Firm, punchy detent click for tall major (15-min) lines and bounds on precision dials. */
+    fun dialDetent() = feedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+
     /** A drag gesture crossed the point where releasing will commit it. */
     fun threshold() = feedback.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
 

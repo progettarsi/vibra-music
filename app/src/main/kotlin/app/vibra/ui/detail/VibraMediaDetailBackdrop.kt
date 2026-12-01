@@ -7,6 +7,9 @@ package app.vibra.ui.detail
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,15 +35,18 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.performance.ArtworkPalettes
 import app.vibra.ui.components.CoverSwatch
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.isLikedSongsArtworkUrl
+import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vividSwatch
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
@@ -201,6 +208,8 @@ fun VibraMediaDetailBackdrop(
     scrollProgress: () -> Float,
     @DrawableRes fallbackIcon: Int = R.drawable.music_note,
     isLoading: Boolean = false,
+    motionVideoUrl: String? = null,
+    motionFallbackUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val flight = LocalPageFlight.current
@@ -210,9 +219,63 @@ fun VibraMediaDetailBackdrop(
             artworkUrls.firstOrNull { !it.isNullOrBlank() }
                 ?: openingPreview?.thumbnailUrl?.takeIf { it.isNotBlank() }
         }
-    val retainedArtwork = openingPreview?.let { preview -> remember(preview) { mutableStateOf(preview.painter) } }
+    val retainedArtwork = remember { mutableStateOf(openingPreview?.painter) }
     val artworkSizePx = DetailArtworkPx
     val tintedBackColor = palette.baseColor
+    val reducedMotion = rememberReducedMotion()
+    val realBlur = rememberRealBlurEnabled()
+    val density = LocalDensity.current
+    val enterBlurPx = with(density) { VibraRevealTokens.RevealBlur.toPx() }
+    val swapBlurPx = with(density) { 12.dp.toPx() }
+
+    // Smooth blur + dissolve on initial async cover load (when opened without shared preview)
+    val initialReveal =
+        remember(openingPreview != null) {
+            Animatable(if (openingPreview != null || reducedMotion) 1f else 0f)
+        }
+    LaunchedEffect(primaryUrl != null, reducedMotion) {
+        if (primaryUrl != null && initialReveal.value < 1f) {
+            if (reducedMotion) {
+                initialReveal.snapTo(1f)
+            } else {
+                initialReveal.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            }
+        }
+    }
+
+    // Smooth blur + dissolve crossfade when cover URL upgrades after load
+    var currentUrl by remember { mutableStateOf(primaryUrl) }
+    var previousUrl by remember { mutableStateOf<String?>(null) }
+    var loadedUrl by remember { mutableStateOf<String?>(null) }
+    var pendingSwapUrl by remember { mutableStateOf<String?>(null) }
+    val artworkSwap = remember { Animatable(1f) }
+    LaunchedEffect(primaryUrl, reducedMotion) {
+        if (primaryUrl == currentUrl) return@LaunchedEffect
+        if (reducedMotion || currentUrl.isNullOrBlank()) {
+            previousUrl = null
+            pendingSwapUrl = null
+            currentUrl = primaryUrl
+            artworkSwap.snapTo(1f)
+        } else {
+            if (previousUrl == null) {
+                previousUrl = currentUrl
+            }
+            currentUrl = primaryUrl
+            pendingSwapUrl = primaryUrl
+            artworkSwap.snapTo(0f)
+        }
+    }
+    LaunchedEffect(pendingSwapUrl, loadedUrl, reducedMotion) {
+        val target = pendingSwapUrl ?: return@LaunchedEffect
+        if (loadedUrl != target) return@LaunchedEffect
+        if (reducedMotion) {
+            artworkSwap.snapTo(1f)
+        } else {
+            artworkSwap.animateTo(1f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+        }
+        previousUrl = null
+        pendingSwapUrl = null
+    }
 
     Box(
         modifier =
@@ -246,7 +309,7 @@ fun VibraMediaDetailBackdrop(
                         compositingStrategy = CompositingStrategy.Offscreen
                         val p = scrollProgress().coerceIn(0f, 1f)
                         translationY = -p * 84.dp.toPx()
-                        alpha = (1f - p * 0.96f).coerceIn(0f, 1f)
+                        alpha = (1f - p * 0.96f).coerceIn(0f, 1f) * initialReveal.value
                     }.drawWithContent {
                         drawContent()
                         // Gentle tinted legibility wash across the bottom ~30% where title + subtitle sit
@@ -275,8 +338,29 @@ fun VibraMediaDetailBackdrop(
                         )
                     },
         ) {
+            val prevUrl = previousUrl
+            if (!prevUrl.isNullOrBlank() && artworkSwap.value < 0.999f) {
+                key("prev_detail_cover_$prevUrl") {
+                    VibraArtwork(
+                        url = prevUrl,
+                        shape = RectangleShape,
+                        fallbackIcon = fallbackIcon,
+                        sizePx = artworkSizePx,
+                        participateInExpansionFlight = false,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val t = artworkSwap.value
+                                    alpha = (1f - t).coerceIn(0f, 1f)
+                                    renderEffect = if (realBlur) cachedDetailBlurEffect(t * swapBlurPx) else null
+                                },
+                    )
+                }
+            }
+
             VibraArtwork(
-                url = primaryUrl,
+                url = currentUrl,
                 shape = RectangleShape,
                 fallbackIcon = fallbackIcon,
                 sizePx = artworkSizePx,
@@ -284,6 +368,34 @@ fun VibraMediaDetailBackdrop(
                 placeholderSizePx = openingPreview?.sizePx,
                 participateInExpansionFlight = false,
                 retainedPainter = retainedArtwork,
+                onLoaded = { loadedUrl = currentUrl },
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val swapT = artworkSwap.value
+                            val enterT = initialReveal.value
+                            if (prevUrl != null && swapT < 0.995f) {
+                                alpha = swapT
+                                val s = 1.02f - 0.02f * swapT
+                                scaleX = s
+                                scaleY = s
+                                renderEffect = if (realBlur) cachedDetailBlurEffect((1f - swapT) * swapBlurPx) else null
+                            } else if (enterT < 0.995f) {
+                                val s = 1.025f - 0.025f * enterT
+                                scaleX = s
+                                scaleY = s
+                                renderEffect = if (realBlur) cachedDetailBlurEffect((1f - enterT) * enterBlurPx) else null
+                            }
+                        },
+            )
+
+            // Silent looping album motion cover overlaid with blur-dissolve on first frame
+            ArtistHeroVideoSurface(
+                videoUrl = motionVideoUrl,
+                fallbackVideoUrl = motionFallbackUrl,
+                isActive = { scrollProgress() < 0.85f },
+                verticalBias = 0.5f,
                 modifier = Modifier.fillMaxSize(),
             )
         }

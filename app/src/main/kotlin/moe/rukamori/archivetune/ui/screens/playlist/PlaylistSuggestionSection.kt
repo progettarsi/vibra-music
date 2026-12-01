@@ -191,6 +191,7 @@ fun PlaylistSuggestionsSection(
                             title = songItem.title,
                             subtitle = songItem.artists.joinToString { it.name },
                             leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
+                            songId = songItem.id,
                             durationText = durationText,
                             isExplicit = songItem.explicit,
                             isActive = songItem.id == mediaMetadata?.id,

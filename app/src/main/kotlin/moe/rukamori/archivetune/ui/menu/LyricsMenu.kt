@@ -136,6 +136,7 @@ fun LyricsMenu(
   onLyricsSyncOffsetChange: (Int) -> Unit,
   onDismiss: () -> Unit,
   lyricsRenderViewModel: LyricsRenderViewModel,
+  onOpenLiveSyncOffset: (() -> Unit)? = null,
   viewModel: LyricsMenuViewModel = hiltViewModel(),
 ) {
   val context = LocalContext.current
@@ -459,195 +460,185 @@ fun LyricsMenu(
           dismissOnClickOutside = false,
           usePlatformDefaultWidth = false,
         ),
-      modifier = Modifier.padding(24.dp).navigationBarsPadding().imePadding(),
     ) {
-      Surface(
-        shape = AlertDialogDefaults.shape,
-        color = AlertDialogDefaults.containerColor,
-        tonalElevation = AlertDialogDefaults.TonalElevation,
-        modifier = Modifier.widthIn(max = 560.dp),
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(app.vibra.ui.components.VibraDialogTokens.SectionGap),
       ) {
-        Column(modifier = Modifier.padding(24.dp)) {
-          Icon(
-            painter = painterResource(R.drawable.translate),
-            contentDescription = null,
-            tint = AlertDialogDefaults.iconContentColor,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
+        app.vibra.ui.components.VibraDialogHeader(
+          title = stringResource(R.string.translate),
+          iconRes = R.drawable.translate,
+        )
+        Column(
+          modifier = Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          OutlinedTextField(
+            value = textFieldValue,
+            onValueChange = setTextFieldValue,
+            enabled = !isTranslationInProgress,
+            singleLine = false,
+            label = { Text(stringResource(R.string.lyrics)) },
+            shape = app.vibra.ui.components.VibraDialogTokens.SectionShape,
+            colors = app.vibra.ui.components.vibraOutlinedTextFieldColors(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 200.dp),
           )
-          Spacer(Modifier.height(16.dp))
-          Text(
-            text = stringResource(R.string.translate),
-            style = MaterialTheme.typography.headlineSmall,
-            color = AlertDialogDefaults.titleContentColor,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-          )
-          Spacer(Modifier.height(16.dp))
-          Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            OutlinedTextField(
-              value = textFieldValue,
-              onValueChange = setTextFieldValue,
-              enabled = !isTranslationInProgress,
-              singleLine = false,
-              label = { Text(stringResource(R.string.lyrics)) },
-              modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 220.dp),
-            )
 
-            Spacer(Modifier.height(12.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = stringResource(R.string.source), modifier = Modifier.width(88.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(text = stringResource(R.string.source), modifier = Modifier.width(96.dp))
-
-              ExposedDropdownMenuBox(
-                expanded = sourceExpanded,
-                onExpandedChange = { if (!isTranslationInProgress) sourceExpanded = it },
-                modifier = Modifier.weight(1f),
-              ) {
-                OutlinedTextField(
-                  value =
-                    when (selectedSource) {
-                      LyricsTranslationSource.AI_TRANSLATION ->
-                        stringResource(R.string.ai_translation_menu)
-                      LyricsTranslationSource.TRANSLATION -> stringResource(R.string.translate)
-                    },
-                  onValueChange = {},
-                  enabled = !isTranslationInProgress,
-                  readOnly = true,
-                  singleLine = true,
-                  trailingIcon = {
-                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = sourceExpanded)
+            ExposedDropdownMenuBox(
+              expanded = sourceExpanded,
+              onExpandedChange = { if (!isTranslationInProgress) sourceExpanded = it },
+              modifier = Modifier.weight(1f),
+            ) {
+              OutlinedTextField(
+                value =
+                  when (selectedSource) {
+                    LyricsTranslationSource.AI_TRANSLATION ->
+                      stringResource(R.string.ai_translation_menu)
+                    LyricsTranslationSource.TRANSLATION -> stringResource(R.string.translate)
                   },
-                  modifier =
-                    Modifier.menuAnchor(
-                        type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
-                        enabled = !isTranslationInProgress,
-                      )
-                      .fillMaxWidth(),
-                )
+                onValueChange = {},
+                enabled = !isTranslationInProgress,
+                readOnly = true,
+                singleLine = true,
+                shape = app.vibra.ui.components.VibraDialogTokens.SectionShape,
+                colors = app.vibra.ui.components.vibraOutlinedTextFieldColors(),
+                trailingIcon = {
+                  ExposedDropdownMenuDefaults.TrailingIcon(expanded = sourceExpanded)
+                },
+                modifier =
+                  Modifier.menuAnchor(
+                      type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
+                      enabled = !isTranslationInProgress,
+                    )
+                    .fillMaxWidth(),
+              )
 
-                ExposedDropdownMenu(
-                  expanded = sourceExpanded,
-                  onDismissRequest = { sourceExpanded = false },
-                ) {
-                  DropdownMenuItem(
-                    text = { Text(stringResource(R.string.ai_translation_menu)) },
-                    enabled = isAiTranslationEnabled,
-                    onClick = {
-                      selectedSource = LyricsTranslationSource.AI_TRANSLATION
-                      sourceExpanded = false
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text(stringResource(R.string.translate)) },
-                    onClick = {
-                      selectedSource = LyricsTranslationSource.TRANSLATION
-                      sourceExpanded = false
-                    },
-                  )
-                }
+              ExposedDropdownMenu(
+                expanded = sourceExpanded,
+                onDismissRequest = { sourceExpanded = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text(stringResource(R.string.ai_translation_menu)) },
+                  enabled = isAiTranslationEnabled,
+                  onClick = {
+                    selectedSource = LyricsTranslationSource.AI_TRANSLATION
+                    sourceExpanded = false
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text(stringResource(R.string.translate)) },
+                  onClick = {
+                    selectedSource = LyricsTranslationSource.TRANSLATION
+                    sourceExpanded = false
+                  },
+                )
               }
             }
+          }
 
-            Spacer(Modifier.height(12.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = stringResource(R.string.language_label), modifier = Modifier.width(88.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(text = stringResource(R.string.language_label), modifier = Modifier.width(96.dp))
-
-              ExposedDropdownMenuBox(
-                expanded = languageExpanded,
-                onExpandedChange = { if (!isTranslationInProgress) languageExpanded = it },
-                modifier = Modifier.weight(1f),
-              ) {
-                OutlinedTextField(
-                  value = selectedLanguageName,
-                  onValueChange = {},
-                  enabled = !isTranslationInProgress,
-                  readOnly = true,
-                  singleLine = true,
-                  trailingIcon = {
-                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = languageExpanded)
-                  },
-                  modifier =
-                    Modifier.menuAnchor(
-                        type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
-                        enabled = !isTranslationInProgress,
-                      )
-                      .fillMaxWidth(),
-                )
-
-                ExposedDropdownMenu(
-                  expanded = languageExpanded,
-                  onDismissRequest = { languageExpanded = false },
-                ) {
-                  languages.forEach { lang ->
-                    DropdownMenuItem(
-                      text = { Text(lang.name) },
-                      onClick = {
-                        selectedLanguageCode = lang.code
-                        setTargetLanguage(lang.code)
-                        languageExpanded = false
-                      },
+            ExposedDropdownMenuBox(
+              expanded = languageExpanded,
+              onExpandedChange = { if (!isTranslationInProgress) languageExpanded = it },
+              modifier = Modifier.weight(1f),
+            ) {
+              OutlinedTextField(
+                value = selectedLanguageName,
+                onValueChange = {},
+                enabled = !isTranslationInProgress,
+                readOnly = true,
+                singleLine = true,
+                shape = app.vibra.ui.components.VibraDialogTokens.SectionShape,
+                colors = app.vibra.ui.components.vibraOutlinedTextFieldColors(),
+                trailingIcon = {
+                  ExposedDropdownMenuDefaults.TrailingIcon(expanded = languageExpanded)
+                },
+                modifier =
+                  Modifier.menuAnchor(
+                      type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
+                      enabled = !isTranslationInProgress,
                     )
-                  }
+                    .fillMaxWidth(),
+              )
+
+              ExposedDropdownMenu(
+                expanded = languageExpanded,
+                onDismissRequest = { languageExpanded = false },
+              ) {
+                languages.forEach { lang ->
+                  DropdownMenuItem(
+                    text = { Text(lang.name) },
+                    onClick = {
+                      selectedLanguageCode = lang.code
+                      setTargetLanguage(lang.code)
+                      languageExpanded = false
+                    },
+                  )
                 }
               }
             }
           }
-          Spacer(Modifier.height(24.dp))
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            TextButton(
-              onClick = {
-                viewModel.cancelLyricsTranslation()
-                if (isAiTranslating) {
-                  viewModel.cancelAiTranslation()
-                }
-                isDialogAiTranslationRunning = false
-                showTranslateDialog = false
-              },
-              shapes = ButtonDefaults.shapes(),
-            ) {
-              Text(stringResource(android.R.string.cancel))
-            }
-            Spacer(Modifier.width(8.dp))
-            FilledTonalButton(
-              enabled = !isTranslationInProgress && canUseSelectedSource,
-              onClick = {
-                val inputText = textFieldValue.text
-                val languageCode = selectedLanguageCode
-                val languageName = selectedLanguageName
-                setTargetLanguage(languageCode)
+        }
 
-                when (selectedSource) {
-                  LyricsTranslationSource.AI_TRANSLATION -> {
-                    isDialogAiTranslationRunning = true
-                    viewModel.translateLyricsWithAi(
-                      mediaMetadata = mediaMetadataProvider(),
-                      lyrics = inputText,
-                      targetLanguage = languageCode,
-                    )
-                  }
-
-                  LyricsTranslationSource.TRANSLATION -> {
-                    viewModel.translateLyrics(
-                      mediaMetadata = mediaMetadataProvider(),
-                      lyrics = inputText,
-                      targetLanguage = languageCode,
-                      targetLanguageName = languageName,
-                    )
-                  }
-                }
-              },
-              shapes = ButtonDefaults.shapes(),
-            ) {
-              if (isTranslationInProgress) {
-                VibraLoadingIndicator(modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          VibraDialogButton(
+            onClick = {
+              viewModel.cancelLyricsTranslation()
+              if (isAiTranslating) {
+                viewModel.cancelAiTranslation()
               }
-              Text(stringResource(R.string.translate))
+              isDialogAiTranslationRunning = false
+              showTranslateDialog = false
+            },
+            modifier = Modifier.weight(1f),
+          ) {
+            Text(stringResource(android.R.string.cancel))
+          }
+          VibraDialogButton(
+            primary = true,
+            enabled = !isTranslationInProgress && canUseSelectedSource,
+            onClick = {
+              val inputText = textFieldValue.text
+              val languageCode = selectedLanguageCode
+              val languageName = selectedLanguageName
+              setTargetLanguage(languageCode)
+
+              when (selectedSource) {
+                LyricsTranslationSource.AI_TRANSLATION -> {
+                  isDialogAiTranslationRunning = true
+                  viewModel.translateLyricsWithAi(
+                    mediaMetadata = mediaMetadataProvider(),
+                    lyrics = inputText,
+                    targetLanguage = languageCode,
+                  )
+                }
+
+                LyricsTranslationSource.TRANSLATION -> {
+                  viewModel.translateLyrics(
+                    mediaMetadata = mediaMetadataProvider(),
+                    lyrics = inputText,
+                    targetLanguage = languageCode,
+                    targetLanguageName = languageName,
+                  )
+                }
+              }
+            },
+            modifier = Modifier.weight(1f),
+          ) {
+            if (isTranslationInProgress) {
+              VibraLoadingIndicator(modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
             }
+            Text(stringResource(R.string.translate))
           }
         }
       }
@@ -703,7 +694,14 @@ fun LyricsMenu(
           )
         },
         text = stringResource(R.string.lyrics_sync_offset),
-        onClick = { showLyricsSyncOffsetDialog = true },
+        onClick = {
+          if (onOpenLiveSyncOffset != null) {
+            onDismiss()
+            onOpenLiveSyncOffset()
+          } else {
+            showLyricsSyncOffsetDialog = true
+          }
+        },
       ),
       NewAction(
         id = MenuActionId.Search,
@@ -738,7 +736,14 @@ fun LyricsMenu(
     MediaMenuRow(
       headlineContent = { Text(stringResource(R.string.vibra_menu_lyrics_sync)) },
       leadingContent = { Icon(painterResource(R.drawable.timer), null) },
-      modifier = Modifier.clickable { showLyricsSyncOffsetDialog = true },
+      modifier = Modifier.clickable {
+        if (onOpenLiveSyncOffset != null) {
+          onDismiss()
+          onOpenLiveSyncOffset()
+        } else {
+          showLyricsSyncOffsetDialog = true
+        }
+      },
       trailingContent = {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -1277,64 +1282,38 @@ private fun SearchLyricsInputDialog(
   onSearchOnline: () -> Unit,
   onSearch: () -> Unit,
 ) {
-  val configuration = LocalConfiguration.current
-  val maximumDialogHeight = (configuration.screenHeightDp.dp - 48.dp).coerceAtLeast(280.dp)
   val scrollState = rememberScrollState()
-  val contentArrangement = remember { Arrangement.spacedBy(24.dp) }
+  val contentArrangement = remember { Arrangement.spacedBy(app.vibra.ui.components.VibraDialogTokens.SectionGap) }
 
   BasicAlertDialog(
     onDismissRequest = onDismiss,
-    modifier =
-      Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
-        .navigationBarsPadding()
-        .imePadding()
-        .widthIn(max = 560.dp)
-        .fillMaxWidth(),
     properties = DialogProperties(usePlatformDefaultWidth = false),
   ) {
-    Surface(
-      shape = AlertDialogDefaults.shape,
-      color = AlertDialogDefaults.containerColor,
-      tonalElevation = AlertDialogDefaults.TonalElevation,
-      modifier = Modifier.fillMaxWidth().heightIn(max = maximumDialogHeight),
+    Column(
+      modifier = Modifier.fillMaxWidth().verticalScroll(scrollState),
+      verticalArrangement = contentArrangement,
     ) {
-      Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(scrollState).padding(24.dp),
-        verticalArrangement = contentArrangement,
-      ) {
-        LyricsSearchInputHeader(onDismiss = onDismiss)
+      LyricsSearchInputHeader(onDismiss = onDismiss)
 
-        LyricsSearchInputFields(
-          titleField = titleField,
-          onTitleFieldChange = onTitleFieldChange,
-          artistField = artistField,
-          onArtistFieldChange = onArtistFieldChange,
-          onSearch = onSearch,
-        )
+      LyricsSearchInputFields(
+        titleField = titleField,
+        onTitleFieldChange = onTitleFieldChange,
+        artistField = artistField,
+        onArtistFieldChange = onArtistFieldChange,
+        onSearch = onSearch,
+      )
 
-        LyricsSearchInputActions(onSearchOnline = onSearchOnline, onSearch = onSearch)
-      }
+      LyricsSearchInputActions(onSearchOnline = onSearchOnline, onSearch = onSearch)
     }
   }
 }
 
 @Composable
 private fun LyricsSearchInputHeader(onDismiss: () -> Unit) {
-  Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    Text(
-      text = stringResource(R.string.search_lyrics),
-      style = MaterialTheme.typography.headlineSmall,
-      color = AlertDialogDefaults.titleContentColor,
-      modifier = Modifier.weight(1f),
-    )
-
-    IconButton(onClick = onDismiss, shape = MaterialTheme.shapes.medium) {
-      Icon(
-        painter = painterResource(R.drawable.close),
-        contentDescription = stringResource(R.string.close),
-      )
-    }
-  }
+  app.vibra.ui.components.VibraDialogHeader(
+    title = stringResource(R.string.search_lyrics),
+    iconRes = R.drawable.search,
+  )
 }
 
 @Composable

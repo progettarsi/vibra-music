@@ -41,7 +41,7 @@ class CreatePlaylistUseCase
         suspend operator fun invoke(
             name: String,
             syncRequested: Boolean,
-            coverStyle: String = "Pentagon",
+            coverStyle: String = "Rounded",
             coverUri: Uri? = null,
         ) {
             val normalizedName = name.trim()

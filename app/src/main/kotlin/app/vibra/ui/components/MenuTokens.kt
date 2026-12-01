@@ -55,6 +55,7 @@ internal fun sheetOpeningLimitReached(measuredHeightPx: Int, windowHeightPx: Int
 /** Stable identities, independent of translations and current download labels. */
 enum class MenuActionId {
   Other,
+  Like,
   Play,
   Shuffle,
   PlayNext,
@@ -87,10 +88,10 @@ fun quickActionIds(kind: MediaMenuKind): List<MenuActionId> =
   when (kind) {
     MediaMenuKind.Song ->
       listOf(
+        MenuActionId.Like,
         MenuActionId.PlayNext,
         MenuActionId.Enqueue,
-        MenuActionId.Playlist,
-        MenuActionId.Download,
+        MenuActionId.Share,
       )
     MediaMenuKind.Album ->
       listOf(

@@ -101,7 +101,7 @@
     <string name="year_sort">ปี</string>
     <string name="duration_sort">ระยะเวลา</string>
     <string name="featured_album_badge">อัลบั้มแนะนำ</string>
-    <string name="other_versions">เวอร์ชันอื่น</string>
+    <string name="other_versions">สิ่งที่คล้ายกัน</string>
     <string name="liked_songs">เพลงที่ถูกใจ</string>
     <string name="downloaded_songs">เพลงที่ดาวน์โหลดแล้ว</string>
     <string name="playlist_is_empty">เพลย์ลิสต์ว่างเปล่า</string>

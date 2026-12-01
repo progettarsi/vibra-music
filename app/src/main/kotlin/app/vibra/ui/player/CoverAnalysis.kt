@@ -78,6 +78,10 @@ data class CoverCrop(
     val contentAspectRatio: Float? = null,
     val lightTop: Boolean = false,
     val lightBottom: Boolean = false,
+    /** The picture's predominant colour (see [Grid.accent]); tints the backdrop globally. */
+    val dominant: Color = Color.Black,
+    /** Predominant colour of the cover's lower edge band; anchors the Studio A+ bottom-up veil. */
+    val bottomDominant: Color = dominant,
 ) {
     companion object {
         /** The plain centre square, with the lightest darkening (no pixels to look at, e.g. a video). */
@@ -123,13 +127,20 @@ fun analyzeCover(
     val plainBottom = plainEdge(grid, n - band until n, whole)
 
     // 4. Scrim behind the text, from what fills each area.
-    // Bright edges (white or very light covers) switch to dark ink with a soft light veil
-    // instead of a heavy dark band.
+    // Bright neutral/pastel edges (white or cream covers) switch to dark ink with a soft light
+    // veil; bright high-chroma edges (e.g. acid yellow) stay in dark OKLCH mode so controls stay
+    // crisp without blinding neon glare.
     val centre = n / 4 until n - n / 4
-    val topLuminance = behind(grid.meanLuminance(0 until (n * TopTextRows).roundToInt().coerceAtLeast(1), centre), plainTop)
-    val bottomLuminance = behind(grid.meanLuminance((n * BottomTextFrom).roundToInt().coerceAtMost(n - 1) until n, centre), plainBottom)
+    val topRows = 0 until (n * TopTextRows).roundToInt().coerceAtLeast(1)
+    val bottomRows = (n * BottomTextFrom).roundToInt().coerceAtMost(n - 1) until n
+    val topLuminance = behind(grid.meanLuminance(topRows, centre), plainTop)
+    val bottomLuminance = behind(grid.meanLuminance(bottomRows, centre), plainBottom)
+    val bottomSpread = behindSpread(grid.meanColorSpread(bottomRows, 0 until n), plainBottom)
     val lightTop = topLuminance >= LightBackdropLuminance
-    val lightBottom = bottomLuminance >= LightBackdropLuminance
+    val lightBottom = bottomLuminance >= LightBackdropLuminance && bottomSpread < MaxLightBackdropSpread
+    val dominant = grid.accent()
+    val bottomBand = (n * BottomAccentFrom).roundToInt().coerceAtMost(n - 1) until n
+    val bottomDominant = grid.accent(bottomBand)
     return CoverCrop(
         square = square,
         plainTop = plainTop,
@@ -152,6 +163,8 @@ fun analyzeCover(
         contentAspectRatio = if (width != height) area.width.toFloat() / area.height else null,
         lightTop = lightTop,
         lightBottom = lightBottom,
+        dominant = dominant,
+        bottomDominant = bottomDominant,
     )
 }
 
@@ -211,6 +224,16 @@ private fun behind(
 ): Double {
     plain ?: return luminance
     return luminance + (relativeLuminance(plain.color) - luminance) * plain.weight
+}
+
+/** RGB channel spread (`max - min` of mean colour) of the bottom edge, blended with [plain]. */
+private fun behindSpread(
+    spread: Float,
+    plain: PlainEdge?,
+): Float {
+    plain ?: return spread
+    val plainSpread = max(plain.color.red, max(plain.color.green, plain.color.blue)) - min(plain.color.red, min(plain.color.green, plain.color.blue))
+    return spread + (plainSpread - spread) * plain.weight
 }
 
 /** The main colour of some pixels (0..255 channels) and the share of them close to it. */
@@ -368,6 +391,92 @@ private class Grid(
         return (0.35f - 0.25f * detail) * (1f - (plain?.weight ?: 0f) * 0.5f)
     }
 
+    /**
+     * The predominant colour of [rows]: the hue (of [AccentSectors]) that carries most
+     * chroma, averaged over its cells. Near-grey and near-black cells (a dark bag on a red wall)
+     * barely count; a region without colour falls back to its plain mean.
+     */
+    fun accent(rows: IntRange = 0 until size): Color {
+        val weights = FloatArray(AccentSectors)
+        val sectorOf = IntArray(cells.size) { -1 }
+        val cellWeight = FloatArray(cells.size)
+        for (y in rows) {
+            for (x in 0 until size) {
+                val i = y * size + x
+                val c = cells[i]
+                val r = red(c)
+                val g = green(c)
+                val b = blue(c)
+                val top = max(r, max(g, b))
+                val chroma = (top - min(r, min(g, b))) / 255f
+                if (chroma < AccentMinChroma) continue
+                val d = top - min(r, min(g, b))
+                val hue =
+                    when (top) {
+                        r -> ((g - b) / d + 6f) % 6f
+                        g -> (b - r) / d + 2f
+                        else -> (r - g) / d + 4f
+                    }
+                val sector = (hue / 6f * AccentSectors).toInt().coerceIn(0, AccentSectors - 1)
+                sectorOf[i] = sector
+                cellWeight[i] = chroma * (0.35f + top / 255f)
+                weights[sector] += cellWeight[i]
+            }
+        }
+        val best =
+            (0 until AccentSectors).maxBy { s ->
+                weights[s] + 0.5f * (weights[(s + 1) % AccentSectors] + weights[(s + AccentSectors - 1) % AccentSectors])
+            }
+        var total = 0f
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        for (y in rows) {
+            for (x in 0 until size) {
+                val i = y * size + x
+                val s = sectorOf[i]
+                if (s < 0) continue
+                val near = minOf((s - best + AccentSectors) % AccentSectors, (best - s + AccentSectors) % AccentSectors)
+                if (near > 1) continue
+                val w = cellWeight[i] * (if (near == 0) 1f else 0.5f)
+                total += w
+                r += red(cells[i]) * w
+                g += green(cells[i]) * w
+                b += blue(cells[i]) * w
+            }
+        }
+        if (total <= 0.001f) {
+            val mean = mean(rows) { true }
+            return Color(mean[0] / 255f, mean[1] / 255f, mean[2] / 255f)
+        }
+        return Color(r / total / 255f, g / total / 255f, b / total / 255f)
+    }
+
+    /** Mean colour channel spread (`max - min` in 0..1) of [rows] × [columns]. */
+    fun meanColorSpread(
+        rows: IntRange,
+        columns: IntRange,
+    ): Float {
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var count = 0
+        for (y in rows) {
+            for (x in columns) {
+                val c = cells[y * size + x]
+                r += red(c)
+                g += green(c)
+                b += blue(c)
+                count++
+            }
+        }
+        val n = count.coerceAtLeast(1) * 255f
+        val mr = r / n
+        val mg = g / n
+        val mb = b / n
+        return max(mr, max(mg, mb)) - min(mr, min(mg, mb))
+    }
+
     fun meanLuminance(
         rows: IntRange,
         columns: IntRange,
@@ -443,6 +552,12 @@ internal const val MaxContrastDim = 0.6f
 internal const val LightBackdropLuminance = 0.55
 internal const val LightTargetLuminance = 0.74
 
+/** Maximum mean RGB spread for the bottom edge to count as a neutral/pastel light backdrop. */
+private const val MaxLightBackdropSpread = 0.28f
+
+/** Lower band of the cover sampled for [CoverCrop.bottomDominant] (28% from the bottom edge). */
+private const val BottomAccentFrom = 0.72f
+
 /** Darkening behind the status bar: always a little (white icons), at most this much. */
 internal const val MinTopScrim = 0.16f
 internal const val MaxTopScrim = 0.42f
@@ -514,3 +629,7 @@ private const val VividRamp = 0.3f
 
 /** Below this weight a plain colour is not drawn at all. */
 private const val MinPlainWeight = 0.01f
+
+/** Hue sectors of the predominant-colour histogram, and the chroma below which a cell has no hue. */
+private const val AccentSectors = 12
+private const val AccentMinChroma = 0.12f

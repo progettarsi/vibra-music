@@ -23,36 +23,62 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
 
-/** Stesse coordinate per immagine nitida e blur: la foto continua oltre il vecchio riquadro. */
+/**
+ * Stesse coordinate per immagine nitida e blur. Sopra la copertina i bordi continuano come
+ * prima; sotto, la copertina resta intatta (nessuna deformazione) e prosegue in un flusso
+ * spaziale 2D non specchiato della fascia inferiore (sinistra/centro/destra coerenti con l'opera),
+ * pronto per il progressive blur e il tone mapping OKLCH (Studio A+).
+ */
 internal fun DrawScope.drawArtworkField(
     slot: Rect,
     canvas: Size,
     topSpread: Float,
-    bottomSpread: Float,
     picture: DrawScope.(Rect, Rect) -> Unit,
 ) {
-    // Una fascia centrale non deformata; raccordi più fitti solo vicino ai bordi.
+    // Raccordi più fitti solo vicino al bordo superiore; il resto del quadrato è 1:1.
     val topRoll = 0.04f + 0.06f * ((topSpread - 0.1f) / 0.25f).coerceIn(0f, 1f)
-    val bottomRoll = fieldBottomRoll(bottomSpread)
-    val ys = FloatArray(58)
     val topEnd = slot.top + slot.height * topRoll
-    val bottomStart = slot.top + slot.height * bottomRoll
+    val ys = FloatArray(26)
     for (i in 0..24) ys[i] = topEnd * i / 24f
-    ys[25] = bottomStart
-    for (i in 1..32) ys[25 + i] = bottomStart + (canvas.height - bottomStart) * i / 32f
+    ys[25] = slot.bottom
     for (i in 0 until ys.lastIndex) {
         val y0 = ys[i]
         val y1 = ys[i + 1]
-        val sy0 = fieldSourceY((y0 - slot.top) / slot.height, topSpread, bottomSpread)
-        val sy1 = fieldSourceY((y1 - slot.top) / slot.height, topSpread, bottomSpread)
+        val sy0 = if (y0 >= topEnd) (y0 - slot.top) / slot.height else fieldSourceY((y0 - slot.top) / slot.height, topSpread, topSpread)
+        val sy1 = if (y1 >= topEnd) (y1 - slot.top) / slot.height else fieldSourceY((y1 - slot.top) / slot.height, topSpread, topSpread)
         if (sy1 <= sy0 || y1 <= y0) continue
         val centre = (y0 + y1) / 2f
-        val outside = if (centre < slot.top) (slot.top - centre) / slot.height
-            else ((centre - slot.bottom) / slot.height).coerceAtLeast(0f)
-        val x = extensionSource(outside, centre < slot.top, if (centre < slot.top) topSpread else bottomSpread)
+        val outside = if (centre < slot.top) (slot.top - centre) / slot.height else 0f
+        val x = extensionSource(outside, true, topSpread)
         picture(Rect(slot.left, y0, slot.right, y1), Rect(x.left, sy0, x.right, sy1))
     }
+    // Flusso spaziale 2D sotto la copertina: nessuna inversione speculare, colori sinistra/destra coerenti.
+    val belowH = canvas.height - slot.bottom
+    if (belowH > 1f) {
+        for (i in 0 until SpatialFlowStrips) {
+            val t0 = i / SpatialFlowStrips.toFloat()
+            val t1 = (i + 1) / SpatialFlowStrips.toFloat()
+            val dy0 = slot.bottom + t0 * belowH
+            val dy1 = (slot.bottom + t1 * belowH + 0.5f).coerceAtMost(canvas.height)
+            val src = spatialFlowSource(t0)
+            picture(Rect(slot.left, dy0, slot.right, dy1), src)
+        }
+    }
 }
+
+/** Fascia sorgente normalizzata (0..1) per il flusso spaziale 2D a profondità [t] (0 = bordo inferiore, 1 = fondo). */
+internal fun spatialFlowSource(t: Float): Rect {
+    val f = t.coerceIn(0f, 1f)
+    val eased = smootherstep(f)
+    val sy1 = 1f - 0.14f * eased
+    val sh = (0.03f + 0.16f * f).coerceAtLeast(0.02f)
+    val sy0 = (sy1 - sh).coerceAtLeast(0f)
+    val inset = 0.08f * eased
+    return Rect(inset, sy0, 1f - inset, sy1)
+}
+
+/** Numero di strisce del flusso spaziale 2D sotto la copertina (senza riflesso specchiato). */
+private const val SpatialFlowStrips = 28
 
 private class FocusMaskCache {
     private var lastSlot: Rect? = null
@@ -108,19 +134,19 @@ internal fun UnifiedCoverField(
                     Rect(0f, 0f, 1f, 1f),
                     IntSize(slot.width.roundToInt(), slot.height.roundToInt()),
                 )
-                val lightTop = crop?.lightTop == true
-                val lightBottom = crop?.lightBottom == true
-                drawBackdropScrims(
-                    slot = slot,
-                    canvas = canvas,
-                    top = crop?.topScrim ?: MinTopScrim,
-                    bottom = crop?.bottomScrim ?: MinBottomScrim,
-                    titleY = titleY,
-                    lightTop = lightTop,
-                    lightBottom = lightBottom,
-                    topColor = if (lightTop) lightScrimColor(crop?.plainTop) else Color.Black,
-                    bottomColor = if (lightBottom) lightScrimColor(crop?.plainBottom) else Color.Black,
-                )
+                if (slot.top > 0f) {
+                    val topColor = if (crop?.lightTop == true) lightScrimColor(crop.plainTop) else Color.Black
+                    drawBackdropScrims(
+                        slot = slot,
+                        canvas = canvas,
+                        top = crop?.topScrim ?: MinTopScrim,
+                        bottom = 0f,
+                        titleY = titleY,
+                        lightTop = crop?.lightTop == true,
+                        lightBottom = false,
+                        topColor = topColor,
+                    )
+                }
                 drawRect(
                     brush = maskBrush,
                     topLeft = slot.topLeft,

@@ -580,36 +580,30 @@ private fun StorageMigrationProgressDialog(migration: StorageMigrationUiModel) {
 
     BasicAlertDialog(
         onDismissRequest = {},
-        modifier = Modifier.padding(24.dp),
     ) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
+        app.vibra.ui.components.VibraDialogSection(
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                modifier =
-                    Modifier
-                        .size(280.dp)
-                        .padding(24.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 CircularWavyProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.size(64.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
                 )
                 Text(
                     text = progressText,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = stringResource(R.string.storage_migration_warning),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = app.vibra.ui.theme.VibraNoir.Danger,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -629,36 +623,30 @@ private fun StorageCacheClearProgressDialog(cacheClear: StorageCacheClearUiModel
 
     BasicAlertDialog(
         onDismissRequest = {},
-        modifier = Modifier.padding(24.dp),
     ) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
+        app.vibra.ui.components.VibraDialogSection(
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                modifier =
-                    Modifier
-                        .size(280.dp)
-                        .padding(24.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 CircularWavyProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.size(64.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
                 )
                 Text(
                     text = progressText,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = app.vibra.ui.theme.VibraNoir.Accent,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = stringResource(R.string.storage_cache_clear_warning),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = app.vibra.ui.theme.VibraNoir.Danger,
                     textAlign = TextAlign.Center,
                 )
             }

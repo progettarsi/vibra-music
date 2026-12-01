@@ -41,6 +41,9 @@ class RestoreTransaction(
         name: String,
         input: InputStream,
     ) {
+        require(name.isNotBlank() && !name.contains("..") && !name.contains('/') && !name.contains('\\')) {
+            "Invalid backup entry name: $name"
+        }
         File(stagingDir, name).outputStream().use { input.copyTo(it) }
     }
 

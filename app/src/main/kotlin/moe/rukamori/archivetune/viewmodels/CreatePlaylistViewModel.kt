@@ -51,7 +51,7 @@ data class CreatePlaylistUiData(
     val isSyncEnabled: Boolean,
     val syncRequested: Boolean,
     val isSubmitting: Boolean,
-    val coverStyle: String = "Pentagon",
+    val coverStyle: String = "Rounded",
     val coverUri: String? = null,
 ) {
     val canSubmit: Boolean

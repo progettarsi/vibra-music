@@ -99,6 +99,24 @@ class PagePoseTest {
     }
 
     @Test
+    fun cornerProgress_morphsSmoothlyAndReachesDisplayCornersBeforeSettle() {
+        assertEquals(0f, PagePose.cornerProgress(0f), 0.0001f)
+        assertEquals(0f, PagePose.cornerProgress(-0.2f), 0.0001f)
+        val half = PagePose.cornerProgress(0.5f)
+        assertTrue("expected mid-flight corner morph > 0.5, got $half", half > 0.5f && half < 1f)
+        assertEquals(1f, PagePose.cornerProgress(PagePose.CornerMorphEnd), 0.0001f)
+        assertEquals(1f, PagePose.cornerProgress(0.95f), 0.0001f)
+        assertEquals(1f, PagePose.cornerProgress(1f), 0.0001f)
+
+        var previous = 0f
+        for (step in 1..100) {
+            val current = PagePose.cornerProgress(step / 100f)
+            assertTrue("cornerProgress must be monotonic", current >= previous)
+            previous = current
+        }
+    }
+
+    @Test
     fun roundRect_preservesFullCircleOriginAndPerCornerRadii() {
         val screen = app.vibra.ui.theme.WindowCornerPixels.uniform(110f)
         val circleBounds = Rect(48f, 400f, 368f, 720f) // 320 x 320
@@ -106,22 +124,35 @@ class PagePoseTest {
             screen.roundRect(
                 rect = circleBounds,
                 from = app.vibra.ui.theme.WindowCornerPixels.uniform(160f),
-                progress = 0f,
-                fullPillOrigin = true,
+                progress = PagePose.cornerProgress(0f),
             )
         assertEquals(160f, circleAtRest.topLeftCornerRadius.x, 0.01f)
         assertEquals(160f, circleAtRest.bottomRightCornerRadius.x, 0.01f)
 
-        // Mid-transition, a circular origin tracks half of the shrinking rect instead of staying boxy.
-        val midRect = PagePose.originRect(circleBounds, page, 0.25f)
+        // Mid-transition, a circular artist origin un-rounds monotonically toward the display corners
+        // without inflating past its resting radius.
+        val midRect = PagePose.originRect(circleBounds, page, 0.4f)
         val midCircle =
             screen.roundRect(
                 rect = midRect,
                 from = app.vibra.ui.theme.WindowCornerPixels.uniform(160f),
-                progress = 0.25f,
-                fullPillOrigin = true,
+                progress = PagePose.cornerProgress(0.4f),
             )
-        assertTrue(midCircle.topLeftCornerRadius.x > 160f)
+        assertTrue(
+            "expected circular artist radius to interpolate between 160 and 110, got ${midCircle.topLeftCornerRadius.x}",
+            midCircle.topLeftCornerRadius.x in 110f..160f && midCircle.topLeftCornerRadius.x < 160f,
+        )
+
+        // By CornerMorphEnd, the opening page has reached the exact physical display corners.
+        val settleRect = PagePose.originRect(circleBounds, page, PagePose.CornerMorphEnd)
+        val settled =
+            screen.roundRect(
+                rect = settleRect,
+                from = app.vibra.ui.theme.WindowCornerPixels.uniform(160f),
+                progress = PagePose.cornerProgress(PagePose.CornerMorphEnd),
+            )
+        assertEquals(110f, settled.topLeftCornerRadius.x, 0.01f)
+        assertEquals(110f, settled.bottomRightCornerRadius.x, 0.01f)
 
         // Grouped first row keeps asymmetric corners (rounded top, flat bottom) at rest.
         val topRow = app.vibra.ui.theme.WindowCornerPixels(66f, 66f, 0f, 0f)

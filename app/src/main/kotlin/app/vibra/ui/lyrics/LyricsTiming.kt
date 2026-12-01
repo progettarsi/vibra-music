@@ -59,6 +59,43 @@ internal fun wordFill(
 }
 
 /**
+ * Progress of one dot (0, 1, or 2) in an Apple Music-style 3-dot instrumental break spanning
+ * [start]‥[end]. Each dot fills across its third of the break, eased smoothly from [DotMinAlpha]
+ * up to 1f.
+ */
+internal fun instrumentalDotAlpha(
+    dotIndex: Int,
+    start: Int,
+    end: Int,
+    position: Int,
+): Float {
+    val span = (end - start).coerceAtLeast(1).toFloat()
+    val progress = ((position - start) / span).coerceIn(0f, 1f)
+    val segStart = dotIndex / 3f
+    val segProgress = ((progress - segStart) * 3f).coerceIn(0f, 1f)
+    val eased = segProgress * segProgress * (3f - 2f * segProgress)
+    return DotMinAlpha + (1f - DotMinAlpha) * eased
+}
+
+/**
+ * Scale factor for an active instrumental break: gently breathes during the break, then smoothly
+ * shrinks down during the last [InstrumentalExitMs] before the next verse enters.
+ */
+internal fun instrumentalExitScale(
+    start: Int,
+    end: Int,
+    position: Int,
+): Float {
+    val remaining = end - position
+    if (remaining >= InstrumentalExitMs) return 1f
+    val t = (remaining.toFloat() / InstrumentalExitMs).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private const val DotMinAlpha = 0.28f
+private const val InstrumentalExitMs = 350
+
+/**
  * Brightness of a line by its distance from the active one. The active line's words that
  * are not sung yet keep the level the line had as the next one (distance 1), so a line that
  * becomes active never brightens or dims at once: only its words light up.

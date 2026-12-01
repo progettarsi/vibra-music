@@ -89,7 +89,11 @@ object Liquid {
      * "bounce" of everything inside it, so containers settle critically damped.
      */
     @Composable
-    fun <T> container(minimumDurationScale: Float = 0f): FiniteAnimationSpec<T> {
+    fun <T> container(
+        minimumDurationScale: Float = 0f,
+        stiffness: Float = ContainerStiffness,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> {
         if (LocalAnimationsDisabled.current) return snap()
         val scale = if (minimumDurationScale > 0f) {
             rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
@@ -98,13 +102,17 @@ object Liquid {
         }
         // A spring's duration is proportional to the inverse square root of its stiffness.
         // At scale zero Compose still snaps, including when Android disables animations.
-        val stiffness = if (scale > 0f && scale < minimumDurationScale) {
+        val resolvedStiffness = if (scale > 0f && scale < minimumDurationScale) {
             val ratio = scale / minimumDurationScale
-            ContainerStiffness * ratio * ratio
+            stiffness * ratio * ratio
         } else {
-            ContainerStiffness
+            stiffness
         }
-        return spring(dampingRatio = 1f, stiffness = stiffness)
+        return spring(
+            dampingRatio = 1f,
+            stiffness = resolvedStiffness,
+            visibilityThreshold = visibilityThreshold,
+        )
     }
 }
 

@@ -97,6 +97,7 @@ import moe.rukamori.archivetune.utils.makeTimeString
 fun YouTubePlaylistMenu(
   playlist: PlaylistItem,
   songs: List<SongItem> = emptyList(),
+  continuation: String? = null,
   coroutineScope: CoroutineScope,
   onDismiss: () -> Unit,
   selectAction: () -> Unit = {},
@@ -337,7 +338,15 @@ fun YouTubePlaylistMenu(
               },
               text = shuffleText,
               onClick = {
-                playerConnection.playQueue(moe.rukamori.archivetune.playback.queues.YouTubePlaylistShuffleQueue.create(playlist.id, shuffleEndpoint))
+                playerConnection.playQueue(
+                  moe.rukamori.archivetune.playback.queues.YouTubePlaylistShuffleQueue.create(
+                    playlistId = playlist.id,
+                    endpoint = shuffleEndpoint,
+                    initialTitle = playlist.title,
+                    initialSongs = songs,
+                    initialContinuation = continuation,
+                  )
+                )
                 onDismiss()
               },
             )

@@ -62,7 +62,7 @@ fun BottomSheetPage(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = VibraDimens.Gutter),
+                        .padding(horizontal = app.vibra.ui.components.VibraDialogTokens.ShellHorizontalPadding),
             ) {
                 state.content(this)
             }

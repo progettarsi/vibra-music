@@ -6,7 +6,7 @@
  *
  * Vibra: Noir Moderno Album screen with full-bleed album artwork hero, cover-tinted Noir
  * backdrop, symmetric collapsible 3-slot TopBar (`VibraCollapsibleHeaderState`), grouped
- * virtualized glass tracklist with track numbers, and Other Versions covers.
+ * virtualized glass tracklist with track numbers, and similar album recommendations.
  */
 
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -16,6 +16,7 @@ package moe.rukamori.archivetune.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +61,7 @@ import app.vibra.ui.detail.MediaDetailHeroAction
 import app.vibra.ui.detail.MediaDetailTopBarMode
 import app.vibra.ui.detail.MediaHeroBackdropMode
 import app.vibra.ui.detail.UnifiedGlassTracklistThreshold
+import app.vibra.ui.detail.VibraBlurReveal
 import app.vibra.ui.detail.VibraDetailTrackRow
 import app.vibra.ui.detail.VibraDetailTrackRowContent
 import app.vibra.ui.detail.VibraMediaDetailFooter
@@ -111,6 +113,8 @@ fun AlbumScreen(
     val albumWithSongs by viewModel.albumWithSongs.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val otherVersions by viewModel.otherVersions.collectAsStateWithLifecycle()
+    val albumLogo by viewModel.albumLogo.collectAsStateWithLifecycle()
+    val albumMotion by viewModel.albumMotion.collectAsStateWithLifecycle()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
     val wrappedSongs =
@@ -260,6 +264,9 @@ fun AlbumScreen(
 
     VibraMediaDetailScaffold(
         title = title,
+        titleLogo = albumLogo,
+        motionVideoUrl = albumMotion?.url,
+        motionFallbackUrl = albumMotion?.fallbackUrl,
         backdropMode = MediaHeroBackdropMode.AlbumArtwork,
         artworkUrls = listOf(artworkUrl),
         listState = lazyListState,
@@ -310,6 +317,7 @@ fun AlbumScreen(
                                 title = song.song.title,
                                 subtitle = song.artists.joinToString { it.name },
                                 leading = DetailTrackLeading.Number(song.song.trackNumber ?: (index + 1)),
+                                songId = song.id,
                                 durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
                                 isExplicit = song.song.explicit,
                                 isActive = song.id == mediaMetadata?.id,
@@ -357,6 +365,7 @@ fun AlbumScreen(
                         subtitle = song.artists.joinToString { it.name },
                         leading = DetailTrackLeading.Number(song.song.trackNumber ?: (index + 1)),
                         position = position,
+                        songId = song.id,
                         durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
                         isExplicit = song.song.explicit,
                         isActive = song.id == mediaMetadata?.id,
@@ -400,40 +409,42 @@ fun AlbumScreen(
             }
 
             if (otherVersions.isNotEmpty()) {
-                item(key = "other_versions_header") {
-                    Spacer(Modifier.height(14.dp))
-                    VibraSectionHeader(
-                        title = stringResource(R.string.other_versions),
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                }
-                item(key = "other_versions_list") {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        items(
-                            items = otherVersions.distinctBy { it.id },
-                            key = { it.id },
-                        ) { item ->
-                            VibraAlbumCover(
-                                title = item.title,
-                                subtitle = item.year?.toString(),
-                                artworkUrl = item.thumbnail,
-                                kind = MediaCardKind.Album,
-                                cornerRadius = VibraDimens.GlassRadius,
-                                onClick = { navController.navigateToAlbum(item.id) },
-                                onLongClick = {
-                                    menuState.show {
-                                        YouTubeAlbumMenu(
-                                            albumItem = item,
-                                            navController = navController,
-                                            onDismiss = menuState::dismiss,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.size(152.dp),
+                item(key = "other_versions_section") {
+                    VibraBlurReveal(delayMs = 80) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(14.dp))
+                            VibraSectionHeader(
+                                title = stringResource(R.string.other_versions),
+                                modifier = Modifier.padding(bottom = 12.dp),
                             )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                items(
+                                    items = otherVersions.distinctBy { it.id },
+                                    key = { it.id },
+                                ) { item ->
+                                    VibraAlbumCover(
+                                        title = item.title,
+                                        subtitle = item.year?.toString(),
+                                        artworkUrl = item.thumbnail,
+                                        kind = MediaCardKind.Album,
+                                        cornerRadius = VibraDimens.GlassRadius,
+                                        onClick = { navController.navigateToAlbum(item.id) },
+                                        onLongClick = {
+                                            menuState.show {
+                                                YouTubeAlbumMenu(
+                                                    albumItem = item,
+                                                    navController = navController,
+                                                    onDismiss = menuState::dismiss,
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.size(152.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

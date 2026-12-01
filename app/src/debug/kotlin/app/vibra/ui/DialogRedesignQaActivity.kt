@@ -22,6 +22,8 @@ import app.vibra.ui.RoundingQaTheme as ArchiveTuneTheme
 import app.vibra.ui.components.*
 import app.vibra.ui.motion.*
 import dagger.hilt.android.AndroidEntryPoint
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.io.File
 import java.time.LocalDateTime
 import javax.inject.Inject
@@ -166,9 +168,13 @@ class DialogRedesignQaActivity : ComponentActivity() {
     val scope = rememberCoroutineScope()
     val menu = remember { MenuState() }
     val page = remember { BottomSheetPageState() }
+    val appHazeState = rememberHazeState()
+    val modalHostState = rememberVibraModalHostState()
     var shown by remember { mutableStateOf(true) }
     val dismiss = { shown = false }
     CompositionLocalProvider(
+      LocalVibraHazeState provides appHazeState,
+      LocalVibraModalHost provides modalHostState,
       LocalDatabase provides database,
       LocalDownloadUtil provides downloads,
       LocalPlayerConnection provides connection,
@@ -176,188 +182,351 @@ class DialogRedesignQaActivity : ComponentActivity() {
       LocalMenuState provides menu,
       LocalBottomSheetPageState provides page,
     ) {
-      Box(
-        Modifier.fillMaxSize()
-          .background(MaterialTheme.colorScheme.background)
-          .statusBarsPadding()
-          .padding(20.dp)
-      ) {
-        app.vibra.ui.motion.VibraButton(onClick = { shown = true }) { Text("Apri") }
-      }
-      var attempts by remember { mutableIntStateOf(0) }
-      if (shown)
-        when (mode) {
-          "addLoading",
-          "addError" ->
-            AddToPlaylistDialog(
-              true,
-              onGetSong = {
-                if (mode == "addLoading") delay(8000)
-                if (mode == "addError" && attempts++ == 0) error("QA load failure")
-                listOf(song.id)
-              },
-              onDismiss = dismiss,
-              context = PlaylistPickerContext("Canzone 1", "Artista · 3:00", cover),
+      Box(Modifier.fillMaxSize()) {
+        // Realistic vibrant music backdrop registered as HazeSource so the blurred focus scrim
+        // and stacked glass surfaces are clearly visible during QA & screenshot capture.
+        Box(
+          Modifier.fillMaxSize()
+            .hazeSource(state = appHazeState, zIndex = 0f)
+            .background(
+              androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(
+                  androidx.compose.ui.graphics.Color(0xFF2E1E4A),
+                  androidx.compose.ui.graphics.Color(0xFF19283D),
+                  androidx.compose.ui.graphics.Color(0xFF171717),
+                )
+              )
             )
-          "create" -> CreatePlaylistDialog(dismiss)
-          "edit" -> EditPlaylistDialog("luna", dismiss, {}, playlistId = playlist.id)
-          "confirm" ->
-            DefaultDialog(
-              onDismiss = dismiss,
-              title = { Text("Eliminare «luna»?") },
-              buttons = {
-                VibraDialogButton(dismiss) { Text("Annulla") }
-                VibraDialogButton(dismiss, primary = true, destructive = true) { Text("Elimina") }
-              },
+            .statusBarsPadding()
+            .padding(20.dp)
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("La playlist verrà rimossa dalla libreria.")
+              Text(
+                "Vibra",
+                style = MaterialTheme.typography.headlineMedium,
+                color = androidx.compose.ui.graphics.Color.White,
+              )
+              app.vibra.ui.motion.VibraButton(onClick = { shown = true }) { Text("Apri") }
             }
-          "timer" ->
-            Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.BottomEnd) {
-              app.vibra.ui.player.SleepTimerButton(connection!!.service.sleepTimer)
-            }
-          "add" ->
-            AddToPlaylistDialog(
-              true,
-              onGetSong = { listOf(song.id) },
-              onDismiss = dismiss,
-              context = PlaylistPickerContext("Canzone 1", "Artista · 3:00", cover),
-            )
-          "tags" -> TagsManagementDialog(onDismiss = dismiss)
-          "picker" ->
-            ListDialog(onDismiss = dismiss) {
-              items(35) { index -> Text("Playlist $index", Modifier.padding(16.dp)) }
-            }
-          "basic" ->
-            VibraBasicAlertDialog(onDismissRequest = dismiss) {
-              Text("Basic alert", Modifier.padding(24.dp))
-            }
-          "siblings" -> {
-            var sibling by remember { mutableStateOf(false) }
-            var value by remember { mutableStateOf("Stato conservato") }
-            DefaultDialog(onDismiss = dismiss, title = { Text("First sibling") }) {
-              OutlinedTextField(value, { value = it })
-              VibraDialogButton({ sibling = true }) { Text("Open sibling") }
-            }
-            if (sibling)
-              DefaultDialog(
-                onDismiss = { sibling = false },
-                title = { Text("Second sibling") },
-                buttons = { VibraDialogButton({ sibling = false }) { Text("Close sibling") } },
-              ) {
-                Text("Same depth")
-              }
-          }
-          "nested" -> {
-            var child by remember { mutableStateOf(false) }
-            DefaultDialog(onDismiss = dismiss, title = { Text("Parent") }) {
-              VibraDialogButton(onClick = { child = true }) { Text("Open child") }
-              if (child)
-                DefaultDialog(
-                  onDismiss = { child = false },
-                  title = { Text("Child") },
-                  buttons = {
-                    VibraDialogButton(onClick = { child = false }) { Text("Back to parent") }
-                  },
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              repeat(2) { idx ->
+                Box(
+                  modifier =
+                    Modifier.weight(1f)
+                      .height(140.dp)
+                      .background(
+                        if (idx == 0)
+                          androidx.compose.ui.graphics.Color(0xFF8A38F5).copy(alpha = 0.55f)
+                        else androidx.compose.ui.graphics.Color(0xFFFF4D63).copy(alpha = 0.55f),
+                        androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                      )
+                      .padding(16.dp),
+                  contentAlignment = Alignment.BottomStart,
                 ) {
-                  Text("Nested content")
+                  Text(
+                    if (idx == 0) "Midnight Echo" else "Solar Drift",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = androidx.compose.ui.graphics.Color.White,
+                  )
+                }
+              }
+            }
+            repeat(5) { rowIdx ->
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .background(
+                      androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f),
+                      androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    )
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Box(
+                  Modifier.size(44.dp)
+                    .background(
+                      androidx.compose.ui.graphics
+                        .Color(if (rowIdx % 2 == 0) 0xFF1DD960 else 0xFF4D6BFF)
+                        .copy(alpha = 0.7f),
+                      androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                    )
+                )
+                Column {
+                  Text(
+                    "Track ${rowIdx + 1} · Velvet Static",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = androidx.compose.ui.graphics.Color.White,
+                  )
+                  Text(
+                    "Kairo Vance · 3:4${rowIdx}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.65f),
+                  )
+                }
+              }
+            }
+          }
+        }
+        var attempts by remember { mutableIntStateOf(0) }
+        if (shown)
+          when (mode) {
+            "addLoading",
+            "addError" ->
+              AddToPlaylistDialog(
+                true,
+                onGetSong = {
+                  if (mode == "addLoading") delay(8000)
+                  if (mode == "addError" && attempts++ == 0) error("QA load failure")
+                  listOf(song.id)
+                },
+                onDismiss = dismiss,
+                context = PlaylistPickerContext("Canzone 1", "Artista · 3:00", cover),
+              )
+            "create" -> CreatePlaylistDialog(dismiss)
+            "edit" ->
+              EditPlaylistDialog(
+                initialName = "Midnight Echo",
+                onDismiss = dismiss,
+                onSave = {},
+                playlistId = playlist.id,
+                initialCoverUri = cover,
+                onChangeCover = {},
+                onRemoveCover = {},
+              )
+            "confirm" ->
+              VibraConfirmDialog(
+                title = "Eliminare «Solar Drift»?",
+                body =
+                  "La playlist e i suoi 24 brani verranno rimossi definitivamente dalla libreria.",
+                confirmLabel = "Elimina",
+                severity = ConfirmSeverity.Destructive,
+                onConfirm = dismiss,
+                onDismiss = dismiss,
+              )
+            "confirmReversible" ->
+              VibraConfirmDialog(
+                title = "Scaricare l'album?",
+                body =
+                  "«Velvet Static» (12 brani) verrà salvato sul dispositivo per l'ascolto offline.",
+                confirmLabel = "Scarica",
+                severity = ConfirmSeverity.Reversible,
+                iconRes = app.vibra.ui.theme.VibraIcons.Download,
+                onConfirm = dismiss,
+                onDismiss = dismiss,
+              )
+            "separators" ->
+              ArtistSeparatorsDialog(
+                currentSeparators = ",;&",
+                onDismiss = dismiss,
+                onSave = { dismiss() },
+              )
+            "source" ->
+              SongSourceReplacementDialog(
+                currentSong = song,
+                isSaving = false,
+                onDismiss = dismiss,
+                onConfirm = { dismiss() },
+              )
+            "sort" ->
+              app.vibra.ui.detail.VibraDetailSortDialog(
+                options = moe.rukamori.archivetune.constants.SongSortType.entries,
+                selected = moe.rukamori.archivetune.constants.SongSortType.CREATE_DATE,
+                sortDescending = true,
+                labelRes = {
+                  when (it) {
+                    moe.rukamori.archivetune.constants.SongSortType.CREATE_DATE ->
+                      R.string.sort_by_create_date
+                    moe.rukamori.archivetune.constants.SongSortType.NAME -> R.string.sort_by_name
+                    moe.rukamori.archivetune.constants.SongSortType.ARTIST ->
+                      R.string.sort_by_artist
+                    moe.rukamori.archivetune.constants.SongSortType.PLAY_TIME ->
+                      R.string.sort_by_play_time
+                  }
+                },
+                onSelectOption = {},
+                onToggleDirection = {},
+                onDismiss = dismiss,
+              )
+            "sleepPanel" ->
+              VibraDialog(
+                onDismissRequest = dismiss,
+                groupContent = false,
+                contentPadding = PaddingValues(0.dp),
+              ) {
+                moe.rukamori.archivetune.ui.player.SleepTimerPanel(
+                  onConfirm = { dismiss() },
+                  onEndOfSong = dismiss,
+                  contentPadding = PaddingValues(0.dp),
+                )
+              }
+            "timer" ->
+              Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.BottomEnd) {
+                app.vibra.ui.player.SleepTimerButton(connection!!.service.sleepTimer)
+              }
+            "add" ->
+              AddToPlaylistDialog(
+                true,
+                onGetSong = { listOf(song.id) },
+                onDismiss = dismiss,
+                context = PlaylistPickerContext("Canzone 1", "Artista · 3:00", cover),
+              )
+            "tags" -> TagsManagementDialog(onDismiss = dismiss)
+            "picker" ->
+              ListDialog(onDismiss = dismiss) {
+                items(35) { index -> Text("Playlist $index", Modifier.padding(16.dp)) }
+              }
+            "basic" ->
+              VibraBasicAlertDialog(onDismissRequest = dismiss) {
+                Text("Basic alert", Modifier.padding(24.dp))
+              }
+            "siblings" -> {
+              var sibling by remember { mutableStateOf(false) }
+              var value by remember { mutableStateOf("Stato conservato") }
+              DefaultDialog(
+                onDismiss = dismiss,
+                title = { Text("First sibling") },
+                buttons = {
+                  VibraDialogButton(onClick = dismiss) { Text("Annulla") }
+                  VibraDialogButton(onClick = { sibling = true }, primary = true) {
+                    Text("Open sibling")
+                  }
+                },
+              ) {
+                OutlinedTextField(
+                  value = value,
+                  onValueChange = { value = it },
+                  singleLine = true,
+                  colors = app.vibra.ui.components.vibraOutlinedTextFieldColors(),
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
+              if (sibling)
+                DefaultDialog(
+                  onDismiss = { sibling = false },
+                  title = { Text("Second sibling") },
+                  buttons = { VibraDialogButton({ sibling = false }) { Text("Close sibling") } },
+                ) {
+                  Text("Same depth")
                 }
             }
-          }
-          "tempo" -> TempoPitchDialog(dismiss)
-          "equalizer" -> {
-            val capabilities by connection!!.service.eqCapabilities.collectAsState()
-            LaunchedEffect(capabilities) {
-              File(filesDir, "dialog-eq-capabilities.json")
-                .writeText(org.json.JSONArray(capabilities?.systemPresets.orEmpty()).toString())
-            }
-            EqualizerDialog(dismiss, {})
-          }
-          else ->
-            VibraBottomSheet(onDismissRequest = dismiss) {
-              Column(Modifier.padding(horizontal = 20.dp)) {
-                when (mode) {
-                  "song" -> SongMenu(song, navController = nav, onDismiss = dismiss)
-                  "lyrics" -> {
-                    var offset by remember { mutableIntStateOf(0) }
-                    LyricsMenu(
-                      lyricsProvider = { LyricsEntity(song.id, "Testo di prova") },
-                      mediaMetadataProvider = { song.toMediaMetadata() },
-                      lyricsSyncOffset = offset,
-                      onLyricsSyncOffsetChange = { offset = it },
-                      onDismiss = dismiss,
-                      lyricsRenderViewModel =
-                        androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
-                    )
+            "nested" -> {
+              var child by remember { mutableStateOf(false) }
+              DefaultDialog(onDismiss = dismiss, title = { Text("Parent") }) {
+                VibraDialogButton(onClick = { child = true }) { Text("Open child") }
+                if (child)
+                  DefaultDialog(
+                    onDismiss = { child = false },
+                    title = { Text("Child") },
+                    buttons = {
+                      VibraDialogButton(onClick = { child = false }) { Text("Back to parent") }
+                    },
+                  ) {
+                    Text("Nested content")
                   }
-                  "album" -> AlbumMenu(album, nav, dismiss)
-                  "playlist" -> PlaylistMenu(playlist, scope, dismiss)
-                  "artist" ->
-                    ArtistMenu(
-                      moe.rukamori.archivetune.db.entities.Artist(artist, 1, 180),
-                      scope,
-                      dismiss,
-                    )
-                  "selection" -> SelectionSongMenu(listOf(song), dismiss, {})
-                  "playerMenu" ->
-                    PlayerMenu(
-                      song.toMediaMetadata(),
-                      nav,
-                      onCollapsePlayer = {},
-                      onShowDetailsDialog = {},
-                      onDismiss = dismiss,
-                    )
-                  "youtubeSong" ->
-                    YouTubeSongMenu(
-                      moe.rukamori.archivetune.innertube.models.SongItem(
-                        "qa_dialog_song",
-                        "Canzone 1",
-                        listOf(
-                          moe.rukamori.archivetune.innertube.models.Artist("Artista", artist.id)
-                        ),
-                        thumbnail = cover,
-                      ),
-                      nav,
-                      dismiss,
-                    )
-                  "youtubeAlbum" ->
-                    YouTubeAlbumMenu(
-                      moe.rukamori.archivetune.innertube.models.AlbumItem(
-                        album.id,
-                        "qa_dialog_album_list",
-                        title = "Album",
-                        artists =
+              }
+            }
+            "tempo" -> TempoPitchDialog(dismiss)
+            "equalizer" -> {
+              val capabilities by connection!!.service.eqCapabilities.collectAsState()
+              LaunchedEffect(capabilities) {
+                File(filesDir, "dialog-eq-capabilities.json")
+                  .writeText(org.json.JSONArray(capabilities?.systemPresets.orEmpty()).toString())
+              }
+              EqualizerDialog(dismiss, {})
+            }
+            else ->
+              VibraBottomSheet(onDismissRequest = dismiss) {
+                Column(Modifier.padding(horizontal = VibraDialogTokens.ShellHorizontalPadding)) {
+                  when (mode) {
+                    "song" -> SongMenu(song, navController = nav, onDismiss = dismiss)
+                    "lyrics" -> {
+                      var offset by remember { mutableIntStateOf(0) }
+                      LyricsMenu(
+                        lyricsProvider = { LyricsEntity(song.id, "Testo di prova") },
+                        mediaMetadataProvider = { song.toMediaMetadata() },
+                        lyricsSyncOffset = offset,
+                        onLyricsSyncOffsetChange = { offset = it },
+                        onDismiss = dismiss,
+                        lyricsRenderViewModel =
+                          androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
+                      )
+                    }
+                    "album" -> AlbumMenu(album, nav, dismiss)
+                    "playlist" -> PlaylistMenu(playlist, scope, dismiss)
+                    "artist" ->
+                      ArtistMenu(
+                        moe.rukamori.archivetune.db.entities.Artist(artist, 1, 180),
+                        scope,
+                        dismiss,
+                      )
+                    "selection" -> SelectionSongMenu(listOf(song), dismiss, {})
+                    "playerMenu" ->
+                      PlayerMenu(
+                        song.toMediaMetadata(),
+                        nav,
+                        onCollapsePlayer = {},
+                        onShowDetailsDialog = {},
+                        onDismiss = dismiss,
+                      )
+                    "youtubeSong" ->
+                      YouTubeSongMenu(
+                        moe.rukamori.archivetune.innertube.models.SongItem(
+                          "qa_dialog_song",
+                          "Canzone 1",
                           listOf(
                             moe.rukamori.archivetune.innertube.models.Artist("Artista", artist.id)
                           ),
-                        thumbnail = cover,
-                      ),
-                      nav,
-                      dismiss,
-                    )
-                  "youtubePlaylist" ->
-                    YouTubePlaylistMenu(
-                      moe.rukamori.archivetune.innertube.models.PlaylistItem(
-                        "qa_dialog_remote",
-                        "luna",
-                        null,
-                        "1",
-                        cover,
-                        moe.rukamori.archivetune.innertube.models.WatchEndpoint(
-                          playlistId = "qa_dialog_remote"
+                          thumbnail = cover,
                         ),
-                        null,
-                        null,
-                      ),
-                      coroutineScope = scope,
-                      onDismiss = dismiss,
-                    )
+                        nav,
+                        dismiss,
+                      )
+                    "youtubeAlbum" ->
+                      YouTubeAlbumMenu(
+                        moe.rukamori.archivetune.innertube.models.AlbumItem(
+                          album.id,
+                          "qa_dialog_album_list",
+                          title = "Album",
+                          artists =
+                            listOf(
+                              moe.rukamori.archivetune.innertube.models.Artist("Artista", artist.id)
+                            ),
+                          thumbnail = cover,
+                        ),
+                        nav,
+                        dismiss,
+                      )
+                    "youtubePlaylist" ->
+                      YouTubePlaylistMenu(
+                        moe.rukamori.archivetune.innertube.models.PlaylistItem(
+                          "qa_dialog_remote",
+                          "luna",
+                          null,
+                          "1",
+                          cover,
+                          moe.rukamori.archivetune.innertube.models.WatchEndpoint(
+                            playlistId = "qa_dialog_remote"
+                          ),
+                          null,
+                          null,
+                        ),
+                        coroutineScope = scope,
+                        onDismiss = dismiss,
+                      )
+                  }
                 }
               }
-            }
-        }
-      BottomSheetMenu(state = menu)
-      BottomSheetPage(state = page)
+          }
+        BottomSheetMenu(state = menu)
+        BottomSheetPage(state = page)
+        VibraModalHost(state = modalHostState)
+      }
     }
   }
 
