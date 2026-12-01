@@ -104,6 +104,7 @@ import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.isLikedSongsPlaylistId
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberUpcomingReleaseReminderController
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
@@ -140,6 +141,7 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.pages.HomePage
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
+import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /*
@@ -169,6 +171,8 @@ fun VibraHomeScreen(
     val algoHome: app.vibra.algo.home.AlgoHomeViewModel = hiltViewModel()
     val algoPlan by algoHome.plan.collectAsStateWithLifecycle()
     val spotifyFeed by algoHome.spotifyFeed.collectAsStateWithLifecycle()
+    val upcomingReleases by algoHome.upcomingReleases.collectAsStateWithLifecycle()
+    val reminderController = rememberUpcomingReleaseReminderController()
     val connection = LocalPlaybackFacade.current
     val context = LocalContext.current
     val downloaded by forYou.hasDownloads.collectAsStateWithLifecycle()
@@ -255,6 +259,7 @@ fun VibraHomeScreen(
         onRefresh = {
             viewModel.onAction(HomeAction.Refresh)
             algoHome.refreshSpotifyHome(force = true)
+            algoHome.refreshUpcomingReleases(force = true)
         },
     ) { travel, logoState ->
         if (homeStyle == HomeStyle.CLASSIC) {
@@ -565,7 +570,24 @@ fun VibraHomeScreen(
                                 val ui = current.uiState
 
                                 // 100% dynamic vertical Vibra blocks (ZERO carousels, ZERO horizontal decks)
-                                feed.modules.forEach { module ->
+                                if (feed.modules.isEmpty() && upcomingReleases.isNotEmpty()) {
+                                    item(key = "home_upcoming_releases") {
+                                        HomeUpcomingReleasesCard(
+                                            items = upcomingReleases,
+                                            remindedIds = reminderController.remindedIds,
+                                            onOpenArtist = { artistId -> navController.navigateToArtist(artistId) },
+                                            onToggleReminder = { release -> reminderController.toggle(release) },
+                                            modifier =
+                                                Modifier
+                                                    .animateItem(
+                                                        fadeInSpec = tween(320),
+                                                        fadeOutSpec = tween(200),
+                                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                    ).padding(horizontal = VibraDimens.Gutter),
+                                        )
+                                    }
+                                }
+                                feed.modules.forEachIndexed { index, module ->
                                     item(key = module.key) {
                                         val animMod =
                                             Modifier.animateItem(
@@ -577,6 +599,23 @@ fun VibraHomeScreen(
                                             block = module,
                                             modifier = animMod,
                                         )
+                                    }
+                                    if (index == 0 && upcomingReleases.isNotEmpty()) {
+                                        item(key = "home_upcoming_releases") {
+                                            HomeUpcomingReleasesCard(
+                                                items = upcomingReleases,
+                                                remindedIds = reminderController.remindedIds,
+                                                onOpenArtist = { artistId -> navController.navigateToArtist(artistId) },
+                                                onToggleReminder = { release -> reminderController.toggle(release) },
+                                                modifier =
+                                                    Modifier
+                                                        .animateItem(
+                                                            fadeInSpec = tween(320),
+                                                            fadeOutSpec = tween(200),
+                                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        ).padding(horizontal = VibraDimens.Gutter),
+                                            )
+                                        }
                                     }
                                 }
 

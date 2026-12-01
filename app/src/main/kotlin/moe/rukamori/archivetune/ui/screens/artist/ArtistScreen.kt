@@ -72,6 +72,7 @@ import app.vibra.ui.components.MediaMenuLayout
 import app.vibra.ui.components.MediaMenuRow
 import app.vibra.ui.components.MediaMenuSheet
 import app.vibra.ui.components.VibraAlbumCover
+import app.vibra.ui.components.rememberUpcomingReleaseReminderController
 import app.vibra.ui.detail.ArtistDiscographyBento
 import app.vibra.ui.detail.ArtistDiscographyTile
 import app.vibra.ui.detail.ArtistLatestReleaseCardModel
@@ -144,6 +145,7 @@ fun ArtistScreen(
     val appleArt by viewModel.appleArt.collectAsStateWithLifecycle()
     val artistLogo by viewModel.artistLogo.collectAsStateWithLifecycle()
     val upcomingRelease by viewModel.upcomingRelease.collectAsStateWithLifecycle()
+    val reminderController = rememberUpcomingReleaseReminderController()
     val showLocal by viewModel.showLocal.collectAsStateWithLifecycle()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
@@ -602,6 +604,8 @@ fun ArtistScreen(
                                             }
                                         }
                                     },
+                                isUpcomingReminded = visibleUpcoming?.let { reminderController.isReminded(it.id) } == true,
+                                onUpcomingRemindClick = { release -> reminderController.toggle(release) },
                             )
 
                             if (popularEntries.isNotEmpty()) {

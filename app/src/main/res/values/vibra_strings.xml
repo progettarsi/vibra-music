@@ -439,6 +439,21 @@
         <item quantity="one">%d track</item>
         <item quantity="other">%d tracks</item>
     </plurals>
+    <string name="vibra_upcoming_remind_me">Remind me</string>
+    <string name="vibra_upcoming_reminded">Reminded</string>
+    <string name="vibra_upcoming_reminder_scheduled">We\'ll notify you on %1$s</string>
+    <string name="vibra_upcoming_reminder_removed">Reminder removed</string>
+    <string name="vibra_upcoming_reminder_permission_needed">Enable notifications to set release reminders</string>
+    <string name="vibra_upcoming_reminder_channel_name">Upcoming releases</string>
+    <string name="vibra_upcoming_reminder_channel_desc">Release-day reminders for announced albums and singles</string>
+    <string name="vibra_upcoming_reminder_notif_title">Out today: %1$s</string>
+    <string name="vibra_upcoming_reminder_notif_body">%1$s · %2$s</string>
+    <string name="vibra_home_upcoming_releases">Upcoming releases</string>
+    <string name="vibra_home_upcoming_following">Following</string>
+    <plurals name="vibra_home_upcoming_days_short">
+        <item quantity="one">%dd</item>
+        <item quantity="other">%dd</item>
+    </plurals>
     <string name="vibra_artist_popular">Popular</string>
     <string name="vibra_artist_discography">Discography</string>
     <string name="vibra_artist_more_albums">More albums</string>

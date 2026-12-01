@@ -8,6 +8,7 @@
 package app.vibra.ui.home
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,8 +30,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,14 +55,21 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.vibra.canvas.FollowedArtistUpcoming
+import app.vibra.canvas.UpcomingRelease
+import app.vibra.canvas.UpcomingReleaseKind
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
@@ -67,10 +77,15 @@ import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import moe.rukamori.archivetune.R
 
 @Immutable
@@ -679,6 +694,249 @@ fun HomeSectionHeaderRow(
                         .clickable(onClick = onSeeAll)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
             )
+        }
+    }
+}
+
+/**
+ * Compact Noir glass Home block listing announced upcoming releases from followed artists,
+ * with a countdown badge and a direct release-day reminder toggle on every row.
+ */
+@Composable
+fun HomeUpcomingReleasesCard(
+    items: List<FollowedArtistUpcoming>,
+    remindedIds: Set<String>,
+    onOpenArtist: (String) -> Unit,
+    onToggleReminder: (UpcomingRelease) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (items.isEmpty()) return
+    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val coverShape = remember { RoundedCornerShape(10.dp) }
+    val today = remember { LocalDate.now() }
+    val locale = remember { Locale.getDefault() }
+    val haptics = rememberVibraHaptics()
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.vibra_home_upcoming_releases),
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                color = VibraNoir.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.vibra_home_upcoming_following),
+                style =
+                    MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                color = VibraNoir.Muted,
+                maxLines = 1,
+            )
+        }
+
+        items.forEach { entry ->
+            val release = entry.release
+            val isReminded = release.id in remindedIds
+            val daysRemaining = remember(release.releaseDate, today) { release.daysUntil(today) }
+
+            val countdownPill =
+                when {
+                    daysRemaining != null && daysRemaining <= 1L ->
+                        stringResource(R.string.vibra_artist_upcoming_tomorrow)
+
+                    daysRemaining != null ->
+                        pluralStringResource(
+                            R.plurals.vibra_home_upcoming_days_short,
+                            daysRemaining.toInt(),
+                            daysRemaining.toInt(),
+                        )
+
+                    release.releaseYearMonth != null ->
+                        remember(release.releaseYearMonth, locale) {
+                            release.releaseYearMonth
+                                .format(DateTimeFormatter.ofPattern("MMM yy", locale))
+                                .replaceFirstChar { it.titlecase(locale) }
+                        }
+
+                    else -> stringResource(R.string.vibra_artist_upcoming_release)
+                }
+
+            val kindLabel =
+                when (release.kind) {
+                    UpcomingReleaseKind.ALBUM -> stringResource(R.string.vibra_artist_upcoming_album)
+                    UpcomingReleaseKind.EP -> stringResource(R.string.ep)
+                    UpcomingReleaseKind.SINGLE -> stringResource(R.string.release_type_single)
+                }
+            val shortDate =
+                remember(release.releaseDate, locale) {
+                    release.releaseDate?.format(DateTimeFormatter.ofPattern("d MMM", locale))
+                }
+            val subtitle =
+                remember(entry.artistName, kindLabel, shortDate) {
+                    listOfNotNull(entry.artistName.takeIf { it.isNotBlank() }, kindLabel, shortDate)
+                        .joinToString(" · ")
+                }
+
+            val rowInteraction = remember { MutableInteractionSource() }
+            val rowPressed by rowInteraction.collectIsPressedAsState()
+            val rowScale by animateFloatAsState(
+                targetValue = if (rowPressed) 0.985f else 1f,
+                animationSpec = VibraMotion.press(),
+                label = "homeUpcomingRowScale_${release.id}",
+            )
+
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = rowScale
+                            scaleY = rowScale
+                        }.clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = rowInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.press()
+                                onOpenArtist(entry.artistId)
+                            },
+                        ).padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(46.dp)
+                            .clip(coverShape)
+                            .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape),
+                ) {
+                    VibraArtwork(
+                        url = release.artworkUrl,
+                        shape = coverShape,
+                        sizePx = SmallArtworkPx,
+                        fallbackIcon = R.drawable.album,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = release.title,
+                        style =
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style =
+                            MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                            ),
+                        color = VibraNoir.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = countdownPill.uppercase(locale),
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.4.sp,
+                            ),
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                    )
+                }
+
+                val bellFill by animateColorAsState(
+                    targetValue = if (isReminded) VibraNoir.Accent else Color.White.copy(alpha = 0.10f),
+                    animationSpec = Liquid.effects(),
+                    label = "homeUpcomingBellFill_${release.id}",
+                )
+                val bellTint by animateColorAsState(
+                    targetValue = if (isReminded) VibraNoir.Back else VibraNoir.Accent,
+                    animationSpec = Liquid.effects(),
+                    label = "homeUpcomingBellTint_${release.id}",
+                )
+                val bellLabel =
+                    stringResource(
+                        if (isReminded) R.string.vibra_upcoming_reminded else R.string.vibra_upcoming_remind_me,
+                    )
+
+                Box(
+                    modifier =
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(bellFill)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
+                                shape = CircleShape,
+                            ).clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    haptics.tick()
+                                    onToggleReminder(release)
+                                },
+                            ).semantics { contentDescription = bellLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(if (isReminded) VibraIcons.Check else VibraIcons.Bell),
+                        contentDescription = null,
+                        tint = bellTint,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }

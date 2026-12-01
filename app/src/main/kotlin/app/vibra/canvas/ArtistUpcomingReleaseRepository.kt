@@ -14,6 +14,11 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -58,6 +63,16 @@ data class UpcomingRelease(
     fun daysUntil(today: LocalDate = LocalDate.now()): Long? =
         releaseDate?.let { ChronoUnit.DAYS.between(today, it) }
 }
+
+/**
+ * Upcoming release paired with the local/followed artist's browseId for Home navigation.
+ */
+@Immutable
+data class FollowedArtistUpcoming(
+    val artistId: String,
+    val artistName: String,
+    val release: UpcomingRelease,
+)
 
 /**
  * Pure Kotlin parsing, filtering and ranking for [ArtistUpcomingReleaseRepository].
@@ -206,6 +221,19 @@ object UpcomingReleaseParser {
         }
     }
 
+    val releaseComparator: Comparator<UpcomingRelease> =
+        compareBy(
+            { it.releaseDate == null },
+            { it.releaseDate ?: it.releaseYearMonth?.atEndOfMonth() ?: LocalDate.MAX },
+            {
+                when (it.kind) {
+                    UpcomingReleaseKind.ALBUM -> 0
+                    UpcomingReleaseKind.EP -> 1
+                    UpcomingReleaseKind.SINGLE -> 2
+                }
+            },
+        )
+
     /**
      * Selects the most relevant upcoming release to surface in the Artist countdown card:
      * 1. Exact dates beat month-only dates.
@@ -222,19 +250,7 @@ object UpcomingReleaseParser {
                 val ym = release.releaseYearMonth
                 (exact != null && exact.isAfter(today)) ||
                     (exact == null && ym != null && ym.isAfter(YearMonth.from(today)))
-            }.minWithOrNull(
-                compareBy<UpcomingRelease>(
-                    { it.releaseDate == null },
-                    { it.releaseDate ?: it.releaseYearMonth?.atEndOfMonth() ?: LocalDate.MAX },
-                    {
-                        when (it.kind) {
-                            UpcomingReleaseKind.ALBUM -> 0
-                            UpcomingReleaseKind.EP -> 1
-                            UpcomingReleaseKind.SINGLE -> 2
-                        }
-                    },
-                ),
-            )
+            }.minWithOrNull(releaseComparator)
 
     private fun parseIsoDate(raw: String): LocalDate? =
         runCatching { Instant.parse(raw).atZone(ZoneOffset.UTC).toLocalDate() }
@@ -336,16 +352,64 @@ class ArtistUpcomingReleaseRepository(
         return resolved
     }
 
+    /**
+     * Fetches upcoming releases for a batch of followed artists with bounded concurrency,
+     * deduplicates by release ID, and returns the soonest [limit] releases.
+     */
+    suspend fun upcomingForArtists(
+        artists: List<Triple<String, String, Long?>>,
+        maxConcurrency: Int = 3,
+        limit: Int = 5,
+    ): List<FollowedArtistUpcoming> {
+        if (artists.isEmpty()) return emptyList()
+        val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+        val results =
+            coroutineScope {
+                artists
+                    .map { (browseId, artistName, appleArtistId) ->
+                        async {
+                            semaphore.withPermit {
+                                val release = upcomingFor(browseId, artistName, appleArtistId)
+                                release?.let {
+                                    FollowedArtistUpcoming(
+                                        artistId = browseId,
+                                        artistName = artistName,
+                                        release = it,
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+            }
+
+        val seenReleaseIds = HashSet<String>()
+        return results
+            .filterNotNull()
+            .filter { seenReleaseIds.add(it.release.id) }
+            .sortedWith(compareBy(UpcomingReleaseParser.releaseComparator) { it.release })
+            .take(limit)
+    }
+
+    fun clearCache() {
+        synchronized(cache) {
+            cache.clear()
+        }
+    }
+
     private suspend fun lookup(
         artistName: String,
         expectedKey: String,
         appleArtistId: Long?,
         today: LocalDate,
     ): UpcomingRelease? {
-        if (appleArtistId != null && appleArtistId > 0L) {
+        val resolvedAppleId =
+            appleArtistId?.takeIf { it > 0L }
+                ?: lookupAppleArtistId(artistName, expectedKey)
+
+        if (resolvedAppleId != null && resolvedAppleId > 0L) {
             val itunesResp =
                 http.get(
-                    url = "https://itunes.apple.com/lookup?id=$appleArtistId&entity=album&limit=50",
+                    url = "https://itunes.apple.com/lookup?id=$resolvedAppleId&entity=album&limit=50",
                     headers = ITUNES_HEADERS,
                 )
             if (itunesResp.isSuccessful) {
@@ -378,6 +442,21 @@ class ArtistUpcomingReleaseRepository(
         val groupsBody = groupsResp.body ?: return null
         val mbUpcoming = UpcomingReleaseParser.parseMusicBrainzReleaseGroups(groupsBody, artistName, today)
         return UpcomingReleaseParser.selectBestUpcoming(mbUpcoming, today)
+    }
+
+    private suspend fun lookupAppleArtistId(
+        artistName: String,
+        expectedKey: String,
+    ): Long? {
+        val encoded = URLEncoder.encode(artistName, "UTF-8")
+        val resp =
+            http.get(
+                url = "https://itunes.apple.com/search?term=$encoded&entity=musicArtist&limit=5",
+                headers = ITUNES_HEADERS,
+            )
+        if (!resp.isSuccessful) return null
+        val body = resp.body ?: return null
+        return AppleArtistArtParser.parseSearchCandidates(body, expectedKey).firstOrNull()?.first
     }
 
     companion object {

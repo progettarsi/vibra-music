@@ -5,8 +5,11 @@
 
 package app.vibra.canvas
 
+import app.vibra.upcoming.UpcomingReleaseReminderTiming
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -224,4 +227,122 @@ class ArtistUpcomingReleaseParserTest {
             assertEquals(UpcomingReleaseSource.MUSICBRAINZ, result.source)
             assertEquals(result, repo.cached("UC_fred"))
         }
+
+    @Test
+    fun `upcomingForArtists resolves via iTunes search when appleArtistId is null and sorts soonest first`() =
+        runBlocking {
+            val today = LocalDate.of(2026, 12, 1)
+            val fakeHttp =
+                object : CanvasHttp {
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                    ): CanvasResponse =
+                        when {
+                            url.startsWith("https://itunes.apple.com/search?term=Alpha") ->
+                                CanvasResponse(
+                                    200,
+                                    """{"results":[{"artistId":111,"artistName":"Alpha","artistLinkUrl":"https://music.apple.com/us/artist/111"}]}""",
+                                )
+
+                            url.startsWith("https://itunes.apple.com/lookup?id=111") ->
+                                CanvasResponse(
+                                    200,
+                                    """
+                                    {
+                                      "results": [
+                                        {
+                                          "wrapperType": "collection",
+                                          "collectionId": 1001,
+                                          "artistName": "Alpha",
+                                          "collectionName": "Later Album",
+                                          "releaseDate": "2027-02-01T08:00:00Z",
+                                          "trackCount": 10
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent(),
+                                )
+
+                            url.startsWith("https://itunes.apple.com/lookup?id=222") ->
+                                CanvasResponse(
+                                    200,
+                                    """
+                                    {
+                                      "results": [
+                                        {
+                                          "wrapperType": "collection",
+                                          "collectionId": 1002,
+                                          "artistName": "Beta",
+                                          "collectionName": "Sooner Album",
+                                          "releaseDate": "2026-12-10T08:00:00Z",
+                                          "trackCount": 8
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent(),
+                                )
+
+                            else -> CanvasResponse(404, null)
+                        }
+
+                    override suspend fun reachable(url: String): Boolean = false
+                }
+
+            val repo =
+                ArtistUpcomingReleaseRepository(
+                    http = fakeHttp,
+                    todayProvider = { today },
+                    clockMs = { 2_000L },
+                )
+
+            val upcoming =
+                repo.upcomingForArtists(
+                    artists =
+                        listOf(
+                            Triple("UC_alpha", "Alpha", null),
+                            Triple("UC_beta", "Beta", 222L),
+                        ),
+                    maxConcurrency = 2,
+                    limit = 4,
+                )
+
+            assertEquals(2, upcoming.size)
+            assertEquals("UC_beta", upcoming[0].artistId)
+            assertEquals("Sooner Album", upcoming[0].release.title)
+            assertEquals("UC_alpha", upcoming[1].artistId)
+            assertEquals("Later Album", upcoming[1].release.title)
+        }
+
+    @Test
+    fun `reminder timing targets 09_00 local time on exact date or first of month`() {
+        val exact =
+            UpcomingRelease(
+                id = "itunes:1",
+                title = "Exact",
+                artistName = "Artist",
+                kind = UpcomingReleaseKind.ALBUM,
+                releaseDate = LocalDate.of(2026, 12, 15),
+                releaseYearMonth = YearMonth.of(2026, 12),
+                artworkUrl = null,
+                trackCount = 10,
+                externalUrl = null,
+                source = UpcomingReleaseSource.APPLE_ITUNES,
+            )
+        val monthOnly =
+            exact.copy(
+                id = "mb:2",
+                releaseDate = null,
+                releaseYearMonth = YearMonth.of(2027, 3),
+            )
+
+        val exactTarget = UpcomingReleaseReminderTiming.targetDateFor(exact)
+        val monthTarget = UpcomingReleaseReminderTiming.targetDateFor(monthOnly)
+        assertEquals(LocalDate.of(2026, 12, 15), exactTarget)
+        assertEquals(LocalDate.of(2027, 3, 1), monthTarget)
+
+        val now = ZonedDateTime.of(2026, 12, 14, 9, 0, 0, 0, ZoneOffset.UTC)
+        val delayMs = UpcomingReleaseReminderTiming.computeDelayMillis(exactTarget!!, now, ZoneOffset.UTC)
+        assertEquals(24L * 60L * 60L * 1000L, delayMs)
+    }
 }

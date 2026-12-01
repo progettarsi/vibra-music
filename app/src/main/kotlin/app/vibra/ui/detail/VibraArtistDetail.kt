@@ -1272,6 +1272,8 @@ fun ArtistReleaseSpotlightSection(
     onLatestClick: (ArtistLatestReleaseCardModel) -> Unit,
     onLatestLongClick: ((ArtistLatestReleaseCardModel) -> Unit)?,
     onUpcomingClick: ((UpcomingRelease) -> Unit)?,
+    isUpcomingReminded: Boolean = false,
+    onUpcomingRemindClick: ((UpcomingRelease) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (latestRelease == null && upcomingRelease == null) return
@@ -1377,6 +1379,8 @@ fun ArtistReleaseSpotlightSection(
                 } else {
                     ArtistUpcomingReleaseCard(
                         release = upcomingRelease,
+                        isReminded = isUpcomingReminded,
+                        onRemindClick = onUpcomingRemindClick?.let { remind -> { remind(upcomingRelease) } },
                         onClick = onUpcomingClick?.let { click -> { click(upcomingRelease) } },
                     )
                 }
@@ -1398,6 +1402,8 @@ fun ArtistReleaseSpotlightSection(
             )
             ArtistUpcomingReleaseCard(
                 release = upcomingRelease,
+                isReminded = isUpcomingReminded,
+                onRemindClick = onUpcomingRemindClick?.let { remind -> { remind(upcomingRelease) } },
                 onClick = onUpcomingClick?.let { click -> { click(upcomingRelease) } },
             )
         }
@@ -1412,6 +1418,8 @@ fun ArtistReleaseSpotlightSection(
 fun ArtistUpcomingReleaseCard(
     release: UpcomingRelease,
     modifier: Modifier = Modifier,
+    isReminded: Boolean = false,
+    onRemindClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val haptics = rememberVibraHaptics()
@@ -1568,19 +1576,89 @@ fun ArtistUpcomingReleaseCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (!formattedDate.isNullOrBlank()) {
-                Text(
-                    text = formattedDate,
-                    style =
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                    color = VibraNoir.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (!formattedDate.isNullOrBlank() || onRemindClick != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!formattedDate.isNullOrBlank()) {
+                        Text(
+                            text = formattedDate,
+                            style =
+                                MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            color = VibraNoir.Secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    if (onRemindClick != null) {
+                        val pillFill by animateColorAsState(
+                            targetValue = if (isReminded) VibraNoir.Accent else Color.White.copy(alpha = 0.12f),
+                            animationSpec = Liquid.effects(),
+                            label = "upcomingRemindFill",
+                        )
+                        val pillContent by animateColorAsState(
+                            targetValue = if (isReminded) VibraNoir.Back else VibraNoir.Accent,
+                            animationSpec = Liquid.effects(),
+                            label = "upcomingRemindContent",
+                        )
+                        Row(
+                            modifier =
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(pillFill)
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
+                                        shape = CircleShape,
+                                    ).clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = {
+                                            haptics.tick()
+                                            onRemindClick()
+                                        },
+                                    ).padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(if (isReminded) VibraIcons.Check else VibraIcons.Bell),
+                                contentDescription = null,
+                                tint = pillContent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text =
+                                    stringResource(
+                                        if (isReminded) {
+                                            R.string.vibra_upcoming_reminded
+                                        } else {
+                                            R.string.vibra_upcoming_remind_me
+                                        },
+                                    ),
+                                style =
+                                    MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                color = pillContent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

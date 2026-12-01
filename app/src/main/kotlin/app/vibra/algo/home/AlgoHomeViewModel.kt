@@ -14,6 +14,9 @@ import app.vibra.algo.score.Candidate
 import app.vibra.algo.score.ScoreContext
 import app.vibra.algo.score.arrange
 import app.vibra.algo.score.score
+import app.vibra.canvas.AppleArtistArtRepository
+import app.vibra.canvas.ArtistUpcomingReleaseRepository
+import app.vibra.canvas.FollowedArtistUpcoming
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.home.HomeFeedBlender
 import app.vibra.home.HomeShelf
@@ -28,8 +31,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.constants.ArtistSortType
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.innertube.models.YTItem
@@ -62,6 +70,13 @@ class AlgoHomeViewModel
         /** Personalized Spotify Home feed (null when Spotify is disconnected or unavailable). */
         val spotifyFeed: StateFlow<SpotifyHomeFeed?> = spotifyHome.feed
 
+        private val _upcomingReleases = MutableStateFlow<List<FollowedArtistUpcoming>>(emptyList())
+
+        /** Announced upcoming releases from the listener's followed (bookmarked) artists. */
+        val upcomingReleases: StateFlow<List<FollowedArtistUpcoming>> = _upcomingReleases.asStateFlow()
+
+        private val upcomingRefreshNonce = MutableStateFlow(0)
+
         private var initialized = false
         private var feedId: String? = null
         private var rankedFirstPageKeys = emptySet<String>()
@@ -69,9 +84,53 @@ class AlgoHomeViewModel
         private var appliedSpotifySignature: String? = null
         private var job: Job? = null
 
+        init {
+            viewModelScope.launch {
+                val followedFlow =
+                    database
+                        .artistsBookmarked(ArtistSortType.PLAY_TIME, descending = true)
+                        .map { list ->
+                            list
+                                .asSequence()
+                                .filter { it.artist.name.isNotBlank() }
+                                .take(MAX_FOLLOWED_ARTISTS_FOR_UPCOMING)
+                                .map { it.id to it.artist.name }
+                                .toList()
+                        }.distinctUntilChanged()
+
+                combine(followedFlow, upcomingRefreshNonce) { artists, _ -> artists }
+                    .collectLatest { artists ->
+                        if (artists.isEmpty()) {
+                            _upcomingReleases.value = emptyList()
+                            return@collectLatest
+                        }
+                        val queries =
+                            artists.map { (id, name) ->
+                                val appleId = AppleArtistArtRepository.shared.cached(id)?.appleArtistId
+                                Triple(id, name, appleId)
+                            }
+                        val resolved =
+                            ArtistUpcomingReleaseRepository.shared.upcomingForArtists(
+                                artists = queries,
+                                maxConcurrency = 3,
+                                limit = MAX_HOME_UPCOMING_RELEASES,
+                            )
+                        _upcomingReleases.value = resolved
+                    }
+            }
+        }
+
         /** Triggers a non-blocking Spotify Home refresh alongside YouTube Home refresh. */
         fun refreshSpotifyHome(force: Boolean = true) {
             spotifyHome.refresh(force = force)
+        }
+
+        /** Refreshes upcoming releases for followed artists (clears cache when [force] is true). */
+        fun refreshUpcomingReleases(force: Boolean = false) {
+            if (force) {
+                ArtistUpcomingReleaseRepository.shared.clearCache()
+            }
+            upcomingRefreshNonce.value += 1
         }
 
         /** Opens any Spotify Home item (Playlist, Album, or Artist) using Vibra's native screens. */
@@ -320,5 +379,7 @@ class AlgoHomeViewModel
         private companion object {
             const val MIN_SONGS = 4
             const val MAX_SONGS = 12
+            const val MAX_FOLLOWED_ARTISTS_FOR_UPCOMING = 12
+            const val MAX_HOME_UPCOMING_RELEASES = 4
         }
     }
