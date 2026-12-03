@@ -54,7 +54,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -89,11 +89,15 @@ import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.playback.QueueEntry
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
+import app.vibra.ui.components.vibraSharedMaskedEdgeSample
 import app.vibra.ui.haptics.rememberVibraHaptics
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
@@ -284,9 +288,12 @@ fun VibraQueuePanel(
     }
 
     val playerHazeState = LocalVibraHazeState.current
+    val queueSharedBlur = rememberVibraSharedBlurLayer("PlayerQueue")
     val blurStack = LocalVibraBlurStack.current
-    val realBlur = rememberRealBlurEnabled() && playerHazeState != null
+    val realBlur = rememberRealBlurEnabled()
     val overlayEdgeAlpha = { ((openProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f) }
+    val latestOverlayEdgeAlpha by rememberUpdatedState(overlayEdgeAlpha)
+    val showBottomEdge by remember { derivedStateOf { latestOverlayEdgeAlpha() > 0.01f } }
 
     Box(
         modifier =
@@ -295,67 +302,92 @@ fun VibraQueuePanel(
                 .navigationBarsPadding()
                 .padding(bottom = bottomControlsInset),
     ) {
-        // Scrollable queue list takes the full height (behind the persistent TopBar and behind
-        // the floating Shuffle · Repeat · Sleep Timer buttons) and registers at zIndex = 2f on
-        // the Player's shared HazeState so foreground controls refract both backdrop and rows.
+        // Scrollable queue list captured ONCE into queueSharedBlur so top/bottom edge fades and
+        // Shuffle · Repeat · Sleep Timer buttons share 1 downscaled blurred pass.
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .then(
-                        if (playerHazeState != null) {
-                            Modifier.hazeSource(state = playerHazeState, zIndex = 2f)
-                        } else {
-                            Modifier
-                        },
-                    ).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        val topAlpha = topEdgeFractionState.value
-                        if (topAlpha > 0.005f) {
-                            val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f)
-                            val zeroStop = (topZeroEnd.toPx() / topEndPx).coerceIn(0.08f, 0.50f)
-                            val midStop = ((statusTop + 34.dp).toPx() / topEndPx).coerceIn(zeroStop + 0.04f, 0.70f)
-                            val lowerStop = ((statusTop + 56.dp).toPx() / topEndPx).coerceIn(midStop + 0.04f, 0.85f)
-                            val softStop = ((statusTop + 82.dp).toPx() / topEndPx).coerceIn(lowerStop + 0.04f, 0.96f)
-                            drawRect(
-                                brush =
-                                    Brush.verticalGradient(
-                                        0.00f to Color.White.copy(alpha = 1f - topAlpha),
-                                        zeroStop to Color.White.copy(alpha = 1f - topAlpha),
-                                        midStop to Color.White.copy(alpha = 1f - topAlpha * 0.88f),
-                                        lowerStop to Color.White.copy(alpha = 1f - topAlpha * 0.58f),
-                                        softStop to Color.White.copy(alpha = 1f - topAlpha * 0.22f),
-                                        1.00f to Color.White,
-                                        startY = 0f,
-                                        endY = topEndPx,
-                                    ),
-                                topLeft = Offset.Zero,
-                                size = Size(size.width, topEndPx),
-                                blendMode = BlendMode.DstIn,
+                    .vibraSharedBlurSource(queueSharedBlur)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f)
+                        val zeroStop = (topZeroEnd.toPx() / topEndPx).coerceIn(0.08f, 0.50f)
+                        val midStop = ((statusTop + 34.dp).toPx() / topEndPx).coerceIn(zeroStop + 0.04f, 0.70f)
+                        val lowerStop = ((statusTop + 56.dp).toPx() / topEndPx).coerceIn(midStop + 0.04f, 0.85f)
+                        val softStop = ((statusTop + 82.dp).toPx() / topEndPx).coerceIn(lowerStop + 0.04f, 0.96f)
+                        val topFadeSize = Size(size.width, topEndPx)
+                        val fullTopFadeBrush =
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                zeroStop to Color.Transparent,
+                                midStop to Color.White.copy(alpha = 0.12f),
+                                lowerStop to Color.White.copy(alpha = 0.42f),
+                                softStop to Color.White.copy(alpha = 0.78f),
+                                1.00f to Color.White,
+                                startY = 0f,
+                                endY = topEndPx,
                             )
-                        }
+                        var lastTopAlpha = Float.NaN
+                        var cachedRampTopBrush: Brush? = null
+
                         // Deep bottom fade across the floating-buttons zone with a 21 dp zero-alpha
                         // buffer before the bottom boundary so clipped rows can never peek through.
                         val bottomFadePx = minOf(QueueBottomFadeHeight.toPx(), size.height * 0.48f).coerceAtLeast(1f)
                         val bottomStartY = (size.height - bottomFadePx).coerceAtLeast(0f)
-                        drawRect(
-                            brush =
-                                Brush.verticalGradient(
-                                    0.00f to Color.White,
-                                    0.22f to Color.White.copy(alpha = 0.90f),
-                                    0.44f to Color.White.copy(alpha = 0.62f),
-                                    0.62f to Color.White.copy(alpha = 0.30f),
-                                    0.76f to Color.White.copy(alpha = 0.09f),
-                                    0.86f to Color.Transparent,
-                                    1.00f to Color.Transparent,
-                                    startY = bottomStartY,
-                                    endY = size.height,
-                                ),
-                            topLeft = Offset(0f, bottomStartY),
-                            size = Size(size.width, size.height - bottomStartY),
-                            blendMode = BlendMode.DstIn,
-                        )
+                        val bottomTopLeft = Offset(0f, bottomStartY)
+                        val bottomFadeSize = Size(size.width, size.height - bottomStartY)
+                        val bottomFadeBrush =
+                            Brush.verticalGradient(
+                                0.00f to Color.White,
+                                0.22f to Color.White.copy(alpha = 0.90f),
+                                0.44f to Color.White.copy(alpha = 0.62f),
+                                0.62f to Color.White.copy(alpha = 0.30f),
+                                0.76f to Color.White.copy(alpha = 0.09f),
+                                0.86f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                                startY = bottomStartY,
+                                endY = size.height,
+                            )
+
+                        onDrawWithContent {
+                            drawContent()
+                            val topAlpha = topEdgeFractionState.value
+                            if (topAlpha > 0.005f) {
+                                val topBrush =
+                                    if (topAlpha >= 0.999f) {
+                                        fullTopFadeBrush
+                                    } else if (cachedRampTopBrush != null && topAlpha == lastTopAlpha) {
+                                        cachedRampTopBrush!!
+                                    } else {
+                                        Brush.verticalGradient(
+                                            0.00f to Color.White.copy(alpha = 1f - topAlpha),
+                                            zeroStop to Color.White.copy(alpha = 1f - topAlpha),
+                                            midStop to Color.White.copy(alpha = 1f - topAlpha * 0.88f),
+                                            lowerStop to Color.White.copy(alpha = 1f - topAlpha * 0.58f),
+                                            softStop to Color.White.copy(alpha = 1f - topAlpha * 0.22f),
+                                            1.00f to Color.White,
+                                            startY = 0f,
+                                            endY = topEndPx,
+                                        ).also {
+                                            lastTopAlpha = topAlpha
+                                            cachedRampTopBrush = it
+                                        }
+                                    }
+                                drawRect(
+                                    brush = topBrush,
+                                    topLeft = Offset.Zero,
+                                    size = topFadeSize,
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                            drawRect(
+                                brush = bottomFadeBrush,
+                                topLeft = bottomTopLeft,
+                                size = bottomFadeSize,
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
                     },
         ) {
             LazyColumn(
@@ -477,49 +509,60 @@ fun VibraQueuePanel(
             }
         }
 
-        // Masked hardware Haze 2.0.1 edge blur strips (top only when scrolled, bottom across the
-        // floating-buttons zone with soft 0→1→0 bell mask so no hard seam appears above SeekBar).
-        if (realBlur && playerHazeState != null) {
+        // Masked hardware edge blur strips sampling queueSharedBlur (1 downscaled pass shared
+        // across both strips and the floating action pills below).
+        if (realBlur) {
             val edgeBg = blurStack.backgroundColor
-            val topBlurStyle =
-                remember(edgeBg) {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                        noiseFactor(0f)
-                        backgroundColor(edgeBg)
-                        mask(
-                            Brush.verticalGradient(
-                                0.00f to Color.White,
-                                0.55f to Color.White,
-                                0.74f to Color.White.copy(alpha = 0.65f),
-                                0.88f to Color.White.copy(alpha = 0.20f),
-                                1.00f to Color.Transparent,
-                            ),
-                        )
-                    }
+            val topMask =
+                remember {
+                    Brush.verticalGradient(
+                        0.00f to Color.White,
+                        0.55f to Color.White,
+                        0.74f to Color.White.copy(alpha = 0.65f),
+                        0.88f to Color.White.copy(alpha = 0.20f),
+                        1.00f to Color.Transparent,
+                    )
                 }
-            val bottomBlurStyle =
-                remember(edgeBg) {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                        noiseFactor(0f)
-                        backgroundColor(edgeBg)
-                        mask(
-                            Brush.verticalGradient(
-                                0.00f to Color.Transparent,
-                                0.18f to Color.White.copy(alpha = 0.14f),
-                                0.42f to Color.White.copy(alpha = 0.65f),
-                                0.62f to Color.White,
-                                0.80f to Color.White.copy(alpha = 0.85f),
-                                0.92f to Color.White.copy(alpha = 0.22f),
-                                1.00f to Color.Transparent,
-                            ),
-                        )
-                    }
+            val bottomMask =
+                remember {
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.18f to Color.White.copy(alpha = 0.14f),
+                        0.42f to Color.White.copy(alpha = 0.65f),
+                        0.62f to Color.White,
+                        0.80f to Color.White.copy(alpha = 0.85f),
+                        0.92f to Color.White.copy(alpha = 0.22f),
+                        1.00f to Color.Transparent,
+                    )
                 }
             if (topEdgeVisible) {
+                val topBlurMod =
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        Modifier.vibraSharedMaskedEdgeSample(
+                            layer = queueSharedBlur,
+                            blurRadius = VibraBlurTokens.EdgeFadeBlur,
+                            backgroundColor = Color.Transparent,
+                            alphaMask = topMask,
+                        )
+                    } else if (playerHazeState != null) {
+                        val topBlurStyle =
+                            remember(edgeBg, topMask) {
+                                HazeBlurStyle {
+                                    blurEnabled(true)
+                                    blurRadius(VibraBlurTokens.EdgeFadeBlur)
+                                    noiseFactor(0f)
+                                    backgroundColor(edgeBg)
+                                    mask(topMask)
+                                }
+                            }
+                        Modifier.hazeBlur(
+                            input = HazeInput.Sources(playerHazeState),
+                            style = topBlurStyle,
+                            performanceMode = HazePerformanceMode.Performance,
+                        )
+                    } else {
+                        Modifier
+                    }
                 Box(
                     modifier =
                         Modifier
@@ -527,48 +570,71 @@ fun VibraQueuePanel(
                             .fillMaxWidth()
                             .height(topFadeEnd)
                             .graphicsLayer { alpha = topEdgeFractionState.value * overlayEdgeAlpha() }
-                            .hazeBlur(
-                                input = HazeInput.Sources(playerHazeState),
-                                style = topBlurStyle,
-                                performanceMode = HazePerformanceMode.Performance,
-                            ),
+                            .then(topBlurMod),
                 )
             }
-            Box(
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(QueueBottomBlurHeight)
-                        .graphicsLayer { alpha = overlayEdgeAlpha() }
-                        .hazeBlur(
+            if (showBottomEdge) {
+                val bottomBlurMod =
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        Modifier.vibraSharedMaskedEdgeSample(
+                            layer = queueSharedBlur,
+                            blurRadius = VibraBlurTokens.EdgeFadeBlur,
+                            backgroundColor = Color.Transparent,
+                            alphaMask = bottomMask,
+                        )
+                    } else if (playerHazeState != null) {
+                        val bottomBlurStyle =
+                            remember(edgeBg, bottomMask) {
+                                HazeBlurStyle {
+                                    blurEnabled(true)
+                                    blurRadius(VibraBlurTokens.EdgeFadeBlur)
+                                    noiseFactor(0f)
+                                    backgroundColor(edgeBg)
+                                    mask(bottomMask)
+                                }
+                            }
+                        Modifier.hazeBlur(
                             input = HazeInput.Sources(playerHazeState),
                             style = bottomBlurStyle,
                             performanceMode = HazePerformanceMode.Performance,
-                        ),
-            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(QueueBottomBlurHeight)
+                            .graphicsLayer { alpha = overlayEdgeAlpha() }
+                            .then(bottomBlurMod),
+                )
+            }
         }
 
         // Floating Shuffle · Repeat · Sleep Timer buttons overlaid on top of the queue + bottom
         // fade, stacking their 20 dp glass blur with the 15 dp bottom edge fade (35 dp total, 1 pass).
-        ProvideVibraBlurStack(addedBlur = VibraBlurTokens.EdgeFadeBlur) {
-            QueueActionRow(
-                nowPlaying = nowPlaying,
-                connection = connection,
-                shown = shown,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .offset {
-                            val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
-                            val eased = smootherstep(t)
-                            IntOffset(0, ((1f - eased) * actionRisePx).roundToInt())
-                        }.graphicsLayer {
-                            val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
-                            alpha = smootherstep(t)
-                        }.padding(bottom = 14.dp),
-            )
+        androidx.compose.runtime.CompositionLocalProvider(LocalVibraSharedBlur provides queueSharedBlur) {
+            ProvideVibraBlurStack(addedBlur = VibraBlurTokens.EdgeFadeBlur) {
+                QueueActionRow(
+                    nowPlaying = nowPlaying,
+                    connection = connection,
+                    shown = shown,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .offset {
+                                val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
+                                val eased = smootherstep(t)
+                                IntOffset(0, ((1f - eased) * actionRisePx).roundToInt())
+                            }.graphicsLayer {
+                                val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
+                                alpha = smootherstep(t)
+                            }.padding(bottom = 14.dp),
+                )
+            }
         }
 
         SnackbarHost(
@@ -643,7 +709,8 @@ private fun NowPlayingGlassCard(
     openProgress: () -> Float,
 ) {
     val metadata = entry.metadata
-    val shape = RoundedCornerShape(QueueCardRadius)
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val shape = radii.glassCardShape
     Row(
         modifier =
             Modifier
@@ -660,7 +727,7 @@ private fun NowPlayingGlassCard(
     ) {
         VibraArtwork(
             url = metadata.thumbnailUrl,
-            shape = RoundedCornerShape(10.dp),
+            shape = radii.glassThumbShape,
             sizePx = SmallArtworkPx,
             modifier = Modifier.size(44.dp),
         )
@@ -726,7 +793,8 @@ private fun QueueGlassRow(
             animationSpec = Liquid.spatial(LiquidSpeed.Fast),
             label = "queueRowLift",
         )
-    val rowShape = RoundedCornerShape(QueueRowRadius)
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val rowShape = radii.glassRowShape
     val rowBg =
         if (isDragging) {
             Color(0xFF26262E).copy(alpha = 0.88f)
@@ -785,7 +853,7 @@ private fun QueueGlassRow(
         ) {
             VibraArtwork(
                 url = metadata.thumbnailUrl,
-                shape = RoundedCornerShape(10.dp),
+                shape = radii.glassThumbShape,
                 sizePx = SmallArtworkPx,
                 modifier =
                     dragHandleModifier

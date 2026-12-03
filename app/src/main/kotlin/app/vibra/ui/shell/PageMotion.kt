@@ -64,7 +64,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavBackStackEntry
 import app.vibra.ui.components.LocalScreenHazeSourceRegistry
+import app.vibra.ui.components.LocalSharedBlurFrozen
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.vibraFrozenSnapshot
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.rememberScreenCorners
 import app.vibra.ui.theme.WindowCornerPixels
@@ -139,7 +141,7 @@ internal data class PageRole(
 class PageMotion {
     internal var ownerView: android.view.View? = null
     internal var clock: () -> Long = SystemClock::uptimeMillis
-    internal val expansionElements = mutableListOf<app.vibra.ui.motion.ExpansionElement>()
+    internal val expansionElements = LinkedHashSet<app.vibra.ui.motion.ExpansionElement>()
     var expansion by mutableStateOf<ExpansionSession?>(null)
         private set
     private var pendingExpansion: ExpansionSource? = null
@@ -562,6 +564,10 @@ internal fun AnimatedVisibilityScope.PageFrame(
     // and reset page state/backgrounds mid-animation).
     val isExiting = transition.targetState == EnterExitState.PostExit
     val isExitingTop = isExiting && motion?.role(entry.id)?.top == true
+    val isCoveredPage =
+        !isExitingTop &&
+            motion?.role(entry.id)?.top == false &&
+            (transition.currentState != transition.targetState || transition.isRunning)
     val parentHazeState = LocalVibraHazeState.current
     val parentHazeRegistry = LocalScreenHazeSourceRegistry.current
     val exitingHazeState = rememberHazeState()
@@ -629,7 +635,8 @@ internal fun AnimatedVisibilityScope.PageFrame(
                         if (role.top && role.style == PageStyle.Origin && role.origin != null) {
                             poseOriginContent(role.origin, PagePose.progress(shownNow, role.predictive), frame.windowOffset)
                         }
-                    }.onPlaced { flight.contentCoordinates = it },
+                    }.onPlaced { flight.contentCoordinates = it }
+                    .vibraFrozenSnapshot(frozen = isExitingTop),
         ) {
             val providedHaze =
                 if (isExitingTop) {
@@ -645,6 +652,7 @@ internal fun AnimatedVisibilityScope.PageFrame(
                 }
             CompositionLocalProvider(
                 LocalPageFlight provides flight,
+                LocalSharedBlurFrozen provides isCoveredPage,
                 providedHaze,
                 providedRegistry,
                 content = content,

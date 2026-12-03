@@ -26,8 +26,8 @@ import moe.rukamori.archivetune.constants.CustomThemeColorKey
 /*
  * The profile's personal style, chosen in the profile's edit mode:
  *  - SHAPE: frames the avatar and repeats in the wallpaper behind it;
- *  - COLOUR: Vibra's main colour. It is written to the engine's theme seed
- *    (CustomThemeColorKey), so the whole app — not just the profile — adopts it.
+ *  - COLOUR: persisted in CustomThemeColorKey and applied locally to the Profile screen
+ *    (global app chrome stays Noir Moderno per DESIGN.md §9).
  */
 
 /** Avatar / wallpaper shapes shared by profile edit mode and onboarding. */

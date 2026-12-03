@@ -23,8 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,29 +36,32 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import app.vibra.ui.detail.cachedVerticalMotionBlurEffect
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
  * In-window modal entry rendered inside MainActivity's root Box (same Android Window, zIndex = 4f),
- * so Haze 2.0.1 blur(14.dp) + 45% black scrim + upward slide with cached vertical motion blur
+ * so shared blur(14.dp) + 45% black scrim + spring-driven upward slide with tiered parallax
  * work deterministically over both app pages and the full player without cross-window glitches.
  */
 @Immutable
@@ -80,7 +85,13 @@ class VibraModalHostState {
 
     fun show(entry: VibraModalEntry) {
         val idx = entries.indexOfFirst { it.id == entry.id }
-        if (idx >= 0) entries[idx] = entry else entries.add(entry)
+        if (idx >= 0) {
+            if (entries[idx] != entry) {
+                entries[idx] = entry
+            }
+        } else {
+            entries.add(entry)
+        }
     }
 
     fun dismiss(id: Any) {
@@ -89,6 +100,49 @@ class VibraModalHostState {
 }
 
 val LocalVibraModalHost = staticCompositionLocalOf<VibraModalHostState?> { null }
+
+/**
+ * Layer-phase motion snapshot exposed by each modal layer so inner dialog sections can apply
+ * staggered spring + parallax transforms in `graphicsLayer {}` with zero per-frame recompositions.
+ */
+@Stable
+class VibraModalMotionState internal constructor(
+    private val progressProvider: () -> Float,
+    private val dragOffsetProvider: () -> Float,
+    val reducedMotion: Boolean,
+) {
+    val progress: Float get() = progressProvider()
+    val dragOffsetPx: Float get() = dragOffsetProvider()
+}
+
+val LocalVibraModalMotion = staticCompositionLocalOf<VibraModalMotionState?> { null }
+
+/**
+ * Pure layer-phase spring + parallax motion for dialog sections (mirroring the staggered
+ * spring/parallax feel of song lists and Queue rows, with zero per-frame recompositions).
+ *
+ * [tier] = 0 (header), 1 (quick actions), 2 (content/rows), 3 (footer buttons).
+ */
+fun Modifier.vibraDialogParallax(tier: Int): Modifier =
+    composed {
+        val motion = LocalVibraModalMotion.current ?: return@composed this
+        if (motion.reducedMotion) return@composed this
+        val clampedTier = tier.coerceIn(0, 4)
+        this.graphicsLayer {
+            val p = motion.progress
+            val travel = 1f - p
+            val drag = motion.dragOffsetPx
+            // Per-tier vertical parallax during enter/exit + spring overshoot + drag chain.
+            val enterOffsetPx = travel * (clampedTier * 9.dp.toPx())
+            val dragOffsetPx = drag * (clampedTier * 0.03f)
+            translationY = enterOffsetPx + dragOffsetPx
+            if (p < 0.99f) {
+                val tierDelay = clampedTier * 0.06f
+                val localAlpha = ((p - tierDelay) / (1f - tierDelay).coerceAtLeast(0.2f)).coerceIn(0f, 1f)
+                alpha = localAlpha
+            }
+        }
+    }
 
 /**
  * Interactive gesture & expansion bridge between [VibraModalHost] and [VibraDialogSheet].
@@ -169,28 +223,182 @@ fun VibraModalHost(
     state: VibraModalHostState,
     modifier: Modifier = Modifier,
 ) {
-    val top = state.entries.lastOrNull()
-    var renderedEntry by remember { mutableStateOf<VibraModalEntry?>(null) }
-    var targetVisible by remember { mutableStateOf(false) }
+    val activeEntries = state.entries.toList()
+    val activeIds = remember(activeEntries) { activeEntries.mapTo(HashSet(activeEntries.size)) { it.id } }
+    val exitingEntries = remember { mutableStateListOf<VibraModalEntry>() }
+    val lastSeen = remember { LinkedHashMap<Any, VibraModalEntry>() }
 
-    if (top != null) {
-        renderedEntry = top
-        targetVisible = true
-    } else if (renderedEntry != null) {
-        targetVisible = false
+    // Entries that just left `state.entries` on this composition stay mounted seamlessly to animate out.
+    val justExited =
+        lastSeen.values.filter { prev ->
+            prev.id !in activeIds && exitingEntries.none { it.id == prev.id }
+        }
+    val effectiveExiting =
+        exitingEntries.filter { it.id !in activeIds } + justExited
+
+    SideEffect {
+        if (exitingEntries.any { it.id in activeIds }) {
+            exitingEntries.removeAll { it.id in activeIds }
+        }
+        if (justExited.isNotEmpty()) {
+            exitingEntries.addAll(justExited)
+        }
+        lastSeen.clear()
+        for (e in activeEntries) {
+            lastSeen[e.id] = e
+        }
+        state.isAnimatingOut = activeEntries.isEmpty() && (exitingEntries.isNotEmpty() || justExited.isNotEmpty())
     }
 
-    val entry = renderedEntry ?: return
+    if (activeEntries.isEmpty() && effectiveExiting.isEmpty()) {
+        return
+    }
+
+    val topEntry = activeEntries.lastOrNull()
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(0f) }
-    val enterSpec = VibraMotion.sheetSpec<Float>(reducedMotion)
-    val exitSpec = VibraMotion.sheetExitSpec<Float>(reducedMotion)
-
-    val slideDistancePx = with(density) { 84.dp.toPx() }
-    val maxMotionBlurPx = with(density) { 12.dp.toPx() }
     val dismissThresholdPx = with(density) { 112.dp.toPx() }
+
+    val scrimProgress = remember { Animatable(0f) }
+    val topDragOffsetProvider = remember { mutableStateOf<() -> Float>({ 0f }) }
+
+    val hasActive = activeEntries.isNotEmpty()
+    LaunchedEffect(hasActive, reducedMotion) {
+        if (hasActive) {
+            scrimProgress.animateTo(1f, VibraMotion.sheetSpec(reducedMotion))
+        } else {
+            scrimProgress.animateTo(0f, VibraMotion.sheetExitSpec(reducedMotion))
+        }
+    }
+
+    val sharedBlur = LocalVibraSharedBlur.current
+    val hazeState = LocalVibraHazeState.current
+    val backColor = VibraTheme.colors.back
+    val realBlur = rememberRealBlurEnabled() && (sharedBlur != null || hazeState != null)
+    val scrimBlurMod =
+        when {
+            realBlur && sharedBlur != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
+                Modifier.vibraSharedBlurSample(
+                    layer = sharedBlur,
+                    blurRadius = VibraBlurTokens.OverlayScrimBlur,
+                    tint = androidx.compose.ui.graphics.Color.Transparent,
+                    backgroundColor = backColor,
+                    fallbackTint = androidx.compose.ui.graphics.Color.Transparent,
+                )
+
+            realBlur && hazeState != null -> {
+                val scrimStyle =
+                    remember(backColor) {
+                        HazeBlurStyle {
+                            blurEnabled(true)
+                            blurRadius(VibraBlurTokens.OverlayScrimBlur)
+                            noiseFactor(0f)
+                            backgroundColor(backColor)
+                        }
+                    }
+                Modifier.hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = scrimStyle,
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+            }
+
+            else -> Modifier
+        }
+
+    BackHandler(enabled = topEntry != null && topEntry.dismissOnBack) {
+        topEntry?.onDismiss()
+    }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .zIndex(4f),
+    ) {
+        // Shared focus scrim at zIndex = 1f: sits ABOVE covered parent dialogs (zIndex = 0f) so
+        // covered dialogs stay mounted (preserving child dialog composition & state) while never
+        // intercepting outside taps or showing through, and BELOW the active top dialog (zIndex = 2f).
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        val drag = topDragOffsetProvider.value()
+                        val dragFade =
+                            (1f - (drag.coerceAtLeast(0f) / (dismissThresholdPx * 2.8f)))
+                                .coerceIn(0.25f, 1f)
+                        alpha = scrimProgress.value.coerceIn(0f, 1f) * dragFade
+                    }
+                    .then(scrimBlurMod)
+                    .background(VibraNoir.Scrim)
+                    .pointerInput(topEntry?.id, topEntry?.dismissOnOutsideTap) {
+                        detectTapGestures {
+                            if (topEntry != null && topEntry.dismissOnOutsideTap) {
+                                topEntry.onDismiss()
+                            }
+                        }
+                    },
+        )
+
+        // Render ALL active entries (preserving parent compositions when a child dialog opens on top)
+        // plus any exiting entries animating out.
+        for (entry in activeEntries) {
+            val isTop = entry.id == topEntry?.id
+            key(entry.id) {
+                VibraModalLayer(
+                    entry = entry,
+                    isTop = isTop,
+                    isExiting = false,
+                    reducedMotion = reducedMotion,
+                    dismissThresholdPx = dismissThresholdPx,
+                    onRegisterTopDragProvider = { provider ->
+                        topDragOffsetProvider.value = provider
+                    },
+                    onExitFinished = {},
+                )
+            }
+        }
+
+        for (entry in effectiveExiting) {
+            key(entry.id) {
+                VibraModalLayer(
+                    entry = entry,
+                    isTop = false,
+                    isExiting = true,
+                    reducedMotion = reducedMotion,
+                    dismissThresholdPx = dismissThresholdPx,
+                    onRegisterTopDragProvider = {},
+                    onExitFinished = {
+                        exitingEntries.removeAll { it.id == entry.id }
+                        if (state.entries.isEmpty() && exitingEntries.isEmpty()) {
+                            state.isAnimatingOut = false
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VibraModalLayer(
+    entry: VibraModalEntry,
+    isTop: Boolean,
+    isExiting: Boolean,
+    reducedMotion: Boolean,
+    dismissThresholdPx: Float,
+    onRegisterTopDragProvider: (() -> Float) -> Unit,
+    onExitFinished: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val slideDistancePx = with(density) { 68.dp.toPx() }
+    val coveredDropPx = with(density) { 16.dp.toPx() }
+
+    val progress = remember { Animatable(0f) }
+    val coveredProgress = remember { Animatable(if (!isTop && !isExiting) 1f else 0f) }
 
     val sheetController =
         remember(entry.id, reducedMotion, dismissThresholdPx) {
@@ -203,52 +411,34 @@ fun VibraModalHost(
             )
         }
 
-    var lastAnimatedEntryId by remember { mutableStateOf<Any?>(null) }
-    LaunchedEffect(targetVisible, entry.id) {
-        if (targetVisible) {
-            state.isAnimatingOut = false
-            sheetController.dragOffsetY.snapTo(0f)
-            if (lastAnimatedEntryId != null && lastAnimatedEntryId != entry.id && progress.value > 0.5f) {
-                // Switching between stacked dialogs: give a crisp subtle rise without dropping the scrim.
-                progress.snapTo(0.28f)
-            }
-            lastAnimatedEntryId = entry.id
-            progress.animateTo(1f, enterSpec)
-        } else {
-            state.isAnimatingOut = true
-            progress.animateTo(0f, exitSpec)
-            if (!targetVisible && state.entries.isEmpty()) {
-                renderedEntry = null
-                lastAnimatedEntryId = null
-                state.isAnimatingOut = false
-            }
+    val motionState =
+        remember(progress, sheetController, reducedMotion) {
+            VibraModalMotionState(
+                progressProvider = { progress.value },
+                dragOffsetProvider = { sheetController.dragOffsetY.value },
+                reducedMotion = reducedMotion,
+            )
+        }
+
+    if (isTop) {
+        SideEffect {
+            onRegisterTopDragProvider { sheetController.dragOffsetY.value }
         }
     }
 
-    val hazeState = LocalVibraHazeState.current
-    val realBlur = rememberRealBlurEnabled() && hazeState != null
-    val scrimBlurMod =
-        if (realBlur && hazeState != null) {
-            val scrimStyle =
-                remember {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(VibraBlurTokens.OverlayScrimBlur)
-                        noiseFactor(0f)
-                        backgroundColor(VibraNoir.Back)
-                    }
-                }
-            Modifier.hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = scrimStyle,
-                performanceMode = HazePerformanceMode.Performance,
-            )
+    LaunchedEffect(isExiting, reducedMotion) {
+        if (!isExiting) {
+            progress.animateTo(1f, VibraMotion.sheetSpec(reducedMotion))
         } else {
-            Modifier
+            progress.animateTo(0f, VibraMotion.sheetExitSpec(reducedMotion))
+            onExitFinished()
         }
+    }
 
-    BackHandler(enabled = targetVisible && entry.dismissOnBack) {
-        entry.onDismiss()
+    val isCovered = !isTop && !isExiting
+    LaunchedEffect(isCovered, reducedMotion) {
+        val target = if (isCovered) 1f else 0f
+        coveredProgress.animateTo(target, VibraMotion.sheetSpec(reducedMotion))
     }
 
     // Smoothly lift & center tall expanded popups from bottom-anchored (bias = 1f) to centered (bias = 0f).
@@ -270,85 +460,79 @@ fun VibraModalHost(
             entry.alignment
         }
 
+    val layerZIndex =
+        when {
+            isExiting -> 3f
+            isTop -> 2f
+            else -> 0f
+        }
+
     Box(
         modifier =
-            modifier
+            Modifier
                 .fillMaxSize()
-                .zIndex(4f),
+                .zIndex(layerZIndex)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .semantics {
+                    if (!isTop) hideFromAccessibility()
+                },
+        contentAlignment = resolvedAlignment,
     ) {
-        // Blurred + 45% black focus scrim driven by the same sheet progress (zero per-frame style allocs).
         Box(
             modifier =
                 Modifier
-                    .fillMaxSize()
+                    .widthIn(max = entry.maxWidth)
+                    .offset {
+                        // Do NOT clamp `p` at 1f so the spring overshoot travels naturally.
+                        val p = progress.value
+                        val entrySlide = (1f - p) * slideDistancePx
+                        val coverDrop = coveredProgress.value * coveredDropPx
+                        val drag = sheetController.dragOffsetY.value
+                        IntOffset(0, (entrySlide + coverDrop + drag).roundToInt())
+                    }
                     .graphicsLayer {
-                        val dragFade =
-                            (1f - (sheetController.dragOffsetY.value.coerceAtLeast(0f) / (dismissThresholdPx * 2.8f)))
-                                .coerceIn(0.25f, 1f)
-                        alpha = progress.value.coerceIn(0f, 1f) * dragFade
+                        val p = progress.value
+                        val cover = coveredProgress.value.coerceIn(0f, 1f)
+                        val drag = sheetController.dragOffsetY.value
+                        val dragAlpha =
+                            (1f - (drag.coerceAtLeast(0f) / (dismissThresholdPx * 3.2f)))
+                                .coerceIn(0.45f, 1f)
+                        alpha = p.coerceIn(0f, 1f) * (1f - cover) * dragAlpha
+                        // Subtle physical spring scale anchored at the bottom edge (zero motion blur).
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        val entryScale = (0.955f + 0.045f * p).coerceIn(0.92f, 1.02f)
+                        val coverScale = 1f - 0.04f * cover
+                        val s = entryScale * coverScale
+                        scaleX = s
+                        scaleY = s
                     }
-                    .then(scrimBlurMod)
-                    .background(VibraNoir.Scrim)
-                    .pointerInput(entry.id, entry.dismissOnOutsideTap) {
-                        detectTapGestures {
-                            if (entry.dismissOnOutsideTap) entry.onDismiss()
-                        }
-                    },
-        )
-
-        // Bottom-anchored popup container with IME & system bars insets, placement-phase offset
-        // (so Haze tracks exact bounds every frame with 0 recompositions), and cached vertical motion blur.
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            contentAlignment = resolvedAlignment,
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .widthIn(max = entry.maxWidth)
-                        .offset {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            val entrySlide = (1f - p) * slideDistancePx
-                            val drag = sheetController.dragOffsetY.value
-                            IntOffset(0, (entrySlide + drag).roundToInt())
-                        }
-                        .graphicsLayer {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            val drag = sheetController.dragOffsetY.value
-                            val dragAlpha =
-                                (1f - (drag.coerceAtLeast(0f) / (dismissThresholdPx * 3.2f)))
-                                    .coerceIn(0.45f, 1f)
-                            alpha = p * dragAlpha
-                            val travelFraction = (1f - p).coerceIn(0f, 1f)
-                            val dragBlurBoost = (abs(drag) / (dismissThresholdPx * 4f)).coerceIn(0f, 0.35f)
-                            val blurPx = (travelFraction + dragBlurBoost) * maxMotionBlurPx
-                            renderEffect =
-                                if (realBlur && !reducedMotion && blurPx > 0.5f) {
-                                    cachedVerticalMotionBlurEffect(blurPx)
-                                } else {
-                                    null
-                                }
-                        }
-                        .pointerInput(Unit) {
-                            // Consume taps inside the sheet so they don't dismiss via the scrim.
-                            detectTapGestures { }
+                    .then(
+                        if (isTop) {
+                            Modifier.pointerInput(entry.id) {
+                                // Consume unhandled taps inside the sheet so they don't dismiss via the scrim.
+                                detectTapGestures { }
+                            }
+                        } else {
+                            Modifier
                         },
+                    ),
+        ) {
+            // Propagate the 14 dp + 45% scrim layer so every modal shell sums blur (14 + 20 = 34 dp)
+            // and inner sections sum to 44 dp in ONE GPU pass (DESIGN.md §7).
+            // Freeze live blur sampling on covered parent dialogs so they cost 0 GPU while hidden.
+            CompositionLocalProvider(
+                LocalVibraModalSheetController provides sheetController,
+                LocalVibraModalMotion provides motionState,
+                LocalSharedBlurFrozen provides (LocalSharedBlurFrozen.current || isCovered),
             ) {
-                // Propagate the 14 dp + 45% scrim layer so every modal shell sums blur (14 + 20 = 34 dp)
-                // and inner sections sum to 44 dp in ONE GPU pass (DESIGN.md §7).
-                CompositionLocalProvider(LocalVibraModalSheetController provides sheetController) {
-                    ProvideVibraBlurStack(
-                        addedBlur = VibraBlurTokens.OverlayScrimBlur,
-                        addedTint = VibraNoir.Scrim,
-                    ) {
-                        entry.content(this) { entry.onDismiss() }
-                    }
+                ProvideVibraBlurStack(
+                    addedBlur = VibraBlurTokens.OverlayScrimBlur,
+                    addedTint = VibraNoir.Scrim,
+                ) {
+                    entry.content(this) { entry.onDismiss() }
                 }
             }
         }

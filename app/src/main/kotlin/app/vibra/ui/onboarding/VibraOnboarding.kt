@@ -105,6 +105,7 @@ import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
@@ -173,10 +174,11 @@ fun VibraOnboarding(
     val slideSpec = VibraMotion.screen<IntOffset>()
     val fadeSpec = VibraMotion.screen<Float>()
 
+    val backColor = VibraTheme.colors.back
     Box(
-        modifier = modifier.fillMaxSize().background(VibraNoir.Back),
+        modifier = modifier.fillMaxSize().background(backColor),
     ) {
-        // Backlit nature backdrop on Welcome fading smoothly into #171717
+        // Backlit nature backdrop on Welcome fading smoothly into Noir background
         val backdropAlpha by animateFloatAsState(
             targetValue = if (state.step == OnboardingStep.Welcome) 0.42f else 0.08f,
             animationSpec = VibraMotion.screen(),
@@ -195,8 +197,8 @@ fun VibraOnboarding(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.55f to VibraNoir.Back.copy(alpha = 0.72f),
-                            0.85f to VibraNoir.Back,
+                            0.55f to backColor.copy(alpha = 0.72f),
+                            0.85f to backColor,
                         ),
                     ),
         )
@@ -662,7 +664,7 @@ private fun PickArtistsScene(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier =
                                 Modifier
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(app.vibra.ui.theme.adaptiveRoundedCornerShape(16.dp))
                                     .clickable { onToggle(artist.id) }
                                     .padding(4.dp),
                         ) {
@@ -856,14 +858,15 @@ private fun HowItWorksScene() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val swatchShape = app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape
                     listOf(VibraNoir.MixRed, VibraNoir.MixGreen, VibraNoir.MixPurple).forEach { tint ->
                         Box(
                             modifier =
                                 Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(swatchShape)
                                     .background(tint.copy(alpha = 0.25f))
-                                    .border(1.dp, VibraNoir.SurfaceStroke, RoundedCornerShape(10.dp)),
+                                    .border(1.dp, VibraNoir.SurfaceStroke, swatchShape),
                         )
                     }
                 }
@@ -1037,13 +1040,16 @@ private fun HomeStyleChoiceCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Wireframe thumbnail
+            val wireframeShape = app.vibra.ui.theme.LocalVibraRadii.current.glassTileShape
+            val wireframeCellShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(6.dp)
+            val wireframeSmallCellShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(4.dp)
             Column(
                 modifier =
                     Modifier
                         .size(width = 64.dp, height = 76.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(wireframeShape)
                         .background(VibraNoir.SurfaceFallback)
-                        .border(1.dp, VibraNoir.SurfaceStroke, RoundedCornerShape(12.dp))
+                        .border(1.dp, VibraNoir.SurfaceStroke, wireframeShape)
                         .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -1052,7 +1058,7 @@ private fun HomeStyleChoiceCard(
                         Modifier
                             .fillMaxWidth()
                             .height(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(wireframeCellShape)
                             .background(VibraNoir.Accent.copy(alpha = 0.28f)),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1060,14 +1066,14 @@ private fun HomeStyleChoiceCard(
                             Modifier
                                 .weight(1f)
                                 .height(22.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(wireframeCellShape)
                                 .background(VibraNoir.SurfaceStroke),
                         )
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(22.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(wireframeCellShape)
                                 .background(VibraNoir.SurfaceStroke),
                         )
                     }
@@ -1085,7 +1091,7 @@ private fun HomeStyleChoiceCard(
                                 Modifier
                                     .weight(1f)
                                     .height(14.dp)
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(wireframeSmallCellShape)
                                     .background(VibraNoir.SurfaceStroke),
                             )
                         }
@@ -1096,7 +1102,7 @@ private fun HomeStyleChoiceCard(
                                 Modifier
                                     .weight(1f)
                                     .height(22.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(wireframeCellShape)
                                     .background(VibraNoir.SurfaceStroke),
                             )
                         }

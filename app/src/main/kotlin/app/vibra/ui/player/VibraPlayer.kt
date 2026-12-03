@@ -83,7 +83,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -94,7 +96,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
@@ -111,6 +112,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -159,6 +161,7 @@ import app.vibra.ui.components.ArtworkAtmosphere
 import app.vibra.ui.components.LocalChromeBlurEnabled
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.PlayerArtworkPx
 import app.vibra.ui.components.ProvideVibraBlurStack
@@ -171,8 +174,11 @@ import app.vibra.ui.components.VibraPlayButton
 import app.vibra.ui.components.VibraSeekBar
 import app.vibra.ui.components.rememberPlayerAccent
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import app.vibra.ui.detail.cachedDetailBlurEffect
 import app.vibra.ui.detail.rememberMediaDetailPalette
 import app.vibra.ui.dock.MiniPlayerGeometry
 import app.vibra.ui.dock.MiniPlayerTrackText
@@ -381,26 +387,50 @@ fun VibraPlayerSheet(
     val accent = rememberPlayerAccent(visualBackdropUrl, backdropColor = effectiveBackdropColor)
     val autoDjMeta by
         remember(connection) {
-            connection.autoDjTransition.map { it.copy(progress = 0f) }.distinctUntilChanged()
+            connection.autoDjTransition.map { it.copy(progress = 0f, paused = false) }.distinctUntilChanged()
         }.collectAsStateWithLifecycle(
-            initialValue = connection.autoDjTransition.value.copy(progress = 0f),
+            initialValue = connection.autoDjTransition.value.copy(progress = 0f, paused = false),
         )
     val autoDjController = rememberAutoDjVisualController(connection.autoDjTransition)
     val activeTransition = autoDjController.renderedTransition
+    val autoDjOutgoingUrl =
+        activeTransition?.outgoingThumbnailUrl
+            ?: autoDjMeta.outgoingThumbnailUrl.takeIf { autoDjMeta.approaching || autoDjMeta.active }
+    val autoDjIncomingUrl =
+        activeTransition?.incomingThumbnailUrl
+            ?: autoDjMeta.incomingThumbnailUrl.takeIf { autoDjMeta.approaching || autoDjMeta.active }
     val autoDjOutgoingAccent =
-        rememberPlayerAccent(
-            activeTransition?.outgoingThumbnailUrl
-                ?: autoDjMeta.outgoingThumbnailUrl.takeIf { autoDjMeta.approaching }
-                ?: metadata.thumbnailUrl,
-            backdropColor = effectiveBackdropColor,
-        )
+        if (autoDjOutgoingUrl != null) {
+            rememberPlayerAccent(autoDjOutgoingUrl, backdropColor = effectiveBackdropColor)
+        } else {
+            accent
+        }
     val autoDjIncomingAccent =
-        rememberPlayerAccent(
-            activeTransition?.incomingThumbnailUrl
-                ?: autoDjMeta.incomingThumbnailUrl.takeIf { autoDjMeta.approaching }
-                ?: metadata.thumbnailUrl,
-            backdropColor = effectiveBackdropColor,
-        )
+        if (autoDjIncomingUrl != null) {
+            rememberPlayerAccent(autoDjIncomingUrl, backdropColor = effectiveBackdropColor)
+        } else {
+            accent
+        }
+    val autoDjAccentBrushCache =
+        remember(autoDjOutgoingAccent.color, autoDjIncomingAccent.color) {
+            var lastStep = -1
+            var cached: Brush? = null
+            { blend: Float ->
+                val step = (blend.coerceIn(0f, 1f) * 120f).roundToInt()
+                val current = cached
+                if (current != null && step == lastStep) {
+                    current
+                } else {
+                    lastStep = step
+                    AutoDjTransitionKinematics
+                        .blendedAccentBrush(
+                            outgoing = autoDjOutgoingAccent.color,
+                            incoming = autoDjIncomingAccent.color,
+                            accentBlend = step / 120f,
+                        ).also { cached = it }
+                }
+            }
+        }
     val autoDjAccentBrushProvider: (() -> Brush?)? =
         if (autoDjController.isVisible) {
             {
@@ -409,25 +439,21 @@ fun VibraPlayerSheet(
                     null
                 } else {
                     val frame =
-                        AutoDjTransitionKinematics.sample(
-                            progress = autoDjController.progress.value,
+                        autoDjController.sampleFrame(
                             durationMs = t.durationMs,
                             floatAmpFraction = 0f,
                         )
-                    AutoDjTransitionKinematics.blendedAccentBrush(
-                        outgoing = autoDjOutgoingAccent.color,
-                        incoming = autoDjIncomingAccent.color,
-                        accentBlend = frame.accentBlend,
-                    )
+                    autoDjAccentBrushCache(frame.accentBlend)
                 }
             }
         } else {
             null
         }
 
-    // Dedicated Haze source for the open Player so every control (TopBar, Transport, Bottom Row,
-    // Queue, Lyrics) refracts the live cover/video/Canvas/gradient with unified 20 dp blur (0 cost when parked).
+    // Dedicated single-pass shared blur layer for the open Player so every control (TopBar,
+    // Transport, Bottom Row, Lyrics) samples ONE downscaled GPU texture (0 cost when parked or static).
     val playerHazeState = rememberHazeState()
+    val playerSharedBlur = rememberVibraSharedBlurLayer("PlayerBackdrop")
     val playerBlurStack = remember(effectiveBackdropColor) { VibraBlurStackContext(backgroundColor = effectiveBackdropColor) }
 
     // Bright covers (a white sleeve) flip the free ink — title, artists, times — to near-black so
@@ -436,12 +462,18 @@ fun VibraPlayerSheet(
     val playerLight = remember { PlayerLightState() }
     val palette = rememberPlayerPalette(light = playerLight.bottom)
 
+    val playerChromeBlurEnabled by
+        remember(sheet) {
+            derivedStateOf { sheet.isOpenOrOpening && sheet.progress > 0.35f }
+        }
+
     CompositionLocalProvider(
         LocalPlayerAccent provides accent,
         LocalPlayerPalette provides palette,
         LocalSleepTimerPanel provides timerPanel,
         LocalVibraHazeState provides playerHazeState,
-        LocalChromeBlurEnabled provides sheet.isOpenOrOpening,
+        LocalVibraSharedBlur provides playerSharedBlur,
+        LocalChromeBlurEnabled provides playerChromeBlurEnabled,
         LocalVibraBlurStack provides playerBlurStack,
     ) {
         BoxWithConstraints(
@@ -501,7 +533,7 @@ fun VibraPlayerSheet(
                             shape = screenCorners.shape(pillCorner, p)
                             clip = true
                         }.then(
-                            if (sheet.isOpenOrOpening) {
+                            if (sheet.isOpenOrOpening && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 Modifier.hazeSource(state = playerHazeState, zIndex = 0f)
                             } else {
                                 Modifier
@@ -514,32 +546,32 @@ fun VibraPlayerSheet(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = ((sheet.progress - 0.1f) / 0.5f).coerceIn(0f, 1f) }
-                            .drawBehind {
-                                drawRect(detailPalette.baseColor)
-                                drawRect(
-                                    brush =
-                                        Brush.radialGradient(
-                                            colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.34f), Color.Transparent),
-                                            center = Offset(size.width * 0.50f, size.width * 0.92f),
-                                            radius = size.width * 0.98f,
-                                        ),
-                                )
-                                drawRect(
-                                    brush =
-                                        Brush.radialGradient(
-                                            colors = listOf(detailPalette.secondaryGlow.copy(alpha = 0.24f), Color.Transparent),
-                                            center = Offset(size.width * 0.16f, size.height * 0.68f),
-                                            radius = size.width * 0.88f,
-                                        ),
-                                )
-                                drawRect(
-                                    brush =
-                                        Brush.radialGradient(
-                                            colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.18f), Color.Transparent),
-                                            center = Offset(size.width * 0.86f, size.height * 0.84f),
-                                            radius = size.width * 0.80f,
-                                        ),
-                                )
+                            .drawWithCache {
+                                val baseColor = detailPalette.baseColor
+                                val primaryGlow1 =
+                                    Brush.radialGradient(
+                                        colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.34f), Color.Transparent),
+                                        center = Offset(size.width * 0.50f, size.width * 0.92f),
+                                        radius = (size.width * 0.98f).coerceAtLeast(1f),
+                                    )
+                                val secondaryGlow =
+                                    Brush.radialGradient(
+                                        colors = listOf(detailPalette.secondaryGlow.copy(alpha = 0.24f), Color.Transparent),
+                                        center = Offset(size.width * 0.16f, size.height * 0.68f),
+                                        radius = (size.width * 0.88f).coerceAtLeast(1f),
+                                    )
+                                val primaryGlow2 =
+                                    Brush.radialGradient(
+                                        colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.18f), Color.Transparent),
+                                        center = Offset(size.width * 0.86f, size.height * 0.84f),
+                                        radius = (size.width * 0.80f).coerceAtLeast(1f),
+                                    )
+                                onDrawBehind {
+                                    drawRect(baseColor)
+                                    drawRect(brush = primaryGlow1)
+                                    drawRect(brush = secondaryGlow)
+                                    drawRect(brush = primaryGlow2)
+                                }
                             },
                 )
             }
@@ -601,10 +633,16 @@ fun VibraPlayerSheet(
                 remember(metadata.thumbnailUrl, fadingUrl) {
                     listOfNotNull(metadata.thumbnailUrl, fadingUrl?.takeIf { it != metadata.thumbnailUrl })
                 }
+            val activeLayerList =
+                activeUrls.map { layerUrl ->
+                    key(layerUrl) { rememberGraphicsLayer() }
+                }
             val artworkLayers =
-                LinkedHashMap<String, GraphicsLayer>(activeUrls.size).apply {
-                    activeUrls.forEach { layerUrl ->
-                        key(layerUrl) { put(layerUrl, rememberGraphicsLayer()) }
+                remember(activeUrls, activeLayerList) {
+                    LinkedHashMap<String, GraphicsLayer>(activeUrls.size).apply {
+                        activeUrls.forEachIndexed { index, layerUrl ->
+                            put(layerUrl, activeLayerList[index])
+                        }
                     }
                 }
             val artworkFlight = remember { PlayerArtworkFlight() }
@@ -709,12 +747,16 @@ fun VibraPlayerSheet(
                     label = "autoDjCanvasFade",
                 )
             val canvasDjAlpha = { canvasDjAlphaState.value }
+            val scaledPlayerTitleSize =
+                app.vibra.ui.theme.VibraDynamicType
+                    .scaled(VibraTextStyles.PlayerTitle, density.fontScale)
+                    .fontSize.value
             val titleFlight =
                 TitleFlight(
                     miniText = miniText,
                     slot = { titleSlot?.takeIf { !landscape } },
                     progress = { sheet.progress.coerceIn(0f, 1f) },
-                    scale = VibraTextStyles.PlayerTitle.fontSize.value / MaterialTheme.typography.titleMedium.fontSize.value,
+                    scale = scaledPlayerTitleSize / MaterialTheme.typography.titleMedium.fontSize.value,
                 )
             val playerDragAllowed = { !queueSheet.isOpenOrOpening && !lyricsVisible }
             // Under the sleep timer the whole player softens a little (see SleepTimerOverlay). Each
@@ -751,18 +793,15 @@ fun VibraPlayerSheet(
                             onDragStopped = { velocity -> if (playerDragAllowed()) sheet.settle(velocity) },
                         ),
             ) {
-                // Layer P0b: Cover / Video / Portrait Canvas / AutoDJ / Overlay dim captured into
-                // playerHazeState so all foreground Player, Queue, and Lyrics glass controls blur it live.
+                // Layer P0b: Cover / Video / Portrait Canvas / AutoDJ / Overlay dim captured ONCE
+                // into playerSharedBlur so all foreground Player & Lyrics controls share 1 blurred pass.
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .then(
-                                if (sheet.isOpenOrOpening) {
-                                    Modifier.hazeSource(state = playerHazeState, zIndex = 1f)
-                                } else {
-                                    Modifier
-                                },
+                            .vibraSharedBlurSource(
+                                layer = playerSharedBlur,
+                                enabled = { sheet.isOpenOrOpening && playerChromeBlurEnabled },
                             ),
                 ) {
                 ArtworkFlightScene(
@@ -883,8 +922,8 @@ fun VibraPlayerSheet(
                             CanvasSurface(
                                 canvas = fullCanvas,
                                 portrait = true,
-                                // Runs while its decoder is kept (see CanvasVideo): a frame is ready when the player reopens.
-                                active = { videoAllowed() && canvasDjAlpha() > 0.01f },
+                                // Pause decoder immediately when player closes (while keeping decoder warm until park delay).
+                                active = { sheet.isOpenOrOpening && videoAllowed() && canvasDjAlpha() > 0.01f },
                                 prepareWhen = { videoPrepare() },
                                 // The scene already hides everything while the cookie is the mini-player.
                                 visibility = { (if (unifiedFlight) 1f else videoVisibility()) * canvasDjAlpha() },
@@ -907,6 +946,7 @@ fun VibraPlayerSheet(
                             backdropBaker = backdropBaker,
                             outgoingAccent = autoDjOutgoingAccent,
                             incomingAccent = autoDjIncomingAccent,
+                            screenCorners = screenCornerPixels,
                             visibility = { ((sheet.progress - 0.5f) / 0.5f).coerceIn(0f, 1f) * (1f - overlayMode()) },
                             timerBlurRadius = timerBlurRadius,
                         )
@@ -1007,6 +1047,10 @@ fun VibraPlayerSheet(
 
             // Bottom row (Shuffle · Up next pill · Repeat), visible on the main Player screen.
             if (!landscape) {
+                val bottomRowGlassEnabled by
+                    remember(queueSheet, lyricsState) {
+                        derivedStateOf { maxOf(lyricsState.value, queueSheet.progress) < 0.98f }
+                    }
                 PlayerBottomRow(
                     nowPlaying = nowPlaying,
                     connection = connection,
@@ -1015,6 +1059,7 @@ fun VibraPlayerSheet(
                         lyricsVisible = false
                         queueSheet.expand()
                     },
+                    glassBlurEnabled = bottomRowGlassEnabled,
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -1285,7 +1330,12 @@ private fun FlyingCover(
                 RoundedPolygon.rectangle(width = 1f, height = 1f, centerX = 0.5f, centerY = 0.5f, rounding = CornerRounding(rounding)),
             )
         }
-    val finalShape = if (fullBleed) RectangleShape else RoundedCornerShape(coverCorner)
+    val finalShape =
+        if (fullBleed) {
+            RectangleShape
+        } else {
+            remember(coverCorner) { app.vibra.ui.theme.ContinuousRoundedCornerShape(coverCorner) }
+        }
     val coverCrop = rememberCoverCrop(url)
 
     Box(
@@ -1315,19 +1365,22 @@ private fun FlyingCover(
                     // Opening the lyrics, the cover stays put and blurs into its own backdrop
                     // (moving and fading it over the backdrop's copy looked like a ghost).
                     val l = lyrics()
-                    if (fullBleed && l > 0.01f) {
-                        val radius = l * LyricsCoverBlur.toPx()
-                        renderEffect = BlurEffect(radius, radius)
-                    }
+                    renderEffect =
+                        if (fullBleed && l > 0.01f) {
+                            cachedDetailBlurEffect(l * LyricsCoverBlur.toPx())
+                        } else {
+                            null
+                        }
                     alpha = if (fullBleed) 1f - ((l - 0.6f) / 0.4f).coerceIn(0f, 1f) else 1f - l
                     if (!fullBleed) shadowElevation = 18.dp.toPx() * p
                 }.then(
                     // As the cover lands its top and bottom dissolve into the backdrop, which
                     // continues the cover (CoverExtension) — one image, not two.
-                    if (fullBleed) Modifier.coverEdgeFade(
-                        edge = { if (unifiedSurface()) 1f else 1f - progress() },
+                    // Skip the Offscreen DstIn wrapper when UnifiedCoverField owns rendering (unifiedSurface).
+                    if (fullBleed && !unifiedSurface()) Modifier.coverEdgeFade(
+                        edge = { 1f - progress() },
                         bottomScrim = {
-                            val unified = if (unifiedSurface()) 1f else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                            val unified = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                                 smoothstep((progress() - 0.85f) / 0.15f) else 0f
                             (coverCrop?.bottomScrim ?: 0f) * (1f - unified)
                         },
@@ -1358,7 +1411,7 @@ private fun FlyingCover(
                         }
                     }
                     val unified = if (unifiedSurface()) 1f else if (fullBleed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) smoothstep((progress() - 0.85f) / 0.15f) else 0f
-                    if (unified < 1f) {
+                    if (unified < 0.999f) {
                         if (unified > 0f) {
                             fadePaint.alpha = 1f - unified
                             drawContext.canvas.saveLayer(Rect(Offset.Zero, drawnSize), fadePaint)
@@ -1391,7 +1444,7 @@ private fun FlyingCover(
                                         val a = fadingAlpha()
                                         alpha = a
                                         val radius = (1f - a) * CrossfadeBlur.toPx()
-                                        if (radius > 0.5f) renderEffect = BlurEffect(radius, radius)
+                                        renderEffect = cachedDetailBlurEffect(radius)
                                     }
                                 } else {
                                     Modifier
@@ -1474,7 +1527,7 @@ private fun PlayerContent(
             if (!landscape) translationY += overlayMode() * ControlsSink.toPx()
         }
 
-    val maxTitleBlurPx = with(density) { 6.dp.toPx() }
+    val layoutDirection = LocalLayoutDirection.current
     val motionAllowed = ambientMotionAllowed
     val title: @Composable () -> Unit = {
         val statusTopPx = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat() }
@@ -1487,7 +1540,11 @@ private fun PlayerContent(
                     val l = lyricsProgress().coerceIn(0f, 1f)
                     val q = queueProgress().coerceIn(0f, 1f)
                     if (slot == null) {
-                        alpha = if (landscape) 1f else 0f
+                        alpha = if (landscape || titleFlight.progress() >= 0.99f) 1f else 0f
+                        translationX = 0f
+                        translationY = 0f
+                        scaleX = 1f
+                        scaleY = 1f
                         return@graphicsLayer
                     }
                     val rest = 1f - titleFlight.progress()
@@ -1531,57 +1588,118 @@ private fun PlayerContent(
             val inTitle = renderedDj.incomingTitle.ifBlank { metadata.title }
             val inArtists = renderedDj.incomingArtists.ifEmpty { metadata.artists }
             val incomingInteractive = metadata.id == renderedDj.incomingMediaId
-            Box(modifier = baseTitleModifier.fillMaxWidth()) {
+            val sameTitle = outTitle == inTitle
+            val sameArtists =
+                outArtists.size == inArtists.size &&
+                    outArtists.indices.all { i -> outArtists[i].name == inArtists[i].name }
+            val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+
+            if (sameTitle && sameArtists) {
                 PlayerTitleBlock(
-                    title = outTitle,
-                    artists = outArtists,
+                    title = metadata.title,
+                    artists = metadata.artists,
                     navController = navController,
                     sheet = sheet,
-                    interactive = !incomingInteractive,
-                    modifier =
-                        Modifier
-                            .zIndex(if (incomingInteractive) 0f else 1f)
-                            .graphicsLayer {
-                                val t =
-                                    AutoDjTransitionKinematics
-                                        .sample(
-                                            progress = autoDjController.progress.value,
+                    modifier = baseTitleModifier,
+                )
+            } else {
+                // Option A: Deck-synced horizontal masked glide with staggered Title -> Artist handoff.
+                // Clipped cleanly to slot bounds so ±22 dp horizontal motion never bleeds into margins,
+                // and skips artist animation when both consecutive tracks share the exact same artist(s).
+                Box(modifier = baseTitleModifier.fillMaxWidth().clipToBounds()) {
+                    PlayerTitleBlock(
+                        title = outTitle,
+                        artists = outArtists,
+                        navController = navController,
+                        sheet = sheet,
+                        interactive = !incomingInteractive,
+                        modifier = Modifier.zIndex(if (incomingInteractive) 0f else 1f),
+                        titleModifier =
+                            Modifier.graphicsLayer {
+                                if (sameTitle) {
+                                    alpha = if (incomingInteractive) 0f else 1f
+                                    return@graphicsLayer
+                                }
+                                val line =
+                                    autoDjController
+                                        .sampleFrame(
                                             durationMs = renderedDj.durationMs,
                                             floatAmpFraction = 0f,
-                                        ).outgoingTitle
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                alpha = t.alpha
-                                translationY = t.translationYDp.dp.toPx()
-                                scaleX = t.scale
-                                scaleY = t.scale
-                                renderEffect = if (motionAllowed) timerBlurEffect(t.blurFraction * maxTitleBlurPx) else null
+                                        ).outgoingTitle.title
+                                transformOrigin = TransformOrigin(if (rtlSign > 0f) 0f else 1f, 0.5f)
+                                alpha = line.alpha
+                                translationX = if (motionAllowed) line.translationXDp.dp.toPx() * rtlSign else 0f
+                                val scLine = if (motionAllowed) line.scale else 1f
+                                scaleX = scLine
+                                scaleY = scLine
                             },
-                )
-                PlayerTitleBlock(
-                    title = inTitle,
-                    artists = inArtists,
-                    navController = navController,
-                    sheet = sheet,
-                    interactive = incomingInteractive,
-                    modifier =
-                        Modifier
-                            .zIndex(if (incomingInteractive) 1f else 0f)
-                            .graphicsLayer {
-                                val t =
-                                    AutoDjTransitionKinematics
-                                        .sample(
-                                            progress = autoDjController.progress.value,
+                        artistModifier =
+                            Modifier.graphicsLayer {
+                                if (sameArtists) {
+                                    alpha = if (incomingInteractive) 0f else 1f
+                                    return@graphicsLayer
+                                }
+                                val line =
+                                    autoDjController
+                                        .sampleFrame(
                                             durationMs = renderedDj.durationMs,
                                             floatAmpFraction = 0f,
-                                        ).incomingTitle
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                alpha = t.alpha
-                                translationY = t.translationYDp.dp.toPx()
-                                scaleX = t.scale
-                                scaleY = t.scale
-                                renderEffect = if (motionAllowed) timerBlurEffect(t.blurFraction * maxTitleBlurPx) else null
+                                        ).outgoingTitle.artist
+                                transformOrigin = TransformOrigin(if (rtlSign > 0f) 0f else 1f, 0.5f)
+                                alpha = line.alpha
+                                translationX = if (motionAllowed) line.translationXDp.dp.toPx() * rtlSign else 0f
+                                val scLine = if (motionAllowed) line.scale else 1f
+                                scaleX = scLine
+                                scaleY = scLine
                             },
-                )
+                    )
+                    PlayerTitleBlock(
+                        title = inTitle,
+                        artists = inArtists,
+                        navController = navController,
+                        sheet = sheet,
+                        interactive = incomingInteractive,
+                        modifier = Modifier.zIndex(if (incomingInteractive) 1f else 0f),
+                        titleModifier =
+                            Modifier.graphicsLayer {
+                                if (sameTitle) {
+                                    alpha = if (incomingInteractive) 1f else 0f
+                                    return@graphicsLayer
+                                }
+                                val line =
+                                    autoDjController
+                                        .sampleFrame(
+                                            durationMs = renderedDj.durationMs,
+                                            floatAmpFraction = 0f,
+                                        ).incomingTitle.title
+                                transformOrigin = TransformOrigin(if (rtlSign > 0f) 0f else 1f, 0.5f)
+                                alpha = line.alpha
+                                translationX = if (motionAllowed) line.translationXDp.dp.toPx() * rtlSign else 0f
+                                val scLine = if (motionAllowed) line.scale else 1f
+                                scaleX = scLine
+                                scaleY = scLine
+                            },
+                        artistModifier =
+                            Modifier.graphicsLayer {
+                                if (sameArtists) {
+                                    alpha = if (incomingInteractive) 1f else 0f
+                                    return@graphicsLayer
+                                }
+                                val line =
+                                    autoDjController
+                                        .sampleFrame(
+                                            durationMs = renderedDj.durationMs,
+                                            floatAmpFraction = 0f,
+                                        ).incomingTitle.artist
+                                transformOrigin = TransformOrigin(if (rtlSign > 0f) 0f else 1f, 0.5f)
+                                alpha = line.alpha
+                                translationX = if (motionAllowed) line.translationXDp.dp.toPx() * rtlSign else 0f
+                                val scLine = if (motionAllowed) line.scale else 1f
+                                scaleX = scLine
+                                scaleY = scLine
+                            },
+                    )
+                }
             }
         } else {
             PlayerTitleBlock(
@@ -1593,32 +1711,38 @@ private fun PlayerContent(
             )
         }
     }
+    val showLyricsPreview by app.vibra.domain.settings.rememberVibraSetting(
+        moe.rukamori.archivetune.constants.ShowLyricsKey,
+        defaultValue = true,
+    )
     val lyricsPreview: @Composable () -> Unit = {
-        LiveLyricsPreviewRow(
-            metadata = metadata,
-            connection = connection,
-            active = { sheet.isOpenOrOpening && overlayMode() < 0.05f },
-            onClick = onShowLyrics,
-            topSpacing = if (landscape) 4.dp else 6.dp,
-            modifier =
-                Modifier.graphicsLayer {
-                    val l = lyricsProgress().coerceIn(0f, 1f)
-                    val q = queueProgress().coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(0f, 0.5f)
-                    if (l > 0.001f) {
-                        // Lyrics opening: the inline preview bar expands & rises into the active verse.
-                        val eased = smootherstep(l)
-                        val sc = lerp(1f, 1.32f, eased)
-                        scaleX = sc
-                        scaleY = sc
-                        translationY = -eased * 136.dp.toPx()
-                        alpha = contentAlpha() * (1f - smootherstep(((l - 0.14f) / 0.36f).coerceIn(0f, 1f)))
-                    } else {
-                        alpha = contentAlpha() * (1f - q * 2.2f).coerceIn(0f, 1f)
-                        translationY = -q * 24.dp.toPx()
-                    }
-                },
-        )
+        if (showLyricsPreview) {
+            LiveLyricsPreviewRow(
+                metadata = metadata,
+                connection = connection,
+                active = { sheet.isOpenOrOpening && overlayMode() < 0.05f },
+                onClick = onShowLyrics,
+                topSpacing = if (landscape) 4.dp else 6.dp,
+                modifier =
+                    Modifier.graphicsLayer {
+                        val l = lyricsProgress().coerceIn(0f, 1f)
+                        val q = queueProgress().coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        if (l > 0.001f) {
+                            // Lyrics opening: the inline preview bar expands & rises into the active verse.
+                            val eased = smootherstep(l)
+                            val sc = lerp(1f, 1.32f, eased)
+                            scaleX = sc
+                            scaleY = sc
+                            translationY = -eased * 136.dp.toPx()
+                            alpha = contentAlpha() * (1f - smootherstep(((l - 0.14f) / 0.36f).coerceIn(0f, 1f)))
+                        } else {
+                            alpha = contentAlpha() * (1f - q * 2.2f).coerceIn(0f, 1f)
+                            translationY = -q * 24.dp.toPx()
+                        }
+                    },
+            )
+        }
     }
     val controls: @Composable ColumnScope.() -> Unit = {
         PlayerControls(
@@ -1904,14 +2028,16 @@ private fun PlayerTitleBlock(
     sheet: LiquidSheetState,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
+    titleModifier: Modifier = Modifier,
+    artistModifier: Modifier = Modifier,
 ) {
     val palette = LocalPlayerPalette.current
     Column(modifier = modifier.fillMaxWidth()) {
         VibraMarquee(
             text = title,
-            style = VibraTextStyles.PlayerTitle,
+            style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.PlayerTitle, LocalDensity.current.fontScale),
             color = palette.onBackdrop,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = titleModifier.fillMaxWidth(),
             // Closing, it is drawn back to its start before it cross-fades into the mini-player
             // text, which rests there.
             paused = { !sheet.isExpanded },
@@ -1920,6 +2046,7 @@ private fun PlayerTitleBlock(
         PlayerArtists(
             artists = artists,
             interactive = interactive,
+            modifier = artistModifier,
             onArtist = { id ->
                 sheet.collapse()
                 navController.navigateToArtist(id)
@@ -1933,6 +2060,7 @@ private fun PlayerTitleBlock(
 private fun PlayerArtists(
     artists: List<MediaMetadata.Artist>,
     onArtist: (String) -> Unit,
+    modifier: Modifier = Modifier,
     interactive: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
@@ -1969,10 +2097,11 @@ private fun PlayerArtists(
         }
     Text(
         text = text,
-        style = VibraTextStyles.PlayerArtist,
+        style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.PlayerArtist, LocalDensity.current.fontScale),
         color = palette.onBackdropMuted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
     )
 }
 
@@ -2113,6 +2242,7 @@ private fun PlayerControls(
             containerBrushProvider = autoDjAccentBrushProvider,
             contentColor = accent.on,
             morphToCircleWhenPaused = true,
+            spinActive = shown,
         )
         SkipButton(
             icon = VibraIcons.RewindForward,
@@ -2251,6 +2381,7 @@ private fun PlayerBottomRow(
     queueSheet: LiquidSheetState,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    glassBlurEnabled: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
     val queueRows by connection.queueRows.collectAsStateWithLifecycle()
@@ -2293,6 +2424,7 @@ private fun PlayerBottomRow(
             active = nowPlaying.shuffleEnabled,
             size = 54.dp,
             iconSize = 22.dp,
+            useRealBlur = glassBlurEnabled,
             onClick = {
                 val enable = !nowPlaying.shuffleEnabled
                 haptics.toggle(on = enable)
@@ -2305,6 +2437,7 @@ private fun PlayerBottomRow(
             onClick = {
                 if (queueSheet.isExpanded) queueSheet.collapse() else onOpenQueue()
             },
+            useRealBlur = glassBlurEnabled,
             modifier = Modifier.weight(1f),
         )
         PlayerCircleButton(
@@ -2313,6 +2446,7 @@ private fun PlayerBottomRow(
             active = nowPlaying.repeatMode != REPEAT_MODE_OFF,
             size = 54.dp,
             iconSize = 22.dp,
+            useRealBlur = glassBlurEnabled,
             onClick = {
                 haptics.tick()
                 connection.toggleRepeatMode()

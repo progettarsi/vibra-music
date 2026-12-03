@@ -61,7 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -159,8 +159,14 @@ fun LyricsScreen(
     val (enableHapticFeedback) = rememberPreference(EnableHapticFeedbackKey, true)
     val lyricsMode = LyricsMode.ENHANCED
     val saveLegacy = rememberLegacyLyricsCardSaver()
-    // Vibra: one fixed design on the cover's colour field, like the player.
-    val accent = rememberPlayerAccent(mediaMetadata.thumbnailUrl)
+    val embedded = embeddedControlsInset != null
+    // Vibra: reuse the Player's already-extracted accent when embedded instead of running a duplicate palette job.
+    val accent =
+        if (embedded) {
+            app.vibra.ui.player.LocalPlayerAccent.current
+        } else {
+            rememberPlayerAccent(mediaMetadata.thumbnailUrl)
+        }
 
     val hapticClick =
         remember(enableHapticFeedback, view) {
@@ -222,13 +228,16 @@ fun LyricsScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner, player, playbackState, mediaMetadata.id) {
+    LaunchedEffect(lifecycleOwner, player, playbackState, mediaMetadata.id, embedded, isPlaying) {
         if (playbackState != STATE_READY && playbackState != STATE_BUFFERING) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            positionState.longValue = player.currentPosition.coerceAtLeast(0L)
+            durationState.longValue = player.duration
+            if (embedded || !isPlaying) return@repeatOnLifecycle
             while (isActive) {
+                delay(250)
                 positionState.longValue = player.currentPosition.coerceAtLeast(0L)
                 durationState.longValue = player.duration
-                delay(250)
             }
         }
     }
@@ -309,7 +318,6 @@ fun LyricsScreen(
     BackHandler(enabled = showLiveSyncOffset) { showLiveSyncOffset = false }
     BackHandler(enabled = backHandlerEnabled && !showLiveSyncOffset, onBack = onBackClick)
 
-    val embedded = embeddedControlsInset != null
     Box(
         modifier =
             if (embedded) {
@@ -458,18 +466,21 @@ private fun LyricsPane(
         lyricsListModifier =
             Modifier
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush =
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                EdgeFade to Color.Black,
-                                1f - EdgeFade to Color.Black,
-                                1f to Color.Transparent,
-                            ),
-                        blendMode = BlendMode.DstIn,
-                    )
+                .drawWithCache {
+                    val edgeMask =
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            EdgeFade to Color.Black,
+                            1f - EdgeFade to Color.Black,
+                            1f to Color.Transparent,
+                        )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = edgeMask,
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
                 }.padding(horizontal = VibraDimens.Gutter),
         textColor = Color.White,
     )

@@ -5,106 +5,75 @@
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
  */
 
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-
 package moe.rukamori.archivetune.ui.screens.settings
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import app.vibra.ui.motion.VibraFilledTonalIconButton as FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import app.vibra.ui.components.VibraBottomSheet
 import app.vibra.ui.components.VibraDialogButton
-import app.vibra.ui.components.VibraFieldShape
-import app.vibra.ui.components.vibraTextFieldColors
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
+import app.vibra.ui.settings.VibraSettingsCard
+import app.vibra.ui.settings.VibraSettingsInfoBanner
+import app.vibra.ui.settings.VibraSettingsModalSheet
+import app.vibra.ui.settings.VibraSettingsOption
+import app.vibra.ui.settings.VibraSettingsRadioRow
+import app.vibra.ui.settings.VibraSettingsRow
+import app.vibra.ui.settings.VibraSettingsScaffold
+import app.vibra.ui.settings.VibraSettingsSectionHeader
+import app.vibra.ui.settings.VibraSettingsSingleChoiceDialog
+import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraTheme
 import com.google.common.collect.ImmutableList
-import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ai.AiModelOption
 import moe.rukamori.archivetune.constants.AiApiValidationStatus
 import moe.rukamori.archivetune.constants.AiProvider
-import moe.rukamori.archivetune.ui.component.DefaultDialog
-import moe.rukamori.archivetune.ui.component.IconButton
-import moe.rukamori.archivetune.ui.component.ListPreference
-import moe.rukamori.archivetune.ui.component.PreferenceEntry
-import moe.rukamori.archivetune.ui.component.PreferenceGroup
-import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.viewmodels.AiIntegrationSettingsScreenState
-import moe.rukamori.archivetune.viewmodels.AiIntegrationSettingsUiModel
 import moe.rukamori.archivetune.viewmodels.AiIntegrationSettingsViewModel
 import moe.rukamori.archivetune.viewmodels.AiSettingsEditorField
 import moe.rukamori.archivetune.viewmodels.AiSettingsEditorUiModel
-
-private enum class TestApiVisualState { Idle, Testing, Success, Failed }
 
 private val AiProviderOptions =
     ImmutableList.of(
@@ -122,6 +91,7 @@ fun AiIntegrationSettings(
 ) {
     val context = LocalContext.current
     val screenState by viewModel.state.collectAsStateWithLifecycle()
+    var showProviderDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(viewModel, context) {
         viewModel.events.collect { messageResId ->
@@ -129,245 +99,233 @@ fun AiIntegrationSettings(
         }
     }
 
-    androidx.compose.material3.Scaffold(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background, topBar = { AiIntegrationTopAppBar(navController) }) { padding ->
-        Box(Modifier.padding(top = padding.calculateTopPadding())) {
-    when (val state = screenState) {
-        AiIntegrationSettingsScreenState.Loading -> AiIntegrationLoadingState()
-        AiIntegrationSettingsScreenState.Empty -> Unit
-        is AiIntegrationSettingsScreenState.Error -> AiIntegrationErrorState(state.messageResId)
-        is AiIntegrationSettingsScreenState.Success -> {
-            AiIntegrationSettingsContent(
-                model = state.model,
-                onProviderSelected = viewModel::selectProvider,
-                onOpenEditor = viewModel::openEditor,
-                onEditorValueChange = viewModel::updateEditorValue,
-                onDismissEditor = viewModel::dismissEditor,
-                onSaveEditor = viewModel::saveEditor,
-                onOpenModelPicker = viewModel::openModelPicker,
-                onDismissModelPicker = viewModel::dismissModelPicker,
-                onModelSearchQueryChange = viewModel::updateModelSearchQuery,
-                onModelSelected = viewModel::selectModel,
-                onFetchModels = viewModel::fetchModels,
-                onTestApi = viewModel::testApi,
-                onDismissApiTestError = viewModel::dismissApiTestError,
-            )
-        }
-    }
-        }
+    val successModel = (screenState as? AiIntegrationSettingsScreenState.Success)?.model
+
+    if (showProviderDialog && successModel != null) {
+        val providerOptions =
+            AiProviderOptions.map { provider ->
+                VibraSettingsOption(provider, provider.label())
+            }
+        VibraSettingsSingleChoiceDialog(
+            title = stringResource(R.string.ai_provider),
+            options = providerOptions,
+            selected = successModel.provider,
+            onSelect = viewModel::selectProvider,
+            onDismiss = { showProviderDialog = false },
+        )
     }
 
-}
-
-@Composable
-private fun AiIntegrationSettingsContent(
-    model: AiIntegrationSettingsUiModel,
-    onProviderSelected: (AiProvider) -> Unit,
-    onOpenEditor: (AiSettingsEditorField) -> Unit,
-    onEditorValueChange: (String) -> Unit,
-    onDismissEditor: () -> Unit,
-    onSaveEditor: () -> Unit,
-    onOpenModelPicker: () -> Unit,
-    onDismissModelPicker: () -> Unit,
-    onModelSearchQueryChange: (String) -> Unit,
-    onModelSelected: (String) -> Unit,
-    onFetchModels: () -> Unit,
-    onTestApi: () -> Unit,
-    onDismissApiTestError: () -> Unit,
-) {
-    model.apiTestError?.let { details ->
+    successModel?.apiTestError?.let { details ->
         AiApiTestErrorDialog(
             details = details,
-            onClose = onDismissApiTestError,
+            onClose = viewModel::dismissApiTestError,
         )
     }
 
-    if (model.editor.visible) {
+    if (successModel?.editor?.visible == true) {
         AiSettingsEditorDialog(
-            editor = model.editor,
-            onValueChange = onEditorValueChange,
-            onDismiss = onDismissEditor,
-            onSave = onSaveEditor,
+            editor = successModel.editor,
+            onValueChange = viewModel::updateEditorValue,
+            onDismiss = viewModel::dismissEditor,
+            onSave = viewModel::saveEditor,
         )
     }
 
-    Column(
-        Modifier
-            .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = SettingsDimensions.ScreenBottomPadding),
+    if (successModel?.modelPicker?.visible == true) {
+        AiModelPickerDialog(
+            selectedModel = successModel.selectedModel,
+            filteredModels = successModel.modelPicker.filteredModels,
+            searchQuery = successModel.modelPicker.searchQuery,
+            onSearchQueryChange = viewModel::updateModelSearchQuery,
+            onModelSelected = viewModel::selectModel,
+            onDismiss = viewModel::dismissModelPicker,
+        )
+    }
+
+    VibraSettingsScaffold(
+        title = stringResource(R.string.ai_integration),
+        onBack = navController::navigateUp,
     ) {
-
-
-        PreferenceGroup(title = stringResource(R.string.ai_provider_settings)) {
-            item {
-                ListPreference(
-                    title = { Text(stringResource(R.string.ai_provider)) },
-                    description = stringResource(R.string.ai_provider_desc),
-                    icon = { Icon(painterResource(R.drawable.auto_awesome), null) },
-                    selectedValue = model.provider,
-                    values = AiProviderOptions,
-                    valueText = { it.label() },
-                    onValueSelected = onProviderSelected,
-                )
-            }
-
-            item(visible = model.provider == AiProvider.CUSTOM) {
-                PreferenceEntry(
-                    title = { Text(stringResource(R.string.ai_custom_endpoint)) },
-                    description = model.customEndpoint,
-                    icon = { Icon(painterResource(R.drawable.website), null) },
-                    onClick = { onOpenEditor(AiSettingsEditorField.CUSTOM_ENDPOINT) },
-                )
-            }
-
-            item {
-                PreferenceEntry(
-                    title = { Text(stringResource(R.string.ai_api_key)) },
-                    description =
-                        if (model.apiKey.isBlank()) {
-                            stringResource(R.string.ai_api_key_missing)
-                        } else {
-                            stringResource(R.string.ai_api_key_configured)
-                        },
-                    icon = { Icon(painterResource(R.drawable.token), null) },
-                    onClick = { onOpenEditor(AiSettingsEditorField.API_KEY) },
-                    isEnabled = model.provider != AiProvider.NONE,
-                )
-            }
-
-            item(visible = model.provider != AiProvider.NONE && model.provider != AiProvider.CUSTOM) {
-                ModelPickerPreference(
-                    selectedModel = model.selectedModel,
-                    availableModels = model.availableModels,
-                    filteredModels = model.modelPicker.filteredModels,
-                    searchQuery = model.modelPicker.searchQuery,
-                    showSheet = model.modelPicker.visible,
-                    isFetching = model.isFetchingModels,
-                    isEnabled = model.canUseModelPicker,
-                    canFetch = model.canFetchModels,
-                    onShowSheet = onOpenModelPicker,
-                    onDismissSheet = onDismissModelPicker,
-                    onSearchQueryChange = onModelSearchQueryChange,
-                    onModelSelected = onModelSelected,
-                    onFetch = onFetchModels,
-                )
-            }
-
-            item(visible = model.provider == AiProvider.CUSTOM) {
-                PreferenceEntry(
-                    title = { Text(stringResource(R.string.ai_model)) },
-                    description = model.customModel,
-                    icon = { Icon(painterResource(R.drawable.auto_awesome), null) },
-                    onClick = { onOpenEditor(AiSettingsEditorField.CUSTOM_MODEL) },
-                )
-            }
-
-            item {
-                val testVisualState =
-                    when {
-                        model.isTesting -> TestApiVisualState.Testing
-                        model.validationStatus == AiApiValidationStatus.SUCCESS -> TestApiVisualState.Success
-                        model.validationStatus == AiApiValidationStatus.FAILED -> TestApiVisualState.Failed
-                        else -> TestApiVisualState.Idle
+        when (val state = screenState) {
+            AiIntegrationSettingsScreenState.Loading -> {
+                item(key = "ai_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VibraLoadingIndicator(modifier = Modifier.size(32.dp))
                     }
-                PreferenceEntry(
-                    title = { Text(stringResource(R.string.ai_test_api)) },
-                    icon = {
-                        AnimatedContent(
-                            targetState = testVisualState,
-                            transitionSpec = {
-                                (
-                                    scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)) +
-                                        fadeIn(tween(200))
-                                ) togetherWith
-                                    (scaleOut(tween(100)) + fadeOut(tween(100)))
-                            },
-                            label = "testApiIcon",
-                        ) { state ->
-                            when (state) {
-                                TestApiVisualState.Success -> {
-                                    Icon(painterResource(R.drawable.done), null)
-                                }
+                }
+            }
 
-                                TestApiVisualState.Failed -> {
-                                    Icon(painterResource(R.drawable.error), null, tint = MaterialTheme.colorScheme.error)
-                                }
+            AiIntegrationSettingsScreenState.Empty -> Unit
 
-                                else -> {
-                                    Icon(painterResource(R.drawable.sync), null)
-                                }
-                            }
+            is AiIntegrationSettingsScreenState.Error -> {
+                item(key = "ai_error") {
+                    VibraSettingsInfoBanner(
+                        text = stringResource(state.messageResId),
+                        isError = true,
+                    )
+                }
+            }
+
+            is AiIntegrationSettingsScreenState.Success -> {
+                val model = state.model
+
+                item(key = "ai_provider_section", contentType = "section") {
+                    val modelDescription =
+                        when {
+                            model.isFetchingModels && model.availableModels.isEmpty() ->
+                                stringResource(R.string.ai_model_loading)
+                            model.availableModels.isEmpty() && !model.canFetchModels ->
+                                stringResource(R.string.ai_model_api_key_required)
+                            model.availableModels.isEmpty() ->
+                                stringResource(R.string.ai_model_fetch_hint)
+                            model.selectedModel.isBlank() ->
+                                stringResource(R.string.ai_model_not_selected)
+                            else ->
+                                model.availableModels.firstOrNull { it.id == model.selectedModel }?.displayName
+                                    ?: model.selectedModel
                         }
-                    },
-                    content = {
-                        Spacer(Modifier.height(2.dp))
-                        AnimatedContent(
-                            targetState = testVisualState,
-                            transitionSpec = {
-                                (slideInVertically { -it } + fadeIn(tween(250))) togetherWith
-                                    (slideOutVertically { it } + fadeOut(tween(150)))
-                            },
-                            label = "testApiDesc",
-                        ) { state ->
-                            Text(
-                                text =
-                                    when (state) {
-                                        TestApiVisualState.Testing -> stringResource(R.string.ai_api_testing)
-                                        else -> model.validationStatus.label()
+                    VibraSettingsSectionHeader(
+                        title = stringResource(R.string.ai_provider_settings),
+                        topPadding = 2.dp,
+                    )
+                    VibraSettingsCard(hasLeadingIcons = true) {
+                        row {
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_provider),
+                                subtitle = stringResource(R.string.ai_provider_desc),
+                                value = model.provider.label(),
+                                iconRes = VibraIcons.Tuning,
+                                onClick = { showProviderDialog = true },
+                            )
+                        }
+                        row(visible = model.provider == AiProvider.CUSTOM) {
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_custom_endpoint),
+                                subtitle = model.customEndpoint.ifBlank { null },
+                                iconRes = VibraIcons.Radio,
+                                onClick = { viewModel.openEditor(AiSettingsEditorField.CUSTOM_ENDPOINT) },
+                            )
+                        }
+                        row {
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_api_key),
+                                subtitle =
+                                    if (model.apiKey.isBlank()) {
+                                        stringResource(R.string.ai_api_key_missing)
+                                    } else {
+                                        stringResource(R.string.ai_api_key_configured)
                                     },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color =
-                                    when (state) {
-                                        TestApiVisualState.Success -> MaterialTheme.colorScheme.primary
-                                        TestApiVisualState.Failed -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                iconRes = VibraIcons.ShieldOutline,
+                                enabled = model.provider != AiProvider.NONE,
+                                onClick = { viewModel.openEditor(AiSettingsEditorField.API_KEY) },
+                            )
+                        }
+                        row(visible = model.provider != AiProvider.NONE && model.provider != AiProvider.CUSTOM) {
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_model),
+                                subtitle = modelDescription,
+                                iconRes = VibraIcons.List,
+                                enabled = model.canUseModelPicker,
+                                showChevron = false,
+                                onClick =
+                                    if (model.canUseModelPicker && model.availableModels.isNotEmpty()) {
+                                        viewModel::openModelPicker
+                                    } else if (model.canFetchModels) {
+                                        viewModel::fetchModels
+                                    } else {
+                                        null
+                                    },
+                                trailing = {
+                                    if (model.isFetchingModels) {
+                                        VibraLoadingIndicator(modifier = Modifier.size(22.dp))
+                                    } else {
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(VibraTheme.colors.accent.copy(alpha = 0.08f))
+                                                    .clickable(
+                                                        enabled = model.canFetchModels,
+                                                        onClick = viewModel::fetchModels,
+                                                    ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(VibraIcons.Restart),
+                                                contentDescription = stringResource(R.string.ai_fetch_models),
+                                                tint =
+                                                    VibraTheme.colors.accent.copy(
+                                                        alpha = if (model.canFetchModels) 0.90f else 0.35f,
+                                                    ),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        row(visible = model.provider == AiProvider.CUSTOM) {
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_model),
+                                subtitle = model.customModel.ifBlank { null },
+                                iconRes = VibraIcons.List,
+                                onClick = { viewModel.openEditor(AiSettingsEditorField.CUSTOM_MODEL) },
+                            )
+                        }
+                        row {
+                            val testIcon =
+                                when {
+                                    model.validationStatus == AiApiValidationStatus.SUCCESS -> VibraIcons.Check
+                                    model.validationStatus == AiApiValidationStatus.FAILED -> VibraIcons.DangerTriangle
+                                    else -> VibraIcons.Restart
+                                }
+                            val statusText =
+                                if (model.isTesting) {
+                                    stringResource(R.string.ai_api_testing)
+                                } else {
+                                    model.validationStatus.label()
+                                }
+                            VibraSettingsRow(
+                                title = stringResource(R.string.ai_test_api),
+                                subtitle = statusText,
+                                iconRes = testIcon,
+                                titleColor =
+                                    if (model.validationStatus == AiApiValidationStatus.FAILED) {
+                                        VibraTheme.colors.danger
+                                    } else {
+                                        VibraTheme.colors.accent
+                                    },
+                                enabled = model.canTestApi,
+                                showChevron = false,
+                                onClick = viewModel::testApi,
+                                trailing =
+                                    if (model.isTesting) {
+                                        { VibraLoadingIndicator(modifier = Modifier.size(22.dp)) }
+                                    } else {
+                                        null
                                     },
                             )
                         }
-                        model.errorMessage?.let { message ->
-                            Spacer(Modifier.height(10.dp))
-                            AiErrorHintRow(message = message)
+                    }
+                }
+
+                model.errorMessage?.let { message ->
+                    item(key = "ai_error_banner") {
+                        Box(modifier = Modifier.padding(top = 12.dp)) {
+                            VibraSettingsInfoBanner(
+                                text = message,
+                                isError = true,
+                            )
                         }
-                    },
-                    trailingContent = {
-                        AnimatedContent(
-                            targetState = model.isTesting,
-                            transitionSpec = {
-                                (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(200))) togetherWith
-                                    (scaleOut(tween(150)) + fadeOut(tween(150)))
-                            },
-                            label = "testApiTrailing",
-                        ) { isTesting ->
-                            if (isTesting) {
-                                VibraLoadingIndicator(modifier = Modifier.size(24.dp))
-                            }
-                        }
-                    },
-                    onClick = onTestApi,
-                    isEnabled = model.canTestApi,
-                )
+                    }
+                }
             }
-        }
-
-        PreferenceGroup(title = stringResource(R.string.ai_translation_settings)) {
-
         }
     }
-}
-
-@Composable
-private fun AiIntegrationTopAppBar(navController: NavController) {
-    moe.rukamori.archivetune.ui.component.EnginePageTopBar(title = stringResource(R.string.ai_integration), navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = stringResource(R.string.back_button_desc),
-                )
-            }
-        })
 }
 
 @Composable
@@ -375,44 +333,36 @@ private fun AiApiTestErrorDialog(
     details: String,
     onClose: () -> Unit,
 ) {
-    val scrollState = rememberScrollState()
-    val dialogModifier = remember { Modifier.widthIn(max = 760.dp).fillMaxWidth() }
-    val detailsModifier = remember { Modifier.fillMaxWidth() }
-    val textModifier =
-        remember(scrollState) {
-            Modifier.verticalScroll(scrollState).padding(16.dp)
-        }
-
-    DefaultDialog(
+    val colors = VibraTheme.colors
+    VibraSettingsModalSheet(
+        id = "ai_api_test_error",
+        title = stringResource(R.string.ai_api_test_failed),
         onDismiss = onClose,
-        modifier = dialogModifier,
-        constrainContentHeight = true,
-        icon = {
-            Icon(
-                painter = painterResource(R.drawable.error),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(24.dp),
-            )
-        },
-        title = { Text(stringResource(R.string.ai_api_test_failed)) },
-        buttons = {
-            VibraDialogButton(primary = true, onClick = onClose, shapes = ButtonDefaults.shapes()) {
+        scrollable = true,
+        footer = {
+            VibraDialogButton(
+                primary = true,
+                onClick = onClose,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(stringResource(android.R.string.ok))
             }
         },
     ) {
-        Surface(
-            modifier = detailsModifier.weight(1f, fill = false),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(VibraSettingsTokens.InnerButtonShape)
+                    .background(colors.accent.copy(alpha = 0.06f), VibraSettingsTokens.InnerButtonShape)
+                    .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.InnerButtonShape)
+                    .padding(14.dp),
         ) {
-            SelectionContainer(modifier = textModifier) {
+            SelectionContainer {
                 Text(
                     text = details,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontFamily = FontFamily.Monospace,
+                    style = VibraSettingsTokens.RowSubtitleStyle.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.accent.copy(alpha = 0.88f),
                 )
             }
         }
@@ -433,12 +383,6 @@ private fun AiSettingsEditorDialog(
             AiSettingsEditorField.CUSTOM_ENDPOINT -> R.string.ai_custom_endpoint
             AiSettingsEditorField.CUSTOM_MODEL -> R.string.ai_model
         }
-    val iconResId =
-        when (field) {
-            AiSettingsEditorField.API_KEY -> R.drawable.token
-            AiSettingsEditorField.CUSTOM_ENDPOINT -> R.drawable.website
-            AiSettingsEditorField.CUSTOM_MODEL -> R.drawable.auto_awesome
-        }
     val visualTransformation =
         remember(field) {
             if (field == AiSettingsEditorField.API_KEY) {
@@ -447,84 +391,165 @@ private fun AiSettingsEditorDialog(
                 VisualTransformation.None
             }
         }
-    val keyboardOptions =
-        remember(field) {
-            KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                imeAction = ImeAction.Done,
-            )
-        }
 
-    DefaultDialog(
+    VibraSettingsModalSheet(
+        id = "ai_editor_${field.name}",
+        title = stringResource(titleResId),
         onDismiss = onDismiss,
-        icon = { Icon(painterResource(iconResId), contentDescription = null) },
-        title = { Text(stringResource(titleResId)) },
-        buttons = {
-            VibraDialogButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
-                Text(stringResource(android.R.string.cancel))
-            }
-            VibraDialogButton(
-                primary = true,
-                enabled = editor.canSave,
-                onClick = onSave,
-                shapes = ButtonDefaults.shapes(),
+        scrollable = false,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.save))
+                VibraDialogButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                VibraDialogButton(
+                    primary = true,
+                    enabled = editor.canSave,
+                    onClick = onSave,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.save))
+                }
             }
         },
     ) {
-        TextField(
-            shape = VibraFieldShape,
-            colors = vibraTextFieldColors(),
+        OutlinedTextField(
             value = editor.value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            minLines = 1,
-            maxLines = 1,
             isError = editor.errorMessageResId != null,
             visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
+            keyboardOptions =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Done,
+                ),
             label = { Text(stringResource(titleResId)) },
             supportingText =
-                if (editor.errorMessageResId != null) {
-                    { Text(stringResource(editor.errorMessageResId)) }
+                editor.errorMessageResId?.let { errRes ->
+                    {
+                        Text(
+                            text = stringResource(errRes),
+                            color = VibraTheme.colors.danger,
+                        )
+                    }
+                },
+            colors = vibraOutlinedTextFieldColors(),
+            shape = VibraSettingsTokens.InnerButtonShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun AiModelPickerDialog(
+    selectedModel: String,
+    filteredModels: ImmutableList<AiModelOption>,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onModelSelected: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VibraTheme.colors
+
+    VibraSettingsModalSheet(
+        id = "ai_model_picker",
+        title = stringResource(R.string.ai_model),
+        onDismiss = onDismiss,
+        scrollable = false,
+        footer = {
+            VibraDialogButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.ai_model_search),
+                    style = VibraSettingsTokens.RowValueStyle,
+                    color = colors.secondary,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(VibraIcons.Search),
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            trailingIcon =
+                if (searchQuery.isNotBlank()) {
+                    {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSearchQueryChange("") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Close),
+                                contentDescription = stringResource(R.string.clear),
+                                tint = colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 } else {
                     null
                 },
+            colors = vibraOutlinedTextFieldColors(),
+            shape = VibraSettingsTokens.InnerButtonShape,
+            modifier = Modifier.fillMaxWidth(),
         )
-    }
-}
 
-@Composable
-private fun AiIntegrationLoadingState() {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-        contentAlignment = Alignment.Center,
-    ) {
-        VibraLoadingIndicator()
-    }
-}
-
-@Composable
-private fun AiIntegrationErrorState(messageResId: Int) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = stringResource(messageResId),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.error,
-            textAlign = TextAlign.Center,
-        )
+        if (filteredModels.isEmpty()) {
+            Text(
+                text = stringResource(R.string.ai_model_no_results),
+                style = VibraSettingsTokens.RowSubtitleStyle,
+                color = colors.muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(VibraSettingsTokens.CardShape)
+                        .background(colors.surface, VibraSettingsTokens.CardShape)
+                        .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape),
+            ) {
+                items(
+                    items = filteredModels,
+                    key = { it.id },
+                    contentType = { "ai_model" },
+                ) { model ->
+                    VibraSettingsRadioRow(
+                        title = model.displayName,
+                        subtitle = if (model.displayName != model.id) model.id else null,
+                        selected = model.id == selectedModel,
+                        onClick = { onModelSelected(model.id) },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -545,223 +570,3 @@ private fun AiApiValidationStatus.label(): String =
         AiApiValidationStatus.SUCCESS -> stringResource(R.string.ai_api_status_success)
         AiApiValidationStatus.FAILED -> stringResource(R.string.ai_api_status_failed)
     }
-
-@Composable
-private fun AiErrorHintRow(message: String) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.large)
-                .background(MaterialTheme.colorScheme.errorContainer)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.error),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(20.dp),
-        )
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun ModelPickerPreference(
-    selectedModel: String,
-    availableModels: ImmutableList<AiModelOption>,
-    filteredModels: ImmutableList<AiModelOption>,
-    searchQuery: String,
-    showSheet: Boolean,
-    isFetching: Boolean,
-    isEnabled: Boolean,
-    canFetch: Boolean,
-    onShowSheet: () -> Unit,
-    onDismissSheet: () -> Unit,
-    onSearchQueryChange: (String) -> Unit,
-    onModelSelected: (String) -> Unit,
-    onFetch: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-
-    val description =
-        when {
-            isFetching && availableModels.isEmpty() -> stringResource(R.string.ai_model_loading)
-            availableModels.isEmpty() && !canFetch -> stringResource(R.string.ai_model_api_key_required)
-            availableModels.isEmpty() -> stringResource(R.string.ai_model_fetch_hint)
-            selectedModel.isBlank() -> stringResource(R.string.ai_model_not_selected)
-            else -> availableModels.firstOrNull { it.id == selectedModel }?.displayName ?: selectedModel
-        }
-
-    if (showSheet) {
-        VibraBottomSheet(
-            onDismissRequest = onDismissSheet,
-            sheetState = sheetState,
-        ) {
-            Text(
-                text = stringResource(R.string.ai_model),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                modifier =
-                    Modifier
-                        .padding(horizontal = 26.dp)
-                        .padding(top = 18.dp, bottom = 22.dp),
-            )
-            SearchBar(
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = searchQuery,
-                        onQueryChange = onSearchQueryChange,
-                        onSearch = {},
-                        expanded = false,
-                        onExpandedChange = {},
-                        placeholder = { Text(stringResource(R.string.ai_model_search)) },
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.search),
-                                contentDescription = null,
-                            )
-                        },
-                        trailingIcon =
-                            if (searchQuery.isNotBlank()) {
-                                {
-                                    androidx.compose.material3.IconButton(
-                                        onClick = { onSearchQueryChange("") },
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.close),
-                                            contentDescription = stringResource(R.string.clear),
-                                        )
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                    )
-                },
-                expanded = false,
-                onExpandedChange = {},
-                windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 26.dp)
-                        .padding(bottom = 18.dp),
-            ) {}
-            LazyColumn(
-                contentPadding = PaddingValues(start = 26.dp, end = 26.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 520.dp),
-            ) {
-                if (filteredModels.isEmpty()) {
-                    item(key = "empty", contentType = "empty") {
-                        Text(
-                            text = stringResource(R.string.ai_model_no_results),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 28.dp),
-                        )
-                    }
-                }
-                items(
-                    items = filteredModels,
-                    key = { it.id },
-                    contentType = { "model" },
-                ) { model ->
-                    val id = model.id
-                    val displayName = model.displayName
-                    val selected = id == selectedModel
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.extraLarge)
-                                .background(
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                ).selectable(
-                                    selected = selected,
-                                    role = Role.RadioButton,
-                                    onClick = { onModelSelected(id) },
-                                ).padding(horizontal = 24.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color =
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (displayName != id) {
-                                Text(
-                                    text = id,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color =
-                                        if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    PreferenceEntry(
-        title = { Text(stringResource(R.string.ai_model)) },
-        description = description,
-        icon = { Icon(painterResource(R.drawable.auto_awesome), null) },
-        trailingContent = {
-            if (isFetching) {
-                VibraLoadingIndicator(modifier = Modifier.size(24.dp))
-            } else {
-                FilledTonalIconButton(
-                    onClick = onFetch,
-                    enabled = canFetch,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.sync),
-                        contentDescription = stringResource(R.string.ai_fetch_models),
-                    )
-                }
-            }
-        },
-        onClick = if (isEnabled && availableModels.isNotEmpty()) onShowSheet else null,
-        isEnabled = isEnabled,
-    )
-}

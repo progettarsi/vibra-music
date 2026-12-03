@@ -710,6 +710,8 @@ enum class HomeStyle {
 }
 
 val HomeStyleKey = stringPreferencesKey("vibraHomeStyle")
+val HomeShowSectionTitlesKey = booleanPreferencesKey("vibraHomeShowSectionTitles")
+val HomeSeparatePodcastsKey = booleanPreferencesKey("vibraHomeSeparatePodcasts")
 
 enum class UpdateChannel {
     STABLE,

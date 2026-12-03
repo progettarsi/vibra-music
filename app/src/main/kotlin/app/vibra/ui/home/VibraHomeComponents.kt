@@ -26,18 +26,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -45,15 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -62,7 +52,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -116,42 +105,15 @@ data class HomeSongEntry(
 data class HomeMixEntry(
     val id: String,
     val label: String,
-    val color: Color,
-    val shapeKind: MixShapeKind,
+    val subtitle: String? = null,
+    val artworkUrl: String? = null,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
 )
 
-enum class MixShapeKind {
-    Cookie,
-    Sunny,
-    Burst,
-    Clover,
-    Flower,
-    Gem,
-    Puffy,
-}
-
-/** Curated vibrant palette for procedural Mix covers (distinct color per tile). */
-val MixVibrantPalette: List<Color> =
-    listOf(
-        Color(0xFFFF4D63), // Coral Red
-        Color(0xFF1DD960), // Emerald
-        Color(0xFF8A38F5), // Violet
-        Color(0xFF2F80ED), // Electric Blue
-        Color(0xFFFF7A2F), // Sunset Orange
-        Color(0xFFE91E8C), // Magenta
-        Color(0xFF00BFA5), // Teal
-        Color(0xFFF5A623), // Amber Gold
-        Color(0xFF6C5CE7), // Indigo
-        Color(0xFF00B8D4), // Cyan
-    )
-
 /**
- * 1:1 Figma "Large Grid" (Node 59499:7328):
- * Frosted glass container (radius 22 dp, padding 11 dp, gap 8 dp) containing:
- * - Left: 1 square VibraAlbumCover (compact = false, radius 11 dp, overlaid icon+title+artist)
- * - Right: 2x2 square/circular VibraAlbumCover tiles (compact = true, radius 11 dp)
+ * Editorial Collage (1 wide hero + 2 large squares):
+ * Zero outer glass box, zero perimeter borders, crisp legible titles on every release.
  */
 @Composable
 fun HomeLargeGridCard(
@@ -160,203 +122,102 @@ fun HomeLargeGridCard(
 ) {
     if (items.isEmpty()) return
     val hero = items.first()
-    val secondary = items.drop(1).take(4)
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val pair = items.drop(1).take(2)
 
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(11.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        VibraAlbumCover(
+        HomeEditorialCoverTile(
             title = hero.title,
             subtitle = hero.subtitle,
             artworkUrl = hero.artworkUrl,
             onClick = hero.onClick,
             onLongClick = hero.onLongClick,
             kind = hero.kind,
-            compact = false,
-            cornerRadius = 11.dp,
+            cornerRadius = 22.dp,
             titleSize = 21.sp,
-            titleWeight = FontWeight.Medium,
+            titleWeight = FontWeight.ExtraBold,
+            centeredTitle = true,
             fallbackIcon = hero.fallbackIcon,
-            modifier = Modifier.weight(1f),
+            aspectRatio = null,
+            modifier = Modifier.fillMaxWidth().height(164.dp),
         )
 
-        if (secondary.isNotEmpty()) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (pair.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GridSlot(secondary.getOrNull(0), Modifier.weight(1f))
-                    GridSlot(secondary.getOrNull(1), Modifier.weight(1f))
+                pair.forEach { card ->
+                    HomeEditorialCoverTile(
+                        title = card.title,
+                        artworkUrl = card.artworkUrl,
+                        onClick = card.onClick,
+                        onLongClick = card.onLongClick,
+                        kind = card.kind,
+                        cornerRadius = 22.dp,
+                        titleSize = 16.sp,
+                        titleWeight = FontWeight.Bold,
+                        fallbackIcon = card.fallbackIcon,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GridSlot(secondary.getOrNull(2), Modifier.weight(1f))
-                    GridSlot(secondary.getOrNull(3), Modifier.weight(1f))
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
     }
 }
 
-@Composable
-private fun GridSlot(
-    item: HomeMediaCard?,
-    modifier: Modifier = Modifier,
-) {
-    if (item != null) {
-        VibraAlbumCover(
-            title = item.title,
-            subtitle = item.subtitle,
-            artworkUrl = item.artworkUrl,
-            onClick = item.onClick,
-            onLongClick = item.onLongClick,
-            kind = item.kind,
-            compact = true,
-            cornerRadius = 11.dp,
-            fallbackIcon = item.fallbackIcon,
-            modifier = modifier,
-        )
-    } else {
-        Spacer(modifier = modifier.aspectRatio(1f))
-    }
-}
-
-private val HomeQuickGridInnerPadding = 10.dp
-
 /**
- * Song rows block:
- * - [framed] = true (default, e.g. Profile): unified frosted glass card (radius 22 dp, padding 7 dp).
- * - [framed] = false (Home): frameless rows with horizontal content inset matching
- *   [HomeQuickGridCard]'s inner tiles (10 dp inside the screen gutter) and open trailing space
- *   when [showDuration] = false.
+ * Horizontal Player-style Solid-Fade Song Cards:
+ * Each track is a sleek, zero-nested-frame horizontal card whose full-bleed left artwork melts
+ * cleanly into a rich dark tint (with automatic fallback to VIBRA base Noir for bright covers).
  */
 @Composable
 fun HomeSongsCard(
     songs: List<HomeSongEntry>,
     modifier: Modifier = Modifier,
-    artworkSize: Dp = 42.dp,
-    rowHeight: Dp = VibraDimens.RowHeight,
-    rowSpacing: Dp = 0.dp,
-    showDuration: Boolean = true,
-    framed: Boolean = true,
 ) {
     if (songs.isEmpty()) return
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
-    val thumbShape = remember(artworkSize) { RoundedCornerShape(if (artworkSize >= 52.dp) 13.dp else 12.dp) }
-    val containerMod =
-        if (framed) {
-            val outerPadding = if (rowSpacing > 0.dp) 9.dp else 7.dp
-            modifier
-                .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(outerPadding)
-        } else {
-            modifier.fillMaxWidth()
-        }
 
     Column(
-        modifier = containerMod,
-        verticalArrangement = Arrangement.spacedBy(rowSpacing),
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         songs.forEach { song ->
-            val haptics = rememberVibraHaptics()
-            val interactionSource = remember { MutableInteractionSource() }
-            val pressed by interactionSource.collectIsPressedAsState()
-            val rowShape = remember { RoundedCornerShape(15.dp) }
-            val rowStartPadding = if (framed) 10.dp else HomeQuickGridInnerPadding
-            val rowEndPadding =
-                when {
-                    !framed -> HomeQuickGridInnerPadding
-                    showDuration -> 10.dp
-                    else -> 20.dp
-                }
-
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(rowHeight)
-                        .combinedClickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.Button,
-                            expansionShape = rowShape,
-                            onClick = {
-                                haptics.press()
-                                song.onClick()
-                            },
-                            onLongClick =
-                                song.onLongClick?.let { long ->
-                                    {
-                                        haptics.longPress()
-                                        long()
-                                    }
-                                },
-                        ).clip(rowShape)
-                        .background(if (pressed) VibraNoir.TappedSurface else Color.Transparent)
-                        .padding(start = rowStartPadding, end = rowEndPadding),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (artworkSize >= 52.dp) 14.dp else 12.dp),
-            ) {
-                VibraArtwork(
-                    url = song.artworkUrl,
-                    shape = thumbShape,
-                    sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.music_note,
-                    modifier =
-                        Modifier
-                            .size(artworkSize)
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, thumbShape),
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = VibraNoir.Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    app.vibra.ui.components.VibraTrackSubtitleRow(
-                        subtitle = song.artist,
-                        songId = song.id,
-                        isExplicit = song.isExplicit,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                        color = VibraNoir.Secondary,
-                        badgeSize = 12.dp,
-                        explicitBadgeSize = 13.dp,
-                    )
-                }
-                if (showDuration && !song.duration.isNullOrBlank()) {
-                    Text(
-                        text = song.duration,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                        color = VibraNoir.Accent,
-                        maxLines = 1,
-                    )
-                }
-            }
+            HomeHorizontalFadeCard(
+                title = song.title,
+                subtitle = song.artist,
+                artworkUrl = song.artworkUrl,
+                onClick = song.onClick,
+                onLongClick = song.onLongClick,
+                height = 74.dp,
+                cornerRadius = 20.dp,
+                titleSize = 15.5.sp,
+                titleWeight = FontWeight.Bold,
+                fallbackIcon = R.drawable.music_note,
+                trailing =
+                    song.duration?.takeIf { it.isNotBlank() }?.let { dur ->
+                        {
+                            Text(
+                                text = dur,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                                color = VibraNoir.Accent.copy(alpha = 0.56f),
+                                maxLines = 1,
+                            )
+                        }
+                    },
+            )
         }
     }
 }
 
 /**
- * 1:1 Figma "Quick Grid" (Node 59439:16419) — Speed Dial mixing songs, albums, playlists & artists.
+ * 3×3 Quick Picks Speed-Dial grid (always pinned first right under "For You", no section title):
+ * Restores the crisp 3×3 grid inside a shadowed glass container with clean rounded tiles.
  */
 @Composable
 fun HomeQuickGridCard(
@@ -364,22 +225,25 @@ fun HomeQuickGridCard(
     modifier: Modifier = Modifier,
 ) {
     if (items.size < 3) return
-    val visible = items.take(9)
-    val rows = visible.chunked(3)
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val visible = remember(items) { items.take(9) }
+    val rows = remember(visible) { visible.chunked(3) }
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val cardShape = radii.glassCardShape
+    val tileRadius = radii.inset(radii.glassCard, 10.dp)
 
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
+                .vibraCardDropShadow(shape = cardShape, radius = 22.dp, offsetY = 8.dp, alpha = 0.68f)
                 .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(HomeQuickGridInnerPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 for (col in 0 until 3) {
                     val item = rowItems.getOrNull(col)
@@ -392,7 +256,7 @@ fun HomeQuickGridCard(
                             onLongClick = item.onLongClick,
                             kind = item.kind,
                             compact = false,
-                            cornerRadius = 12.dp,
+                            cornerRadius = tileRadius,
                             titleSize = 12.sp,
                             fallbackIcon = item.fallbackIcon,
                             modifier = Modifier.weight(1f),
@@ -407,10 +271,9 @@ fun HomeQuickGridCard(
 }
 
 /**
- * Procedural Mix Grid (1 + 2x2):
- * - Distinct vibrant background color per mix tile
- * - Pair of MD3 geometric shapes on left & right sides drawn with thin STROKE ONLY at 40% white opacity
- * - Centered crisp title; tap opens the playlist (long-press plays immediately)
+ * Editorial Mix & Radio Card:
+ * Distinct identity from Artist cards — pairs a tall Horizontal Player-fade Hero Mix Card
+ * (with direct Play pill) above 2 large square secondary mix cards, all with real drop shadows.
  */
 @Composable
 fun HomeMixGridCard(
@@ -418,182 +281,98 @@ fun HomeMixGridCard(
     secondary: List<HomeMixEntry>,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val pair = remember(secondary) { secondary.take(2) }
+    val playLabel = stringResource(R.string.play)
+    val mixEyebrow = stringResource(R.string.vibra_home_section_mixes)
 
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(11.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        MixTile(
-            entry = primary,
-            large = true,
-            modifier = Modifier.weight(1f),
-        )
-        if (secondary.isNotEmpty()) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+        HomeHorizontalFadeCard(
+            title = primary.label,
+            subtitle = primary.subtitle,
+            eyebrow = mixEyebrow,
+            artworkUrl = primary.artworkUrl,
+            onClick = primary.onClick,
+            onLongClick = primary.onLongClick,
+            height = 132.dp,
+            cornerRadius = 24.dp,
+            titleSize = 19.sp,
+            titleWeight = FontWeight.ExtraBold,
+            titleMaxLines = 2,
+            fallbackIcon = R.drawable.queue_music,
+            bottomAction = {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .background(VibraNoir.Accent)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    secondary.getOrNull(0)?.let { MixTile(it, large = false, Modifier.weight(1f)) }
-                        ?: Spacer(Modifier.weight(1f).aspectRatio(1f))
-                    secondary.getOrNull(1)?.let { MixTile(it, large = false, Modifier.weight(1f)) }
-                        ?: Spacer(Modifier.weight(1f).aspectRatio(1f))
+                    Icon(
+                        painter = painterResource(VibraIcons.Play),
+                        contentDescription = null,
+                        tint = VibraNoir.OnAccent,
+                        modifier = Modifier.size(11.dp),
+                    )
+                    Text(
+                        text = playLabel,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 14.sp,
+                            ),
+                        color = VibraNoir.OnAccent,
+                        maxLines = 1,
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    secondary.getOrNull(2)?.let { MixTile(it, large = false, Modifier.weight(1f)) }
-                        ?: Spacer(Modifier.weight(1f).aspectRatio(1f))
-                    secondary.getOrNull(3)?.let { MixTile(it, large = false, Modifier.weight(1f)) }
-                        ?: Spacer(Modifier.weight(1f).aspectRatio(1f))
+            },
+        )
+        if (pair.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                pair.forEach { entry ->
+                    HomeEditorialCoverTile(
+                        title = entry.label,
+                        artworkUrl = entry.artworkUrl,
+                        onClick = entry.onClick,
+                        onLongClick = entry.onLongClick,
+                        kind = MediaCardKind.Playlist,
+                        cornerRadius = 22.dp,
+                        titleSize = 16.sp,
+                        titleWeight = FontWeight.Bold,
+                        fallbackIcon = R.drawable.queue_music,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
     }
 }
 
-@Composable
-private fun MixTile(
-    entry: HomeMixEntry,
-    large: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val haptics = rememberVibraHaptics()
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "mixTileScale",
-    )
-    val tileShape = remember { RoundedCornerShape(12.dp) }
-    val motifShape: Shape =
-        when (entry.shapeKind) {
-            MixShapeKind.Cookie -> MaterialShapes.Cookie9Sided.toShape()
-            MixShapeKind.Sunny -> MaterialShapes.Sunny.toShape()
-            MixShapeKind.Burst -> MaterialShapes.SoftBurst.toShape()
-            MixShapeKind.Clover -> MaterialShapes.Clover4Leaf.toShape()
-            MixShapeKind.Flower -> MaterialShapes.Flower.toShape()
-            MixShapeKind.Gem -> MaterialShapes.Gem.toShape()
-            MixShapeKind.Puffy -> MaterialShapes.Puffy.toShape()
-        }
-
-    Box(
-        modifier =
-            modifier
-                .aspectRatio(1f)
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    expansionShape = tileShape,
-                    onClick = {
-                        haptics.press()
-                        entry.onClick()
-                    },
-                    onLongClick =
-                        entry.onLongClick?.let { long ->
-                            {
-                                haptics.longPress()
-                                long()
-                            }
-                        },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clip(tileShape)
-                .background(entry.color),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Subtle atmospheric depth glaze so white outlines & centered text pop vibrantly
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.44f)),
-                        ),
-                    ),
-        )
-
-        // Pair of MD3 shapes on left & right sides: STROKE ONLY (thin crisp outline) at 40% opacity
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val shapeDiam = size.minDimension * if (large) 0.78f else 0.84f
-                        val strokePx = (if (large) 2.2.dp else 1.6.dp).toPx()
-                        val outline = motifShape.createOutline(Size(shapeDiam, shapeDiam), layoutDirection, this)
-                        val strokeColor = Color.White.copy(alpha = 0.40f)
-                        val strokeStyle = Stroke(width = strokePx)
-                        onDrawBehind {
-                            withTransform({
-                                translate(left = -shapeDiam * 0.44f, top = (size.height - shapeDiam) * 0.5f - size.height * 0.12f)
-                                rotate(degrees = -14f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
-                            }) {
-                                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
-                            }
-                            withTransform({
-                                translate(left = size.width - shapeDiam * 0.56f, top = (size.height - shapeDiam) * 0.5f + size.height * 0.12f)
-                                rotate(degrees = 18f, pivot = Offset(shapeDiam * 0.5f, shapeDiam * 0.5f))
-                            }) {
-                                drawOutline(outline = outline, color = strokeColor, style = strokeStyle)
-                            }
-                        }
-                    },
-        )
-
-        Text(
-            text = entry.label,
-            style =
-                if (large) {
-                    MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                } else {
-                    MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 17.sp)
-                },
-            color = VibraNoir.Accent,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = if (large) 14.dp else 8.dp),
-        )
-
-        Box(modifier = Modifier.fillMaxSize().border(1.dp, VibraNoir.SurfaceStroke, tileShape))
-    }
-}
-
 /**
- * Compact 2×2 glass block for 2–4 media items (replaces flat horizontal carousels in Vibra Home).
- * Every cover carries its media-type icon before the title; artists render circular.
+ * Open 2×2 editorial cover block directly on Noir canvas (zero outer glass box, zero borders).
  */
 @Composable
 fun HomeQuadGridCard(
     items: List<HomeMediaCard>,
     modifier: Modifier = Modifier,
 ) {
-    val cells = items.take(4)
+    val cells = remember(items) { items.take(4) }
     if (cells.isEmpty()) return
-    val outerShape = RoundedCornerShape(VibraDimens.GlassRadius)
-    val rows = cells.chunked(2)
+    val rows = remember(cells) { cells.chunked(2) }
 
     Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .vibraGlassSurface(shape = outerShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                .padding(12.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         rows.forEach { rowItems ->
@@ -602,16 +381,16 @@ fun HomeQuadGridCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 rowItems.forEach { card ->
-                    VibraAlbumCover(
+                    HomeEditorialCoverTile(
                         title = card.title,
                         subtitle = card.subtitle,
                         artworkUrl = card.artworkUrl,
                         onClick = card.onClick,
                         onLongClick = card.onLongClick,
                         kind = card.kind,
-                        compact = false,
-                        cornerRadius = 13.dp,
-                        titleSize = 15.sp,
+                        cornerRadius = 22.dp,
+                        titleSize = 16.sp,
+                        titleWeight = FontWeight.Bold,
                         fallbackIcon = card.fallbackIcon,
                         modifier = Modifier.weight(1f),
                     )
@@ -690,7 +469,7 @@ fun HomeSectionHeaderRow(
                 color = VibraNoir.Muted,
                 modifier =
                     Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .clickable(onClick = onSeeAll)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
             )
@@ -711,8 +490,10 @@ fun HomeUpcomingReleasesCard(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
-    val coverShape = remember { RoundedCornerShape(10.dp) }
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val cardShape = radii.glassCardShape
+    val coverShape = radii.glassThumbShape
+    val rowShape = radii.glassTileShape
     val today = remember { LocalDate.now() }
     val locale = remember { Locale.getDefault() }
     val haptics = rememberVibraHaptics()
@@ -813,7 +594,7 @@ fun HomeUpcomingReleasesCard(
                         .graphicsLayer {
                             scaleX = rowScale
                             scaleY = rowScale
-                        }.clip(RoundedCornerShape(12.dp))
+                        }.clip(rowShape)
                         .clickable(
                             interactionSource = rowInteraction,
                             indication = null,

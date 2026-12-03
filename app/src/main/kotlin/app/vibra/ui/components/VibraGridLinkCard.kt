@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -32,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -80,7 +80,7 @@ fun VibraGridLinkCard(
     artworkUrls: List<String?> = emptyList(),
     @DrawableRes icon: Int? = null,
     showArrow: Boolean = true,
-    cornerRadius: Dp = VibraDimens.GlassRadius,
+    cornerRadius: Dp = app.vibra.ui.theme.LocalVibraRadii.current.glassCard,
     fallbackColors: Pair<Color, Color> = Color(0xFFB45B6E) to Color(0xFF428E76),
 ) {
     val context = LocalContext.current
@@ -146,7 +146,7 @@ fun VibraGridLinkCard(
         }
     }
 
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val shape = remember(cornerRadius) { androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier =
@@ -167,26 +167,40 @@ fun VibraGridLinkCard(
         contentAlignment = Alignment.Center,
     ) {
         // Two heavily diffused circular cover blooms matching Figma's blur-50 opacity-70 artwork layer
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            // Top-right bloom (cover 1)
-            drawRect(
-                brush =
-                    Brush.radialGradient(
-                        colors = listOf(bloomColors.first.copy(alpha = 0.52f), bloomColors.first.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.84f, size.height * 0.08f),
-                        radius = size.width * 0.72f,
-                    ),
-            )
-            // Bottom-left bloom (cover 2)
-            drawRect(
-                brush =
-                    Brush.radialGradient(
-                        colors = listOf(bloomColors.second.copy(alpha = 0.48f), bloomColors.second.copy(alpha = 0.12f), Color.Transparent),
-                        center = Offset(size.width * 0.14f, size.height * 0.92f),
-                        radius = size.width * 0.72f,
-                    ),
-            )
-        }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val radius = (size.width * 0.72f).coerceAtLeast(1f)
+                        val topRightBrush =
+                            Brush.radialGradient(
+                                colors =
+                                    listOf(
+                                        bloomColors.first.copy(alpha = 0.52f),
+                                        bloomColors.first.copy(alpha = 0.14f),
+                                        Color.Transparent,
+                                    ),
+                                center = Offset(size.width * 0.84f, size.height * 0.08f),
+                                radius = radius,
+                            )
+                        val bottomLeftBrush =
+                            Brush.radialGradient(
+                                colors =
+                                    listOf(
+                                        bloomColors.second.copy(alpha = 0.48f),
+                                        bloomColors.second.copy(alpha = 0.12f),
+                                        Color.Transparent,
+                                    ),
+                                center = Offset(size.width * 0.14f, size.height * 0.92f),
+                                radius = radius,
+                            )
+                        onDrawBehind {
+                            drawRect(brush = topRightBrush)
+                            drawRect(brush = bottomLeftBrush)
+                        }
+                    },
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,

@@ -5,67 +5,56 @@
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
  */
 
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalFoundationApi::class)
 
 package moe.rukamori.archivetune.ui.screens.settings
 
-import app.vibra.ui.components.VibraLoadingIndicator
-import app.vibra.ui.motion.vibraControlFeedback
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import app.vibra.ui.motion.VibraButton as Button
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import app.vibra.ui.motion.VibraIconButton as IconButton
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -73,21 +62,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.ui.components.VibraChip
 import app.vibra.ui.components.VibraDropdownMenu
+import app.vibra.ui.components.VibraGlassIconButton
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
+import app.vibra.ui.settings.VibraSettingsActionButton
+import app.vibra.ui.settings.VibraSettingsInfoBanner
+import app.vibra.ui.settings.VibraSettingsScaffold
+import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.flow.collectLatest
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.logcat.LogcatLevel
-import moe.rukamori.archivetune.ui.component.IconButton as ArchiveTuneIconButton
-import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.viewmodels.LogcatEffect
 import moe.rukamori.archivetune.viewmodels.LogcatScreenState
-import moe.rukamori.archivetune.viewmodels.LogcatUiEntries
 import moe.rukamori.archivetune.viewmodels.LogcatUiEntry
-import moe.rukamori.archivetune.viewmodels.LogcatUiModel
 import moe.rukamori.archivetune.viewmodels.LogcatViewModel
 
 @Composable
@@ -98,6 +95,8 @@ fun LogcatScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val colors = VibraTheme.colors
 
     LaunchedEffect(viewModel, context, snackbarHostState) {
         viewModel.effects.collectLatest { effect ->
@@ -145,372 +144,286 @@ fun LogcatScreen(
         }
     }
 
-    LogcatScreenContent(
-        state = state,
-        snackbarHostState = snackbarHostState,
-        onNavigateBack = navController::navigateUp,
-        onNavigateBackLongClick = navController::backToMain,
-        onQueryChange = viewModel::updateQuery,
-        onToggleLevel = viewModel::toggleLevel,
-        onTogglePaused = viewModel::togglePaused,
-        onSetMenuExpanded = viewModel::setMenuExpanded,
-        onClear = viewModel::clear,
-        onShare = viewModel::share,
-        onExport = viewModel::export,
-        onCopy = viewModel::copy,
-        onToggleExpanded = viewModel::toggleExpanded,
-        onPauseAutoScroll = viewModel::pauseAutoScroll,
-        onResumeAutoScroll = viewModel::resumeAutoScroll,
-        onRetry = viewModel::retry,
-    )
-}
-
-@Composable
-private fun LogcatScreenContent(
-    state: LogcatScreenState,
-    snackbarHostState: SnackbarHostState,
-    onNavigateBack: () -> Unit,
-    onNavigateBackLongClick: () -> Unit,
-    onQueryChange: (String) -> Unit,
-    onToggleLevel: (LogcatLevel) -> Unit,
-    onTogglePaused: () -> Unit,
-    onSetMenuExpanded: (Boolean) -> Unit,
-    onClear: () -> Unit,
-    onShare: () -> Unit,
-    onExport: () -> Unit,
-    onCopy: (String) -> Unit,
-    onToggleExpanded: (String) -> Unit,
-    onPauseAutoScroll: () -> Unit,
-    onResumeAutoScroll: () -> Unit,
-    onRetry: () -> Unit,
-) {
     val model =
-        when (state) {
-            is LogcatScreenState.Success -> state.model
-
-            is LogcatScreenState.Empty -> state.model
-
+        when (val current = state) {
+            is LogcatScreenState.Success -> current.model
+            is LogcatScreenState.Empty -> current.model
             is LogcatScreenState.Error,
             LogcatScreenState.Loading,
             -> null
         }
-    val listState = rememberLazyListState()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val logUserScrollConnection =
-        remember(onPauseAutoScroll) {
-            object : NestedScrollConnection {
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    if (source == NestedScrollSource.UserInput && (consumed.y != 0f || available.y != 0f)) {
-                        onPauseAutoScroll()
-                    }
-                    return Offset.Zero
-                }
-            }
-        }
 
-    Scaffold(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        topBar = {
-            LogcatTopBar(
-                model = model,
-                onNavigateBack = onNavigateBack,
-                onNavigateBackLongClick = onNavigateBackLongClick,
-                onTogglePaused = onTogglePaused,
-                onSetMenuExpanded = onSetMenuExpanded,
-                onClear = onClear,
-                onShare = onShare,
-                onExport = onExport,
-                scrollBehavior = scrollBehavior,
-            )
-        },
-        floatingActionButton = {
-            AnimatedVisibility(
-                visible = model?.isAutoScrollPaused == true && model.entries.isNotEmpty(),
-                modifier =
-                    Modifier.windowInsetsPadding(
-                        LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom),
-                    ),
-                enter = scaleIn(),
-                exit = scaleOut(),
-            ) {
-                FloatingActionButton(
-                    onClick = onResumeAutoScroll,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_downward),
-                        contentDescription = stringResource(R.string.jump_to_latest_log),
-                    )
-                }
-            }
-        },
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState)
-        },
-    ) { innerPadding ->
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .windowInsetsPadding(
-                        LocalPlayerAwareWindowInsets.current.only(
-                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
-                        ),
-                    ),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            when (state) {
-                LogcatScreenState.Loading -> {
-                    VibraLoadingIndicator(
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                .size(48.dp),
-                    )
-                }
-
-                is LogcatScreenState.Error -> {
-                    LogcatErrorState(
-                        message = stringResource(state.messageResId),
-                        onRetry = onRetry,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-
-                is LogcatScreenState.Empty -> {
-                    LogcatLogContent(
-                        model = state.model,
-                        entries = state.model.entries,
-                        listState = listState,
-                        logUserScrollConnection = logUserScrollConnection,
-                        onQueryChange = onQueryChange,
-                        onToggleLevel = onToggleLevel,
-                        onCopy = onCopy,
-                        onToggleExpanded = onToggleExpanded,
-                    )
-                }
-
-                is LogcatScreenState.Success -> {
-                    LogcatLogContent(
-                        model = state.model,
-                        entries = state.model.entries,
-                        listState = listState,
-                        logUserScrollConnection = logUserScrollConnection,
-                        onQueryChange = onQueryChange,
-                        onToggleLevel = onToggleLevel,
-                        onCopy = onCopy,
-                        onToggleExpanded = onToggleExpanded,
-                    )
-                }
-            }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && model != null && !model.isAutoScrollPaused) {
+            viewModel.pauseAutoScroll()
         }
     }
 
     LaunchedEffect(model?.entries?.size, model?.isAutoScrollPaused) {
         val entries = model?.entries ?: return@LaunchedEffect
         if (entries.isNotEmpty() && !model.isAutoScrollPaused) {
-            listState.animateScrollToItem(entries.lastIndex)
+            // Index offset: 0 = header spacer, 1 = search+chips, 2+ = log entries
+            listState.animateScrollToItem(entries.lastIndex + 2)
         }
     }
-}
 
-@Composable
-private fun LogcatTopBar(
-    model: LogcatUiModel?,
-    onNavigateBack: () -> Unit,
-    onNavigateBackLongClick: () -> Unit,
-    onTogglePaused: () -> Unit,
-    onSetMenuExpanded: (Boolean) -> Unit,
-    onClear: () -> Unit,
-    onShare: () -> Unit,
-    onExport: () -> Unit,
-    scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior,
-) {
-    moe.rukamori.archivetune.ui.component.EnginePageTopBar(title = stringResource(R.string.debug_logs), navigationIcon = {
-            ArchiveTuneIconButton(
-                onClick = onNavigateBack,
-                onLongClick = onNavigateBackLongClick,
+    VibraSettingsScaffold(
+        title = stringResource(R.string.debug_logs),
+        onBack = navController::navigateUp,
+        listState = listState,
+        trailingContent = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        }, actions = {
-            IconButton(
-                onClick = onTogglePaused,
-                enabled = model != null,
-            ) {
-                Icon(
-                    painter =
-                        painterResource(
-                            if (model?.isPaused == true) R.drawable.play else R.drawable.pause,
-                        ),
+                VibraGlassIconButton(
+                    icon = if (model?.isPaused == true) VibraIcons.Play else VibraIcons.Pause,
                     contentDescription =
                         stringResource(
                             if (model?.isPaused == true) R.string.resume_logs else R.string.widget_pause,
                         ),
-                )
-            }
-            Box {
-                IconButton(
-                    onClick = { onSetMenuExpanded(true) },
+                    onClick = viewModel::togglePaused,
                     enabled = model != null,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.more_vert),
-                        contentDescription = stringResource(R.string.options_label),
-                    )
-                }
-                VibraDropdownMenu(
-                    expanded = model?.isMenuExpanded == true,
-                    onDismissRequest = { onSetMenuExpanded(false) },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.share)) },
-                        onClick = onShare,
-                        enabled = model?.entries?.isNotEmpty() == true,
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.share),
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.export)) },
-                        onClick = onExport,
-                        enabled =
-                            model?.let { currentModel ->
-                                currentModel.entries.isNotEmpty() && !currentModel.isExporting
-                            } == true,
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.download),
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.clear)) },
-                        onClick = onClear,
-                        enabled = model?.hasLogs == true,
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.clear_all),
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                }
-            }
-        }, subtitle = {
-            Text(
-                text = stringResource(R.string.filter_all_logs),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }, scrollBehavior = scrollBehavior)
-}
-
-@Composable
-private fun LogcatLogContent(
-    model: LogcatUiModel,
-    entries: LogcatUiEntries,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    logUserScrollConnection: NestedScrollConnection,
-    onQueryChange: (String) -> Unit,
-    onToggleLevel: (LogcatLevel) -> Unit,
-    onCopy: (String) -> Unit,
-    onToggleExpanded: (String) -> Unit,
-) {
-    Column(
-        modifier =
-            Modifier
-                .widthIn(max = 840.dp)
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-    ) {
-        OutlinedTextField(
-            value = model.query,
-            onValueChange = onQueryChange,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text(stringResource(R.string.search)) },
-            leadingIcon = {
-                Icon(
-                    painter = painterResource(R.drawable.search),
-                    contentDescription = null,
+                    size = VibraDimens.TopBarButtonHeight,
+                    iconSize = 18.dp,
+                    useRealBlur = true,
                 )
-            },
-            trailingIcon = {
-                if (model.query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(
-                            painter = painterResource(R.drawable.close),
-                            contentDescription = stringResource(R.string.clear),
+                Box {
+                    VibraGlassIconButton(
+                        icon = VibraIcons.MenuDots,
+                        contentDescription = stringResource(R.string.options_label),
+                        onClick = { viewModel.setMenuExpanded(true) },
+                        enabled = model != null,
+                        size = VibraDimens.TopBarButtonHeight,
+                        iconSize = 18.dp,
+                        useRealBlur = true,
+                    )
+                    VibraDropdownMenu(
+                        expanded = model?.isMenuExpanded == true,
+                        onDismissRequest = { viewModel.setMenuExpanded(false) },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.share)) },
+                            onClick = viewModel::share,
+                            enabled = model?.entries?.isNotEmpty() == true,
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Share),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export)) },
+                            onClick = viewModel::export,
+                            enabled = model != null && model.entries.isNotEmpty() && !model.isExporting,
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Download),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.clear)) },
+                            onClick = viewModel::clear,
+                            enabled = model?.hasLogs == true,
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Trash),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
                         )
                     }
                 }
-            },
-        )
-
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LogcatLevel.entries.forEach { level ->
-                FilterChip(
-                    selected = level in model.selectedLevels,
-                    onClick = { onToggleLevel(level) },
-                    label = {
-                        Text(stringResource(level.labelResId))
-                    },
-                    leadingIcon = {
-                        LogcatLevelBadge(level = level)
-                    },
-                    modifier = Modifier.vibraControlFeedback(enabled = true),
+            }
+        },
+        bottomOverlay = {
+            AnimatedVisibility(
+                visible = model?.isAutoScrollPaused == true && model.entries.isNotEmpty(),
+                enter = scaleIn() + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom))
+                        .padding(end = VibraDimens.Gutter, bottom = 16.dp),
+            ) {
+                VibraGlassIconButton(
+                    icon = VibraIcons.ChevronDown,
+                    contentDescription = stringResource(R.string.jump_to_latest_log),
+                    onClick = viewModel::resumeAutoScroll,
+                    size = 48.dp,
+                    iconSize = 20.dp,
+                    useRealBlur = false,
                 )
             }
-        }
-
-        if (entries.isEmpty()) {
-            LogcatEmptyState(
+            SnackbarHost(
+                hostState = snackbarHostState,
                 modifier =
                     Modifier
-                        .fillMaxSize()
-                        .weight(1f),
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom))
+                        .padding(16.dp),
             )
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .nestedScroll(logUserScrollConnection),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                itemsIndexed(
-                    items = entries,
-                    key = { _, entry -> entry.id },
-                    contentType = { _, entry -> entry.level },
-                ) { index, entry ->
-                    LogcatEntryItem(
-                        entry = entry,
-                        index = index,
-                        count = entries.size,
-                        onCopy = onCopy,
-                        onToggleExpanded = onToggleExpanded,
-                    )
+        },
+    ) {
+        when (val current = state) {
+            LogcatScreenState.Loading -> {
+                item(key = "logcat_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VibraLoadingIndicator(modifier = Modifier.size(32.dp))
+                    }
+                }
+            }
+
+            is LogcatScreenState.Error -> {
+                item(key = "logcat_error") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        VibraSettingsInfoBanner(
+                            text = stringResource(current.messageResId),
+                            isError = true,
+                        )
+                        VibraSettingsActionButton(
+                            text = stringResource(R.string.retry),
+                            primary = true,
+                            onClick = viewModel::retry,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            is LogcatScreenState.Empty,
+            is LogcatScreenState.Success,
+            -> {
+                val activeModel =
+                    when (current) {
+                        is LogcatScreenState.Success -> current.model
+                        is LogcatScreenState.Empty -> current.model
+                        else -> return@VibraSettingsScaffold
+                    }
+
+                item(key = "logcat_controls", contentType = "controls") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = activeModel.query,
+                            onValueChange = viewModel::updateQuery,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.search),
+                                    style = VibraSettingsTokens.RowValueStyle,
+                                    color = colors.secondary,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Search),
+                                    contentDescription = null,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            trailingIcon =
+                                if (activeModel.query.isNotEmpty()) {
+                                    {
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { viewModel.updateQuery("") },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(VibraIcons.Close),
+                                                contentDescription = stringResource(R.string.clear),
+                                                tint = colors.muted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            colors = vibraOutlinedTextFieldColors(),
+                            shape = VibraSettingsTokens.InnerButtonShape,
+                        )
+
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LogcatLevel.entries.forEach { level ->
+                                VibraChip(
+                                    label = "${level.label} · ${stringResource(level.labelResId)}",
+                                    selected = level in activeModel.selectedLevels,
+                                    onClick = { viewModel.toggleLevel(level) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (activeModel.entries.isEmpty()) {
+                    item(key = "logcat_empty") {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(VibraSettingsTokens.CardShape)
+                                    .background(colors.surface, VibraSettingsTokens.CardShape)
+                                    .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
+                                    .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Search),
+                                contentDescription = null,
+                                tint = colors.muted,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.no_logs),
+                                style = VibraSettingsTokens.RowTitleStyle,
+                                color = colors.accent,
+                            )
+                            Text(
+                                text = stringResource(R.string.logs_empty_message),
+                                style = VibraSettingsTokens.RowSubtitleStyle,
+                                color = colors.muted,
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = activeModel.entries,
+                        key = { _, entry -> entry.id },
+                        contentType = { _, entry -> entry.level },
+                    ) { _, entry ->
+                        LogcatEntryRow(
+                            entry = entry,
+                            onCopy = viewModel::copy,
+                            onToggleExpanded = viewModel::toggleExpanded,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
             }
         }
@@ -518,124 +431,70 @@ private fun LogcatLogContent(
 }
 
 @Composable
-private fun LogcatEntryItem(
+private fun LogcatEntryRow(
     entry: LogcatUiEntry,
-    index: Int,
-    count: Int,
     onCopy: (String) -> Unit,
     onToggleExpanded: (String) -> Unit,
 ) {
-    val levelColor = entry.level.color
-    val onClick = remember(entry.id, onToggleExpanded) { { onToggleExpanded(entry.id) } }
-    val onLongClick = remember(entry.id, onCopy) { { onCopy(entry.id) } }
-    SegmentedListItem(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        onLongClickLabel = stringResource(R.string.copy_log_entry),
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors =
-            ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-        modifier = Modifier.fillMaxWidth(),
-        overlineContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LogcatLevelBadge(level = entry.level)
-                Text(
-                    text = entry.timestamp,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!entry.tag.isNullOrBlank()) {
-                    Text(
-                        text = entry.tag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = levelColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        },
+    val colors = VibraTheme.colors
+    val levelColor = entry.level.noirColor()
+    val cardShape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(colors.surface, cardShape)
+                .border(1.dp, colors.surfaceStroke, cardShape)
+                .combinedClickable(
+                    onClick = { onToggleExpanded(entry.id) },
+                    onLongClick = { onCopy(entry.id) },
+                    onLongClickLabel = stringResource(R.string.copy_log_entry),
+                ).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(levelColor.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = entry.level.label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = levelColor,
+                )
+            }
+            Text(
+                text = entry.timestamp,
+                style = VibraSettingsTokens.FooterNoteStyle.copy(fontFamily = FontFamily.Monospace),
+                color = colors.secondary,
+            )
+            if (!entry.tag.isNullOrBlank()) {
+                Text(
+                    text = entry.tag,
+                    style = VibraSettingsTokens.FooterNoteStyle,
+                    color = levelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Text(
             text = entry.message,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            color = levelColor,
+            style = VibraSettingsTokens.RowSubtitleStyle.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            color = if (entry.level == LogcatLevel.ERROR) colors.danger else colors.accent.copy(alpha = 0.88f),
             maxLines = if (entry.isExpanded) Int.MAX_VALUE else 3,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun LogcatLevelBadge(level: LogcatLevel) {
-    Surface(
-        shape = MaterialTheme.shapes.extraSmall,
-        color = level.color,
-        modifier = Modifier.size(24.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = level.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.surface,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LogcatEmptyState(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.manage_search),
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.no_logs),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            text = stringResource(R.string.logs_empty_message),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun LogcatErrorState(
-    message: String,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.error,
-        )
-        Button(onClick = onRetry) {
-            Text(stringResource(R.string.retry))
-        }
     }
 }
 
@@ -649,13 +508,14 @@ private val LogcatLevel.labelResId: Int
             LogcatLevel.ERROR -> R.string.log_level_error
         }
 
-private val LogcatLevel.color: androidx.compose.ui.graphics.Color
-    @Composable
-    get() =
-        when (this) {
-            LogcatLevel.VERBOSE -> MaterialTheme.colorScheme.outline
-            LogcatLevel.DEBUG -> MaterialTheme.colorScheme.secondary
-            LogcatLevel.INFO -> MaterialTheme.colorScheme.primary
-            LogcatLevel.WARNING -> MaterialTheme.colorScheme.tertiary
-            LogcatLevel.ERROR -> MaterialTheme.colorScheme.error
-        }
+@Composable
+private fun LogcatLevel.noirColor(): Color {
+    val colors = VibraTheme.colors
+    return when (this) {
+        LogcatLevel.VERBOSE -> colors.secondary
+        LogcatLevel.DEBUG -> colors.muted
+        LogcatLevel.INFO -> colors.accent
+        LogcatLevel.WARNING -> colors.accent.copy(alpha = 0.90f)
+        LogcatLevel.ERROR -> colors.danger
+    }
+}

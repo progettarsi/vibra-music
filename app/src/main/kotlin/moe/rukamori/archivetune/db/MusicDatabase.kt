@@ -65,7 +65,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 45
+private const val CURRENT_VERSION = 46
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -158,6 +158,10 @@ class MusicDatabase(
     val spotifySync: app.vibra.spotify.db.SpotifySyncDao
         get() = delegate.spotifySyncDao
 
+    // Vibra: multi-source listening history deduplication & external top rankings (v46).
+    val statsImport: app.vibra.stats.db.ListeningStatsImportDao
+        get() = delegate.statsImportDao
+
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
             queryExecutor.execute {
@@ -214,6 +218,7 @@ class MusicDatabase(
         app.vibra.algo.db.AlgoSongTag::class,
         app.vibra.algo.db.AlgoCandidate::class,
         app.vibra.dj.db.DjTrackProfileEntity::class,
+        app.vibra.stats.db.ExternalTopStatEntity::class,
         SongEntity::class,
         ArtistEntity::class,
         AlbumEntity::class,
@@ -273,6 +278,7 @@ abstract class InternalDatabase : RoomDatabase() {
     abstract val algoDao: app.vibra.algo.db.AlgoDao
     abstract val djDao: app.vibra.dj.db.DjTrackProfileDao
     abstract val spotifySyncDao: app.vibra.spotify.db.SpotifySyncDao
+    abstract val statsImportDao: app.vibra.stats.db.ListeningStatsImportDao
 
     companion object {
         const val DB_NAME = "song.db"
@@ -305,6 +311,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
                         app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
                         LYRICS_SYNC_OFFSET_MIGRATION_44_45,
+                        app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -401,6 +408,7 @@ abstract class InternalDatabase : RoomDatabase() {
                             app.vibra.dj.db.DJ_TRACK_PROFILE_MIGRATION_42_43,
                             app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
                             LYRICS_SYNC_OFFSET_MIGRATION_44_45,
+                            app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
                             *universalMigrations,
                         )
                         .build()

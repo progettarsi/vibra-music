@@ -94,6 +94,8 @@ class App :
     @Inject lateinit var algo: app.vibra.algo.AlgoEngine
     @Inject lateinit var spotifySync: app.vibra.spotify.SpotifySyncRepository
 
+    @Inject lateinit var listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>
+
     @Inject lateinit var resolveAudioStream: moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -165,6 +167,12 @@ class App :
         youtubeiStreamRepository.trimMemory(level)
         app.vibra.performance.ArtworkPalettes.trim()
         app.vibra.ui.player.trimCoverImages()
+        app.vibra.ui.components.trimOuterShadowCache()
+        app.vibra.ui.components.trimBlurredHeaderCache()
+        app.vibra.ui.components.trimSharedBlurCaches()
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            app.vibra.ui.components.discardAllSharedBlurLayers()
+        }
     }
 
     private fun initializeCriticalSync() {
@@ -214,7 +222,15 @@ class App :
                 }
 
                 PaxsenixLyrics.setApiKey(prefs[PaxsenixApiKeyKey].orEmpty())
-                LastFmServiceConfig.fromPreferences(prefs).apply(prefs[LastFMSessionKey])
+                val lastFmConfig = LastFmServiceConfig.fromPreferences(prefs)
+                lastFmConfig.apply(prefs[LastFMSessionKey])
+                if (lastFmConfig.initialized && !prefs[LastFMUsernameKey].isNullOrBlank()) {
+                    applicationScope.launch(Dispatchers.IO) {
+                        app.vibra.startup.StartupWork.optional("lastfm_history_sync") {
+                            listeningHistoryImporter.get().importLastFmHistory()
+                        }
+                    }
+                }
 
                 ProxyUtils.applyYouTubeProxy(
                     enabled = prefs[ProxyEnabledKey] == true,

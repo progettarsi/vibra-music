@@ -13,4 +13,5 @@ import moe.rukamori.archivetune.innertube.models.YTItem
 data class SimilarRecommendation(
     val title: LocalItem,
     val items: List<YTItem>,
+    val ownItems: List<YTItem> = emptyList(),
 )

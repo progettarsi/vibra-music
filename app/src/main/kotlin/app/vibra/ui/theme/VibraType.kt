@@ -28,17 +28,62 @@ private fun variableFont(
     variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight), *extraAxes),
 )
 
-/** Google Sans Flex — display family matching Figma 06 Tipografia (ROND=0, GRAD=0, wdth=100). */
+/** Google Sans Flex — ultra-large Display/Hero optical cut (opsz=96, ROND=0, wdth=100). */
+val VibraHeroDisplay: FontFamily =
+    FontFamily(
+        listOf(FontWeight.Bold, FontWeight.ExtraBold).map {
+            variableFont(
+                R.font.vibra_google_sans_flex,
+                it,
+                FontStyle.Normal,
+                FontVariation.Setting("opsz", 96f),
+            )
+        },
+    )
+
+/** Google Sans Flex — heavy ultra-wide italic display cut matching Figma "Artist's Card" (wght=900, wdth=151, slnt=-10, opsz=96). */
+val VibraEditorialWide: FontFamily =
+    FontFamily(
+        variableFont(
+            R.font.vibra_google_sans_flex,
+            FontWeight.Black,
+            FontStyle.Italic,
+            FontVariation.Setting("opsz", 96f),
+            FontVariation.Setting("wdth", 151f),
+            FontVariation.Setting("slnt", -10f),
+        ),
+    )
+
+/** Google Sans Flex — heavy wide italic display cut for longer full-width editorial Home titles (wght=900, wdth=118, slnt=-10, opsz=96). */
+val VibraEditorialCompact: FontFamily =
+    FontFamily(
+        variableFont(
+            R.font.vibra_google_sans_flex,
+            FontWeight.Black,
+            FontStyle.Italic,
+            FontVariation.Setting("opsz", 96f),
+            FontVariation.Setting("wdth", 118f),
+            FontVariation.Setting("slnt", -10f),
+        ),
+    )
+
+/** Google Sans Flex — display optical cut (opsz=48, matching SF Pro Display >= 24 sp). */
 val VibraDisplay: FontFamily =
     FontFamily(
         listOf(FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map {
-            variableFont(R.font.vibra_google_sans_flex, it, FontStyle.Normal)
+            variableFont(
+                R.font.vibra_google_sans_flex,
+                it,
+                FontStyle.Normal,
+                FontVariation.Setting("opsz", 48f),
+            )
         } +
             listOf(FontWeight.Bold, FontWeight.ExtraBold).map {
                 variableFont(
                     R.font.vibra_google_sans_flex,
                     it,
                     FontStyle.Italic,
+                    FontVariation.Setting("opsz", 48f),
                     FontVariation.Setting("slnt", -10f),
                 )
             },
@@ -46,20 +91,36 @@ val VibraDisplay: FontFamily =
 
 private val SansWeights = listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
 
-/** Google Sans Flex for reading text & UI labels; italics come from its slant axis. */
+/** Google Sans Flex — text optical cut (opsz=14, matching SF Pro Text <= 20 sp) for reading & UI labels. */
 val VibraSans: FontFamily =
     FontFamily(
-        SansWeights.map { variableFont(R.font.vibra_google_sans_flex, it) } +
+        SansWeights.map {
+            variableFont(
+                R.font.vibra_google_sans_flex,
+                it,
+                FontStyle.Normal,
+                FontVariation.Setting("opsz", 14f),
+            )
+        } +
             SansWeights.map {
-                variableFont(R.font.vibra_google_sans_flex, it, FontStyle.Italic, FontVariation.Setting("slnt", -10f))
+                variableFont(
+                    R.font.vibra_google_sans_flex,
+                    it,
+                    FontStyle.Italic,
+                    FontVariation.Setting("opsz", 14f),
+                    FontVariation.Setting("slnt", -10f),
+                )
             },
     )
 
 /**
- * M3 type scale aligned to Figma 06 Tipografia.
+ * M3 type scale aligned to Figma 06 Tipografia with optional Apple-style Dynamic Type scaling.
  * Negative tracking is used ONLY for sizes >= 44 sp; body/meta/label stay neutral.
  */
-fun vibraTypography(fontFamily: FontFamily = VibraSans): Typography {
+fun vibraTypography(
+    fontFamily: FontFamily = VibraSans,
+    fontScale: Float = 1f,
+): Typography {
     fun style(
         size: Int,
         lineHeight: Int,
@@ -74,31 +135,33 @@ fun vibraTypography(fontFamily: FontFamily = VibraSans): Typography {
         letterSpacing = tracking.sp,
     )
 
-    return Typography(
-        displayLarge = style(56, 62, FontWeight.Bold, -0.84f, VibraDisplay),
-        displayMedium = style(44, 52, FontWeight.Bold, -0.44f, VibraDisplay),
-        displaySmall = style(36, 42, FontWeight.Bold, 0f, VibraDisplay),
-        headlineLarge = style(32, 38, FontWeight.Bold, 0f, VibraDisplay),
-        headlineMedium = style(28, 34, FontWeight.Bold, 0f, VibraDisplay),
-        headlineSmall = style(24, 30, FontWeight.Bold, 0f, VibraDisplay),
-        titleLarge = style(20, 26, FontWeight.Medium),
-        // Keeps 16 sp so VibraPlayer's PlayerTitle(30) / titleMedium(16) scale stays intact.
-        titleMedium = style(16, 22, FontWeight.SemiBold),
-        titleSmall = style(14, 20, FontWeight.SemiBold),
-        bodyLarge = style(16, 22, FontWeight.Medium),
-        bodyMedium = style(14, 20, FontWeight.Medium),
-        bodySmall = style(13, 18, FontWeight.Medium),
-        labelLarge = style(14, 20, FontWeight.SemiBold),
-        labelMedium = style(13, 18, FontWeight.SemiBold, 1.0f),
-        labelSmall = style(11, 15, FontWeight.Medium),
-    )
+    val base =
+        Typography(
+            displayLarge = style(56, 62, FontWeight.Bold, -0.84f, VibraDisplay),
+            displayMedium = style(44, 52, FontWeight.Bold, -0.44f, VibraDisplay),
+            displaySmall = style(36, 42, FontWeight.Bold, 0f, VibraDisplay),
+            headlineLarge = style(32, 38, FontWeight.Bold, 0f, VibraDisplay),
+            headlineMedium = style(28, 34, FontWeight.Bold, 0f, VibraDisplay),
+            headlineSmall = style(24, 30, FontWeight.Bold, 0f, VibraDisplay),
+            titleLarge = style(20, 26, FontWeight.Medium),
+            // Keeps 16 sp so VibraPlayer's PlayerTitle(30) / titleMedium(16) scale stays intact.
+            titleMedium = style(16, 22, FontWeight.SemiBold),
+            titleSmall = style(14, 20, FontWeight.SemiBold),
+            bodyLarge = style(16, 22, FontWeight.Medium),
+            bodyMedium = style(14, 20, FontWeight.Medium),
+            bodySmall = style(13, 18, FontWeight.Medium),
+            labelLarge = style(14, 20, FontWeight.SemiBold),
+            labelMedium = style(13, 18, FontWeight.SemiBold, 1.0f),
+            labelSmall = style(11, 15, FontWeight.Medium),
+        )
+    return VibraDynamicType.scaled(base, fontScale)
 }
 
 /** Extra roles outside the standard M3 scale. */
 object VibraTextStyles {
     val Display =
         TextStyle(
-            fontFamily = VibraDisplay,
+            fontFamily = VibraHeroDisplay,
             fontWeight = FontWeight.Bold,
             fontSize = 120.sp,
             lineHeight = 120.sp,
@@ -107,7 +170,7 @@ object VibraTextStyles {
 
     val Hero =
         TextStyle(
-            fontFamily = VibraDisplay,
+            fontFamily = VibraHeroDisplay,
             fontWeight = FontWeight.Bold,
             fontSize = 88.sp,
             lineHeight = 92.sp,

@@ -99,6 +99,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.VibraBlurRegion
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.components.LocalVibraModalHost
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.ProvideVibraBlurStack
@@ -141,6 +145,7 @@ import app.vibra.ui.shell.avatarFlightSource
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import java.text.NumberFormat
@@ -197,7 +202,10 @@ fun VibraProfileScreen(
 
     val openStats = { if (!editing) navController.navigate(VibraRoutes.Stats) }
     val topArtist = topArtists.firstOrNull()
-    val weekMinutes = (weekSongs.sumOf { it.timeListened ?: 0L } / 60_000L).toInt()
+    val weekMinutes =
+        remember(weekSongs) {
+            (weekSongs.sumOf { it.timeListened ?: 0L } / 60_000L).toInt()
+        }
 
     BackHandler(enabled = editing) { editing = false }
 
@@ -244,6 +252,8 @@ fun VibraProfileScreen(
     }
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+    val backdropBlur = rememberVibraSharedBlurLayer("ProfileBackdrop")
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ProfileChrome", region = VibraBlurRegion.TopStrip(200.dp))
     val morphDistance = 176.dp
     val headerState =
         rememberVibraCollapsibleHeaderState(
@@ -261,37 +271,50 @@ fun VibraProfileScreen(
         derivedStateOf { !editing && headerState.progress < 0.015f }
     }
     val showBehindHero by remember(headerState, editing) {
-        derivedStateOf { !editing && headerState.progress < 0.45f }
+        derivedStateOf { !editing && headerState.progress < 0.42f }
     }
 
+    val backColor = VibraTheme.colors.back
     CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
         BoxWithConstraints(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(VibraNoir.Back)
+                    .background(backColor)
                     .vibraCollapsibleHeaderPointerWatcher(headerState),
         ) {
             val viewportWidth = maxWidth
 
+            // Layer 0 + 0.5 + 1 recorded ONCE into screenChromeBlur for Layer 2 TopBar
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraSharedBlurSource(screenChromeBlur),
+            ) {
             // Layer 0 (zIndex = 0f): Blurred avatar backdrop melting into Noir #171717
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .zIndex(0f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                        .vibraSharedBlurSource(
+                            layer = backdropBlur,
+                            frozen = { headerState.progress >= 0.999f },
+                        ),
             ) {
+                val headerAvatarUrls = remember(effectiveAvatar) { listOf(effectiveAvatar) }
+                val headerFallbackGradient = remember(backColor) { listOf(Color(0xFF393C5A), backColor) }
                 VibraBlurredHeader(
-                    imageUrls = listOf(effectiveAvatar),
+                    imageUrls = headerAvatarUrls,
                     height = 390.dp,
                     tintAlpha = 0.36f,
                     blurRadius = 28,
-                    fallbackGradientColors = listOf(Color(0xFF393C5A), VibraNoir.Back),
+                    fallbackGradientColors = headerFallbackGradient,
                 )
             }
 
-            // Layer 0.5 (zIndex = 0.5f in Haze): Hero Connect/Edit action row passing behind content
+            // Layer 0.5: Hero Connect/Edit action row sampling shared backdropBlur
             if (showBehindHero) {
                 val density = LocalDensity.current
                 val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
@@ -299,12 +322,13 @@ fun VibraProfileScreen(
                 val actionsStartY = statusTopPx + with(density) { 187.dp.toPx() }
                 val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
                 val actionsInteractive by remember(headerState) { derivedStateOf { headerState.progress < 0.08f } }
+                val behindHeroBlurEnabled by remember(headerState) { derivedStateOf { headerState.progress < 0.40f } }
+                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .zIndex(if (heroAboveFeed) 1.5f else 0f)
-                            .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                            .zIndex(if (heroAboveFeed) 1.5f else 0f),
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -323,7 +347,7 @@ fun VibraProfileScreen(
                             icon = VibraIcons.Login,
                             height = 53.dp,
                             iconSize = 20.dp,
-                            useRealBlur = true,
+                            useRealBlur = behindHeroBlurEnabled,
                             interactive = actionsInteractive,
                             onClick = { showConnectModal = true },
                         )
@@ -332,21 +356,22 @@ fun VibraProfileScreen(
                             contentDescription = stringResource(R.string.vibra_edit_profile),
                             size = 53.dp,
                             iconSize = 20.dp,
-                            useRealBlur = true,
+                            useRealBlur = behindHeroBlurEnabled,
                             interactive = actionsInteractive,
                             onClick = { editing = true },
                         )
                     }
                 }
+                }
             }
 
-            // Layer 1 (zIndex = 1f): Scrolling profile feed (cards blur Layer 0 + Layer 0.5)
+            // Layer 1 (zIndex = 1f): Scrolling profile feed sampling shared backdropBlur
+            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .zIndex(1f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                        .zIndex(1f),
             ) {
                 VibraPullToRefresh(
                     isRefreshing = refreshing && !editing,
@@ -456,9 +481,12 @@ fun VibraProfileScreen(
                     }
                 }
         }
+        }
+        }
 
             // Layer 2 (zIndex = 2f): Choreographed Morphing Profile Header
             if (!editing) {
+                CompositionLocalProvider(LocalVibraSharedBlur provides screenChromeBlur) {
                 Box(
                     modifier =
                         Modifier
@@ -476,6 +504,7 @@ fun VibraProfileScreen(
                         onBack = { navController.navigateUp() },
                         onExpandToHero = { headerState.expandToHero() },
                     )
+                }
                 }
             }
         }
@@ -541,13 +570,16 @@ private fun MorphingProfileHeader(
     val titleEndY = railCenterY - titleHeightPx * 0.5f
 
     val outline = rememberLiquidMorphShape(target = style.shape.polygon, speed = LiquidSpeed.Slow)
+    val topBarInteractive by remember(scrollProgress) {
+        derivedStateOf { scrollProgress() > 0.5f }
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         // Masked hardware top edge blur & 6-stop smooth fade dissolving scrolled cards behind TopBar
         VibraEdgeFade(
             edge = EdgePosition.Top,
-            height = topPadding + 132.dp,
+            height = topPadding + VibraBlurTokens.TopEdgeFadeReach,
             visibilityAlpha = scrollProgress,
         )
 
@@ -593,7 +625,7 @@ private fun MorphingProfileHeader(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        enabled = scrollProgress() > 0.5f,
+                        enabled = topBarInteractive,
                         onClick = onExpandToHero,
                     ),
             contentAlignment = Alignment.Center,
@@ -642,7 +674,7 @@ private fun MorphingProfileHeader(
                     }.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        enabled = scrollProgress() > 0.5f,
+                        enabled = topBarInteractive,
                         onClick = onExpandToHero,
                     ).semantics { heading() },
         )
@@ -779,13 +811,13 @@ private fun ProfileEditHeaderSection(
             color = VibraNoir.Accent.copy(alpha = 0.82f),
             modifier =
                 Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = launchPhotoPicker)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
         )
 
         // Name glass field (Figma Node 59227:5601)
-        val fieldShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+        val fieldShape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape
         Column(
             modifier =
                 Modifier
@@ -839,7 +871,7 @@ private fun ProfileEditHeaderSection(
                 FigmaEditProfileShapes.forEach { shape ->
                     val selected = shape == draftShape
                     val itemShape = shape.polygon.toShape()
-                    val slotShape = remember { RoundedCornerShape(16.dp) }
+                    val slotShape = app.vibra.ui.theme.LocalVibraRadii.current.glassRowShape
                     Box(
                         modifier =
                             Modifier
@@ -883,7 +915,7 @@ private fun QuickStatisticsBento(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val cardShape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape
     val artistShape = MaterialShapes.Cookie9Sided.toShape()
     val formattedTotal = remember(topArtistMinutes) { NumberFormat.getIntegerInstance().format(topArtistMinutes) }
 
@@ -1194,7 +1226,7 @@ private fun ProfileConnectModal(
     onRestoreBackup: () -> Unit,
 ) {
     val modalHost = LocalVibraModalHost.current ?: return
-    val logoBoxShape = remember { RoundedCornerShape(13.dp) }
+    val logoBoxShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(13.dp)
 
     DisposableEffect(Unit) {
         modalHost.show(
@@ -1219,7 +1251,7 @@ private fun ProfileConnectModal(
                                         Modifier
                                             .size(52.dp)
                                             .clip(logoBoxShape)
-                                            .background(VibraNoir.Back)
+                                            .background(VibraTheme.colors.back)
                                             .border(1.dp, VibraNoir.SurfaceStroke, logoBoxShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1400,7 +1432,7 @@ private fun ModalConnectRow(
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    val iconShape = remember { RoundedCornerShape(13.dp) }
+    val iconShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(13.dp)
     Row(
         modifier =
             Modifier

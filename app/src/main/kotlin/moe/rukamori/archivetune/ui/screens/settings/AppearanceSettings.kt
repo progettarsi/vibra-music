@@ -101,31 +101,7 @@ fun AppearanceSettings(navController: NavController) {
         Column(Modifier.padding(top = padding.calculateTopPadding())
             .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState()).padding(bottom = SettingsDimensions.ScreenBottomPadding)) {
-            val (homeStyle, onHomeStyleChange) =
-                rememberEnumPreference(
-                    moe.rukamori.archivetune.constants.HomeStyleKey,
-                    defaultValue = moe.rukamori.archivetune.constants.HomeStyle.VIBRA,
-                )
             PreferenceGroup(title = stringResource(R.string.theme)) {
-                item {
-                    EnumListPreference(
-                        title = { Text(stringResource(R.string.vibra_home_style_title)) },
-                        description =
-                            when (homeStyle) {
-                                moe.rukamori.archivetune.constants.HomeStyle.VIBRA -> stringResource(R.string.vibra_home_style_vibra_desc)
-                                moe.rukamori.archivetune.constants.HomeStyle.CLASSIC -> stringResource(R.string.vibra_home_style_classic_desc)
-                            },
-                        icon = { Icon(painterResource(R.drawable.home_filled), null) },
-                        selectedValue = homeStyle,
-                        onValueSelected = onHomeStyleChange,
-                        valueText = {
-                            when (it) {
-                                moe.rukamori.archivetune.constants.HomeStyle.VIBRA -> stringResource(R.string.vibra_home_style_vibra)
-                                moe.rukamori.archivetune.constants.HomeStyle.CLASSIC -> stringResource(R.string.vibra_home_style_classic)
-                            }
-                        },
-                    )
-                }
                 item {
                     EnumListPreference(
                         title = { Text(stringResource(R.string.vibra_rounding_title)) },

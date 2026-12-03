@@ -5,6 +5,7 @@
 
 package app.vibra.ui.motion
 
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,30 +24,44 @@ import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 
+private val MorphBoundsCache = LruCache<Morph, FloatArray>(32)
+
+private val ReusableMorphMatrix =
+    object : ThreadLocal<Matrix>() {
+        override fun initialValue(): Matrix = Matrix()
+    }
+
 /**
- * A [Shape] that is a snapshot of a [Morph] between two polygons at [progress], rotated by
- * [rotationDegrees] around its centre. Instances are cheap and immutable, so a new one is
- * created per animation frame and handed to `clip`/`background`.
+ * A [Shape] that is a snapshot of a [Morph] between two polygons at [progressProvider], rotated by
+ * [rotationDegrees] around its centre. Bounds are cached once per [Morph] and the transform matrix
+ * is reused per thread to avoid per-frame allocations.
  */
 class LiquidMorphShape(
     private val morph: Morph,
-    private val progress: Float,
+    private val progressProvider: () -> Float,
     private val rotationDegrees: Float = 0f,
 ) : Shape {
+    constructor(
+        morph: Morph,
+        progress: Float,
+        rotationDegrees: Float = 0f,
+    ) : this(morph = morph, progressProvider = { progress }, rotationDegrees = rotationDegrees)
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val path = morph.toPath(progress).asComposePath()
-        val bounds = morph.calculateBounds()
+        val path = morph.toPath(progressProvider()).asComposePath()
+        val bounds = MorphBoundsCache.get(morph) ?: morph.calculateBounds().also { MorphBoundsCache.put(morph, it) }
         val boundsWidth = (bounds[2] - bounds[0]).coerceAtLeast(1e-3f)
         val boundsHeight = (bounds[3] - bounds[1]).coerceAtLeast(1e-3f)
         val matrix =
-            Matrix().apply {
+            ReusableMorphMatrix.get()!!.apply {
+                reset()
                 // Applied in reverse order: normalise → scale to size → rotate about centre.
                 translate(size.width / 2f, size.height / 2f)
-                rotateZ(rotationDegrees)
+                if (rotationDegrees != 0f) rotateZ(rotationDegrees)
                 translate(-size.width / 2f, -size.height / 2f)
                 scale(size.width / boundsWidth, size.height / boundsHeight)
                 translate(-bounds[0], -bounds[1])

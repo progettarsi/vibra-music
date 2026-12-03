@@ -23,7 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -42,8 +43,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.ui.utils.resize
 
 private val BlurredHeaderCache = LruCache<String, ImageBitmap>(12)
+
+/** Evicts pre-blurred header bitmaps on memory pressure (called from Application.onTrimMemory). */
+fun trimBlurredHeaderCache() {
+    BlurredHeaderCache.evictAll()
+}
 
 /**
  * Full-bleed pre-blurred header computed ONCE on a downscaled (180 px) bitmap on
@@ -54,7 +61,7 @@ private val BlurredHeaderCache = LruCache<String, ImageBitmap>(12)
 fun VibraBlurredHeader(
     imageUrls: List<String?>,
     height: Dp = 320.dp,
-    backColor: Color = VibraNoir.Back,
+    backColor: Color = VibraTheme.colors.back,
     tintAlpha: Float = 0.55f,
     blurRadius: Int = 22,
     fallbackGradientColors: List<Color> = listOf(Color(0xFF2B2B30), backColor),
@@ -93,7 +100,7 @@ fun VibraBlurredHeader(
                                         if (isLikedSongsArtworkUrl(url)) {
                                             moe.rukamori.archivetune.R.drawable.vibra_liked_songs_cover
                                         } else {
-                                            url
+                                            url.resize(180, 180)
                                         }
                                     val req =
                                         ImageRequest
@@ -123,12 +130,13 @@ fun VibraBlurredHeader(
         }
     }
 
+    val fallbackBrush = remember(fallbackGradientColors) { Brush.verticalGradient(fallbackGradientColors) }
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
                 .height(height)
-                .background(Brush.verticalGradient(fallbackGradientColors)),
+                .background(fallbackBrush),
     ) {
         bitmap?.let { img ->
             Image(
@@ -142,16 +150,17 @@ fun VibraBlurredHeader(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
+                    .drawWithCache {
+                        val scrimBrush =
                             Brush.verticalGradient(
                                 0f to backColor.copy(alpha = 0.25f * tintAlpha * 2f),
                                 0.5f to backColor.copy(alpha = 0.55f),
                                 0.92f to backColor,
                                 1f to backColor,
-                            ),
-                        )
+                            )
+                        onDrawBehind {
+                            drawRect(scrimBrush)
+                        }
                     },
         )
     }

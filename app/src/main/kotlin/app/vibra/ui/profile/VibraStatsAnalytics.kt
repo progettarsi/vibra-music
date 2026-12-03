@@ -8,12 +8,16 @@ package app.vibra.ui.profile
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import app.vibra.algo.db.AlgoSongTag
+import app.vibra.algo.features.FeatureFetcher
+import app.vibra.algo.features.FeatureSource
 import app.vibra.ui.theme.VibraNoir
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 
 @Immutable
 data class ListeningEventPoint(
@@ -123,5 +127,133 @@ object VibraStatsAnalytics {
             p <= 0.5f -> lerp(VibraNoir.ChargeLow, VibraNoir.ChargeMid, (p - 0.1f) / 0.4f)
             else -> lerp(VibraNoir.ChargeMid, VibraNoir.ChargeHigh, (p - 0.5f) / 0.5f)
         }
+    }
+
+    /** Mood and circadian tags excluded when selecting a musical genre (unless no real genre tag exists). */
+    private val nonGenreTags =
+        setOf(
+            "sleep", "chill", "focus", "workout", "energy", "party", "aggressive",
+            "romance", "sad", "feelgood", "commute", "night", "morning", "afternoon",
+            "evening", "late night", "happy", "relaxed", "driving", "study",
+        )
+
+    /**
+     * Resolves the user's top musical genre from persisted [AlgoSongTag] entries, weighted by
+     * listening time per song and top-artist ranking. Prefers MusicBrainz & YouTube genre tags
+     * over pure mood/circadian tags.
+     */
+    fun resolveTopGenre(
+        songPlayTimeMs: Map<String, Long>,
+        artistIdsRanked: List<String>,
+        tags: List<AlgoSongTag>,
+        locale: Locale = Locale.getDefault(),
+    ): String? {
+        if (tags.isEmpty()) return null
+        val artistRankWeight =
+            artistIdsRanked
+                .mapIndexed { idx, id -> FeatureFetcher.artistKey(id) to (1.0 / (1.0 + idx * 0.45)) }
+                .toMap()
+        val maxSongMs = songPlayTimeMs.values.maxOrNull()?.coerceAtLeast(1L)?.toDouble() ?: 1.0
+
+        val genreScores = LinkedHashMap<String, Double>()
+        val fallbackMoodScores = LinkedHashMap<String, Double>()
+
+        for (row in tags) {
+            val cleaned = row.tag.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+            if (cleaned.length < 2) continue
+            val entityWeight =
+                artistRankWeight[row.songId]
+                    ?: songPlayTimeMs[row.songId]?.let { (it.coerceAtLeast(1L).toDouble() / maxSongMs).coerceIn(0.15, 1.0) }
+                    ?: 0.25
+            val sourceMultiplier =
+                when (row.source) {
+                    FeatureSource.MUSICBRAINZ -> 1.6
+                    FeatureSource.YOUTUBE -> 1.1
+                    FeatureSource.ACOUSTICBRAINZ -> 0.6
+                    else -> 0.35
+                }
+            val score = row.weight.coerceIn(0.05, 1.0) * entityWeight * sourceMultiplier
+            if (cleaned in nonGenreTags || row.source == FeatureSource.LYRICS) {
+                fallbackMoodScores[cleaned] = (fallbackMoodScores[cleaned] ?: 0.0) + score
+            } else {
+                genreScores[cleaned] = (genreScores[cleaned] ?: 0.0) + score
+            }
+        }
+
+        val winner =
+            genreScores.maxByOrNull { it.value }?.key
+                ?: fallbackMoodScores.maxByOrNull { it.value }?.key
+                ?: return null
+        return formatGenreDisplayName(winner, locale)
+    }
+
+    /** Formats a raw MusicBrainz / Spotify / YouTube genre string cleanly for display on the Wrapped card. */
+    fun formatGenreDisplayName(
+        raw: String,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val norm = raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        if (norm.isEmpty()) return ""
+        val isItalian = locale.language.equals("it", ignoreCase = true)
+
+        // Curated high-frequency canonical genres matching Spotify Wrapped capitalization
+        val exact =
+            when (norm) {
+                "hip hop", "hip-hop", "hiphop" -> "Hip Hop"
+                "italian hip hop", "italian hip-hop", "italian rap", "hip hop italiano", "rap italiano" ->
+                    if (isItalian) "Hip Hop italiano" else "Italian Hip Hop"
+                "italian pop", "pop italiano" -> if (isItalian) "Pop italiano" else "Italian Pop"
+                "italian trap", "trap italiana", "trap italiano" -> if (isItalian) "Trap italiana" else "Italian Trap"
+                "italian indie", "indie italiano" -> if (isItalian) "Indie italiano" else "Italian Indie"
+                "italian rock", "rock italiano" -> if (isItalian) "Rock italiano" else "Italian Rock"
+                "r&b", "rnb", "rhythm and blues" -> "R&B"
+                "edm" -> "EDM"
+                "k-pop", "kpop" -> "K-Pop"
+                "j-pop", "jpop" -> "J-Pop"
+                "lo-fi", "lofi" -> "Lo-Fi"
+                "drum and bass", "dnb" -> "Drum & Bass"
+                "electronic", "elettronica" -> if (isItalian) "Elettronica" else "Electronic"
+                "classical", "classica" -> if (isItalian) "Classica" else "Classical"
+                "alternative rock" -> "Alt Rock"
+                "indie pop" -> "Indie Pop"
+                "indie rock" -> "Indie Rock"
+                "pop rap" -> "Pop Rap"
+                "trap" -> "Trap"
+                "rap" -> "Rap"
+                "pop" -> "Pop"
+                "rock" -> "Rock"
+                "indie" -> "Indie"
+                "house" -> "House"
+                "techno" -> "Techno"
+                "reggaeton" -> "Reggaeton"
+                "metal", "heavy metal" -> "Metal"
+                "jazz" -> "Jazz"
+                "soul" -> "Soul"
+                "funk" -> "Funk"
+                "punk" -> "Punk"
+                "folk" -> "Folk"
+                "latin", "musica latina" -> if (isItalian) "Latina" else "Latin"
+                "soundtrack", "colonne sonore" -> if (isItalian) "Colonne sonore" else "Soundtrack"
+                else -> null
+            }
+        if (exact != null) return exact
+
+        return norm
+            .split(" ")
+            .joinToString(" ") { word ->
+                when (word) {
+                    "and", "&" -> "&"
+                    "r&b" -> "R&B"
+                    "edm" -> "EDM"
+                    "uk" -> "UK"
+                    "us" -> "US"
+                    else ->
+                        word.split("-").joinToString("-") { part ->
+                            part.replaceFirstChar { ch ->
+                                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+                            }
+                        }
+                }
+            }
     }
 }

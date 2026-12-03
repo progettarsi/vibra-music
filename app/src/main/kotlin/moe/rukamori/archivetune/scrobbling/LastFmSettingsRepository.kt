@@ -14,6 +14,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.BuildConfig
 import moe.rukamori.archivetune.constants.EnableLastFMScrobblingKey
 import moe.rukamori.archivetune.constants.LastFMApiKeyOverrideKey
@@ -118,7 +119,7 @@ data class LastFmServiceConfig(
             val endpointValid = provider != LastFmProvider.CUSTOM || normalizedCustomEndpoint != null
             val apiKey =
                 when (provider) {
-                    LastFmProvider.LASTFM -> defaultApiKey
+                    LastFmProvider.LASTFM -> apiKeyOverride.ifBlank { defaultApiKey }
 
                     LastFmProvider.LIBREFM,
                     LastFmProvider.CUSTOM,
@@ -126,7 +127,7 @@ data class LastFmServiceConfig(
                 }
             val secret =
                 when (provider) {
-                    LastFmProvider.LASTFM -> defaultSecret
+                    LastFmProvider.LASTFM -> secretOverride.ifBlank { defaultSecret }
 
                     LastFmProvider.LIBREFM,
                     LastFmProvider.CUSTOM,
@@ -154,7 +155,13 @@ class LastFmSettingsRepository
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
+        private val listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>,
     ) {
+        private val importScope =
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+            )
+
         fun observeSettings(): Flow<LastFmSettingsData> = context.dataStore.data.map(::settingsFromPreferences)
 
         suspend fun login(
@@ -180,6 +187,11 @@ class LastFmSettingsRepository
                         preferences[LastFMSessionKey] = authentication.session.key
                     }
                     LastFM.sessionKey = authentication.session.key
+                    importScope.launch {
+                        listeningHistoryImporter.get().importLastFmHistory(
+                            usernameOverride = authentication.session.name,
+                        )
+                    }
                 }
         }
 

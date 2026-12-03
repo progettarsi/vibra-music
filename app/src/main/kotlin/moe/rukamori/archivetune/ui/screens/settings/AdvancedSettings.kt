@@ -7,298 +7,366 @@
 
 package moe.rukamori.archivetune.ui.screens.settings
 
-import app.vibra.ui.components.VibraLoadingIndicator
-import moe.rukamori.archivetune.ui.utils.backToMain
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.navigation.NavController
+import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.settings.VibraSettingsCard
+import app.vibra.ui.settings.VibraSettingsModalSheet
+import app.vibra.ui.settings.VibraSettingsOption
+import app.vibra.ui.settings.VibraSettingsRow
+import app.vibra.ui.settings.VibraSettingsScaffold
+import app.vibra.ui.settings.VibraSettingsSectionHeader
+import app.vibra.ui.settings.VibraSettingsSingleChoiceDialog
+import app.vibra.ui.settings.VibraSettingsSwitchRow
+import app.vibra.ui.settings.VibraSettingsTextFieldDialog
+import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraTheme
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.*
+import moe.rukamori.archivetune.constants.DnsOverHttpsProviderKey
+import moe.rukamori.archivetune.constants.EnableDnsOverHttpsKey
+import moe.rukamori.archivetune.constants.ProxyEnabledKey
+import moe.rukamori.archivetune.constants.ProxyHostKey
+import moe.rukamori.archivetune.constants.ProxyPasswordKey
+import moe.rukamori.archivetune.constants.ProxyPortKey
+import moe.rukamori.archivetune.constants.ProxyTypeKey
+import moe.rukamori.archivetune.constants.ProxyUsernameKey
+import moe.rukamori.archivetune.constants.StreamBypassProxyKey
 import moe.rukamori.archivetune.innertube.YouTube
-import moe.rukamori.archivetune.ui.component.*
 import moe.rukamori.archivetune.utils.ProxyUtils
 import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberPreference
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.Proxy
-import java.util.concurrent.TimeUnit
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AdvancedSettings(navController: NavController) {
-        val resources = LocalResources.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
-    val (dnsOverHttpsEnabled, onDnsOverHttpsEnabledChange) = rememberPreference(key = EnableDnsOverHttpsKey, defaultValue = false)
-    val (dnsProvider, onDnsProviderChange) = rememberPreference(key = DnsOverHttpsProviderKey, defaultValue = "Cloudflare")
-    val (customDnsUrl, onCustomDnsUrlChange) = rememberPreference(key = stringPreferencesKey("customDnsUrl"), defaultValue = "https://")
+    val (dnsOverHttpsEnabled, onDnsOverHttpsEnabledChange) =
+        rememberPreference(key = EnableDnsOverHttpsKey, defaultValue = false)
+    val (dnsProvider, onDnsProviderChange) =
+        rememberPreference(key = DnsOverHttpsProviderKey, defaultValue = "Cloudflare")
+    val (customDnsUrl, onCustomDnsUrlChange) =
+        rememberPreference(key = stringPreferencesKey("customDnsUrl"), defaultValue = "https://")
     val (proxyEnabled, onProxyEnabledChange) = rememberPreference(key = ProxyEnabledKey, defaultValue = false)
     val (proxyType, onProxyTypeChange) = rememberEnumPreference(key = ProxyTypeKey, defaultValue = Proxy.Type.HTTP)
     val (proxyHost, onProxyHostChange) = rememberPreference(key = ProxyHostKey, defaultValue = "")
     val (proxyPort, onProxyPortChange) = rememberPreference(key = ProxyPortKey, defaultValue = 8080)
     val (proxyUsername, onProxyUsernameChange) = rememberPreference(key = ProxyUsernameKey, defaultValue = "")
     val (proxyPassword, onProxyPasswordChange) = rememberPreference(key = ProxyPasswordKey, defaultValue = "")
-    val (streamBypassProxy, onStreamBypassProxyChange) = rememberPreference(key = StreamBypassProxyKey, defaultValue = false)
+    val (streamBypassProxy, onStreamBypassProxyChange) =
+        rememberPreference(key = StreamBypassProxyKey, defaultValue = false)
 
-    val (reorderWobble, onReorderWobbleChange) = rememberPreference(app.vibra.ui.motion.ReorderWobbleKey, true)
-    val (canvasEnabled, onCanvasEnabledChange) = rememberPreference(app.vibra.canvas.CanvasEnabledKey, true)
-    val (songsOnly, onSongsOnlyChange) = rememberPreference(moe.rukamori.archivetune.constants.HideVideoKey, false)
-
-    val (compactMenus, onCompactMenusChange) = rememberPreference(app.vibra.ui.components.CompactMediaMenusKey, false)
+    var showDnsProviderDialog by rememberSaveable { mutableStateOf(false) }
+    var showCustomDnsDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyTypeDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyHostDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyPortDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyUserDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyPassDialog by rememberSaveable { mutableStateOf(false) }
 
     var testingProxy by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
 
     val dnsProviders = remember { listOf("Cloudflare", "Google", "AdGuard", "Quad9", "Custom") }
     val proxyTypes = remember { listOf(Proxy.Type.HTTP, Proxy.Type.SOCKS) }
-    Scaffold(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
-        topBar = {
-            moe.rukamori.archivetune.ui.component.EnginePageTopBar(title = stringResource(R.string.settings_advanced), navigationIcon = {
-                    IconButton(
-                        onClick = navController::navigateUp,
-                        onLongClick = navController::backToMain,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
-                        )
-                    }
-                })
-        },
-    ) { innerPadding ->
-        val topPadding = innerPadding.calculateTopPadding()
 
-        Column(
-            Modifier
-                .padding(top = topPadding)
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = SettingsDimensions.ScreenBottomPadding),
+    if (showDnsProviderDialog) {
+        VibraSettingsSingleChoiceDialog(
+            title = stringResource(R.string.dns_provider),
+            options = dnsProviders.map { VibraSettingsOption(it, it) },
+            selected = dnsProvider,
+            onSelect = onDnsProviderChange,
+            onDismiss = { showDnsProviderDialog = false },
+        )
+    }
+
+    if (showCustomDnsDialog) {
+        VibraSettingsTextFieldDialog(
+            id = "advanced_custom_dns",
+            title = stringResource(R.string.dns_custom_url),
+            initialValue = customDnsUrl,
+            placeholder = "https://dns.example.com/dns-query",
+            onConfirm = onCustomDnsUrlChange,
+            onDismiss = { showCustomDnsDialog = false },
+        )
+    }
+
+    if (showProxyTypeDialog) {
+        VibraSettingsSingleChoiceDialog(
+            title = stringResource(R.string.proxy_type),
+            options = proxyTypes.map { VibraSettingsOption(it, it.name) },
+            selected = proxyType,
+            onSelect = { next ->
+                onProxyTypeChange(next)
+                ProxyUtils.applyYouTubeProxy(proxyEnabled, next, proxyHost, proxyPort, proxyUsername, proxyPassword)
+            },
+            onDismiss = { showProxyTypeDialog = false },
+        )
+    }
+
+    if (showProxyHostDialog) {
+        VibraSettingsTextFieldDialog(
+            id = "advanced_proxy_host",
+            title = stringResource(R.string.proxy_host),
+            initialValue = proxyHost,
+            onConfirm = { host ->
+                onProxyHostChange(host)
+                ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, host, proxyPort, proxyUsername, proxyPassword)
+            },
+            onDismiss = { showProxyHostDialog = false },
+        )
+    }
+
+    if (showProxyPortDialog) {
+        VibraSettingsTextFieldDialog(
+            id = "advanced_proxy_port",
+            title = stringResource(R.string.proxy_port),
+            initialValue = proxyPort.toString(),
+            keyboardType = KeyboardType.Number,
+            validator = { it.toIntOrNull() in 1..65535 },
+            onConfirm = { raw ->
+                raw.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port ->
+                    onProxyPortChange(port)
+                    ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, port, proxyUsername, proxyPassword)
+                }
+            },
+            onDismiss = { showProxyPortDialog = false },
+        )
+    }
+
+    if (showProxyUserDialog) {
+        VibraSettingsTextFieldDialog(
+            id = "advanced_proxy_user",
+            title = stringResource(R.string.proxy_username),
+            initialValue = proxyUsername,
+            onConfirm = { user ->
+                onProxyUsernameChange(user)
+                ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, proxyPort, user, proxyPassword)
+            },
+            onDismiss = { showProxyUserDialog = false },
+        )
+    }
+
+    if (showProxyPassDialog) {
+        VibraSettingsTextFieldDialog(
+            id = "advanced_proxy_pass",
+            title = stringResource(R.string.proxy_password),
+            initialValue = proxyPassword,
+            isPassword = true,
+            onConfirm = { pass ->
+                onProxyPasswordChange(pass)
+                ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, pass)
+            },
+            onDismiss = { showProxyPassDialog = false },
+        )
+    }
+
+    if (testingProxy) {
+        VibraSettingsModalSheet(
+            id = "advanced_proxy_testing",
+            title = stringResource(R.string.testing_proxy_connection),
+            onDismiss = {},
+            scrollable = false,
         ) {
-            PreferenceGroup(title = stringResource(R.string.settings_advanced)) {
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.vibra_compact_menus)) },
-                        description = stringResource(R.string.vibra_compact_menus_description),
-                        checked = compactMenus,
-                        onCheckedChange = onCompactMenusChange,
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.reorder_wobble)) },
-                        checked = reorderWobble,
-                        onCheckedChange = onReorderWobbleChange,
-                    )
-                }
-                item {
-                    PreferenceEntry(title = { Text(stringResource(R.string.advanced_login)) },
-                        onClick = { navController.navigate("settings/advanced/account") })
-                }
-
-                item {
-                    PreferenceEntry(title = { Text(stringResource(R.string.settings_playback_audio)) },
-                        onClick = { navController.navigate("settings/advanced/playback") })
-                }
-
-                item {
-                    PreferenceEntry(title = { Text(stringResource(R.string.settings_advanced_content)) },
-                        onClick = { navController.navigate("settings/advanced/content") })
-                }
-                item {
-                }
-                item {
-                    PreferenceEntry(title = { Text(stringResource(R.string.debug_logs)) },
-                        onClick = { navController.navigate("settings/logcat") })
-                }
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                VibraLoadingIndicator(
+                    modifier = Modifier.size(40.dp),
+                    color = VibraTheme.colors.accent,
+                )
             }
+        }
+    }
 
-            // Vibra: personalization moved to Privacy settings.
+    testResult?.let { resultMessage ->
+        VibraSettingsModalSheet(
+            id = "advanced_proxy_result",
+            title = stringResource(R.string.test_proxy_connection),
+            onDismiss = { testResult = null },
+            scrollable = false,
+            footer = {
+                VibraDialogButton(
+                    onClick = { testResult = null },
+                    primary = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        ) {
+            Text(
+                text = resultMessage,
+                style = VibraSettingsTokens.RowSubtitleStyle,
+                color = VibraTheme.colors.accent.copy(alpha = 0.85f),
+            )
+        }
+    }
 
-            // Vibra: Canvas and music videos together; "Songs only" is the engine's hide-video switch,
-            // which also keeps videos out of queues, radios and results.
-            PreferenceGroup(title = stringResource(R.string.vibra_canvas_and_videos)) {
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.canvas_enabled)) },
-                        description = stringResource(R.string.canvas_enabled_desc),
-                        checked = canvasEnabled,
-                        onCheckedChange = onCanvasEnabledChange,
+    VibraSettingsScaffold(
+        title = stringResource(R.string.settings_advanced),
+        onBack = navController::navigateUp,
+    ) {
+        item(key = "advanced_nav_group", contentType = "section") {
+            VibraSettingsCard {
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.advanced_login),
+                        onClick = { navController.navigate("settings/advanced/account") },
                     )
                 }
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.vibra_songs_only)) },
-                        description = stringResource(R.string.vibra_songs_only_desc),
-                        checked = songsOnly,
-                        onCheckedChange = onSongsOnlyChange,
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.settings_playback_audio),
+                        onClick = { navController.navigate("settings/advanced/playback") },
                     )
                 }
-            }
-
-            PreferenceGroup(title = stringResource(R.string.settings_integrations)) {
-                item {
-                    PreferenceEntry(
-                        title = { Text(stringResource(R.string.settings_integrations)) },
-                        onClick = { navController.navigate("settings/integrations") },
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.settings_advanced_content),
+                        onClick = { navController.navigate("settings/advanced/content") },
+                    )
+                }
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.debug_logs),
+                        onClick = { navController.navigate("settings/logcat") },
                     )
                 }
             }
-            PreferenceGroup(title = stringResource(R.string.dns_over_https)) {
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.dns_over_https)) },
-                        description = stringResource(R.string.dns_over_https_desc),
-                        icon = { Icon(painterResource(R.drawable.security), null) },
+        }
+
+        item(key = "dns_group", contentType = "section") {
+            VibraSettingsSectionHeader(title = stringResource(R.string.dns_over_https))
+            VibraSettingsCard(hasLeadingIcons = true) {
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.dns_over_https),
+                        subtitle = stringResource(R.string.dns_over_https_desc),
+                        iconRes = VibraIcons.ShieldOutline,
                         checked = dnsOverHttpsEnabled,
                         onCheckedChange = onDnsOverHttpsEnabledChange,
                     )
                 }
-
-                item(visible = dnsOverHttpsEnabled) {
-                    ListPreference(
-                        title = { Text(stringResource(R.string.dns_provider)) },
-                        icon = { Icon(painterResource(R.drawable.website), null) },
-                        selectedValue = dnsProvider,
-                        values = dnsProviders,
-                        valueText = { it },
-                        onValueSelected = onDnsProviderChange,
+                row(visible = dnsOverHttpsEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.dns_provider),
+                        value = dnsProvider,
+                        iconRes = VibraIcons.Radio,
+                        onClick = { showDnsProviderDialog = true },
                     )
                 }
-
-                item(visible = dnsOverHttpsEnabled && dnsProvider == "Custom") {
-                    EditTextPreference(
-                        title = { Text(stringResource(R.string.dns_custom_url)) },
-                        value = customDnsUrl,
-                        onValueChange = onCustomDnsUrlChange,
+                row(visible = dnsOverHttpsEnabled && dnsProvider == "Custom") {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.dns_custom_url),
+                        subtitle = customDnsUrl.ifBlank { null },
+                        onClick = { showCustomDnsDialog = true },
                     )
                 }
             }
+        }
 
-            PreferenceGroup(title = stringResource(R.string.proxy)) {
-                item {
-                    SwitchPreference(
-                        title = { Text(stringResource(R.string.enable_proxy)) },
-                        icon = { Icon(painterResource(R.drawable.wifi_proxy), null) },
+        item(key = "proxy_group", contentType = "section") {
+            VibraSettingsSectionHeader(title = stringResource(R.string.proxy))
+            VibraSettingsCard {
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.enable_proxy),
                         checked = proxyEnabled,
-                        onCheckedChange = {
-                            onProxyEnabledChange(it)
-                            ProxyUtils.applyYouTubeProxy(it, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword)
+                        onCheckedChange = { enabled ->
+                            onProxyEnabledChange(enabled)
+                            ProxyUtils.applyYouTubeProxy(enabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword)
                         },
                     )
                 }
-
-                item(visible = proxyEnabled) {
-                    ListPreference(
-                        title = { Text(stringResource(R.string.proxy_type)) },
-                        selectedValue = proxyType,
-                        values = proxyTypes,
-                        valueText = { it.name },
-                        onValueSelected = {
-                            onProxyTypeChange(it)
-                            ProxyUtils.applyYouTubeProxy(proxyEnabled, it, proxyHost, proxyPort, proxyUsername, proxyPassword)
-                        },
+                row(visible = proxyEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.proxy_type),
+                        value = proxyType.name,
+                        onClick = { showProxyTypeDialog = true },
                     )
                 }
-
-                item(visible = proxyEnabled) {
-                    EditTextPreference(
-                        title = { Text(stringResource(R.string.proxy_host)) },
-                        value = proxyHost,
-                        onValueChange = {
-                            onProxyHostChange(it)
-                            ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, it, proxyPort, proxyUsername, proxyPassword)
-                        },
+                row(visible = proxyEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.proxy_host),
+                        value = proxyHost.ifBlank { stringResource(R.string.vibra_settings_not_set) },
+                        onClick = { showProxyHostDialog = true },
                     )
                 }
-
-                item(visible = proxyEnabled) {
-                    NumberEditTextPreference(
-                        title = { Text(stringResource(R.string.proxy_port)) },
-                        value = proxyPort,
-                        onValueChange = {
-                            onProxyPortChange(it)
-                            ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, it, proxyUsername, proxyPassword)
-                        },
-                        isInputValid = { it.toIntOrNull() in 1..65535 },
+                row(visible = proxyEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.proxy_port),
+                        value = proxyPort.toString(),
+                        onClick = { showProxyPortDialog = true },
                     )
                 }
             }
+        }
 
-            if (proxyEnabled) {
-                PreferenceGroup(title = stringResource(R.string.proxy_auth)) {
-                    item {
-                        EditTextPreference(
-                            title = { Text(stringResource(R.string.proxy_username)) },
-                            value = proxyUsername,
-                            onValueChange = {
-                                onProxyUsernameChange(it)
-                                ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, proxyPort, it, proxyPassword)
-                            },
+        if (proxyEnabled) {
+            item(key = "proxy_auth_group", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.proxy_auth))
+                VibraSettingsCard {
+                    row {
+                        VibraSettingsRow(
+                            title = stringResource(R.string.proxy_username),
+                            value = proxyUsername.ifBlank { stringResource(R.string.vibra_settings_not_set) },
+                            onClick = { showProxyUserDialog = true },
                         )
                     }
-
-                    item {
-                        EditTextPreference(
-                            title = { Text(stringResource(R.string.proxy_password)) },
-                            value = proxyPassword,
-                            onValueChange = {
-                                onProxyPasswordChange(it)
-                                ProxyUtils.applyYouTubeProxy(proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, it)
-                            },
+                    row {
+                        VibraSettingsRow(
+                            title = stringResource(R.string.proxy_password),
+                            value = if (proxyPassword.isNotBlank()) "••••" else stringResource(R.string.vibra_settings_not_set),
+                            onClick = { showProxyPassDialog = true },
                         )
                     }
-
-                    item {
-                        SwitchPreference(
-                            title = { Text(stringResource(R.string.stream_bypass_proxy)) },
-                            description = stringResource(R.string.stream_bypass_proxy_desc),
-                            icon = { Icon(painterResource(R.drawable.wifi_proxy), null) },
+                    row {
+                        VibraSettingsSwitchRow(
+                            title = stringResource(R.string.stream_bypass_proxy),
+                            subtitle = stringResource(R.string.stream_bypass_proxy_desc),
                             checked = streamBypassProxy,
-                            onCheckedChange = {
-                                onStreamBypassProxyChange(it)
-                                YouTube.streamBypassProxy = it
+                            onCheckedChange = { bypass ->
+                                onStreamBypassProxyChange(bypass)
+                                YouTube.streamBypassProxy = bypass
                             },
                         )
                     }
-
-                    item {
-                        PreferenceEntry(
-                            title = { Text(stringResource(R.string.test_proxy_connection)) },
-                            icon = { Icon(painterResource(R.drawable.check), null) },
+                    row {
+                        VibraSettingsRow(
+                            title = stringResource(R.string.test_proxy_connection),
+                            iconRes = VibraIcons.Check,
+                            showChevron = false,
+                            enabled = !testingProxy,
                             onClick = {
-                                if (testingProxy) return@PreferenceEntry
+                                if (testingProxy) return@VibraSettingsRow
                                 scope.launch(Dispatchers.IO) {
                                     testingProxy = true
                                     try {
@@ -357,32 +425,6 @@ fun AdvancedSettings(navController: NavController) {
                     }
                 }
             }
-
         }
-    }
-
-    if (testingProxy) {
-        DefaultDialog(
-            onDismiss = { },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            VibraLoadingIndicator(
-                modifier = Modifier.size(48.dp),
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.testing_proxy_connection))
-        }
-    }
-
-    if (testResult != null) {
-        ActionPromptDialog(
-            title = stringResource(R.string.test_proxy_connection),
-            onDismiss = { testResult = null },
-            onConfirm = { testResult = null },
-            content = {
-                Text(testResult!!)
-            },
-        )
     }
 }

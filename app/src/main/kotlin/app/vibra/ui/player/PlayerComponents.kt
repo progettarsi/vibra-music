@@ -99,7 +99,9 @@ import androidx.compose.ui.util.lerp
 import androidx.graphics.shapes.toPath
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.Player
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.SleepTimerPanelState
@@ -126,6 +128,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -324,7 +327,7 @@ internal fun PlayerUnifiedTopBar(
                         if (trackArtworkUrl != null) {
                             VibraArtwork(
                                 url = trackArtworkUrl,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
                                 sizePx = SmallArtworkPx,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -568,7 +571,7 @@ internal fun PlayerSubScreenTopBar(
                 if (artworkUrl != null) {
                     VibraArtwork(
                         url = artworkUrl,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
                         sizePx = SmallArtworkPx,
                         modifier = Modifier.size(28.dp),
                     )
@@ -772,6 +775,7 @@ internal fun LiveLyricsPreviewRow(
         }
     }
 
+    val isPlaying by connection.isPlaying.collectAsStateWithLifecycle()
     val currentPreview by produceState<LiveLyricsPreviewContent>(
         initialValue = LiveLyricsPreviewContent.None,
         metadata.id,
@@ -779,21 +783,55 @@ internal fun LiveLyricsPreviewRow(
         parsedEntries,
         syncOffsetMs,
         lifecycleOwner,
+        isPlaying,
     ) {
         if (parsedEntries.isEmpty()) {
             value = LiveLyricsPreviewContent.None
             return@produceState
         }
+        fun sampleNow() {
+            if (!connection.isDisposed) {
+                val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
+                val next = liveLyricsPreviewContentAt(parsedEntries, posMs)
+                if (value != next) value = next
+            }
+        }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { latestActive() }.collectLatest { visible ->
                 if (!visible) return@collectLatest
-                while (true) {
-                    if (!connection.isDisposed) {
-                        val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
-                        val next = liveLyricsPreviewContentAt(parsedEntries, posMs)
-                        if (value != next) value = next
+                sampleNow()
+                if (!isPlaying) {
+                    if (connection.isDisposed) return@collectLatest
+                    val player = connection.player
+                    val seekNudge = Channel<Unit>(Channel.CONFLATED)
+                    val listener =
+                        object : Player.Listener {
+                            override fun onEvents(
+                                p: Player,
+                                events: Player.Events,
+                            ) {
+                                if (events.containsAny(
+                                        Player.EVENT_POSITION_DISCONTINUITY,
+                                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                                    )
+                                ) {
+                                    seekNudge.trySend(Unit)
+                                }
+                            }
+                        }
+                    player.addListener(listener)
+                    try {
+                        for (unit in seekNudge) {
+                            sampleNow()
+                        }
+                    } finally {
+                        player.removeListener(listener)
                     }
-                    delay(200L)
+                } else {
+                    while (true) {
+                        delay(200L)
+                        sampleNow()
+                    }
                 }
             }
         }
@@ -828,7 +866,20 @@ internal fun liveLyricsPreviewContentAt(
     entries: List<LyricsEntry>,
     positionMs: Long,
 ): LiveLyricsPreviewContent {
-    val current = entries.lastOrNull { it.time <= positionMs }
+    if (entries.isEmpty()) return LiveLyricsPreviewContent.None
+    var lo = 0
+    var hi = entries.lastIndex
+    var match = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (entries[mid].time <= positionMs) {
+            match = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    val current = if (match >= 0) entries[match] else null
     return when {
         current == null ->
             if (entries.any { !it.isInstrumental && it.text.isNotBlank() }) {
@@ -888,7 +939,9 @@ internal fun LiveLyricsPreviewSlot(
         }
     }
 
-    if (!visible && reveal.value <= 0.001f) return
+    val isRendered by remember { derivedStateOf { reveal.value > 0.001f } }
+    if (!visible && !isRendered) return
+    val isClickable by remember { derivedStateOf { reveal.value > 0.5f } }
 
     val shownLine = if (visible && !loading) displayLine else lastLine
     val shownSynced = if (visible && !loading) isSynced else lastSynced
@@ -942,9 +995,9 @@ internal fun LiveLyricsPreviewSlot(
                         Modifier
                             .fillMaxWidth()
                             .padding(top = topSpacing)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(app.vibra.ui.theme.LocalVibraRadii.current.glassTileShape)
                             .clickable(
-                                enabled = visible && reveal.value > 0.5f,
+                                enabled = visible && isClickable,
                                 role = Role.Button,
                                 onClick = {
                                     haptics.press()
@@ -1007,39 +1060,45 @@ private fun LyricsLoadingDots(
     modifier: Modifier = Modifier,
 ) {
     val animationsDisabled = LocalAnimationsDisabled.current
-    val phase =
+    val phaseState =
         if (animationsDisabled) {
-            0f
+            null
         } else {
             val transition = rememberInfiniteTransition(label = "lyricsLoadingDots")
-            val animatedPhase by
-                transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(1_050, easing = LinearEasing), RepeatMode.Restart),
-                    label = "lyricsLoadingDotsPhase",
-                )
-            animatedPhase
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1_050, easing = LinearEasing), RepeatMode.Restart),
+                label = "lyricsLoadingDotsPhase",
+            )
         }
-    Row(
+    Canvas(
         modifier =
             modifier
                 .height(24.dp)
+                .defaultMinSize(minWidth = 22.dp)
                 .semantics {
                     contentDescription = description
                     progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
                     liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
                 },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        repeat(3) { index ->
-            val pulse = if (animationsDisabled) 0.7f else (0.5 + 0.5 * sin((phase * 2f * PI) - index * 2f * PI / 3f)).toFloat()
-            Box(
-                Modifier
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(color.copy(alpha = color.alpha * (0.32f + 0.68f * pulse))),
+        val dotRadius = 2.dp.toPx()
+        val spacing = 5.dp.toPx()
+        val step = dotRadius * 2f + spacing
+        val cy = size.height / 2f
+        val phase = phaseState?.value ?: 0f
+        for (index in 0 until 3) {
+            val pulse =
+                if (animationsDisabled) {
+                    0.7f
+                } else {
+                    (0.5 + 0.5 * sin((phase * 2.0 * PI) - index * 2.0 * PI / 3.0)).toFloat()
+                }
+            drawCircle(
+                color = color.copy(alpha = color.alpha * (0.32f + 0.68f * pulse)),
+                radius = dotRadius,
+                center = androidx.compose.ui.geometry.Offset(dotRadius + index * step, cy),
             )
         }
     }
@@ -1055,6 +1114,7 @@ internal fun UpNextGlassPill(
     fallbackSource: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    useRealBlur: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -1064,6 +1124,22 @@ internal fun UpNextGlassPill(
         animationSpec = VibraMotion.press(),
         label = "upNextScale",
     )
+    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface
+    val surfaceMod =
+        if (useRealBlur) {
+            Modifier.vibraGlassSurface(
+                shape = CircleShape,
+                blurRadius = VibraBlurTokens.SurfaceBlur,
+                tint = glassFill,
+                strokeColor = PlayerGlassTokens.Stroke,
+            )
+        } else {
+            Modifier.vibraGlassCard(
+                shape = CircleShape,
+                fill = glassFill,
+                stroke = PlayerGlassTokens.Stroke,
+            )
+        }
     Row(
         modifier =
             modifier
@@ -1071,12 +1147,8 @@ internal fun UpNextGlassPill(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                }.vibraGlassSurface(
-                    shape = CircleShape,
-                    blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
-                    strokeColor = PlayerGlassTokens.Stroke,
-                ).foundationClickable(
+                }.then(surfaceMod)
+                .foundationClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,

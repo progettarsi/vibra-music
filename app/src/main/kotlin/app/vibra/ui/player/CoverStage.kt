@@ -51,10 +51,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import java.util.WeakHashMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -116,7 +118,13 @@ fun PrefetchCovers(urls: List<String?>) {
     LaunchedEffect(urls) {
         val loader = SingletonImageLoader.get(context)
         urls.filterNotNull().forEach { url ->
-            loader.enqueue(ImageRequest.Builder(context).data(url.resize(PlayerArtworkPx, PlayerArtworkPx)).build())
+            loader.enqueue(
+                ImageRequest
+                    .Builder(context)
+                    .data(url.resize(PlayerArtworkPx, PlayerArtworkPx))
+                    .size(PlayerArtworkPx, PlayerArtworkPx)
+                    .build(),
+            )
             loadCover(context, url)
         }
     }
@@ -237,28 +245,59 @@ fun Modifier.coverEdgeFade(
 ): Modifier {
     var lastEdge = Float.NaN
     var cachedEdgeBrush: Brush? = null
-    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-            drawContent()
-            val e = edge()
-            val scrim = bottomScrim() * (1f - e)
-            if (scrim > 0.005f) {
-                val cover = Rect(Offset.Zero, size)
-                val light = lightBottom()
-                drawRect(
+    var lastScrimHeight = Float.NaN
+    var lastScrimAlpha = Float.NaN
+    var lastTitleFraction = Float.NaN
+    var lastLightBottom = false
+    var lastScrimColor = Color.Unspecified
+    var cachedScrimBrush: Brush? = null
+    return graphicsLayer {
+        // Offscreen buffer is only required for the BlendMode.DstIn edge fade (e < 1f);
+        // bottomScrim uses normal SrcOver and skips entirely once edge reaches 1f.
+        compositingStrategy = if (edge() >= 0.999f) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+    }.drawWithContent {
+        drawContent()
+        val e = edge()
+        val scrim = bottomScrim() * (1f - e)
+        if (e >= 0.999f && scrim <= 0.005f) return@drawWithContent
+        if (scrim > 0.005f) {
+            val tf = titleFraction()
+            val light = lightBottom()
+            val scrimColor = if (light) bottomScrimColor() else Color.Black
+            val scrimBrush =
+                if (
+                    cachedScrimBrush != null &&
+                    size.height == lastScrimHeight &&
+                    scrim == lastScrimAlpha &&
+                    tf == lastTitleFraction &&
+                    light == lastLightBottom &&
+                    scrimColor == lastScrimColor
+                ) {
+                    cachedScrimBrush!!
+                } else {
+                    val cover = Rect(Offset.Zero, size)
                     Brush.verticalGradient(
                         colorStops =
                             bottomScrimStops(
                                 slot = cover,
                                 height = size.height,
                                 bottom = scrim,
-                                titleY = size.height * titleFraction(),
+                                titleY = size.height * tf,
                                 light = light,
-                                color = if (light) bottomScrimColor() else Color.Black,
+                                color = scrimColor,
                             ),
-                    ),
-                )
-            }
+                    ).also {
+                        lastScrimHeight = size.height
+                        lastScrimAlpha = scrim
+                        lastTitleFraction = tf
+                        lastLightBottom = light
+                        lastScrimColor = scrimColor
+                        cachedScrimBrush = it
+                    }
+                }
+            drawRect(scrimBrush)
+        }
+        if (e < 0.999f) {
             val edgeBrush =
                 if (cachedEdgeBrush != null && e == lastEdge) {
                     cachedEdgeBrush!!
@@ -273,6 +312,7 @@ fun Modifier.coverEdgeFade(
                 blendMode = BlendMode.DstIn,
             )
         }
+    }
 }
 
 /**
@@ -382,9 +422,9 @@ fun CoverExtension(
         if (to != null && dissolveThisChange && !animationsDisabled) {
             from = to
             fromBlurred = toBlurred
+            mix.snapTo(0f)
             to = baked
             toBlurred = baker.blurredBitmap(url)
-            mix.snapTo(0f)
             mix.animateTo(1f, tween(DissolveMillis, easing = FastOutSlowInEasing))
             from = null
             fromBlurred = null
@@ -597,6 +637,97 @@ internal const val BackdropBlurLevels = 4
  * [blur] arriva già in pixel: leggere la densità dentro GraphicsLayer.record annidati causa
  * StackOverflow. Copertine e video usano la stessa geometria, senza lettura dei frame dalla GPU.
  */
+private val BackdropBlurEffectCache = LruCache<Int, BlurEffect>(24)
+
+private fun cachedBackdropBlurEffect(radiusPx: Float): BlurEffect {
+    val key = (radiusPx * 4f).roundToInt().coerceAtLeast(1)
+    return BackdropBlurEffectCache.get(key)
+        ?: BlurEffect(key / 4f, key / 4f, TileMode.Clamp).also { BackdropBlurEffectCache.put(key, it) }
+}
+
+private data class BlurMaskBrushKey(
+    val slotTop: Float,
+    val slotBottom: Float,
+    val canvasHeight: Float,
+    val level: Int,
+)
+
+private val BlurMaskBrushCache = LruCache<BlurMaskBrushKey, Brush>(16)
+
+private fun cachedBlurMaskBrush(
+    slot: Rect,
+    canvasHeight: Float,
+    level: Int,
+): Brush {
+    val key = BlurMaskBrushKey(slot.top, slot.bottom, canvasHeight, level)
+    return BlurMaskBrushCache.get(key)
+        ?: Brush.verticalGradient(
+            colorStops = blurMaskStops(slot, canvasHeight, level),
+            startY = 0f,
+            endY = canvasHeight,
+        ).also { BlurMaskBrushCache.put(key, it) }
+}
+
+private data class ToneEffectCacheKey(
+    val surfaceHeight: Float,
+    val slotTop: Float,
+    val slotHeight: Float,
+    val sourceColor: Color,
+    val lightBottom: Boolean,
+    val fullField: Boolean,
+)
+
+private val ToneRenderEffectCache = WeakHashMap<StudioAToneShader, Pair<ToneEffectCacheKey, RenderEffect>>()
+
+private fun cachedToneRenderEffect(
+    toneShader: StudioAToneShader,
+    surfaceHeight: Float,
+    slotTop: Float,
+    slotHeight: Float,
+    sourceColor: Color,
+    lightBottom: Boolean,
+    fullField: Boolean,
+): RenderEffect? {
+    val key = ToneEffectCacheKey(surfaceHeight, slotTop, slotHeight, sourceColor, lightBottom, fullField)
+    synchronized(ToneRenderEffectCache) {
+        ToneRenderEffectCache[toneShader]?.let { (cachedKey, effect) ->
+            if (cachedKey == key) return effect
+        }
+    }
+    val built =
+        toneShader.buildRenderEffect(
+            surfaceHeight = surfaceHeight,
+            slotTop = slotTop,
+            slotHeight = slotHeight,
+            sourceColor = sourceColor,
+            lightBottom = lightBottom,
+            fullField = fullField,
+        ) ?: return null
+    synchronized(ToneRenderEffectCache) {
+        ToneRenderEffectCache[toneShader] = key to built
+    }
+    return built
+}
+
+private data class TopScrimBrushKey(
+    val slotTop: Float,
+    val canvasHeight: Float,
+    val top: Float,
+    val color: Color,
+)
+
+private val TopScrimBrushCache = LruCache<TopScrimBrushKey, Brush>(8)
+
+private data class PlainSideBrushKey(
+    val isTop: Boolean,
+    val startY: Float,
+    val endY: Float,
+    val color: Color,
+    val weight: Float,
+)
+
+private val PlainSideBrushCache = LruCache<PlainSideBrushKey, Brush>(8)
+
 internal fun DrawScope.drawBackdrop(
     pictureLayers: List<GraphicsLayer>,
     toneLayer: GraphicsLayer,
@@ -620,18 +751,14 @@ internal fun DrawScope.drawBackdrop(
     pictureLayers.forEachIndexed { level, layer ->
         val radius = blur * surfaceScale * (if (level == last) 1f else BlurLevelRadius[level.coerceAtMost(BlurLevelRadius.lastIndex)])
         layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-        layer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+        layer.renderEffect = cachedBackdropBlurEffect(radius)
         layer.record(small) {
             scale(surfaceScale, Offset.Zero) {
                 drawArtworkField(slot, canvas, topSpread, picture)
                 // Ogni piano nitido vale dalla copertina in giù e cede al più sfocato; il più sfocato copre tutto.
                 if (level < last) {
                     drawRect(
-                        Brush.verticalGradient(
-                            colorStops = blurMaskStops(slot, canvas.height, level),
-                            startY = 0f,
-                            endY = canvas.height,
-                        ),
+                        cachedBlurMaskBrush(slot, canvas.height, level),
                         size = canvas,
                         blendMode = BlendMode.DstIn,
                     )
@@ -640,7 +767,8 @@ internal fun DrawScope.drawBackdrop(
         }
     }
     val toneEffect =
-        toneShader.buildRenderEffect(
+        cachedToneRenderEffect(
+            toneShader = toneShader,
             surfaceHeight = small.height.toFloat(),
             slotTop = slot.top * surfaceScale,
             slotHeight = slot.height * surfaceScale,
@@ -717,16 +845,26 @@ private fun DrawScope.drawPlainSides(
     val overlap = slot.height * PlainOverlap
     // Anche dietro le lyrics il passaggio al colore pieno è morbido, senza rettangoli visibili.
     top?.let { edge ->
-        drawRect(Brush.verticalGradient(
-            colors = listOf(edge.color.copy(alpha = edge.weight), edge.color.copy(alpha = 0f)),
-            startY = slot.top, endY = slot.top + overlap,
-        ), size = canvas)
+        val key = PlainSideBrushKey(true, slot.top, slot.top + overlap, edge.color, edge.weight)
+        val brush =
+            PlainSideBrushCache.get(key)
+                ?: Brush.verticalGradient(
+                    colors = listOf(edge.color.copy(alpha = edge.weight), edge.color.copy(alpha = 0f)),
+                    startY = slot.top,
+                    endY = slot.top + overlap,
+                ).also { PlainSideBrushCache.put(key, it) }
+        drawRect(brush, size = canvas)
     }
     bottom?.let { edge ->
-        drawRect(Brush.verticalGradient(
-            colors = listOf(edge.color.copy(alpha = 0f), edge.color.copy(alpha = edge.weight)),
-            startY = slot.bottom - overlap, endY = slot.bottom,
-        ), size = canvas)
+        val key = PlainSideBrushKey(false, slot.bottom - overlap, slot.bottom, edge.color, edge.weight)
+        val brush =
+            PlainSideBrushCache.get(key)
+                ?: Brush.verticalGradient(
+                    colors = listOf(edge.color.copy(alpha = 0f), edge.color.copy(alpha = edge.weight)),
+                    startY = slot.bottom - overlap,
+                    endY = slot.bottom,
+                ).also { PlainSideBrushCache.put(key, it) }
+        drawRect(brush, size = canvas)
     }
 }
 
@@ -751,14 +889,15 @@ internal fun DrawScope.drawBackdropScrims(
     bottomColor: Color = if (lightBottom) Color.White else Color.Black,
 ) {
     if (top > 0.001f && slot.top > 0f) {
-        drawRect(
-            Brush.verticalGradient(
-                colorStops = topScrimStops(slot, canvas.height, top, topColor),
-                startY = 0f,
-                endY = canvas.height,
-            ),
-            size = canvas,
-        )
+        val topKey = TopScrimBrushKey(slot.top, canvas.height, top, topColor)
+        val topBrush =
+            TopScrimBrushCache.get(topKey)
+                ?: Brush.verticalGradient(
+                    colorStops = topScrimStops(slot, canvas.height, top, topColor),
+                    startY = 0f,
+                    endY = canvas.height,
+                ).also { TopScrimBrushCache.put(topKey, it) }
+        drawRect(topBrush, size = canvas)
     }
     if (bottom > 0.001f) {
         drawRect(
@@ -954,7 +1093,14 @@ private object CoverImages {
 }
 
 /** Releases cached software cover bitmaps under memory pressure (called from [App.onTrimMemory]). */
-internal fun trimCoverImages() = CoverImages.trim()
+internal fun trimCoverImages() {
+    CoverImages.trim()
+    BackdropBlurEffectCache.evictAll()
+    BlurMaskBrushCache.evictAll()
+    TopScrimBrushCache.evictAll()
+    PlainSideBrushCache.evictAll()
+    synchronized(ToneRenderEffectCache) { ToneRenderEffectCache.clear() }
+}
 
 /**
  * Loads [url]'s small cover and analyses it (letterbox, plain sides, brightness). The image is
@@ -971,6 +1117,8 @@ private suspend fun loadCover(
             ImageRequest
                 .Builder(context)
                 .data(url.resize(SmallArtworkPx, SmallArtworkPx))
+                .size(SmallArtworkPx, SmallArtworkPx)
+                .memoryCacheKey("$url#soft_$SmallArtworkPx")
                 .allowHardware(false)
                 .build()
         val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult ?: return@withLock null

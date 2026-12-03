@@ -50,6 +50,15 @@ class MoodTone(
     val onAccent: Color,
 )
 
+/** Two-stop luminous gradient + polygon for Search Mood cards (single source of truth with [MoodTone]). */
+@Immutable
+data class SearchMoodTone(
+    val title: String,
+    val base: Color,
+    val highlight: Color,
+    val polygon: RoundedPolygon,
+)
+
 object VibraEmotionalShapes {
     private enum class Family { Energy, Party, Calm, Focus, Classical, Romance, FeelGood, Dance, Sad, Travel, Pop, Urban, Other }
 
@@ -143,6 +152,17 @@ object VibraEmotionalShapes {
 
     /** True for categories Vibra deliberately does not surface (podcasts). */
     fun isExcludedCategory(label: String): Boolean = "podcast" in label.lowercase()
+
+    /** Vibrant luminous presets for Search Mood cards (aligned with Figma Search spec). */
+    val SearchMoodPresets: List<SearchMoodTone> =
+        listOf(
+            SearchMoodTone("Energy", Color(0xFF9B4DFF), Color(0xFFDFB3FF), MaterialShapes.Boom),
+            SearchMoodTone("Gasing", Color(0xFFFF3D8B), Color(0xFFFFA8CC), MaterialShapes.Fan),
+            SearchMoodTone("Chill", Color(0xFF1EA7FF), Color(0xFF9BE0FF), MaterialShapes.Puffy),
+            SearchMoodTone("Focus", Color(0xFF4D6BFF), Color(0xFFB3C2FF), MaterialShapes.Gem),
+            SearchMoodTone("Late night", Color(0xFF5B3EFF), Color(0xFFB6A6FF), MaterialShapes.Cookie9Sided),
+            SearchMoodTone("Feel good", Color(0xFF1BD985), Color(0xFF9BF7CC), MaterialShapes.Flower),
+        )
 
     /** Rounded five-pointed star, normalised to the unit square. */
     val Star: RoundedPolygon by lazy {

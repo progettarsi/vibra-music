@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -28,6 +29,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,17 +55,22 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.VibraHeroZoom
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -239,10 +246,11 @@ fun VibraPullToRefresh(
         }
     }
     val latestRelease by rememberUpdatedState(release)
+    val pullProvider = remember(travel) { { travel.value.coerceIn(0f, VibraHeroZoom.MaxPull) } }
     val logo =
         RefreshLogoState(
             isRefreshing = shown,
-            pull = { travel.value.coerceIn(0f, 1.5f) },
+            pull = pullProvider,
             drain = {
                 when {
                     refreshing || holdDrain -> 1f
@@ -310,10 +318,219 @@ fun VibraPullToRefresh(
  * first, then ever less, approaching [MaxPull]; exactly the refreshing position (1) at the
  * threshold, so releasing there neither jumps nor drops.
  */
-private fun rubberBand(fraction: Float): Float = MaxPull * (1f - exp(-fraction.coerceAtLeast(0f) * PullStretch / MaxPull))
+internal fun rubberBand(fraction: Float): Float = MaxPull * (1f - exp(-fraction.coerceAtLeast(0f) * PullStretch / MaxPull))
+
+/** Inverse of [rubberBand] so mid-return gesture interruptions resume seamlessly without jumps. */
+internal fun inverseRubberBand(travel: Float): Float {
+    val clamped = travel.coerceIn(0f, MaxPull * 0.999f)
+    if (clamped <= 0f) return 0f
+    return -(MaxPull / PullStretch) * ln(1f - clamped / MaxPull)
+}
 
 /** How much travel one more unit of pull gives at [fraction] (the rubber band's slope). */
 private fun rubberBandSlope(fraction: Float): Float = PullStretch * exp(-fraction.coerceAtLeast(0f) * PullStretch / MaxPull)
+
+/**
+ * Zero-recomposition rubber-band top overscroll state for hero detail screens without
+ * pull-to-refresh (e.g. Albums, Local/Auto/Cache/Top Playlists, offline Artist).
+ *
+ * Reuses the exact [rubberBand] resistance and [ReturnDamping] spring of [VibraPullToRefresh]
+ * without triggering refresh or haptics. [pull] must be read strictly inside `graphicsLayer {}`
+ * or draw-phase lambdas (0 recompositions per frame at 120 Hz).
+ */
+@Stable
+class VibraElasticOverscrollState internal constructor(
+    private val thresholdPx: Float,
+    private val isHeroExpanded: () -> Boolean,
+    private val scope: CoroutineScope,
+    internal val isScrollInProgress: () -> Boolean = { false },
+) {
+    /** Normalized elastic pull in `0f..1.5f` (read inside `graphicsLayer {}` only). */
+    var pull: Float by mutableFloatStateOf(0f)
+        internal set
+
+    var enabled: Boolean by mutableStateOf(true)
+        internal set
+
+    var reducedMotion: Boolean by mutableStateOf(false)
+        internal set
+
+    internal var rawPullPx: Float = 0f
+    internal var returnJob: Job? = null
+
+    private fun cancelReturnAndSyncRaw() {
+        if (returnJob?.isActive == true) {
+            returnJob?.cancel()
+            returnJob = null
+            rawPullPx = inverseRubberBand(pull) * thresholdPx
+        }
+    }
+
+    fun snapToRest() {
+        returnJob?.cancel()
+        returnJob = null
+        rawPullPx = 0f
+        pull = 0f
+    }
+
+    fun release(velocityY: Float = 0f) {
+        rawPullPx = 0f
+        if (pull <= 0.001f) {
+            pull = 0f
+            return
+        }
+        returnJob?.cancel()
+        if (reducedMotion) {
+            pull = 0f
+            return
+        }
+        val startPull = pull
+        val pullPerPx = StockDragMultiplier / thresholdPx.coerceAtLeast(1f)
+        val initialSpeed =
+            (velocityY * pullPerPx * rubberBandSlope(inverseRubberBand(startPull)))
+                .coerceIn(-MaxReleaseSpeed, MaxReleaseSpeed)
+        returnJob =
+            scope.launch {
+                val anim = Animatable(startPull)
+                anim.animateTo(
+                    targetValue = 0f,
+                    animationSpec =
+                        spring(
+                            dampingRatio = ReturnDamping,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    initialVelocity = initialSpeed,
+                ) {
+                    pull = value.coerceIn(0f, VibraHeroZoom.MaxPull)
+                }
+                pull = 0f
+            }
+    }
+
+    val nestedScrollConnection: NestedScrollConnection =
+        object : NestedScrollConnection {
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (!enabled || reducedMotion || source != NestedScrollSource.UserInput) {
+                    return Offset.Zero
+                }
+                if (available.y < 0f && (rawPullPx > 0f || pull > 0.001f)) {
+                    cancelReturnAndSyncRaw()
+                    if (rawPullPx <= 0f) return Offset.Zero
+                    val consumedRaw = (-available.y * StockDragMultiplier).coerceAtMost(rawPullPx)
+                    rawPullPx = (rawPullPx - consumedRaw).coerceAtLeast(0f)
+                    pull =
+                        if (rawPullPx <= 0.001f) {
+                            rawPullPx = 0f
+                            0f
+                        } else {
+                            rubberBand(rawPullPx / thresholdPx).coerceIn(0f, VibraHeroZoom.MaxPull)
+                        }
+                    return Offset(0f, -(consumedRaw / StockDragMultiplier))
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (!enabled || reducedMotion || source != NestedScrollSource.UserInput) {
+                    return Offset.Zero
+                }
+                if (available.y > 0f && isHeroExpanded()) {
+                    cancelReturnAndSyncRaw()
+                    rawPullPx += available.y * StockDragMultiplier
+                    pull = rubberBand(rawPullPx / thresholdPx).coerceIn(0f, VibraHeroZoom.MaxPull)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pull > 0.001f || rawPullPx > 0f) {
+                    release(available.y)
+                    return Velocity(0f, available.y)
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity {
+                if ((pull > 0.001f || rawPullPx > 0f) && returnJob?.isActive != true) {
+                    release(0f)
+                }
+                return Velocity.Zero
+            }
+        }
+}
+
+@Composable
+fun rememberVibraElasticOverscrollState(
+    listState: LazyListState,
+    isHeroExpanded: () -> Boolean,
+    enabled: Boolean = true,
+    reducedMotion: Boolean = false,
+): VibraElasticOverscrollState {
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { PullToRefreshDefaults.PositionalThreshold.toPx() }.coerceAtLeast(1f)
+    val scope = rememberCoroutineScope()
+    val currentHeroExpanded by rememberUpdatedState(isHeroExpanded)
+    val state =
+        remember(listState, thresholdPx, scope) {
+            VibraElasticOverscrollState(
+                thresholdPx = thresholdPx,
+                isHeroExpanded = {
+                    currentHeroExpanded() &&
+                        listState.firstVisibleItemIndex == 0 &&
+                        listState.firstVisibleItemScrollOffset == 0
+                },
+                scope = scope,
+                isScrollInProgress = { listState.isScrollInProgress },
+            )
+        }
+    state.enabled = enabled
+    state.reducedMotion = reducedMotion
+
+    LaunchedEffect(state, enabled, reducedMotion) {
+        if (!enabled || reducedMotion) {
+            state.snapToRest()
+        }
+    }
+
+    LaunchedEffect(listState, state) {
+        snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
+            if (!inProgress && (state.pull > 0.001f || state.rawPullPx > 0f) && state.returnJob?.isActive != true) {
+                state.release(0f)
+            }
+        }
+    }
+
+    return state
+}
+
+/** Pointer-up safety net ensuring [state] always springs back if a drag ends without a fling. */
+fun Modifier.vibraElasticOverscrollPointerWatcher(state: VibraElasticOverscrollState): Modifier =
+    this.pointerInput(state) {
+        awaitPointerEventScope {
+            var wasPressed = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val anyPressed = event.changes.any { it.pressed }
+                if (wasPressed && !anyPressed && !state.isScrollInProgress()) {
+                    if ((state.pull > 0.001f || state.rawPullPx > 0f) && state.returnJob?.isActive != true) {
+                        state.release(0f)
+                    }
+                }
+                wasPressed = anyPressed
+            }
+        }
+    }
 
 /**
  * Frame-time inputs of the animated logo (read in draw only).

@@ -9,10 +9,19 @@
 
 package moe.rukamori.archivetune
 
+import app.vibra.ui.components.LocalRealBlurHardwareAllowed
+import app.vibra.ui.components.LocalVibraBlurTier
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraModalHost
+import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.VibraBlurPolicy
+import app.vibra.ui.components.VibraBlurTier
 import app.vibra.ui.components.VibraModalHost
+import app.vibra.ui.components.discardAllSharedBlurLayers
+import app.vibra.ui.components.rememberFrameProbeDowngraded
 import app.vibra.ui.components.rememberVibraModalHostState
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.motion.vibraControlFeedback
 import app.vibra.ui.shell.LocalQueueFlight
 import app.vibra.ui.shell.QueueFlightController
@@ -75,7 +84,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -272,6 +283,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Release GPU RenderNode/FBO VRAM immediately when moving to background (even if service isn't bound).
+        discardAllSharedBlurLayers()
         // Vibra: detach player listener and jobs on stop without nulling playerConnection so
         // the UI keeps its state (no flash on return) while MusicService can still idle-stop.
         playerConnection?.dispose()
@@ -341,7 +354,12 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 dataStore.data.first().let { prefs ->
                     val useSystemLanguage = prefs[UseSystemLanguageKey] ?: true
-                    if (useSystemLanguage) null else "en"
+                    if (useSystemLanguage) {
+                        null
+                    } else {
+                        prefs[moe.rukamori.archivetune.constants.AppLanguageKey]
+                            ?.takeIf { it.isNotBlank() && it != "SYSTEM" } ?: "en"
+                    }
                 }
             }.onSuccess { languageTag ->
                 withContext(Dispatchers.Main) {
@@ -435,7 +453,6 @@ class MainActivity : ComponentActivity() {
                         .MenuState()
                 }
 
-            val darkTheme by rememberEnumPreference(DarkModeKey, defaultValue = DarkModeDefault)
             val defaultDisableAnimations = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
             val userDisabledAnimations by rememberPreference(
                 DisableAnimationsKey,
@@ -451,15 +468,6 @@ class MainActivity : ComponentActivity() {
             val useDarkTheme = true
             val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
             val pureBlack = pureBlackEnabled && useDarkTheme
-            // Vibra: the main colour picked in the profile's edit mode seeds the theme.
-            val customThemeColor by rememberPreference(CustomThemeColorKey, defaultValue = "default")
-            val themeColor =
-                remember(customThemeColor) {
-                    customThemeColor
-                        .takeIf { it.startsWith("#") }
-                        ?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
-                        ?: DefaultThemeColor
-                }
 
             LaunchedEffect(legacyUseSystemFont) {
                 if (!legacyUseSystemFont) return@LaunchedEffect
@@ -472,8 +480,6 @@ class MainActivity : ComponentActivity() {
             ArchiveTuneTheme(
                 darkTheme = useDarkTheme,
                 pureBlack = pureBlack,
-                themeColor = themeColor,
-                seedPalette = null,
                 disableAnimations = disableAnimations,
                 fontPreference = fontPreference,
                 customFontUri = customFontUri,
@@ -568,8 +574,6 @@ class MainActivity : ComponentActivity() {
                 val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
                 val networkBannerState by networkBannerViewModel.bannerState.collectAsStateWithLifecycle()
                 val shellController = remember { VibraShellController() }
-                val navBackStackEntry by navController.currentBackStackEntryAsState()
-                val currentRoute = navBackStackEntry?.destination?.route
                 val startDestination =
                     when {
                         intent?.action == ACTION_MUSIC_RECOGNITION -> MusicRecognitionRoute
@@ -577,30 +581,12 @@ class MainActivity : ComponentActivity() {
                         else -> Screens.Home.route
                     }
 
-                // Year in Music is an immersive story: hide the status bar there.
-                val isYearInMusicScreen = currentRoute?.startsWith("year_in_music") == true
-                LaunchedEffect(isYearInMusicScreen) {
-                    setStatusBarsHidden(isYearInMusicScreen)
-                }
-
                 // Deep links, shared links, voice search and launcher shortcuts.
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
                     handleIntent(initialIntent, navController)
                     if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
-                }
-                // Engine screens request the search UI through their saved state.
-                val openSearchFromRoute =
-                    navBackStackEntry
-                        ?.savedStateHandle
-                        ?.getStateFlow("openSearch", false)
-                        ?.collectAsStateWithLifecycle()
-                LaunchedEffect(openSearchFromRoute?.value) {
-                    if (openSearchFromRoute?.value == true) {
-                        navBackStackEntry?.savedStateHandle?.set("openSearch", false)
-                        shellController.openSearch()
-                    }
                 }
 
                 val haptic = LocalHapticFeedback.current
@@ -623,7 +609,24 @@ class MainActivity : ComponentActivity() {
 
                 val appHazeState = rememberHazeState()
                 val modalHostState = rememberVibraModalHostState()
+                val modalBackdropBlur = rememberVibraSharedBlurLayer("ModalRoot")
                 val queueFlight = remember { QueueFlightController() }
+                val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
+                val staticBlurTier =
+                    VibraBlurPolicy.resolveDeviceTier(
+                        reducedMotion = disableAnimations,
+                        isLowRamDevice = isLowRamDevice,
+                        powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
+                        probeDowngraded = false,
+                    )
+                val probeDowngraded = rememberFrameProbeDowngraded(enabled = staticBlurTier == VibraBlurTier.HIGH)
+                val blurTier =
+                    if (probeDowngraded && staticBlurTier == VibraBlurTier.HIGH) {
+                        VibraBlurTier.LOW
+                    } else {
+                        staticBlurTier
+                    }
+                val realBlurHardwareAllowed = blurTier != VibraBlurTier.OFF
                 val likedSongIdsState =
                     remember(database) {
                         database.likedSongIds().map { it.toHashSet() }
@@ -636,6 +639,8 @@ class MainActivity : ComponentActivity() {
 
                 CompositionLocalProvider(
                     LocalVibraHazeState provides appHazeState,
+                    LocalVibraBlurTier provides blurTier,
+                    LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
                     LocalVibraModalHost provides modalHostState,
                     LocalQueueFlight provides queueFlight,
                     app.vibra.ui.components.LocalVibraTrackStatus provides trackStatusStore,
@@ -654,25 +659,41 @@ class MainActivity : ComponentActivity() {
                     moe.rukamori.archivetune.ui.component.LocalBottomSheetPageState provides bottomSheetPageState,
                     moe.rukamori.archivetune.ui.component.LocalMenuState provides menuState,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        VibraAppShell(
-                            navController = navController,
-                            currentRoute = currentRoute,
-                            connection = playbackFacade,
-                            homeViewModel = homeViewModel,
-                            controller = shellController,
-                            startDestination = startDestination,
-                            disableAnimations = disableAnimations,
-                            pureBlack = pureBlack,
-                        )
+                    val frameRateMod =
+                        if (powerSaveLevel == PowerSaveLevel.OFF && !disableAnimations) {
+                            Modifier.preferredFrameRate(FrameRateCategory.High)
+                        } else {
+                            Modifier
+                        }
+                    Box(modifier = Modifier.fillMaxSize().then(frameRateMod)) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .vibraSharedBlurSource(
+                                        layer = modalBackdropBlur,
+                                        enabled = { modalHostState.isActiveOrAnimating },
+                                        frozen = { modalHostState.isAnimatingOut },
+                                    ),
+                        ) {
+                            MainNavShellHost(
+                                navController = navController,
+                                connection = playbackFacade,
+                                homeViewModel = homeViewModel,
+                                shellController = shellController,
+                                startDestination = startDestination,
+                                disableAnimations = disableAnimations,
+                                pureBlack = pureBlack,
+                            )
 
-                        BottomSheetMenu(
-                            state = LocalMenuState.current,
-                        )
+                            BottomSheetMenu(
+                                state = LocalMenuState.current,
+                            )
 
-                        BottomSheetPage(
-                            state = LocalBottomSheetPageState.current,
-                        )
+                            BottomSheetPage(
+                                state = LocalBottomSheetPageState.current,
+                            )
+                        }
 
                         NetworkStatusBanner(
                             state = networkBannerState,
@@ -684,7 +705,9 @@ class MainActivity : ComponentActivity() {
                                     .zIndex(10f),
                         )
 
-                        VibraModalHost(state = modalHostState)
+                        CompositionLocalProvider(LocalVibraSharedBlur provides modalBackdropBlur) {
+                            VibraModalHost(state = modalHostState)
+                        }
                     }
                 }
 
@@ -693,6 +716,54 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Isolates [NavHostController.currentBackStackEntryAsState] from [MainActivity]'s root
+     * composition so route changes never recompose the app-level CompositionLocalProvider or overlays.
+     */
+    @Composable
+    private fun MainNavShellHost(
+        navController: NavHostController,
+        connection: app.vibra.domain.playback.PlaybackFacade?,
+        homeViewModel: HomeViewModel,
+        shellController: VibraShellController,
+        startDestination: String,
+        disableAnimations: Boolean,
+        pureBlack: Boolean,
+    ) {
+        val navBackStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = navBackStackEntry?.destination?.route
+
+        // Year in Music is an immersive story: hide the status bar there.
+        val isYearInMusicScreen = currentRoute?.startsWith("year_in_music") == true
+        LaunchedEffect(isYearInMusicScreen) {
+            setStatusBarsHidden(isYearInMusicScreen)
+        }
+
+        // Engine screens request the search UI through their saved state.
+        val openSearchFromRoute =
+            navBackStackEntry
+                ?.savedStateHandle
+                ?.getStateFlow("openSearch", false)
+                ?.collectAsStateWithLifecycle()
+        LaunchedEffect(openSearchFromRoute?.value) {
+            if (openSearchFromRoute?.value == true) {
+                navBackStackEntry?.savedStateHandle?.set("openSearch", false)
+                shellController.openSearch()
+            }
+        }
+
+        VibraAppShell(
+            navController = navController,
+            currentRoute = currentRoute,
+            connection = connection,
+            homeViewModel = homeViewModel,
+            controller = shellController,
+            startDestination = startDestination,
+            disableAnimations = disableAnimations,
+            pureBlack = pureBlack,
+        )
     }
 
     private fun isBackupUri(uri: Uri?): Boolean {

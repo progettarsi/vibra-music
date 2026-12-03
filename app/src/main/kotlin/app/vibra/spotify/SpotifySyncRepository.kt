@@ -86,6 +86,7 @@ class SpotifySyncRepository
         private val database: MusicDatabase,
         private val libraryActions: LibraryActions,
         private val network: NetworkMonitor,
+        private val listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>,
         @ApplicationContext private val context: Context,
     ) : SpotifyMutationHook {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -357,6 +358,7 @@ class SpotifySyncRepository
                         syncPlaylists = currentPrefs[PlaylistsOffKey] != true,
                         forceFullSweep = forceFull,
                         confirmMassRemovals = confirmMassRemovals,
+                        includeTopTracks = false,
                     )
                 Log.i(
                     TAG,
@@ -459,6 +461,11 @@ class SpotifySyncRepository
                     "sync end: phase=$finalPhase processed=${outcome.processed} imported=${outcome.imported} unmatched=${outcome.unmatched} errors=${outcome.errors} cont=${outcome.needsContinuation} pendingOut=${outcome.remainingPendingOutbound}",
                 )
                 onSyncCompleted?.invoke()
+                if (outcome.complete && !outcome.sessionExpired) {
+                    scope.launch {
+                        listeningHistoryImporter.get().importSpotifyListeningStats()
+                    }
+                }
                 return outcome
             } catch (e: CancellationException) {
                 throw e

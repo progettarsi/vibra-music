@@ -7,6 +7,7 @@ package app.vibra.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
@@ -34,6 +35,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -269,14 +271,18 @@ fun rememberVibraCollapsibleHeaderState(
         }
     state.enabled = enabled
 
-    LaunchedEffect(state.progress) {
-        savedProgress.floatValue = state.progress
+    LaunchedEffect(state) {
+        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
     }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-        if ((listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) && state.progress < 1f) {
-            state.progress = 1f
-        }
+    LaunchedEffect(listState, state) {
+        snapshotFlow { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+            .distinctUntilChanged()
+            .collect { scrolled ->
+                if (scrolled && state.progress < 1f) {
+                    state.progress = 1f
+                }
+            }
     }
 
     LaunchedEffect(listState) {
@@ -324,18 +330,79 @@ fun rememberVibraCollapsibleHeaderState(
         }
     state.enabled = enabled
 
-    LaunchedEffect(state.progress) {
-        savedProgress.floatValue = state.progress
+    LaunchedEffect(state) {
+        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
     }
 
-    LaunchedEffect(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) {
-        if ((gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) && state.progress < 1f) {
-            state.progress = 1f
-        }
+    LaunchedEffect(gridState, state) {
+        snapshotFlow { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
+            .distinctUntilChanged()
+            .collect { scrolled ->
+                if (scrolled && state.progress < 1f) {
+                    state.progress = 1f
+                }
+            }
     }
 
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.isScrollInProgress }.collect { inProgress ->
+            if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
+                val pendingTarget = state.flingTarget
+                state.flingTarget = null
+                if (pendingTarget != null) {
+                    state.animateTo(pendingTarget, 0f)
+                } else {
+                    state.settleIfNeeded(0f)
+                }
+            }
+        }
+    }
+
+    return state
+}
+
+@Composable
+fun rememberVibraCollapsibleHeaderState(
+    scrollState: ScrollState,
+    morphDistance: Dp,
+    enabled: Boolean = true,
+): VibraCollapsibleHeaderState {
+    val density = LocalDensity.current
+    val morphDistancePx = with(density) { morphDistance.toPx() }
+    val scope = rememberCoroutineScope()
+    val savedProgress =
+        rememberSaveable {
+            mutableFloatStateOf(if (scrollState.value > 0) 1f else 0f)
+        }
+    val state =
+        remember(scrollState, morphDistancePx, scope) {
+            VibraCollapsibleHeaderState(
+                initialProgress = savedProgress.floatValue,
+                isAtTop = { scrollState.value == 0 },
+                scrollToTop = { scrollState.animateScrollTo(0) },
+                morphDistancePx = morphDistancePx,
+                scope = scope,
+                isScrollInProgress = { scrollState.isScrollInProgress },
+            )
+        }
+    state.enabled = enabled
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
+    }
+
+    LaunchedEffect(scrollState, state) {
+        snapshotFlow { scrollState.value > 0 }
+            .distinctUntilChanged()
+            .collect { scrolled ->
+                if (scrolled && state.progress < 1f) {
+                    state.progress = 1f
+                }
+            }
+    }
+
+    LaunchedEffect(scrollState) {
+        snapshotFlow { scrollState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
                 val pendingTarget = state.flingTarget
                 state.flingTarget = null

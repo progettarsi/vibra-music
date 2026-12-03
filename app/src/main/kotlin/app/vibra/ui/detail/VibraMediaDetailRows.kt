@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,7 +57,7 @@ import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraRadio
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraTrackSubtitleRow
-import app.vibra.ui.components.rememberSkeletonAlpha
+import app.vibra.ui.components.rememberSkeletonAlphaState
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -67,7 +68,7 @@ import app.vibra.ui.theme.VibraNoir
 import moe.rukamori.archivetune.R
 
 /** Max item count rendered inside a single unified real-blur [VibraTracklistGlassCard]. */
-const val UnifiedGlassTracklistThreshold = 45
+const val UnifiedGlassTracklistThreshold = 8
 
 /** Leading slot of a track row inside Album & Playlist grouped glass cards. */
 @Immutable
@@ -98,7 +99,7 @@ fun VibraTracklistGlassCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val cardShape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape
     Column(
         modifier =
             modifier
@@ -139,8 +140,9 @@ fun VibraDetailTrackRowContent(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val innerShape = remember { RoundedCornerShape(15.dp) }
-    val thumbShape = remember { RoundedCornerShape(11.dp) }
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val innerShape = radii.glassRowShape
+    val thumbShape = radii.glassThumbShape
 
     val innerBg by animateColorAsState(
         targetValue =
@@ -158,7 +160,7 @@ fun VibraDetailTrackRowContent(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(VibraDimens.RowHeight)
+                .heightIn(min = VibraDimens.RowHeight)
                 .clip(innerShape)
                 .background(innerBg)
                 .combinedClickable(
@@ -399,30 +401,32 @@ fun VibraMediaDetailSkeleton(
     showHeroPlaceholder: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val alpha = rememberSkeletonAlpha()
+    val alphaState = rememberSkeletonAlphaState()
+    val alphaProvider: () -> Float = { alphaState.value }
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (showHeroPlaceholder) {
             Spacer(Modifier.height(if (isAlbum) 136.dp else 108.dp))
-            VibraSkeletonBox(Modifier.fillMaxWidth(0.56f).height(34.dp), CircleShape, alpha)
-            VibraSkeletonBox(Modifier.fillMaxWidth(0.42f).height(14.dp), CircleShape, alpha)
+            VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.56f).height(34.dp), CircleShape)
+            VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.42f).height(14.dp), CircleShape)
             Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                VibraSkeletonBox(Modifier.width(106.dp).height(53.dp), CircleShape, alpha)
-                VibraSkeletonBox(Modifier.size(53.dp), CircleShape, alpha)
+                VibraSkeletonBox(alphaProvider, Modifier.width(106.dp).height(53.dp), CircleShape)
+                VibraSkeletonBox(alphaProvider, Modifier.size(53.dp), CircleShape)
                 Spacer(Modifier.weight(1f))
-                VibraSkeletonBox(Modifier.width(108.dp).height(53.dp), CircleShape, alpha)
+                VibraSkeletonBox(alphaProvider, Modifier.width(108.dp).height(53.dp), CircleShape)
             }
             Spacer(Modifier.height(4.dp))
         }
 
-        val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+        val cardShape = radii.glassCardShape
         Column(
             modifier =
                 Modifier
@@ -430,28 +434,28 @@ fun VibraMediaDetailSkeleton(
                     .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
                     .padding(7.dp),
         ) {
-                repeat(7) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .height(VibraDimens.RowHeight)
-                                .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (isAlbum) {
-                            VibraSkeletonBox(Modifier.width(20.dp).height(14.dp), CircleShape, alpha)
-                        } else {
-                            VibraSkeletonBox(Modifier.size(44.dp), RoundedCornerShape(11.dp), alpha)
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VibraSkeletonBox(Modifier.fillMaxWidth(0.54f).height(14.dp), CircleShape, alpha)
-                            VibraSkeletonBox(Modifier.fillMaxWidth(0.32f).height(11.dp), CircleShape, alpha)
-                        }
-                        VibraSkeletonBox(Modifier.width(32.dp).height(12.dp), CircleShape, alpha)
+            repeat(7) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(VibraDimens.RowHeight)
+                            .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (isAlbum) {
+                        VibraSkeletonBox(alphaProvider, Modifier.width(20.dp).height(14.dp), CircleShape)
+                    } else {
+                        VibraSkeletonBox(alphaProvider, Modifier.size(44.dp), radii.glassThumbShape)
                     }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.54f).height(14.dp), CircleShape)
+                        VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.32f).height(11.dp), CircleShape)
+                    }
+                    VibraSkeletonBox(alphaProvider, Modifier.width(32.dp).height(12.dp), CircleShape)
                 }
+            }
         }
     }
 }

@@ -317,7 +317,7 @@ internal fun LyricsExportDialog(
                     ),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(width, height)
-                        .shadow(14.dp, RoundedCornerShape(20.dp), clip = true),
+                        .shadow(14.dp, app.vibra.ui.theme.LocalVibraRadii.current.fieldShape, clip = true),
                 )
                 card == CardPreview.Loading -> CircularProgressIndicator(Modifier.size(28.dp))
                 card == CardPreview.TooLong -> Text(
@@ -393,7 +393,7 @@ internal fun LyricsExportDialog(
             shouldDismissOnClickOutside = !busy,
         ),
         containerColor = colors.surfaceContainer,
-        sheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        sheetShape = app.vibra.ui.theme.VibraShapes.SheetTop,
         handleWidth = 36.dp,
     ) {
         BoxWithConstraints(

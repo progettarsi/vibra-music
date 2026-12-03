@@ -1752,10 +1752,10 @@ interface DatabaseDao {
     ): Flow<ListeningTotals>
 
     @Transaction
-    @Query("SELECT * FROM event ORDER BY rowId ASC LIMIT 1")
+    @Query("SELECT * FROM event ORDER BY timestamp ASC LIMIT 1")
     fun firstEvent(): Flow<EventWithSong?>
 
-    @Query("SELECT songId FROM event ORDER BY rowId DESC LIMIT 1")
+    @Query("SELECT songId FROM event ORDER BY timestamp DESC LIMIT 1")
     fun lastEventSongId(): Flow<String?>
 
     // Vibra: timezone-safe stats queries (timestamps are LocalDateTime stored at ZoneOffset.UTC).

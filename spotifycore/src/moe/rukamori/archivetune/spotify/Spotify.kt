@@ -349,6 +349,7 @@ object Spotify {
             val response =
                 restClient.get(endpoint) {
                     header("Authorization", "Bearer $token")
+                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
                     block()
                 }
             log("D", "REST GET $endpoint -> ${response.status.value}")
@@ -1433,6 +1434,126 @@ object Spotify {
                 extractSnapshotId(response)
             } else {
                 throw SpotifyException(412, "No verified moveItemsInPlaylist hash or range indices available")
+            }
+        }
+
+    // ── Recently Played (REST — last 50 plays with exact played_at) ─────
+
+    suspend fun recentlyPlayed(
+        limit: Int = 50,
+        beforeMs: Long? = null,
+    ): Result<moe.rukamori.archivetune.spotify.models.SpotifyRecentlyPlayedResponse> =
+        runCatching {
+            authenticatedGet("me/player/recently-played", failFastOn429 = true) {
+                parameter("limit", limit.coerceIn(1, 50))
+                beforeMs?.let { parameter("before", it) }
+            }
+        }
+
+    suspend fun tracksByIds(ids: List<String>): Result<List<SpotifyTrack>> =
+        runCatching {
+            val clean = ids.filter { it.isNotBlank() }.distinct().take(50)
+            if (clean.isEmpty()) return@runCatching emptyList()
+            authenticatedGet<moe.rukamori.archivetune.spotify.models.SpotifyTracksBatchResponse>(
+                endpoint = "tracks",
+                failFastOn429 = true,
+            ) {
+                parameter("ids", clean.joinToString(","))
+            }.tracks.filterNotNull()
+        }
+
+    /**
+     * Internal Web Player fallback for top artists (`spclient.wg.spotify.com/user-profile-view/v3`),
+     * used when `api.spotify.com/v1/me/top/artists` rejects web-player tokens with 403.
+     */
+    suspend fun spclientProfileTopArtists(
+        userId: String,
+        limit: Int = 50,
+    ): Result<List<SpotifyArtist>> =
+        runCatching {
+            val token =
+                accessToken ?: throw SpotifyException(401, "Not authenticated")
+            val encodedUser = java.net.URLEncoder.encode(userId.trim(), "UTF-8")
+            val url =
+                "https://spclient.wg.spotify.com/user-profile-view/v3/profile/$encodedUser" +
+                    "?playlist_limit=0&artist_limit=${limit.coerceIn(1, 50)}&episode_limit=0&market=from_token"
+            val response =
+                gqlClient.get(url) {
+                    header("Authorization", "Bearer $token")
+                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                }
+            log("D", "SPCLIENT profile top artists -> ${response.status.value}")
+            if (response.status == HttpStatusCode.Unauthorized) {
+                throw SpotifyException(401, "Token expired or invalid")
+            }
+            if (response.status == HttpStatusCode.TooManyRequests) {
+                val retryAfter = response.headers["Retry-After"]?.toLongOrNull()?.coerceAtLeast(1L) ?: 10L
+                throw SpotifyRateLimitedException(retryAfter)
+            }
+            if (response.status.value !in 200..299) {
+                throw SpotifyException(response.status.value, "Spotify spclient profile error ${response.status.value}")
+            }
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val artistsArr = root.arr("recently_played_artists") ?: JsonArray(emptyList())
+            artistsArr.mapNotNull { elem ->
+                val obj = elem.jsonObject
+                val uri = obj.str("uri").orEmpty()
+                val id = uri.removePrefix("spotify:artist:").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val imageUrl = obj.str("image_url")?.takeIf { it.isNotBlank() }
+                SpotifyArtist(
+                    id = id,
+                    name = name,
+                    images = imageUrl?.let { listOf(SpotifyImage(url = it)) } ?: emptyList(),
+                    uri = uri,
+                )
+            }
+        }
+
+    /**
+     * Internal Web Player fallback for recently played (`spclient.wg.spotify.com/recently-played/v3`),
+     * returning track/context URIs with `last_played_time` epoch seconds.
+     */
+    suspend fun spclientRecentlyPlayed(
+        userId: String,
+        limit: Int = 50,
+    ): Result<List<moe.rukamori.archivetune.spotify.models.SpotifySpclientRecentItem>> =
+        runCatching {
+            val token =
+                accessToken ?: throw SpotifyException(401, "Not authenticated")
+            val encodedUser = java.net.URLEncoder.encode(userId.trim(), "UTF-8")
+            val url =
+                "https://spclient.wg.spotify.com/recently-played/v3/user/$encodedUser/recently-played" +
+                    "?limit=${limit.coerceIn(1, 50)}&filter=default,collection-new-episodes"
+            val response =
+                gqlClient.get(url) {
+                    header("Authorization", "Bearer $token")
+                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                }
+            log("D", "SPCLIENT recently-played -> ${response.status.value}")
+            if (response.status == HttpStatusCode.Unauthorized) {
+                throw SpotifyException(401, "Token expired or invalid")
+            }
+            if (response.status == HttpStatusCode.TooManyRequests) {
+                val retryAfter = response.headers["Retry-After"]?.toLongOrNull()?.coerceAtLeast(1L) ?: 10L
+                throw SpotifyRateLimitedException(retryAfter)
+            }
+            if (response.status.value !in 200..299) {
+                throw SpotifyException(response.status.value, "Spotify spclient recently-played error ${response.status.value}")
+            }
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val contexts = root.arr("playContexts") ?: JsonArray(emptyList())
+            contexts.mapNotNull { elem ->
+                val obj = elem.jsonObject
+                val uri = obj.str("uri")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val playedSec =
+                    obj["lastPlayedTime"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        ?: obj["last_played_time"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        ?: return@mapNotNull null
+                moe.rukamori.archivetune.spotify.models.SpotifySpclientRecentItem(
+                    uri = uri,
+                    lastPlayedTimeSec = playedSec,
+                )
             }
         }
 

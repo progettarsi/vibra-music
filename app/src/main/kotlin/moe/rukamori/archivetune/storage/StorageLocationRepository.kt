@@ -630,7 +630,7 @@ class StorageLocationRepository
                     }
                 val configuredDirectory = configuredRootDirectory?.resolve(kind.defaultDirectoryName)
                 return configuredDirectory
-                    ?.takeIf { it.ensureWritableDirectory() }
+                    ?.takeIf { it.isFastWritableDirectory() }
                     ?: context.defaultCacheDirectory(kind)
             }
 
@@ -701,6 +701,15 @@ private fun Context.storageLocationOptions(preferences: Preferences): StorageLoc
             }.distinctBy { option -> option.rootPath }
     return StorageLocationOptions(listOf(internalOption) + externalOptions)
 }
+
+private fun File.isFastWritableDirectory(): Boolean =
+    runCatching {
+        if (exists()) {
+            isDirectory && canWrite()
+        } else {
+            mkdirs() && isDirectory && canWrite()
+        }
+    }.getOrDefault(false)
 
 private fun File.ensureWritableDirectory(): Boolean =
     runCatching {

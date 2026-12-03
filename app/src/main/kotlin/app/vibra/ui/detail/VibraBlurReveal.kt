@@ -52,7 +52,6 @@ object VibraRevealTokens {
 }
 
 private val DetailBlurEffectCache = LruCache<Int, RenderEffect>(40)
-private val MotionBlurEffectCache = LruCache<Int, RenderEffect>(32)
 
 /**
  * Quantized (0.5 px) LRU-cached Compose [RenderEffect] blur mirroring `VibraPlayer`'s
@@ -62,32 +61,14 @@ fun cachedDetailBlurEffect(radiusPx: Float): RenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !radiusPx.isFinite() || radiusPx <= 0.5f) {
         return null
     }
-    val key = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
+    // Quantize to 2 px buckets (visually indistinguishable during 280–460 ms reveals, 4x fewer Skia FBOs).
+    val key = (radiusPx / 2f).roundToInt().coerceAtLeast(1)
     DetailBlurEffectCache.get(key)?.let { return it }
-    val quantized = key / 2f
+    val quantized = key * 2f
     return FrameworkRenderEffect
         .createBlurEffect(quantized, quantized, FrameworkShader.TileMode.CLAMP)
         .asComposeRenderEffect()
         .also { DetailBlurEffectCache.put(key, it) }
-}
-
-/**
- * Quantized (0.5 px) LRU-cached directional vertical motion blur for bottom-sheet/dialog
- * slide-in and slide-out transitions. Returns `null` at rest (`radiusPx <= 0.5f`) or API < 31
- * so settled dialogs incur zero RenderEffect GPU overhead.
- */
-fun cachedVerticalMotionBlurEffect(radiusPx: Float): RenderEffect? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !radiusPx.isFinite() || radiusPx <= 0.5f) {
-        return null
-    }
-    val key = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
-    MotionBlurEffectCache.get(key)?.let { return it }
-    val quantizedY = key / 2f
-    val quantizedX = (quantizedY * 0.25f).coerceAtLeast(0.5f)
-    return FrameworkRenderEffect
-        .createBlurEffect(quantizedX, quantizedY, FrameworkShader.TileMode.CLAMP)
-        .asComposeRenderEffect()
-        .also { MotionBlurEffectCache.put(key, it) }
 }
 
 private fun smootherstep(x: Float): Float {
@@ -147,7 +128,7 @@ fun <T> VibraAutoDjBlurCrossfade(
 
     Box(modifier = modifier, contentAlignment = contentAlignment) {
         val prev = outgoing
-        if (prev != null && progress.value < 0.999f) {
+        if (prev != null) {
             key("outgoing_${contentKey(prev)}") {
                 Box(
                     modifier =

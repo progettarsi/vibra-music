@@ -316,7 +316,7 @@ private fun LyricLine(
                         if (selected) null else lyricBlurEffect((blur.value * (1f - follow.focus.value)).dp.toPx())
                 }.background(
                     if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-                    RoundedCornerShape(18.dp),
+                    app.vibra.ui.theme.adaptiveRoundedCornerShape(18.dp),
                 ).semantics { this.selected = selected }
                 .combinedClickable(
                     enabled = enabled,

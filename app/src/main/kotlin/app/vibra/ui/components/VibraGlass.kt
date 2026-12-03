@@ -33,6 +33,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -59,13 +61,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
+import app.vibra.ui.theme.ContinuousRoundedCornerShape
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.extractCornerRadiiPx
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
@@ -114,7 +120,14 @@ fun rememberScreenHazeSource(): HazeState {
 }
 
 /** Disabled automatically on background chrome when the full player covers the screen. */
-val LocalChromeBlurEnabled = staticCompositionLocalOf { true }
+val LocalChromeBlurEnabled = compositionLocalOf { true }
+
+/**
+ * Hardware/policy eligibility for real-time GPU blur (SDK >= 31, animations enabled, non-low-RAM,
+ * PowerSave OFF). Provided once at root by [app.vibra.ui.shell.VibraAppShell] so leaf glass
+ * surfaces avoid redundant `PowerSave.level` collections and `ActivityManager` lookups.
+ */
+val LocalRealBlurHardwareAllowed = compositionLocalOf<Boolean?> { null }
 
 /**
  * Single source of truth for all background blur radii and stacked blur summation (DESIGN.md §7).
@@ -124,8 +137,14 @@ object VibraBlurTokens {
     /** Standard foreground glass surface blur (Figma "Superfici/Vetro"). */
     val SurfaceBlur: Dp = 20.dp
 
+    /** Stronger blur for the floating Dock so it separates cleanly and uniformly over scrolling content (15 + 29 = 44 dp). */
+    val DockBlur: Dp = 29.dp
+
     /** Infinite-scroll top & bottom edge blur (Figma "Superfici/Sfumatura bordi"). */
     val EdgeFadeBlur: Dp = 15.dp
+
+    /** Unified top edge-fade reach below status bar (58 dp TopBar + 38 dp soft feather). */
+    val TopEdgeFadeReach: Dp = 96.dp
 
     /** Modal / confirmation overlay scrim blur (DESIGN.md §7). */
     val OverlayScrimBlur: Dp = 14.dp
@@ -135,6 +154,13 @@ object VibraBlurTokens {
 
     /** Upper cap for stacked surfaces so single-pass Skia hardware blur stays 120 Hz fast. */
     val MaxStackedBlur: Dp = 44.dp
+
+    /**
+     * Calibrated 128x128 TPDF monochrome micro-grain overlay alpha for dark VibraNoir glass
+     * surfaces in tier [VibraBlurTier.HIGH] (eliminates 8-bit OLED banding while keeping #171717
+     * luma shift < 0.35 RGB levels).
+     */
+    const val SurfaceGrainAlpha: Float = 0.018f
 
     /**
      * Optical blur summation for overlapping glass surfaces in ONE hardware blur pass.
@@ -331,7 +357,8 @@ private fun computeVisibleGlassRuns(
         }
     }
 
-    for (item in visibleItems) {
+    for (i in visibleItems.indices) {
+        val item = visibleItems[i]
         val ct = item.contentType as? VibraGlassItemContentType
         if (ct == null) {
             flush()
@@ -352,6 +379,28 @@ private fun computeVisibleGlassRuns(
     return runs
 }
 
+private class VisibleGlassRunsCache {
+    private var lastLayoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo? = null
+    private var lastFirstIndex: Int = -1
+    private var lastFirstOffset: Int = -1
+    private var lastRuns: List<VirtualizedGlassRunBounds> = emptyList()
+
+    fun get(listState: LazyListState): List<VirtualizedGlassRunBounds> {
+        val info = listState.layoutInfo
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        if (info === lastLayoutInfo && firstIdx == lastFirstIndex && firstOff == lastFirstOffset) {
+            return lastRuns
+        }
+        val computed = computeVisibleGlassRuns(info.visibleItemsInfo)
+        lastLayoutInfo = info
+        lastFirstIndex = firstIdx
+        lastFirstOffset = firstOff
+        lastRuns = computed
+        return computed
+    }
+}
+
 /**
  * Single-pass continuous real-blur glass backing for virtualized `LazyColumn` grouped lists.
  * Placed inside Layer 1 (`.hazeSource(scrollFeedHaze, zIndex = 1f)`) directly behind the
@@ -364,11 +413,12 @@ fun VibraVirtualizedGlassGroupBackdrop(
     horizontalPadding: Dp,
     topContentPadding: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = app.vibra.ui.theme.VibraDimens.GlassRadius,
+    cornerRadius: Dp = LocalVibraRadii.current.glassCard,
 ) {
-    val runMetas by remember(listState) {
+    val runsCache = remember(listState) { VisibleGlassRunsCache() }
+    val runMetas by remember(listState, runsCache) {
         derivedStateOf {
-            computeVisibleGlassRuns(listState.layoutInfo.visibleItemsInfo).mapIndexed { idx, run ->
+            runsCache.get(listState).mapIndexed { idx, run ->
                 VirtualizedGlassRunMeta(
                     runIndex = idx,
                     roundTop = run.roundTop,
@@ -384,7 +434,7 @@ fun VibraVirtualizedGlassGroupBackdrop(
     val hPadPx = with(density) { horizontalPadding.roundToPx() }
     val edgeBleedPx = with(density) { (cornerRadius * 2).roundToPx() }
 
-    Box(modifier = modifier) {
+    Box(modifier = modifier.clearAndSetSemantics { }) {
         runMetas.forEach { meta ->
             val topR = if (meta.roundTop) cornerRadius else 0.dp
             val bottomR = if (meta.roundBottom) cornerRadius else 0.dp
@@ -401,7 +451,7 @@ fun VibraVirtualizedGlassGroupBackdrop(
                 modifier =
                     Modifier
                         .layout { measurable, constraints ->
-                            val runs = computeVisibleGlassRuns(listState.layoutInfo.visibleItemsInfo)
+                            val runs = runsCache.get(listState)
                             val run = runs.getOrNull(meta.runIndex)
                             if (run == null) {
                                 layout(constraints.maxWidth, constraints.maxHeight) {}
@@ -438,26 +488,75 @@ object VibraBlurPolicy {
         isLowRamDevice: Boolean,
         powerSaveActive: Boolean,
     ): Boolean = sdkInt >= Build.VERSION_CODES.S && !reducedMotion && !isLowRamDevice && !powerSaveActive
+
+    /**
+     * Pure JVM-testable tier classifier (`OFF` / `LOW` / `HIGH`).
+     * Never reads `Build.*` directly so unit tests can exercise every device profile deterministically.
+     */
+    fun resolveTier(
+        sdkInt: Int,
+        reducedMotion: Boolean,
+        isLowRamDevice: Boolean,
+        powerSaveActive: Boolean,
+        mediaPerformanceClass: Int,
+        socModel: String,
+        probeDowngraded: Boolean = false,
+    ): VibraBlurTier {
+        if (!shouldUseRealBlur(sdkInt, reducedMotion, isLowRamDevice, powerSaveActive)) {
+            return VibraBlurTier.OFF
+        }
+        if (probeDowngraded) {
+            return VibraBlurTier.LOW
+        }
+        val isFlagship =
+            mediaPerformanceClass >= Build.VERSION_CODES.S || isFlagshipSocModel(socModel)
+        return if (isFlagship) VibraBlurTier.HIGH else VibraBlurTier.LOW
+    }
+
+    /** Convenience resolver reading API 31+ device properties through guarded helpers. */
+    fun resolveDeviceTier(
+        reducedMotion: Boolean,
+        isLowRamDevice: Boolean,
+        powerSaveActive: Boolean,
+        probeDowngraded: Boolean = false,
+    ): VibraBlurTier =
+        resolveTier(
+            sdkInt = Build.VERSION.SDK_INT,
+            reducedMotion = reducedMotion,
+            isLowRamDevice = isLowRamDevice,
+            powerSaveActive = powerSaveActive,
+            mediaPerformanceClass = deviceMediaPerformanceClass(),
+            socModel = deviceSocModel(),
+            probeDowngraded = probeDowngraded,
+        )
 }
 
 @Composable
-fun rememberRealBlurEnabled(): Boolean {
+fun rememberVibraBlurTier(): VibraBlurTier {
+    val chromeBlurEnabled = LocalChromeBlurEnabled.current
+    if (!chromeBlurEnabled) return VibraBlurTier.OFF
+    val providedTier = LocalVibraBlurTier.current
+    if (providedTier != null) return providedTier
+    val providedHardwareAllowed = LocalRealBlurHardwareAllowed.current
+    if (providedHardwareAllowed != null) {
+        return if (providedHardwareAllowed) VibraBlurTier.LOW else VibraBlurTier.OFF
+    }
     val context = LocalContext.current
     val animationsDisabled = LocalAnimationsDisabled.current
     val powerSave by PowerSave.level.collectAsStateWithLifecycle()
-    val chromeBlurEnabled = LocalChromeBlurEnabled.current
     val isLowRam =
         remember(context) {
             (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
         }
-    return chromeBlurEnabled &&
-        VibraBlurPolicy.shouldUseRealBlur(
-            sdkInt = Build.VERSION.SDK_INT,
-            reducedMotion = animationsDisabled,
-            isLowRamDevice = isLowRam,
-            powerSaveActive = powerSave != PowerSaveLevel.OFF,
-        )
+    return VibraBlurPolicy.resolveDeviceTier(
+        reducedMotion = animationsDisabled,
+        isLowRamDevice = isLowRam,
+        powerSaveActive = powerSave != PowerSaveLevel.OFF,
+    )
 }
+
+@Composable
+fun rememberRealBlurEnabled(): Boolean = rememberVibraBlurTier() != VibraBlurTier.OFF
 
 /**
  * Unified real-time Haze 2.0.1 glass surface for foreground chrome elements
@@ -469,45 +568,64 @@ fun rememberRealBlurEnabled(): Boolean {
 fun Modifier.vibraGlassSurface(
     shape: Shape,
     blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
-    tint: Color = VibraNoir.Surface,
-    fallbackTint: Color = VibraNoir.SurfaceFallback,
-    strokeColor: Color = VibraNoir.SurfaceStroke,
+    tint: Color = Color.Unspecified,
+    fallbackTint: Color = Color.Unspecified,
+    strokeColor: Color = Color.Unspecified,
     enabled: Boolean = true,
     backgroundColor: Color? = null,
     performanceMode: HazePerformanceMode = HazePerformanceMode.Performance,
 ): Modifier =
     composed {
+        val vibraColors = VibraTheme.colors
+        val resolvedTint = if (tint == Color.Unspecified) vibraColors.surface else tint
+        val resolvedFallback = if (fallbackTint == Color.Unspecified) vibraColors.surfaceFallback else fallbackTint
+        val resolvedStroke = if (strokeColor == Color.Unspecified) vibraColors.surfaceStroke else strokeColor
+        val sharedBlur = LocalVibraSharedBlur.current
         val hazeState = LocalVibraHazeState.current
         val stack = LocalVibraBlurStack.current
-        val realBlur = rememberRealBlurEnabled() && enabled && hazeState != null
+        val blurTier = rememberVibraBlurTier()
+        val realBlur = blurTier != VibraBlurTier.OFF && enabled && (sharedBlur != null || hazeState != null)
+        val grainAlpha = if (blurTier == VibraBlurTier.HIGH) VibraBlurTokens.SurfaceGrainAlpha else 0f
         val effectiveBlur = VibraBlurTokens.stackedBlur(stack.accumulatedBlur, blurRadius)
-        val effectiveTint = compositeOverlayTint(stack.backdropTint, tint)
-        val effectiveFallback = compositeOverlayTint(stack.backdropTint, fallbackTint)
+        val effectiveTint = compositeOverlayTint(stack.backdropTint, resolvedTint)
+        val effectiveFallback = compositeOverlayTint(stack.backdropTint, resolvedFallback)
         val effectiveBg = backgroundColor ?: stack.backgroundColor
         val clipped = this.clip(shape)
         val surfaceMod =
-            if (hazeState != null && enabled) {
-                val style =
-                    remember(realBlur, effectiveBlur, effectiveTint, effectiveFallback, effectiveBg) {
-                        HazeBlurStyle {
-                            blurEnabled(realBlur)
-                            blurRadius(effectiveBlur)
-                            noiseFactor(0f)
-                            backgroundColor(effectiveBg)
-                            colorEffects(listOf(HazeColorEffect.tint(effectiveTint)))
-                            fallbackColorEffect(HazeColorEffect.tint(effectiveFallback))
+            when {
+                realBlur && sharedBlur != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    clipped.vibraSharedBlurSample(
+                        layer = sharedBlur,
+                        blurRadius = effectiveBlur,
+                        tint = effectiveTint,
+                        backgroundColor = effectiveBg,
+                        fallbackTint = effectiveFallback,
+                        grainAlpha = grainAlpha,
+                    )
+
+                realBlur && hazeState != null -> {
+                    val style =
+                        remember(effectiveBlur, effectiveTint, effectiveFallback, effectiveBg) {
+                            HazeBlurStyle {
+                                blurEnabled(true)
+                                blurRadius(effectiveBlur)
+                                noiseFactor(0f)
+                                backgroundColor(effectiveBg)
+                                colorEffects(listOf(HazeColorEffect.tint(effectiveTint)))
+                                fallbackColorEffect(HazeColorEffect.tint(effectiveFallback))
+                            }
                         }
-                    }
-                clipped.hazeBlur(
-                    input = HazeInput.Sources(hazeState),
-                    style = style,
-                    performanceMode = performanceMode,
-                )
-            } else {
-                clipped.background(effectiveFallback, shape)
+                    clipped.hazeBlur(
+                        input = HazeInput.Sources(hazeState),
+                        style = style,
+                        performanceMode = performanceMode,
+                    )
+                }
+
+                else -> clipped.background(effectiveFallback, shape)
             }
-        if (strokeColor.alpha > 0f) {
-            surfaceMod.border(1.dp, strokeColor, shape)
+        if (resolvedStroke.alpha > 0f) {
+            surfaceMod.border(1.dp, resolvedStroke, shape)
         } else {
             surfaceMod
         }
@@ -519,15 +637,18 @@ fun Modifier.vibraGlassSurface(
  */
 fun Modifier.vibraGlassCard(
     shape: Shape? = null,
-    fill: Color = VibraNoir.Surface,
-    stroke: Color = VibraNoir.SurfaceStroke,
+    fill: Color = Color.Unspecified,
+    stroke: Color = Color.Unspecified,
 ): Modifier =
     composed {
+        val vibraColors = VibraTheme.colors
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
         val resolvedShape = shape ?: LocalVibraRadii.current.glassCardShape
         this
             .clip(resolvedShape)
-            .background(fill, resolvedShape)
-            .border(1.dp, stroke, resolvedShape)
+            .background(resolvedFill, resolvedShape)
+            .border(1.dp, resolvedStroke, resolvedShape)
     }
 
 /**
@@ -537,8 +658,8 @@ fun Modifier.vibraGlassCard(
 fun VibraGlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = LocalVibraRadii.current.glassCardShape,
-    fill: Color = VibraNoir.Surface,
-    stroke: Color = VibraNoir.SurfaceStroke,
+    fill: Color = VibraTheme.colors.surface,
+    stroke: Color = VibraTheme.colors.surfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -555,11 +676,15 @@ fun VibraGlassCard(
 fun Modifier.vibraGroupedGlassItem(
     position: GroupedItemPosition,
     radius: Dp? = null,
-    fill: Color = VibraNoir.Surface,
-    stroke: Color = VibraNoir.SurfaceStroke,
+    fill: Color = Color.Unspecified,
+    stroke: Color = Color.Unspecified,
     showTopHairline: Boolean = position == GroupedItemPosition.Middle || position == GroupedItemPosition.Last,
 ): Modifier =
     composed {
+        val vibraColors = VibraTheme.colors
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val hairlineColor = vibraColors.hairlineDivider
         val backingActive = LocalVirtualizedGlassBackingActive.current
         val r = radius ?: LocalVibraRadii.current.glassCard
         val itemShape =
@@ -567,7 +692,7 @@ fun Modifier.vibraGroupedGlassItem(
                 when (position) {
                     GroupedItemPosition.Single -> RoundedCornerShape(r)
                     GroupedItemPosition.First -> RoundedCornerShape(topStart = r, topEnd = r)
-                    GroupedItemPosition.Middle -> RoundedCornerShape(0.dp)
+                    GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
                     GroupedItemPosition.Last -> RoundedCornerShape(bottomStart = r, bottomEnd = r)
                 }
             }
@@ -582,7 +707,7 @@ fun Modifier.vibraGroupedGlassItem(
                         onDrawWithContent {
                             drawContent()
                             drawLine(
-                                color = VibraNoir.HairlineDivider,
+                                color = hairlineColor,
                                 start = Offset(16.dp.toPx(), 0f),
                                 end = Offset(size.width - 16.dp.toPx(), 0f),
                                 strokeWidth = strokePx,
@@ -593,7 +718,7 @@ fun Modifier.vibraGroupedGlassItem(
         } else {
         this
             .clip(itemShape)
-            .background(fill)
+            .background(resolvedFill)
             .drawWithCache {
                 val strokePx = 1.dp.toPx()
                 val half = strokePx / 2f
@@ -691,7 +816,7 @@ fun Modifier.vibraGroupedGlassItem(
                     drawContent()
                     if (showTopHairline) {
                         drawLine(
-                            color = VibraNoir.HairlineDivider,
+                            color = hairlineColor,
                             start = Offset(16.dp.toPx(), 0f),
                             end = Offset(size.width - 16.dp.toPx(), 0f),
                             strokeWidth = strokePx,
@@ -699,7 +824,7 @@ fun Modifier.vibraGroupedGlassItem(
                     }
                     drawPath(
                         path = borderPath,
-                        color = stroke,
+                        color = resolvedStroke,
                         style = Stroke(width = strokePx),
                     )
                 }
@@ -733,30 +858,44 @@ private data class OuterShadowCacheKey(
     val widthQ: Int,
     val heightQ: Int,
     val cornerQ: Int,
+    val continuous: Boolean,
     val elevation: VibraElevation,
 )
 
 private val OuterShadowBitmapCache = LruCache<OuterShadowCacheKey, Bitmap>(24)
 private val OuterShadowDrawPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
 
+/** Evicts cached outer shadow bitmaps on memory pressure (called from Application.onTrimMemory). */
+fun trimOuterShadowCache() {
+    OuterShadowBitmapCache.evictAll()
+}
+
 private fun getOrBakeOuterShadowBitmap(
+    shape: Shape,
     outline: Outline,
+    cornerSignatureQ: Int?,
     widthPx: Float,
     heightPx: Float,
     elevation: VibraElevation,
     blurPx: Float,
     offsetYPx: Float,
     alpha: Float,
+    contactBlurPx: Float = 0f,
+    contactOffsetYPx: Float = 0f,
+    contactAlpha: Float = 0f,
 ): Pair<Bitmap, android.graphics.RectF>? {
     if (widthPx < 2f || heightPx < 2f) return null
-    val cornerPx =
+    val isContinuous = shape is ContinuousRoundedCornerShape
+    val cornerQ =
         when (outline) {
-            is Outline.Rectangle -> 0f
-            is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
-            is Outline.Generic -> return null
+            is Outline.Rectangle -> 0
+            is Outline.Rounded -> (outline.roundRect.topLeftCornerRadius.x / 2f).roundToInt()
+            is Outline.Generic -> cornerSignatureQ ?: return null
         }
-    val padPx = ceil(blurPx * 1.55f).toInt().coerceAtLeast(2)
-    val padBottomPx = padPx + ceil(abs(offsetYPx)).toInt()
+    val maxBlurPx = maxOf(blurPx, contactBlurPx)
+    val maxOffsetYPx = maxOf(abs(offsetYPx), abs(contactOffsetYPx))
+    val padPx = ceil(maxBlurPx * 1.55f).toInt().coerceAtLeast(2)
+    val padBottomPx = padPx + ceil(maxOffsetYPx).toInt()
     val dstRect =
         android.graphics.RectF(
             -padPx.toFloat(),
@@ -768,7 +907,8 @@ private fun getOrBakeOuterShadowBitmap(
         OuterShadowCacheKey(
             widthQ = (widthPx / 2f).roundToInt(),
             heightQ = (heightPx / 2f).roundToInt(),
-            cornerQ = (cornerPx / 2f).roundToInt(),
+            cornerQ = cornerQ,
+            continuous = isContinuous,
             elevation = elevation,
         )
     OuterShadowBitmapCache.get(key)?.let { cached ->
@@ -804,7 +944,7 @@ private fun getOrBakeOuterShadowBitmap(
                         android.graphics.Path.Direction.CW,
                     )
                 }
-                is Outline.Generic -> return null
+                is Outline.Generic -> set(outline.path.asAndroidPath())
             }
         }
     val blurPaint =
@@ -816,6 +956,18 @@ private fun getOrBakeOuterShadowBitmap(
     canvas.translate(0f, offsetYPx)
     canvas.drawPath(path, blurPaint)
     canvas.restore()
+
+    if (contactAlpha > 0f && contactBlurPx >= 1f) {
+        val contactPaint =
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.Black.copy(alpha = contactAlpha).toArgb()
+                maskFilter = BlurMaskFilter(contactBlurPx, BlurMaskFilter.Blur.NORMAL)
+            }
+        canvas.save()
+        canvas.translate(0f, contactOffsetYPx)
+        canvas.drawPath(path, contactPaint)
+        canvas.restore()
+    }
 
     // Punch out the unshifted glass interior cleanly so shadow NEVER bleeds inside translucent glass.
     val clearPaint =
@@ -849,7 +1001,15 @@ fun Modifier.vibraOuterShadow(
         val spec =
             remember(elevation) {
                 when (elevation) {
-                    VibraElevation.Level2 -> ShadowSpec(offsetY = 2.dp, blur = 20.dp, alpha = 0.25f)
+                    VibraElevation.Level2 ->
+                        ShadowSpec(
+                            offsetY = 8.dp,
+                            blur = 24.dp,
+                            alpha = 0.58f,
+                            contactOffsetY = 3.dp,
+                            contactBlur = 8.dp,
+                            contactAlpha = 0.34f,
+                        )
                     VibraElevation.Level3 -> ShadowSpec(offsetY = 4.dp, blur = 20.dp, alpha = 0.55f)
                     VibraElevation.Level4 -> ShadowSpec(offsetY = 12.dp, blur = 30.dp, alpha = 0.50f)
                     else -> ShadowSpec(0.dp, 0.dp, 0f)
@@ -857,18 +1017,32 @@ fun Modifier.vibraOuterShadow(
             }
         this.drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
+            val cornerSignatureQ =
+                extractCornerRadiiPx(shape, size, layoutDirection, this)?.let { c ->
+                    var h = (c.topLeft / 2f).roundToInt()
+                    h = 31 * h + (c.topRight / 2f).roundToInt()
+                    h = 31 * h + (c.bottomRight / 2f).roundToInt()
+                    31 * h + (c.bottomLeft / 2f).roundToInt()
+                }
             val blurPx = spec.blur.toPx().coerceAtLeast(1f)
             val offsetYPx = spec.offsetY.toPx()
+            val contactBlurPx = spec.contactBlur.toPx()
+            val contactOffsetYPx = spec.contactOffsetY.toPx()
             val baked =
                 if (canUseBakedShadow) {
                     getOrBakeOuterShadowBitmap(
+                        shape = shape,
                         outline = outline,
+                        cornerSignatureQ = cornerSignatureQ,
                         widthPx = size.width,
                         heightPx = size.height,
                         elevation = elevation,
                         blurPx = blurPx,
                         offsetYPx = offsetYPx,
                         alpha = spec.alpha,
+                        contactBlurPx = contactBlurPx,
+                        contactOffsetYPx = contactOffsetYPx,
+                        contactAlpha = spec.contactAlpha,
                     )
                 } else {
                     null
@@ -879,7 +1053,7 @@ fun Modifier.vibraOuterShadow(
                         canvas.nativeCanvas.drawBitmap(baked.first, null, baked.second, OuterShadowDrawPaint)
                     }
                 } else {
-                    drawSoftAmbientFallback(outline, offsetYPx, blurPx, spec.alpha * 0.45f)
+                    drawSoftAmbientFallback(outline, offsetYPx, blurPx, spec.alpha * 0.55f)
                 }
                 drawContent()
             }
@@ -891,6 +1065,9 @@ private data class ShadowSpec(
     val offsetY: Dp,
     val blur: Dp,
     val alpha: Float,
+    val contactOffsetY: Dp = 0.dp,
+    val contactBlur: Dp = 0.dp,
+    val contactAlpha: Float = 0f,
 )
 
 private fun DrawScope.drawSoftAmbientFallback(
@@ -905,15 +1082,20 @@ private fun DrawScope.drawSoftAmbientFallback(
             is Outline.Rounded -> androidx.compose.ui.geometry.Rect(outline.roundRect.left, outline.roundRect.top, outline.roundRect.right, outline.roundRect.bottom)
             is Outline.Generic -> outline.path.getBounds()
         }
+    val shadowHeight = offsetYPx + blurPx * 0.75f
+    val corner = (shadowHeight * 0.5f).coerceAtMost(rect.width * 0.5f)
     drawRoundRect(
         brush =
             Brush.verticalGradient(
-                colors = listOf(Color.Black.copy(alpha = alpha), Color.Transparent),
-                startY = rect.bottom - 2f,
-                endY = rect.bottom + offsetYPx + blurPx * 0.6f,
+                0.00f to Color.Black.copy(alpha = alpha),
+                0.45f to Color.Black.copy(alpha = alpha * 0.42f),
+                1.00f to Color.Transparent,
+                startY = rect.bottom - 4f,
+                endY = rect.bottom + shadowHeight,
             ),
-        topLeft = Offset(rect.left + 4f, rect.bottom - 4f),
-        size = Size((rect.width - 8f).coerceAtLeast(0f), offsetYPx + blurPx * 0.6f),
+        topLeft = Offset(rect.left + 4f, rect.bottom - 6f),
+        size = Size((rect.width - 8f).coerceAtLeast(0f), shadowHeight + 6f),
+        cornerRadius = CornerRadius(corner, corner),
     )
 }
 
@@ -928,7 +1110,7 @@ fun VibraEdgeFade(
     edge: EdgePosition,
     height: Dp,
     modifier: Modifier = Modifier,
-    backColor: Color = VibraNoir.Back,
+    backColor: Color = VibraTheme.colors.back,
     visibilityAlpha: (() -> Float)? = null,
 ) {
     val isVisible by
@@ -937,31 +1119,33 @@ fun VibraEdgeFade(
         }
     if (!isVisible) return
 
+    val sharedBlur = LocalVibraSharedBlur.current
     val hazeState = LocalVibraHazeState.current
-    val realBlur = rememberRealBlurEnabled() && hazeState != null
+    val blurTier = rememberVibraBlurTier()
+    val realBlur = blurTier != VibraBlurTier.OFF && (sharedBlur != null || hazeState != null)
     val gradient =
         remember(edge, backColor) {
             when (edge) {
                 EdgePosition.Top ->
                     Brush.verticalGradient(
-                        0.00f to backColor.copy(alpha = 0.78f),
-                        0.42f to backColor.copy(alpha = 0.54f),
-                        0.70f to backColor.copy(alpha = 0.18f),
+                        0.00f to backColor.copy(alpha = 0.68f),
+                        0.40f to backColor.copy(alpha = 0.38f),
+                        0.72f to backColor.copy(alpha = 0.10f),
                         1.00f to Color.Transparent,
                     )
 
                 EdgePosition.Bottom ->
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.30f to backColor.copy(alpha = 0.18f),
-                        0.58f to backColor.copy(alpha = 0.54f),
-                        1.00f to backColor.copy(alpha = 0.78f),
+                        0.24f to Color.Black.copy(alpha = 0.16f),
+                        0.56f to Color.Black.copy(alpha = 0.54f),
+                        1.00f to Color.Black.copy(alpha = 0.88f),
                     )
             }
         }
-    // 6-stop alpha mask applied directly inside Haze's RenderEffect chain:
+    // 6-stop alpha mask applied directly inside the hardware RenderEffect chain (API 31-32 / LOW):
     // - Mirrored symmetrically between Top and Bottom so the dock edge fade matches the top bar's
-    //   progressive blur ramp and dissolves strictly to 0.0f before the Box edge.
+    //   graduated blur ramp and dissolves strictly to 0.0f before the Box edge.
     val alphaMask =
         remember(edge) {
             when (edge) {
@@ -987,28 +1171,51 @@ fun VibraEdgeFade(
             }
         }
     val blurMod =
-        if (hazeState != null && realBlur) {
-            val radius = VibraBlurTokens.EdgeFadeBlur
-            val style =
-                remember(edge, alphaMask, backColor, radius) {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(radius)
-                        noiseFactor(0f)
-                        backgroundColor(backColor)
-                        mask(alphaMask)
+        when {
+            realBlur &&
+                blurTier == VibraBlurTier.HIGH &&
+                sharedBlur != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                Modifier.vibraSharedGraduatedEdgeSample(
+                    layer = sharedBlur,
+                    edge = edge,
+                    maxBlurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                )
+
+            realBlur && sharedBlur != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                Modifier.vibraSharedMaskedEdgeSample(
+                    layer = sharedBlur,
+                    blurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                    alphaMask = alphaMask,
+                )
+
+            realBlur && hazeState != null -> {
+                val radius = VibraBlurTokens.EdgeFadeBlur
+                val style =
+                    remember(edge, alphaMask, backColor, radius) {
+                        HazeBlurStyle {
+                            blurEnabled(true)
+                            blurRadius(radius)
+                            noiseFactor(0f)
+                            backgroundColor(backColor)
+                            mask(alphaMask)
+                        }
                     }
-                }
-            Modifier.hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = style,
-                performanceMode = HazePerformanceMode.Performance,
-            )
-        } else {
-            Modifier
+                Modifier.hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = style,
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+            }
+
+            else -> Modifier
         }
     val alphaMod =
         if (visibilityAlpha != null) {
+            // Keep default Auto compositing so HWUI preserves child RenderNodes carrying
+            // RenderEffects while alpha animates 0..1 (ModulateAlpha can drop RenderEffect nodes).
             Modifier.graphicsLayer { alpha = visibilityAlpha().coerceIn(0f, 1f) }
         } else {
             Modifier
@@ -1018,6 +1225,7 @@ fun VibraEdgeFade(
             modifier
                 .fillMaxWidth()
                 .height(height)
+                .clearAndSetSemantics { }
                 .then(alphaMod)
                 .then(blurMod)
                 .background(gradient),

@@ -1892,18 +1892,76 @@ object YouTube {
                         setLogin = true,
                     ).body<BrowseResponse>()
 
+            val sectionList =
+                response.contents
+                    ?.singleColumnBrowseResultsRenderer
+                    ?.tabs
+                    ?.firstOrNull()
+                    ?.tabRenderer
+                    ?.content
+                    ?.sectionListRenderer
+
+            val contents = sectionList?.contents.orEmpty()
+            val continuation =
+                sectionList?.continuations?.getContinuation()
+                    ?: contents
+                        .firstNotNullOfOrNull {
+                            it.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
+                                ?: it.musicShelfRenderer?.continuations?.getContinuation()
+                                ?: it.musicShelfRenderer?.contents?.getContinuation()
+                        }
+
             HistoryPage(
-                sections =
-                    response.contents
-                        ?.singleColumnBrowseResultsRenderer
-                        ?.tabs
-                        ?.firstOrNull()
-                        ?.tabRenderer
-                        ?.content
-                        ?.sectionListRenderer
-                        ?.contents
-                        ?.flatMap(HistoryPage::fromSectionListContent)
-                        .orEmpty(),
+                sections = contents.flatMap(HistoryPage::fromSectionListContent),
+                continuation = continuation,
+            )
+        }
+
+    suspend fun musicHistoryContinuation(continuation: String) =
+        runCatching {
+            val response =
+                innerTube
+                    .browse(
+                        client = WEB_REMIX,
+                        continuation = continuation,
+                        setLogin = true,
+                    ).body<BrowseResponse>()
+
+            val sectionListContinuation = response.continuationContents?.sectionListContinuation
+            val appendedItems =
+                response.onResponseReceivedActions
+                    .orEmpty()
+                    .flatMap { it.appendContinuationItemsAction?.continuationItems.orEmpty() }
+
+            val sections =
+                sectionListContinuation
+                    ?.contents
+                    ?.flatMap(HistoryPage::fromSectionListContent)
+                    .orEmpty()
+                    .ifEmpty {
+                        response.continuationContents
+                            ?.musicShelfContinuation
+                            ?.let { shelf ->
+                                listOfNotNull(HistoryPage.fromMusicShelfContents(shelf.contents))
+                            }.orEmpty()
+                    }.ifEmpty {
+                        listOfNotNull(HistoryPage.fromMusicShelfContents(appendedItems))
+                    }
+
+            val nextContinuation =
+                sectionListContinuation?.continuations?.getContinuation()
+                    ?: sectionListContinuation?.contents?.firstNotNullOfOrNull {
+                        it.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
+                            ?: it.musicShelfRenderer?.continuations?.getContinuation()
+                            ?: it.musicShelfRenderer?.contents?.getContinuation()
+                    }
+                    ?: response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
+                    ?: response.continuationContents?.musicShelfContinuation?.contents?.getContinuation()
+                    ?: appendedItems.getContinuation()
+
+            HistoryPage(
+                sections = sections,
+                continuation = nextContinuation,
             )
         }
 

@@ -25,6 +25,8 @@ import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.playback.queues.ListQueue
+import moe.rukamori.archivetune.playback.queues.YouTubeAlbumRadio
+import moe.rukamori.archivetune.playback.queues.YouTubeQueue
 import moe.rukamori.archivetune.spotify.SpotifyLibraryRepository
 import moe.rukamori.archivetune.spotify.SpotifyMapper
 import moe.rukamori.archivetune.spotify.SpotifyPlaylistQueue
@@ -76,6 +78,82 @@ class SpotifyHomeActionResolver
                 showUnavailableToast()
             } finally {
                 inFlight.remove(item.uri)
+            }
+        }
+
+        /** Starts playback of a Spotify Home item (Playlist, Album, or Artist Radio). */
+        suspend fun playItem(
+            item: SpotifyHomeFeedItem,
+            playback: PlaybackFacade?,
+        ) {
+            when (item) {
+                is SpotifyHomeFeedItem.Playlist -> playPlaylist(item, playback)
+                is SpotifyHomeFeedItem.Album -> playAlbum(item, playback)
+                is SpotifyHomeFeedItem.Artist -> startArtistRadio(item, playback)
+            }
+        }
+
+        /** Resolves a Spotify album to YouTube Music and starts its album radio immediately. */
+        suspend fun playAlbum(
+            album: SpotifyHomeFeedItem.Album,
+            playback: PlaybackFacade?,
+        ) {
+            val player = playback ?: return
+            if (!inFlight.add("play:${album.uri}")) return
+            try {
+                val browseId = resolveAlbumBrowseId(album)
+                val playlistId =
+                    browseId?.let { id ->
+                        withContext(Dispatchers.IO) {
+                            YouTube.album(id).getOrNull()?.album?.playlistId
+                        }
+                    }
+                if (playlistId != null) {
+                    withContext(Dispatchers.Main) {
+                        player.playQueue(YouTubeAlbumRadio(playlistId))
+                    }
+                } else {
+                    showUnavailableToast()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.w("Failed to play Spotify album %s (%s)", album.id, e.javaClass.simpleName)
+                showUnavailableToast()
+            } finally {
+                inFlight.remove("play:${album.uri}")
+            }
+        }
+
+        /** Resolves a Spotify artist to YouTube Music and launches their artist radio immediately. */
+        suspend fun startArtistRadio(
+            artist: SpotifyHomeFeedItem.Artist,
+            playback: PlaybackFacade?,
+        ) {
+            val player = playback ?: return
+            if (!inFlight.add("radio:${artist.uri}")) return
+            try {
+                val channelId = resolveArtistChannelId(artist)
+                val endpoint =
+                    channelId?.let { id ->
+                        withContext(Dispatchers.IO) {
+                            YouTube.artist(id).getOrNull()?.artist?.let { it.radioEndpoint ?: it.shuffleEndpoint }
+                        }
+                    }
+                if (endpoint != null) {
+                    withContext(Dispatchers.Main) {
+                        player.playQueue(YouTubeQueue(endpoint))
+                    }
+                } else {
+                    showUnavailableToast()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.w("Failed to start radio for Spotify artist %s (%s)", artist.id, e.javaClass.simpleName)
+                showUnavailableToast()
+            } finally {
+                inFlight.remove("radio:${artist.uri}")
             }
         }
 

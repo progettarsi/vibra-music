@@ -108,6 +108,7 @@ internal fun LiveCoverExtension(
                 translationX = offsetX()
             },
     ) {
+        if (visibility() <= 0.001f) return@Canvas
         val canvas = size
         val small = IntSize((canvas.width * LiveScale).roundToInt().coerceAtLeast(1), (canvas.height * LiveScale).roundToInt().coerceAtLeast(1))
         val blur = BackdropBlur.toPx()
@@ -140,8 +141,11 @@ internal fun LiveCoverExtension(
             veilSource = veilSource,
             fullField = fullField,
         ) { rect, source -> drawCoverContent(content, rect, source) }
-        surface.record(small) { backdrop(pictureLayers, toneLayer, toneShader, fullField = false) }
-        scale(1f / LiveScale, Offset.Zero) { drawLayer(surface) }
+        // Skip recording & drawing the multi-layer surface when heavySurface fully covers it.
+        if (overlayAmount < 0.999f) {
+            surface.record(small) { backdrop(pictureLayers, toneLayer, toneShader, fullField = false) }
+            scale(1f / LiveScale, Offset.Zero) { drawLayer(surface) }
+        }
         // Behind lyrics and queue every level is at full blur (the picture must not show).
         if (overlayAmount > 0.001f) {
             heavySurface.alpha = overlayAmount

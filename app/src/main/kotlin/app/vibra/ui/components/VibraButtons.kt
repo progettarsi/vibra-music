@@ -102,6 +102,7 @@ fun VibraPlayButton(
     containerBrushProvider: (() -> Brush?)? = null,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
     morphToCircleWhenPaused: Boolean = false,
+    spinActive: () -> Boolean = { true },
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -111,18 +112,23 @@ fun VibraPlayButton(
     // re-normalise the polygon correspondence and change the apparent angular phase.
     val pressMorph = remember { Morph(MaterialShapes.Cookie12Sided, MaterialShapes.Cookie9Sided) }
     val playStateMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
-    val pressProgress by animateFloatAsState(if (pressed) 1f else 0f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressShape")
-    val playShapeProgress by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = Liquid.spatial(LiquidSpeed.Default),
-        label = "playCircleToCookie",
-    )
-    val pressScale by animateFloatAsState(if (pressed) 0.9f else 1f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressScale")
-    val shape =
-        if (morphToCircleWhenPaused) {
-            LiquidMorphShape(playStateMorph, playShapeProgress)
-        } else {
-            LiquidMorphShape(pressMorph, pressProgress)
+    // Keep as State<Float> without `by` delegation so press & play-state morph animations
+    // execute purely in graphicsLayer/draw phases with zero recompositions per frame.
+    val pressProgressState =
+        animateFloatAsState(if (pressed) 1f else 0f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressShape")
+    val playShapeProgressState =
+        animateFloatAsState(
+            targetValue = if (isPlaying) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Default),
+            label = "playCircleToCookie",
+        )
+    val pressScaleState =
+        animateFloatAsState(if (pressed) 0.9f else 1f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressScale")
+    val activeMorph = if (morphToCircleWhenPaused) playStateMorph else pressMorph
+    val activeProgressState = if (morphToCircleWhenPaused) playShapeProgressState else pressProgressState
+    val loaderShape =
+        remember(activeMorph, activeProgressState) {
+            LiquidMorphShape(activeMorph, progressProvider = { activeProgressState.value })
         }
     val loader = rememberShapeTracingLoaderState(active = isBuffering)
     val bounce = rememberLiquidNudge()
@@ -136,10 +142,14 @@ fun VibraPlayButton(
                 .size(size)
                 .independentTapFeedback()
                 .nudge(bounce, squash = 0.12f)
-                .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                .graphicsLayer { rotationZ = spin.degrees }
-                .clip(shape)
-                .drawBehind {
+                .graphicsLayer {
+                    val s = pressScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    rotationZ = if (spinActive()) spin.degrees else 0f
+                    shape = LiquidMorphShape(activeMorph, activeProgressState.value)
+                    clip = true
+                }.drawBehind {
                     val brush = containerBrushProvider?.invoke() ?: containerBrush
                     if (brush != null) {
                         drawRect(brush)
@@ -149,7 +159,7 @@ fun VibraPlayButton(
                 }
                 .shapeTracingLoader(
                     state = loader,
-                    shape = shape,
+                    shape = loaderShape,
                     color = if (onArtwork) Color.White else contentColor,
                     strokeWidth = if (size < 60.dp) 2.5.dp else 4.dp,
                 ).playbackClickable(
@@ -168,7 +178,7 @@ fun VibraPlayButton(
             modifier =
                 Modifier
                     .matchParentSize()
-                    .graphicsLayer { rotationZ = -spin.degrees },
+                    .graphicsLayer { rotationZ = if (spinActive()) -spin.degrees else 0f },
             contentAlignment = Alignment.Center,
         ) {
             if (onArtwork) {

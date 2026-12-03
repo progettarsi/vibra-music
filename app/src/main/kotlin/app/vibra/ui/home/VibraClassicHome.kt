@@ -136,8 +136,15 @@ internal fun VibraClassicHome(
                     drift = VibraRevealTokens.DefaultDrift,
                     durationMs = VibraRevealTokens.RevealDurationMs,
                 )
-                .testTag(if (success != null) "home_content" else "home_loading")
-                .semantics { testTagsAsResourceId = true },
+                .then(
+                    if (moe.rukamori.archivetune.BuildConfig.DEBUG) {
+                        Modifier
+                            .testTag(if (success != null) "home_content" else "home_loading")
+                            .semantics { testTagsAsResourceId = true }
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
         item(key = "classic_greeting") {
             Text(

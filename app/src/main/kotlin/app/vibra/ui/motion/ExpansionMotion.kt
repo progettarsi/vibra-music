@@ -27,6 +27,7 @@ import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalPageMotion
 import app.vibra.ui.shell.PagePose
 import app.vibra.ui.theme.WindowCornerPixels
+import app.vibra.ui.theme.extractCornerRadiiPx
 
 /** A visible instance, never an entity ID shared by several list occurrences. */
 class ExpansionSource internal constructor(internal val owner: String, internal val id: String) {
@@ -37,7 +38,7 @@ class ExpansionSource internal constructor(internal val owner: String, internal 
     internal var coordinates: LayoutCoordinates? = null
     internal val bounds: Rect? get() = coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
 
-    internal fun elementsInside(elements: List<ExpansionElement>, bounds: Rect): List<ExpansionElement> =
+    internal fun elementsInside(elements: Collection<ExpansionElement>, bounds: Rect): List<ExpansionElement> =
         elements.filter { element ->
             element.owner == owner && element.coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.let {
                 it.width > 0f && it.height > 0f && bounds.contains(it.center)
@@ -83,7 +84,7 @@ class ExpansionSession internal constructor(
     internal var recordingBody = false
     internal var release: (() -> Unit)? = null
     internal var progress: () -> Float by mutableStateOf({ initialProgress })
-    internal fun preparePairs(elements: List<ExpansionElement>, allowNew: Boolean): Boolean {
+    internal fun preparePairs(elements: Collection<ExpansionElement>, allowNew: Boolean): Boolean {
         val candidates = source.elementsInside(elements, bounds)
         val targets = elements.filter { it.owner == entry && it.coordinates?.isAttached == true }
         var changed = false
@@ -199,19 +200,7 @@ internal fun Modifier.expandingClick(
         if (shape == null || size == null || size.width <= 0 || size.height <= 0) {
             null
         } else {
-            when (val outline = shape.createOutline(Size(size.width.toFloat(), size.height.toFloat()), direction, density)) {
-                is Outline.Rectangle -> WindowCornerPixels.uniform(0f)
-                is Outline.Rounded -> {
-                    val rr = outline.roundRect
-                    WindowCornerPixels(
-                        topLeft = rr.topLeftCornerRadius.x,
-                        topRight = rr.topRightCornerRadius.x,
-                        bottomRight = rr.bottomRightCornerRadius.x,
-                        bottomLeft = rr.bottomLeftCornerRadius.x,
-                    )
-                }
-                is Outline.Generic -> null
-            }
+            extractCornerRadiiPx(shape, Size(size.width.toFloat(), size.height.toFloat()), direction, density)
         }
     }
     source?.cornerRadius = { source.cornerRadii()?.topLeft }
@@ -348,11 +337,21 @@ data class ExpansionArtworkContent(
     val painter: State<Painter?>? = null,
 )
 
-internal class ExpansionElement(val owner: String, val key: String, val role: String, val primary: Boolean) {
+internal class ExpansionElement(
+    val owner: String,
+    val key: String,
+    val role: String,
+    val primary: Boolean,
+    private val page: app.vibra.ui.shell.PageFlight? = null,
+) {
     val pairingKey = "$role:$key"
     var artwork: ExpansionArtworkContent? = null
     var coordinates: LayoutCoordinates? = null
-    var restBounds: (() -> Rect?) = { null }
+
+    fun restBounds(): Rect? {
+        val coords = coordinates ?: return null
+        return page?.restBoundsInWindow(coords)
+    }
 }
 
 internal class ExpansionPart(
@@ -399,7 +398,7 @@ fun Modifier.expansionElement(
     val motion = LocalPageMotion.current
     val context = LocalGraphicsContext.current
     if (key == null || page == null || motion == null || LocalAnimationsDisabled.current || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
-    val element = remember(page, key, role, primary) { ExpansionElement(page.entryId, key, role, primary) }
+    val element = remember(page, key, role, primary) { ExpansionElement(page.entryId, key, role, primary, page) }
     element.artwork = artwork
     DisposableEffect(element, motion) {
         motion.expansionElements.add(element)
@@ -407,7 +406,6 @@ fun Modifier.expansionElement(
     }
     this.onGloballyPositioned { coordinates ->
         element.coordinates = coordinates
-        element.restBounds = { page.restBoundsInWindow(coordinates) }
     }.drawWithContent {
         val session = motion.expansion
         // Only potential target endpoints follow progress. Other visible rows draw once,

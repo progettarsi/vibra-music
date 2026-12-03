@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import app.vibra.algo.db.AlgoSongTag
+import app.vibra.algo.features.FeatureFetcher
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -48,8 +50,13 @@ interface LibraryFacade {
 
     suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs?
     suspend fun getPlaylistSongs(playlistId: String): List<Song>
+    suspend fun getArtistSongs(artistId: String): List<Song> = emptyList()
     suspend fun getBlockedArtistIds(): Set<String>
     suspend fun getDownloadedSongs(): List<Song>
+    suspend fun getTagsForSongsAndArtists(
+        songIds: List<String>,
+        artistIds: List<String>,
+    ): List<AlgoSongTag> = emptyList()
 
     suspend fun ensureSongInserted(metadata: MediaMetadata)
     fun recordSearchQuery(query: String)
@@ -110,6 +117,11 @@ class RoomLibraryFacade
                 database.playlistSongs(playlistId).first().map { it.song }
             }
 
+        override suspend fun getArtistSongs(artistId: String): List<Song> =
+            withContext(Dispatchers.IO) {
+                database.artistSongsPreview(artistId, previewSize = 12).first()
+            }
+
         override suspend fun getBlockedArtistIds(): Set<String> =
             withContext(Dispatchers.IO) {
                 database.getBlockedArtistIds().toSet()
@@ -118,6 +130,16 @@ class RoomLibraryFacade
         override suspend fun getDownloadedSongs(): List<Song> =
             withContext(Dispatchers.IO) {
                 database.downloadedSongsList()
+            }
+
+        override suspend fun getTagsForSongsAndArtists(
+            songIds: List<String>,
+            artistIds: List<String>,
+        ): List<AlgoSongTag> =
+            withContext(Dispatchers.IO) {
+                val keys = (songIds + artistIds.map(FeatureFetcher::artistKey)).distinct()
+                if (keys.isEmpty()) return@withContext emptyList()
+                keys.chunked(300).flatMap { chunk -> database.algo.tags(chunk) }
             }
 
         override suspend fun ensureSongInserted(metadata: MediaMetadata) {

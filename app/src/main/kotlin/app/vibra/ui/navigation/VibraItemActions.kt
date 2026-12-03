@@ -23,19 +23,23 @@ import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.ui.haptics.VibraHaptics
 import app.vibra.ui.haptics.rememberVibraHaptics
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.extensions.toMediaItem
+import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.PodcastItem
 import moe.rukamori.archivetune.innertube.models.SongItem
+import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.queues.ListQueue
@@ -107,6 +111,64 @@ class VibraItemActions internal constructor(
         }
     }
 
+    /** Starts a radio queue seeded by [item], falling back to normal playback when no radio exists. */
+    fun startRadio(item: YTItem) {
+        val player = connection ?: return
+        haptics.press()
+        when (item) {
+            is SongItem -> player.playQueue(YouTubeQueue.radio(item.toMediaMetadata()))
+            is AlbumItem -> player.playQueue(YouTubeAlbumRadio(item.playlistId))
+            is ArtistItem -> {
+                val endpoint = item.radioEndpoint ?: item.shuffleEndpoint
+                if (endpoint != null) {
+                    player.playQueue(YouTubeQueue(endpoint))
+                } else {
+                    scope.launch {
+                        val remoteEndpoint =
+                            withContext(Dispatchers.IO) {
+                                YouTube.artist(item.id).getOrNull()?.artist?.let { it.radioEndpoint ?: it.shuffleEndpoint }
+                            }
+                        if (remoteEndpoint != null) {
+                            player.playQueue(YouTubeQueue(remoteEndpoint))
+                        } else {
+                            open(item)
+                        }
+                    }
+                }
+            }
+
+            is PlaylistItem -> {
+                val endpoint = item.radioEndpoint ?: item.playEndpoint
+                if (endpoint != null) {
+                    player.playQueue(YouTubeQueue(endpoint))
+                } else {
+                    open(item)
+                }
+            }
+
+            is EpisodeItem -> play(item)
+            is PodcastItem -> open(item)
+        }
+    }
+
+    /** Plays an arbitrary YouTube watch endpoint (e.g. from Home featured cards). */
+    fun playWatchEndpoint(endpoint: WatchEndpoint) {
+        val player = connection ?: return
+        haptics.press()
+        player.playQueue(YouTubeQueue(endpoint))
+    }
+
+    /** Opens a browse target from a Home featured card using the appropriate native detail route. */
+    fun openBrowseEndpoint(browseId: String) {
+        when {
+            browseId.startsWith("MPREb_") || browseId.startsWith("OLAK") -> navController.navigateToAlbum(browseId)
+            browseId.startsWith("UC") -> navController.navigateToArtist(browseId)
+            browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") ->
+                navController.navigate("online_playlist/${Uri.encode(browseId.removePrefix("VL"))}")
+            else -> navController.navigate("browse/${Uri.encode(browseId)}")
+        }
+    }
+
     /** [onDismissed] runs after the menu closes itself (an action was picked). */
     fun showMenu(
         item: YTItem,
@@ -169,6 +231,69 @@ class VibraItemActions internal constructor(
                         player.playQueue(
                             ListQueue(title = item.playlist.name, items = songs.lazyMediaItems { metadataOf(it) }),
                         )
+                    }
+                }
+        }
+    }
+
+    /** Starts a radio queue seeded by a local library item (Artist, Album, Playlist, or Song). */
+    fun startRadio(item: LocalItem) {
+        val player = connection ?: return
+        haptics.press()
+        when (item) {
+            is Song -> playSongs(listOf(item), 0)
+            is Album -> play(item)
+            is Playlist ->
+                scope.launch {
+                    val songs = library.getPlaylistSongs(item.id)
+                    val seed = songs.firstOrNull { !it.song.isLocal }
+                    when {
+                        seed != null -> player.playQueue(YouTubeQueue.radio(seed.toMediaMetadata()))
+                        songs.isNotEmpty() ->
+                            player.playQueue(
+                                ListQueue(
+                                    title = item.playlist.name,
+                                    items = songs.shuffled().lazyMediaItems { metadataOf(it) },
+                                ),
+                            )
+                        else -> haptics.reject()
+                    }
+                }
+
+            is Artist ->
+                scope.launch {
+                    val songs = library.getArtistSongs(item.id)
+                    val streamingSeed = songs.firstOrNull { !it.song.isLocal }
+                    when {
+                        streamingSeed != null -> player.playQueue(YouTubeQueue.radio(streamingSeed.toMediaMetadata()))
+                        item.id.startsWith("UC") -> {
+                            val remoteEndpoint =
+                                withContext(Dispatchers.IO) {
+                                    YouTube.artist(item.id).getOrNull()?.artist?.let { it.radioEndpoint ?: it.shuffleEndpoint }
+                                }
+                            if (remoteEndpoint != null) {
+                                player.playQueue(YouTubeQueue(remoteEndpoint))
+                            } else if (songs.isNotEmpty()) {
+                                player.playQueue(
+                                    ListQueue(
+                                        title = item.artist.name,
+                                        items = songs.shuffled().lazyMediaItems { metadataOf(it) },
+                                    ),
+                                )
+                            } else {
+                                open(item)
+                            }
+                        }
+
+                        songs.isNotEmpty() ->
+                            player.playQueue(
+                                ListQueue(
+                                    title = item.artist.name,
+                                    items = songs.shuffled().lazyMediaItems { metadataOf(it) },
+                                ),
+                            )
+
+                        else -> open(item)
                     }
                 }
         }

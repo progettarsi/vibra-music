@@ -51,8 +51,8 @@ object VibraDimens {
     /** Standard glass pill / icon button height (56 dp). */
     val PillButtonHeight = 56.dp
 
-    /** Filter chip height (40 dp stadium). */
-    val ChipHeight = 40.dp
+    /** Filter chip minimum height (44 dp stadium, aligned with Apple HIG 44 pt touch target). */
+    val ChipHeight = 44.dp
 
     /** Settings row minimum height (56 dp). */
     val SettingsRowMinHeight = 56.dp

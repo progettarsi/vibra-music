@@ -34,13 +34,83 @@ class VibraBlurArchitectureGuardTest {
             .toList()
 
     private fun stripComments(source: String): String {
-        val noBlock = source.replace(Regex("/\\*.*?\\*/", setOf(RegexOption.DOT_MATCHES_ALL)), "")
-        return noBlock
-            .lines()
-            .joinToString("\n") { line ->
-                val idx = line.indexOf("//")
-                if (idx >= 0) line.substring(0, idx) else line
+        val out = StringBuilder(source.length)
+        var i = 0
+        val n = source.length
+        while (i < n) {
+            val c = source[i]
+            val next = if (i + 1 < n) source[i + 1] else '\u0000'
+            when {
+                // Triple-quoted string literal
+                c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                    out.append("\"\"\"")
+                    i += 3
+                    while (i < n) {
+                        if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                            out.append("\"\"\"")
+                            i += 3
+                            break
+                        }
+                        out.append(source[i++])
+                    }
+                }
+                // Double-quoted string literal
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = source[i++]
+                        out.append(sc)
+                        if (sc == '\\' && i < n) {
+                            out.append(source[i++])
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                }
+                // Single-quoted char literal
+                c == '\'' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = source[i++]
+                        out.append(sc)
+                        if (sc == '\\' && i < n) {
+                            out.append(source[i++])
+                        } else if (sc == '\'') {
+                            break
+                        }
+                    }
+                }
+                // Line comment
+                c == '/' && next == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                }
+                // Block comment (supports nested /* ... */ in Kotlin)
+                c == '/' && next == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            if (source[i] == '\n') out.append('\n')
+                            i++
+                        }
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
             }
+        }
+        return out.toString()
     }
 
     @Test
@@ -86,6 +156,7 @@ class VibraBlurArchitectureGuardTest {
                 "detail/VibraMediaDetailScaffold.kt",
                 "detail/VibraArtistDetail.kt",
                 "detail/VibraArtistSubScreenScaffold.kt",
+                "settings/VibraSettingsComponents.kt",
             )
         val violations = mutableListOf<String>()
         for (rel in screenFiles) {
@@ -225,6 +296,8 @@ class VibraBlurArchitectureGuardTest {
                 "detail/VibraArtistSubScreenScaffold.kt",
                 "detail/VibraMediaDetailBackdrop.kt",
                 "components/VibraHomeHeaderGrid.kt",
+                "settings/VibraAboutSettingsScreen.kt",
+                "settings/VibraAboutWaveShader.kt",
             )
         val violations = mutableListOf<String>()
         for (rel in backdropFiles) {
@@ -246,6 +319,7 @@ class VibraBlurArchitectureGuardTest {
     fun `never allocate uncached RenderEffect createBlurEffect outside approved LRU caches`() {
         val allowedCaches =
             setOf(
+                "components/VibraSharedBlur.kt",
                 "detail/VibraBlurReveal.kt",
                 "player/VibraPlayer.kt",
                 "motion/LiquidGoo.kt",
@@ -387,6 +461,222 @@ class VibraBlurArchitectureGuardTest {
             "VibraAppShell fallback shellHazeMod must use zIndex > 1f (found: $zIndex) so inner screen Layer 1 " +
                 "(zIndex = 1f) HazeSourceSelection.Behind effects can never select this ancestor source on transition frames.",
             zIndex != null && zIndex > 1f && zIndex < 2f,
+        )
+    }
+
+    @Test
+    fun `VibraDock MiniPlayerProgressBar uses pure GPU shader instead of per-frame BlurMaskFilter`() {
+        val dockFile = File(vibraUiDir(), "dock/VibraDock.kt")
+        assertTrue("Expected file missing: dock/VibraDock.kt", dockFile.isFile)
+        val code = stripComments(dockFile.readText())
+        assertTrue(
+            "Forbidden BlurMaskFilter found in VibraDock.kt. Use pure GPU ComposeShader gradients for 0-FBO 120 Hz progress glow.",
+            !code.contains("BlurMaskFilter"),
+        )
+    }
+
+    @Test
+    fun `PageFrame freezes exiting pages and covered pages to prevent transition FBO thrashing`() {
+        val pageMotionFile = File(vibraUiDir(), "shell/PageMotion.kt")
+        val code = stripComments(pageMotionFile.readText())
+        assertTrue(
+            "PageFrame must freeze exiting top pages via vibraFrozenSnapshot and pause covered pages via LocalSharedBlurFrozen.",
+            code.contains("vibraFrozenSnapshot(") && code.contains("LocalSharedBlurFrozen provides"),
+        )
+    }
+
+    @Test
+    fun `screens wire single-pass VibraSharedBlurLayer instead of per-card Haze blur`() {
+        val requiredSharedBlurHosts =
+            setOf(
+                "home/VibraHomeScreen.kt",
+                "library/VibraLibrary.kt",
+                "profile/VibraProfileScreen.kt",
+                "detail/VibraArtistDetail.kt",
+                "detail/VibraArtistSubScreenScaffold.kt",
+                "detail/VibraMediaDetailScaffold.kt",
+                "shell/VibraAppShell.kt",
+                "search/VibraSearchLayer.kt",
+                "player/VibraPlayer.kt",
+                "player/VibraQueue.kt",
+                "settings/VibraSettingsComponents.kt",
+            )
+        val missing = mutableListOf<String>()
+        for (rel in requiredSharedBlurHosts) {
+            val file = File(vibraUiDir(), rel)
+            val code = stripComments(file.readText())
+            if (!code.contains("vibraSharedBlurSource(")) {
+                missing += rel
+            }
+        }
+        assertTrue(
+            "Shared single-pass blur engine missing in $missing. Always record once via vibraSharedBlurSource().",
+            missing.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `scrolling card and cover shapes use hardware RoundedCornerShape instead of SWPathRenderer paths`() {
+        val roundingFile = File(vibraUiDir(), "theme/VibraRounding.kt")
+        assertTrue("Expected file missing: theme/VibraRounding.kt", roundingFile.isFile)
+        val code = stripComments(roundingFile.readText())
+        assertTrue(
+            "Scrolling glassCardShape/glassTileShape/glassThumbShape must use hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp) to avoid thousands of CPU SWPathRenderer texture uploads per scroll.",
+            code.contains("val glassCardShape = RoundedCornerShape(") &&
+                code.contains("val glassTileShape = RoundedCornerShape(") &&
+                code.contains("val glassThumbShape = RoundedCornerShape("),
+        )
+        val coverFile = File(vibraUiDir(), "components/VibraAlbumCover.kt")
+        assertTrue("Expected file missing: components/VibraAlbumCover.kt", coverFile.isFile)
+        val coverCode = stripComments(coverFile.readText())
+        assertTrue(
+            "VibraAlbumCover must not use ContinuousRoundedCornerShape inside scrolling grids.",
+            !coverCode.contains("ContinuousRoundedCornerShape("),
+        )
+    }
+
+    @Test
+    fun `Hybrid 1B restricts ContinuousRoundedCornerShape strictly to approved fixed and hero surfaces`() {
+        val allowedFiles =
+            setOf(
+                "components/MenuTokens.kt",
+                "components/VibraDialogComponents.kt",
+                "player/VibraPlayer.kt",
+                "theme/ContinuousRoundedCornerShape.kt",
+                "theme/VibraRounding.kt",
+            )
+        val violations = mutableListOf<String>()
+        for (file in uiKotlinFiles()) {
+            val rel = file.relativeTo(vibraUiDir()).path.replace('\\', '/')
+            if (rel in allowedFiles) continue
+            val code = stripComments(file.readText())
+            if (code.contains("ContinuousRoundedCornerShape(")) {
+                violations += rel
+            }
+        }
+        assertTrue(
+            "Forbidden ContinuousRoundedCornerShape instantiation outside approved fixed/hero surfaces in $violations. " +
+                "Per Hybrid 1B (DESIGN.md §7-§8), scrolling cards/covers/rows/tiles must use hardware RoundedCornerShape " +
+                "(Outline.Rounded -> GPU CircularRRectOp) to avoid thousands of CPU SWPathRenderer texture uploads.",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `never use BlurMaskFilter outside approved baked LRU shadow cache and LiquidGoo`() {
+        val allowedFiles =
+            setOf(
+                "components/VibraGlass.kt",
+                "motion/LiquidGoo.kt",
+            )
+        val violations = mutableListOf<String>()
+        for (file in uiKotlinFiles()) {
+            val rel = file.relativeTo(vibraUiDir()).path.replace('\\', '/')
+            if (rel in allowedFiles) continue
+            val code = stripComments(file.readText())
+            if (code.contains("BlurMaskFilter")) {
+                violations += rel
+            }
+        }
+        assertTrue(
+            "Forbidden BlurMaskFilter found in $violations. " +
+                "Never use per-frame BlurMaskFilter on animated widgets; use pure-GPU ComposeShader/Brush + vibraDamageBoundary().",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `testTagsAsResourceId must always be gated behind BuildConfig DEBUG`() {
+        val violations = mutableListOf<String>()
+        for (file in uiKotlinFiles()) {
+            val code = stripComments(file.readText())
+            if (code.contains("testTagsAsResourceId = true") && !code.contains("BuildConfig.DEBUG")) {
+                violations += file.relativeTo(vibraUiDir()).path.replace('\\', '/')
+            }
+        }
+        assertTrue(
+            "Un-gated testTagsAsResourceId = true found in $violations. " +
+                "Always guard testTagsAsResourceId behind BuildConfig.DEBUG to avoid release semantics traversal overhead.",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `VibraMarquee animates on GPU layer with static semantics and decorative layers clear semantics`() {
+        val marqueeFile = File(vibraUiDir(), "components/VibraMarquee.kt")
+        assertTrue("Expected file missing: components/VibraMarquee.kt", marqueeFile.isFile)
+        val marqueeCode = stripComments(marqueeFile.readText())
+        assertTrue(
+            "VibraMarquee must animate via placeWithLayer + clearAndSetSemantics to eliminate 120 FPS layout and semantics bound diffs.",
+            marqueeCode.contains("placeWithLayer(") && marqueeCode.contains("clearAndSetSemantics"),
+        )
+
+        val glassFile = File(vibraUiDir(), "components/VibraGlass.kt")
+        val glassCode = stripComments(glassFile.readText())
+        assertTrue(
+            "Decorative blur layers in VibraGlass.kt must call clearAndSetSemantics {} so they do not participate in semantics diffing.",
+            glassCode.contains("clearAndSetSemantics"),
+        )
+
+        val dockFile = File(vibraUiDir(), "dock/VibraDock.kt")
+        val dockCode = stripComments(dockFile.readText())
+        assertTrue(
+            "MiniPlayerProgressBar in VibraDock.kt must isolate high-frequency draws with vibraDamageBoundary() and clearAndSetSemantics {}.",
+            dockCode.contains("vibraDamageBoundary()") && dockCode.contains("clearAndSetSemantics"),
+        )
+    }
+
+    @Test
+    fun `VibraSharedBlur isolates redraw loops and App trims shared blur caches on memory pressure`() {
+        val sharedBlurFile = File(vibraUiDir(), "components/VibraSharedBlur.kt")
+        assertTrue("Expected file missing: components/VibraSharedBlur.kt", sharedBlurFile.isFile)
+        val sharedBlurCode = stripComments(sharedBlurFile.readText())
+        assertTrue(
+            "VibraSharedBlur.kt must isolate vibraSharedBlurSource with graphicsLayer before drawWithContent to prevent parent-child redraw loops.",
+            sharedBlurCode.contains("graphicsLayer") && sharedBlurCode.contains("drawWithContent"),
+        )
+
+        val appCandidates =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/App.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/App.kt"),
+            )
+        val appFile = appCandidates.firstOrNull { it.isFile } ?: error("Could not locate App.kt")
+        val appCode = stripComments(appFile.readText())
+        assertTrue(
+            "App.onTrimMemory must invoke trimSharedBlurCaches() to release RenderNode/FBO caches under memory pressure.",
+            appCode.contains("trimSharedBlurCaches()"),
+        )
+    }
+
+    @Test
+    fun `MainActivity stabilizes 120 Hz LTPO frame rate and wires modalBackdropBlur`() {
+        val mainCandidates =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/MainActivity.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/MainActivity.kt"),
+            )
+        val mainFile = mainCandidates.firstOrNull { it.isFile } ?: error("Could not locate MainActivity.kt")
+        val mainCode = stripComments(mainFile.readText())
+        assertTrue(
+            "MainActivity must stabilize LTPO 120 Hz with preferredFrameRate(FrameRateCategory.High), " +
+                "wire modalBackdropBlur via vibraSharedBlurSource, provide LocalVibraBlurTier, and " +
+                "release GPU RenderNodes via discardAllSharedBlurLayers() in onStop().",
+            mainCode.contains("preferredFrameRate(FrameRateCategory.High)") &&
+                mainCode.contains("vibraSharedBlurSource(") &&
+                mainCode.contains("LocalVibraBlurTier provides") &&
+                mainCode.contains("discardAllSharedBlurLayers()"),
+        )
+    }
+
+    @Test
+    fun `vibraDamageBoundary uses lightweight graphicsLayer without redundant DamageNodeHolder`() {
+        val sharedBlurFile = File(vibraUiDir(), "components/VibraSharedBlur.kt")
+        val sharedBlurCode = stripComments(sharedBlurFile.readText())
+        assertTrue(
+            "vibraDamageBoundary must isolate invalidations directly via graphicsLayer without a redundant DamageNodeHolder.",
+            sharedBlurCode.contains("fun Modifier.vibraDamageBoundary(): Modifier = this.graphicsLayer") &&
+                !sharedBlurCode.contains("DamageNodeHolder"),
         )
     }
 }

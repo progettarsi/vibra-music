@@ -24,7 +24,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
+import moe.rukamori.archivetune.utils.dataStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.BuildConfig
@@ -361,7 +363,18 @@ object VibraUpdates {
         val silently = prefs.getString(KeyUpdatedSilently, null)
         prefs.edit { remove(KeyUpdatedSilently) }
         updatesDir(context).deleteRecursively()
-        if (silently != null) VibraInstaller.notifyUpdated(context)
+        if (silently != null) {
+            val appContext = context.applicationContext
+            scope.launch(Dispatchers.IO) {
+                val enabled =
+                    runCatching {
+                        appContext.dataStore.data.first()[
+                            moe.rukamori.archivetune.constants.EnableUpdateNotificationKey,
+                        ] ?: true
+                    }.getOrDefault(true)
+                if (enabled) VibraInstaller.notifyUpdated(appContext)
+            }
+        }
     }
 
     private fun readLatest(force: Boolean): String {

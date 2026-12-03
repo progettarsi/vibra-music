@@ -129,6 +129,7 @@ private fun ConfirmDialogSheet(
         ) {
             VibraDialogHeader(
                 title = title,
+                modifier = Modifier.vibraDialogParallax(tier = 0),
                 iconRes = iconRes,
                 iconTint = iconTint,
                 iconContainerColor = badgeBg,
@@ -139,6 +140,7 @@ private fun ConfirmDialogSheet(
                     modifier =
                         Modifier
                             .fillMaxWidth()
+                            .vibraDialogParallax(tier = 1)
                             .vibraGlassSurface(
                                 shape = VibraDialogTokens.SectionShape,
                                 blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -154,7 +156,7 @@ private fun ConfirmDialogSheet(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 2).padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 VibraDialogPillButton(

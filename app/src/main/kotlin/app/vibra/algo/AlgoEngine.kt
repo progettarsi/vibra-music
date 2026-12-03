@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.utils.dataStore
 import timber.log.Timber
@@ -130,7 +131,16 @@ class AlgoEngine @Inject constructor(
 
     /** Touching the engine early (app start) loads the profile before the first track ends. */
     fun warm() {
-        if (active) AlgoMaintenanceWorker.schedule(context)
+        if (!active) return
+        worker.launch {
+            app.vibra.startup.StartupWork.optional("algo_maintenance_schedule") {
+                if (active) {
+                    withContext(Dispatchers.IO) {
+                        AlgoMaintenanceWorker.schedule(context)
+                    }
+                }
+            }
+        }
     }
 
     /** The daily chores: forget what is too old to matter and collect a few more tags. */
@@ -314,6 +324,67 @@ class AlgoEngine @Inject constructor(
     /** The radio was restarted because of repeated skips; the count starts again. */
     fun clearRadioSkipStreak() {
         worker.launch { session = session.copy(radioSkipStreak = 0, skipStreak = 0) }
+    }
+
+    /**
+     * Folds newly imported, deduplicated external listening plays (Last.fm, YouTube Music,
+     * Spotify recently-played) into the taste profile so recommendations reflect multi-source
+     * history immediately after login.
+     */
+    fun ingestExternalHistory(
+        plays: List<app.vibra.algo.db.HistoryPlay>,
+        refreshLibraryPrior: Boolean = false,
+    ) {
+        if (!active) return
+        if (plays.isEmpty() && !refreshLibraryPrior) return
+        worker.launch {
+            try {
+                ready.await()
+                if (!active || profile.wasReset) return@launch
+                if (plays.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val zone = java.time.ZoneId.systemDefault()
+                    val uniqueIds = plays.map { it.songId }.distinct()
+                    val artists =
+                        uniqueIds
+                            .chunked(500)
+                            .flatMap { chunk -> dao.songArtistsOf(chunk) }
+                            .groupBy({ it.songId }, { it.artistId })
+                    plays.sortedBy { it.timestamp }.forEach { play ->
+                        val at = app.vibra.algo.profile.historyInstant(play.timestamp, zone).coerceAtMost(now)
+                        val durationMs = play.duration * 1_000L
+                        val fraction = if (durationMs > 0) play.playTime.toDouble() / durationMs else 0.0
+                        val outcome =
+                            if (fraction >= AlgoTuning.COMPLETE_FRACTION ||
+                                (durationMs <= 0 && play.playTime >= AlgoTuning.COMPLETE_MS)
+                            ) {
+                                Outcome.COMPLETED
+                            } else {
+                                Outcome.PARTIAL
+                            }
+                        val songArtists = artists[play.songId].orEmpty()
+                        val bucket = bucketOf(app.vibra.algo.profile.historyWallClock(play.timestamp))
+                        profile.apply(
+                            deltasFor(
+                                play.songId,
+                                songArtists,
+                                emptyMap(),
+                                outcomeDelta(outcome, SignalSource.OTHER, fraction),
+                            ),
+                            bucket,
+                            at,
+                        )
+                        profile.notePlay(play.songId, songArtists, at, heard = outcome.heard)
+                    }
+                }
+                if (refreshLibraryPrior) {
+                    refreshLibrary()
+                }
+                if (active) pool.requestRefill()
+            } catch (error: Exception) {
+                Timber.w("Algo external history ingest failed: %s", error.javaClass.simpleName)
+            }
+        }
     }
 
     /** Forgets everything learned about the listener and starts again from zero. */

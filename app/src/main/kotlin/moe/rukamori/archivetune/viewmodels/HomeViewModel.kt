@@ -887,31 +887,59 @@ class HomeViewModel
                     .shuffled()
                     // Vibra: one related artist trims the prefetch without emptying the home.
                     .take(if (app.vibra.power.PowerSave.level.value == app.vibra.power.PowerSaveLevel.OFF) 3 else 1)
-                    .mapNotNull {
-                        val items = mutableListOf<YTItem>()
-                        YouTube.artist(it.id).onSuccess { page ->
-                            items +=
-                                page.sections
-                                    .getOrNull(page.sections.size - 2)
-                                    ?.items
-                                    .orEmpty()
-                            items +=
-                                page.sections
-                                    .lastOrNull()
-                                    ?.items
-                                    .orEmpty()
+                    .mapNotNull { artist ->
+                        val ownAlbums = mutableListOf<moe.rukamori.archivetune.innertube.models.AlbumItem>()
+                        val ownSongs = mutableListOf<moe.rukamori.archivetune.innertube.models.SongItem>()
+                        val relatedItems = mutableListOf<YTItem>()
+                        YouTube.artist(artist.id).onSuccess { page ->
+                            val sections = page.sections
+                            sections.forEachIndexed { idx, section ->
+                                val isTrailingRelated =
+                                    idx >= (sections.size - 2).coerceAtLeast(0) &&
+                                        section.items.any { it is moe.rukamori.archivetune.innertube.models.ArtistItem }
+                                if (isTrailingRelated) {
+                                    relatedItems += section.items
+                                } else {
+                                    section.items.forEach { yt ->
+                                        when (yt) {
+                                            is moe.rukamori.archivetune.innertube.models.AlbumItem -> ownAlbums += yt
+                                            is moe.rukamori.archivetune.innertube.models.SongItem -> ownSongs += yt
+                                            else -> Unit
+                                        }
+                                    }
+                                }
+                            }
+                            // Preserve trailing similar/featured sections as related recommendations.
+                            if (relatedItems.isEmpty()) {
+                                relatedItems += sections.getOrNull(sections.size - 2)?.items.orEmpty()
+                                relatedItems += sections.lastOrNull()?.items.orEmpty()
+                            }
                         }
+                        val filteredOwn =
+                            filterAiContent(
+                                (ownAlbums.distinctBy { it.id }.sortedByDescending { it.year ?: 0 } +
+                                    ownSongs.distinctBy { it.id })
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideo(hideVideo)
+                                    .filterBlockedArtists(blockedArtistIds),
+                                aiContentFilterPolicy,
+                            )
+                        val ownIds = filteredOwn.mapTo(HashSet()) { it.id }
+                        val filteredRelated =
+                            filterAiContent(
+                                relatedItems
+                                    .distinctBy { it.id }
+                                    .filter { it.id != artist.id && it.id !in ownIds }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideo(hideVideo)
+                                    .filterBlockedArtists(blockedArtistIds),
+                                aiContentFilterPolicy,
+                            ).shuffled()
+                        if (filteredOwn.isEmpty() && filteredRelated.isEmpty()) return@mapNotNull null
                         SimilarRecommendation(
-                            title = it,
-                            items =
-                                filterAiContent(
-                                    items
-                                        .filterExplicit(hideExplicit)
-                                        .filterVideo(hideVideo)
-                                        .filterBlockedArtists(blockedArtistIds),
-                                    aiContentFilterPolicy,
-                                ).shuffled()
-                                    .ifEmpty { return@mapNotNull null },
+                            title = artist,
+                            items = filteredRelated.ifEmpty { filteredOwn },
+                            ownItems = filteredOwn,
                         )
                     }
 

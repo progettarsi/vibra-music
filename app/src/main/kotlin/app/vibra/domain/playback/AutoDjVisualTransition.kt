@@ -35,5 +35,6 @@ data class AutoDjVisualTransition(
     val incomingThumbnailUrl: String? = null,
     val progress: Float = 0f,
     val durationMs: Long = 6_500L,
+    val paused: Boolean = false,
     val resolution: AutoDjTransitionResolution = AutoDjTransitionResolution.NONE,
 )

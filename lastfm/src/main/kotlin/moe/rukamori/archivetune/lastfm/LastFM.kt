@@ -12,6 +12,8 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.get
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -22,6 +24,9 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import moe.rukamori.archivetune.lastfm.models.Authentication
 import moe.rukamori.archivetune.lastfm.models.LastFmError
+import moe.rukamori.archivetune.lastfm.models.LastFmRecentTracksResponse
+import moe.rukamori.archivetune.lastfm.models.LastFmTopArtistsResponse
+import moe.rukamori.archivetune.lastfm.models.LastFmTopTracksResponse
 import moe.rukamori.archivetune.lastfm.models.TokenResponse
 import java.net.URI
 import java.security.MessageDigest
@@ -264,6 +269,103 @@ object LastFM {
         ).toString()
     }
 
+    suspend fun getRecentTracks(
+        username: String,
+        page: Int = 1,
+        limit: Int = 200,
+        fromEpochSeconds: Long? = null,
+        toEpochSeconds: Long? = null,
+    ): Result<LastFmRecentTracksResponse> =
+        runCatching {
+            val params =
+                buildMap {
+                    put("user", username.trim())
+                    put("page", page.coerceAtLeast(1).toString())
+                    put("limit", limit.coerceIn(1, 200).toString())
+                    fromEpochSeconds?.let { put("from", it.toString()) }
+                    toEpochSeconds?.let { put("to", it.toString()) }
+                }
+            getAndDecode<LastFmRecentTracksResponse>(
+                method = "user.getRecentTracks",
+                extra = params,
+            )
+        }
+
+    suspend fun getTopTracks(
+        username: String,
+        period: String = "12month",
+        limit: Int = 50,
+    ): Result<LastFmTopTracksResponse> =
+        runCatching {
+            getAndDecode<LastFmTopTracksResponse>(
+                method = "user.getTopTracks",
+                extra =
+                    mapOf(
+                        "user" to username.trim(),
+                        "period" to period,
+                        "limit" to limit.coerceIn(1, 100).toString(),
+                    ),
+            )
+        }
+
+    suspend fun getTopArtists(
+        username: String,
+        period: String = "12month",
+        limit: Int = 50,
+    ): Result<LastFmTopArtistsResponse> =
+        runCatching {
+            getAndDecode<LastFmTopArtistsResponse>(
+                method = "user.getTopArtists",
+                extra =
+                    mapOf(
+                        "user" to username.trim(),
+                        "period" to period,
+                        "limit" to limit.coerceIn(1, 100).toString(),
+                    ),
+            )
+        }
+
+    private suspend inline fun <reified T> getAndDecode(
+        method: String,
+        extra: Map<String, String> = emptyMap(),
+    ): T =
+        json.decodeFromString(
+            getAndRead(
+                method = method,
+                extra = extra,
+            ),
+        )
+
+    private suspend fun getAndRead(
+        method: String,
+        extra: Map<String, String> = emptyMap(),
+    ): String {
+        val config = runtimeConfig
+        val response =
+            client.get(config.endpoint) {
+                headers.append(HttpHeaders.UserAgent, "ArchiveTune (https://github.com/rukamori/ArchiveTune)")
+                parameter("method", method)
+                parameter("api_key", config.apiKey)
+                parameter("format", "json")
+                extra.forEach { (key, value) -> parameter(key, value) }
+            }
+
+        val responseText = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw LastFmException(response.status.value, response.status.description)
+        }
+        val parsedRoot = runCatching { json.parseToJsonElement(responseText) }.getOrNull()
+        val errorCode =
+            (parsedRoot as? kotlinx.serialization.json.JsonObject)
+                ?.get("error")
+                ?.let { el -> (el as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+        if (errorCode != null) {
+            val error = json.decodeFromString<LastFmError>(responseText)
+            throw LastFmException(error.error, error.message)
+        }
+        return responseText
+    }
+
     private fun requireSessionKey(): String = runtimeConfig.sessionKey ?: throw LastFmException(9, "Session key missing")
 
     private suspend inline fun <reified T> postAndDecode(
@@ -300,7 +402,12 @@ object LastFM {
         if (!response.status.isSuccess()) {
             throw LastFmException(response.status.value, response.status.description)
         }
-        if (responseText.contains("\"error\"")) {
+        val parsedRoot = runCatching { json.parseToJsonElement(responseText) }.getOrNull()
+        val errorCode =
+            (parsedRoot as? kotlinx.serialization.json.JsonObject)
+                ?.get("error")
+                ?.let { el -> (el as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+        if (errorCode != null) {
             val error = json.decodeFromString<LastFmError>(responseText)
             throw LastFmException(error.error, error.message)
         }

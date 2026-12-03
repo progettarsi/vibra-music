@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.performance.ArtworkPalettes
@@ -46,9 +49,11 @@ import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vividSwatch
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.VibraHeroZoom
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 
 /** Semantic backdrop kind for detail screens (both render the crisp full-bleed primary cover). */
@@ -132,7 +137,7 @@ private fun peekDetailBackdropPalette(
 @Composable
 fun rememberMediaDetailPalette(
     artworkUrl: String?,
-    fallback: Color = VibraNoir.Back,
+    fallback: Color = VibraTheme.colors.back,
     tintStrength: Float = 0.54f,
 ): DetailBackdropPalette {
     val context = LocalContext.current
@@ -206,6 +211,7 @@ fun VibraMediaDetailBackdrop(
     coverHeight: Dp,
     palette: DetailBackdropPalette,
     scrollProgress: () -> Float,
+    pullProgress: () -> Float = { 0f },
     @DrawableRes fallbackIcon: Int = R.drawable.music_note,
     isLoading: Boolean = false,
     motionVideoUrl: String? = null,
@@ -281,6 +287,8 @@ fun VibraMediaDetailBackdrop(
         modifier =
             modifier
                 .fillMaxSize()
+                .clipToBounds()
+                .clearAndSetSemantics {}
                 .background(tintedBackColor)
                 .drawWithCache {
                     val coverBottomPx = coverHeight.toPx()
@@ -306,40 +314,50 @@ fun VibraMediaDetailBackdrop(
                     .fillMaxWidth()
                     .height(coverHeight + 28.dp)
                     .graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Offscreen
                         val p = scrollProgress().coerceIn(0f, 1f)
+                        val pull = pullProgress().coerceIn(0f, VibraHeroZoom.MaxPull)
+                        val s = VibraHeroZoom.scale(pull = pull, scrollProgress = p, reducedMotion = reducedMotion)
+                        val a = ((1f - p / 0.96f).coerceIn(0f, 1f)) * initialReveal.value
+                        compositingStrategy = if (a > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                        transformOrigin = VibraHeroZoom.Origin
+                        scaleX = s
+                        scaleY = s
                         translationY = -p * 84.dp.toPx()
-                        alpha = (1f - p * 0.96f).coerceIn(0f, 1f) * initialReveal.value
-                    }.drawWithContent {
-                        drawContent()
-                        // Gentle tinted legibility wash across the bottom ~30% where title + subtitle sit
-                        drawRect(
+                        alpha = a
+                    }.drawWithCache {
+                        val legibilityWash =
                             Brush.verticalGradient(
                                 0.00f to Color.Transparent,
                                 0.66f to Color.Transparent,
                                 0.78f to tintedBackColor.copy(alpha = 0.30f),
                                 0.89f to tintedBackColor.copy(alpha = 0.66f),
                                 1.00f to tintedBackColor.copy(alpha = 0.94f),
-                            ),
-                        )
-                        // Silky 6-stop DstIn alpha dissolve across the final ~30% (0.68 -> 1.00)
-                        drawRect(
-                            brush =
-                                Brush.verticalGradient(
-                                    0.00f to Color.White,
-                                    0.68f to Color.White,
-                                    0.76f to Color.White.copy(alpha = 0.86f),
-                                    0.83f to Color.White.copy(alpha = 0.56f),
-                                    0.90f to Color.White.copy(alpha = 0.26f),
-                                    0.96f to Color.White.copy(alpha = 0.07f),
-                                    1.00f to Color.Transparent,
-                                ),
-                            blendMode = BlendMode.DstIn,
-                        )
+                            )
+                        val dissolveMask =
+                            Brush.verticalGradient(
+                                0.00f to Color.White,
+                                0.68f to Color.White,
+                                0.76f to Color.White.copy(alpha = 0.86f),
+                                0.83f to Color.White.copy(alpha = 0.56f),
+                                0.90f to Color.White.copy(alpha = 0.26f),
+                                0.96f to Color.White.copy(alpha = 0.07f),
+                                1.00f to Color.Transparent,
+                            )
+                        onDrawWithContent {
+                            if (scrollProgress() >= 0.96f) return@onDrawWithContent
+                            drawContent()
+                            // Gentle tinted legibility wash across the bottom ~30% where title + subtitle sit
+                            drawRect(legibilityWash)
+                            // Silky 6-stop DstIn alpha dissolve across the final ~30% (0.68 -> 1.00)
+                            drawRect(
+                                brush = dissolveMask,
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
                     },
         ) {
             val prevUrl = previousUrl
-            if (!prevUrl.isNullOrBlank() && artworkSwap.value < 0.999f) {
+            if (!prevUrl.isNullOrBlank()) {
                 key("prev_detail_cover_$prevUrl") {
                     VibraArtwork(
                         url = prevUrl,
@@ -391,10 +409,11 @@ fun VibraMediaDetailBackdrop(
             )
 
             // Silent looping album motion cover overlaid with blur-dissolve on first frame
+            val videoActive = remember(scrollProgress) { derivedStateOf { scrollProgress() < 0.65f } }
             ArtistHeroVideoSurface(
                 videoUrl = motionVideoUrl,
                 fallbackVideoUrl = motionFallbackUrl,
-                isActive = { scrollProgress() < 0.85f },
+                isActive = { videoActive.value },
                 verticalBias = 0.5f,
                 modifier = Modifier.fillMaxSize(),
             )

@@ -63,7 +63,7 @@ fun VibraAlertDialog(
     ) {
       if (icon != null || title != null) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+          modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 0).padding(horizontal = 4.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -107,6 +107,7 @@ fun VibraAlertDialog(
             Modifier
               .weight(1f, fill = false)
               .fillMaxWidth()
+              .vibraDialogParallax(tier = 1)
               .vibraGlassSurface(
                 shape = shape,
                 blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -129,7 +130,7 @@ fun VibraAlertDialog(
       }
 
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 2),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         if (dismissButton != null) {

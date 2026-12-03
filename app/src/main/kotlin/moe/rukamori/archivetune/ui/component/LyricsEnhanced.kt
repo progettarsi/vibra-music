@@ -144,6 +144,7 @@ fun LyricsEnhanced(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
 
     val preparedLyrics = (lyricsState as? LyricsRenderScreenState.Success)?.lyrics
     val preferences = preparedLyrics?.preferences
@@ -255,11 +256,20 @@ fun LyricsEnhanced(
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(player, lifecycleOwner, lyricsRenderViewModel) {
+    LaunchedEffect(player, lifecycleOwner, lyricsRenderViewModel, isSynced, paneActive, isPlaying) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             lyricsRenderViewModel.onPlaybackPositionChanged(
                 latestSliderPositionProvider.value() ?: player.currentPosition,
             )
+            if (!isSynced || !paneActive) return@repeatOnLifecycle
+            if (!isPlaying) {
+                snapshotFlow { latestSliderPositionProvider.value() }.collect { sliderPosition ->
+                    if (sliderPosition != null) {
+                        lyricsRenderViewModel.onPlaybackPositionChanged(sliderPosition)
+                    }
+                }
+                return@repeatOnLifecycle
+            }
             while (isActive) {
                 withFrameNanos {
                     val sliderPosition = latestSliderPositionProvider.value()

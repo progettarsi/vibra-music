@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
@@ -65,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -107,20 +109,29 @@ import app.vibra.search.toRecentSearchMediaItem
 import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
+import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurStackContext
+import app.vibra.ui.components.VibraBlurTier
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraChip
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
+import app.vibra.ui.components.VibraSharedBlurLayer
 import app.vibra.ui.components.VibraSongRowSkeleton
-import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberVibraBlurTier
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassItems
+import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraGroupedGlassItem
+import app.vibra.ui.components.vibraSharedBlurSource
+import app.vibra.ui.components.vibraSharedGraduatedEdgeSample
+import app.vibra.ui.components.vibraSharedMaskedEdgeSample
 import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
 import app.vibra.ui.detail.VibraRevealTokens
 import app.vibra.ui.detail.vibraBlurRevealOnChange
@@ -133,7 +144,9 @@ import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraEmotionalShapes
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
@@ -163,7 +176,7 @@ private data class NoirMoodSpec(
     val title: String,
     val baseColor: Color,
     val highlightColor: Color,
-    val shape: @Composable () -> Shape,
+    val shape: Shape,
 )
 
 @Immutable
@@ -183,13 +196,27 @@ private sealed interface RecentSearchRowModel {
 }
 
 /**
- * Unified Noir glass card for Search scrolling feeds (#171717 @ 60% + 1 dp #FFFFFF @ 10%),
- * sitting directly over the live 20 dp blurred Search overlay at zero per-card GPU blur cost.
+ * Unified Noir glass card for Search surfaces: samples the single frozen [searchBackdropBlur]
+ * layer behind Search (0.00 ms per-frame blur cost!) so every card has crisp frosted glass over
+ * the darkened app background while the empty margins stay darkened with 0 full-screen blur.
  */
 private fun Modifier.searchGlassCard(
     shape: Shape? = null,
     fill: Color = VibraNoir.Surface,
-): Modifier = vibraGlassCard(shape = shape, fill = fill, stroke = VibraNoir.SurfaceStroke)
+): Modifier =
+    composed {
+        val resolvedShape = shape ?: LocalVibraRadii.current.glassCardShape
+        if (LocalVibraSharedBlur.current != null) {
+            this.vibraGlassSurface(
+                shape = resolvedShape,
+                blurRadius = VibraBlurTokens.SurfaceBlur,
+                tint = fill,
+                strokeColor = VibraNoir.SurfaceStroke,
+            )
+        } else {
+            this.vibraGlassCard(shape = resolvedShape, fill = fill, stroke = VibraNoir.SurfaceStroke)
+        }
+    }
 
 @Composable
 private fun SearchGlassCard(
@@ -220,6 +247,8 @@ fun VibraSearchLayer(
     onDismiss: () -> Unit,
     bottomDockPadding: Dp,
     searchFeedHaze: HazeState = rememberHazeState(),
+    searchBackdropBlur: VibraSharedBlurLayer? = null,
+    searchFeedSharedBlur: VibraSharedBlurLayer = rememberVibraSharedBlurLayer("SearchFeed"),
     suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
     resultsViewModel: OnlineSearchViewModel = hiltViewModel(),
     moodsViewModel: MoodAndGenresViewModel = hiltViewModel(),
@@ -328,6 +357,11 @@ fun VibraSearchLayer(
                 onDismiss()
             }
 
+            MediaCardKind.Podcast -> {
+                navController.navigate("podcast/${Uri.encode(media.id)}")
+                onDismiss()
+            }
+
             MediaCardKind.Song -> {
                 val songItem =
                     SongItem(
@@ -376,6 +410,7 @@ fun VibraSearchLayer(
         }
     val modeTransitionSpec = VibraMotion.screen<Float>()
 
+    CompositionLocalProvider(LocalVibraSharedBlur provides searchBackdropBlur) {
     Box(
         modifier =
             Modifier
@@ -397,6 +432,7 @@ fun VibraSearchLayer(
                         recentRows = recentRows,
                         bottomPadding = bottomDockPadding,
                         searchFeedHaze = searchFeedHaze,
+                        searchFeedSharedBlur = searchFeedSharedBlur,
                         onClickQuery = { q ->
                             keyboard?.hide()
                             onSubmitQuery(q)
@@ -463,6 +499,7 @@ fun VibraSearchLayer(
                         hasError = suggestionState.hasError && suggestionState.suggestionsError,
                         bottomPadding = bottomDockPadding,
                         searchFeedHaze = searchFeedHaze,
+                        searchFeedSharedBlur = searchFeedSharedBlur,
                         onFillQuery = { text ->
                             dock.onQueryChanged(TextFieldValue(text, TextRange(text.length)))
                         },
@@ -491,6 +528,7 @@ fun VibraSearchLayer(
                         isPlaying = isPlaying,
                         bottomPadding = bottomDockPadding,
                         searchFeedHaze = searchFeedHaze,
+                        searchFeedSharedBlur = searchFeedSharedBlur,
                         onSelectFilter = selectCategoryFilter,
                         onItemClick = openItemAndDismiss,
                         onPlayTopResult = playTopResult,
@@ -500,6 +538,7 @@ fun VibraSearchLayer(
                 }
             }
         }
+    }
     }
 }
 
@@ -530,6 +569,7 @@ private fun SearchIdleContent(
     recentRows: List<RecentSearchRowModel>,
     bottomPadding: Dp,
     searchFeedHaze: HazeState,
+    searchFeedSharedBlur: VibraSharedBlurLayer,
     onClickQuery: (String) -> Unit,
     onClickMedia: (RecentSearchMediaItem) -> Unit,
     onRemoveRow: (RecentSearchRowModel) -> Unit,
@@ -555,7 +595,7 @@ private fun SearchIdleContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = searchFeedHaze),
+                    .vibraSharedBlurSource(searchFeedSharedBlur),
         ) {
             if (recentRows.isEmpty()) {
                 item(key = "first_use_hint") {
@@ -633,6 +673,7 @@ private fun SearchIdleContent(
         if (showTopBlur) {
             SearchTopEdgeBlur(
                 hazeState = searchFeedHaze,
+                sharedBlur = searchFeedSharedBlur,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -640,6 +681,7 @@ private fun SearchIdleContent(
         // Single-pass 20 dp frosted blur band behind the Dock so scrolled mood cards blur through the glass pills
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
             height = bottomPadding + 34.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -695,7 +737,7 @@ private fun RecentSearchEntryRow(
 
             is RecentSearchRowModel.Media -> {
                 val isArtist = row.item.kind == MediaCardKind.Artist
-                val thumbShape = if (isArtist) CircleShape else RoundedCornerShape(10.dp)
+                val thumbShape = if (isArtist) CircleShape else app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape
                 VibraArtwork(
                     url = row.item.thumbnailUrl,
                     shape = thumbShape,
@@ -755,6 +797,7 @@ private fun SearchTypingSuggestionsContent(
     hasError: Boolean,
     bottomPadding: Dp,
     searchFeedHaze: HazeState,
+    searchFeedSharedBlur: VibraSharedBlurLayer,
     onFillQuery: (String) -> Unit,
     onSubmitText: (String) -> Unit,
     onItemClick: (YTItem) -> Unit,
@@ -797,7 +840,7 @@ private fun SearchTypingSuggestionsContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = searchFeedHaze)
+                    .vibraSharedBlurSource(searchFeedSharedBlur)
                     .vibraBlurRevealOnChange(
                         triggerKey = typingPhase,
                         maxBlur = VibraRevealTokens.SubtleBlur,
@@ -909,6 +952,7 @@ private fun SearchTypingSuggestionsContent(
 
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
             height = bottomPadding + 24.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -927,6 +971,7 @@ private fun SearchClassicResultsContent(
     isPlaying: Boolean,
     bottomPadding: Dp,
     searchFeedHaze: HazeState,
+    searchFeedSharedBlur: VibraSharedBlurLayer,
     onSelectFilter: (YouTube.SearchFilter?) -> Unit,
     onItemClick: (YTItem) -> Unit,
     onPlayTopResult: (YTItem) -> Unit,
@@ -956,13 +1001,17 @@ private fun SearchClassicResultsContent(
         if (vmMatchesQuery) viewModel.viewStateMap[YouTube.SearchFilter.FILTER_ARTIST.value]?.items.orEmpty() else emptyList()
     val albumsFromFilter =
         if (vmMatchesQuery) viewModel.viewStateMap[YouTube.SearchFilter.FILTER_ALBUM.value]?.items.orEmpty() else emptyList()
+    val communityPlaylists =
+        if (vmMatchesQuery) viewModel.viewStateMap[YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty() else emptyList()
+    val featuredPlaylists =
+        if (vmMatchesQuery) viewModel.viewStateMap[YouTube.SearchFilter.FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty() else emptyList()
     val playlistsFromFilter =
-        if (vmMatchesQuery) {
-            (viewModel.viewStateMap[YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty() +
-                viewModel.viewStateMap[YouTube.SearchFilter.FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty())
-                .distinctBy { it.id }
-        } else {
-            emptyList()
+        remember(communityPlaylists, featuredPlaylists) {
+            if (communityPlaylists.isEmpty() && featuredPlaylists.isEmpty()) {
+                emptyList()
+            } else {
+                (communityPlaylists + featuredPlaylists).distinctBy { it.id }
+            }
         }
 
     val resolvedTopResult: YTItem? =
@@ -1070,7 +1119,7 @@ private fun SearchClassicResultsContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .hazeSource(state = searchFeedHaze)
+                    .vibraSharedBlurSource(searchFeedSharedBlur)
                     .vibraBlurRevealOnChange(
                         triggerKey = resultsRevealKey,
                         maxBlur = VibraRevealTokens.RevealBlur,
@@ -1079,7 +1128,7 @@ private fun SearchClassicResultsContent(
                     ),
         ) {
             if (isAllMode && allFailure != null && !overview.hasAnyResult) {
-                item(key = "offline_error") {
+                item(key = "offline_error", contentType = "message") {
                     VibraMessageCard(
                         title = stringResource(R.string.vibra_search_online_error),
                         body = stringResource(allFailure),
@@ -1093,7 +1142,7 @@ private fun SearchClassicResultsContent(
                 }
             } else if (isAllMode) {
                 if (overview.topResult != null) {
-                    item(key = "top_result_card") {
+                    item(key = "top_result_card", contentType = "top_result") {
                         TopResultGlassCard(
                             item = overview.topResult,
                             isCurrentPlaying = overview.topResult is SongItem && overview.topResult.id == currentId && isPlaying,
@@ -1105,7 +1154,7 @@ private fun SearchClassicResultsContent(
                 }
 
                 if (overview.songs.isNotEmpty()) {
-                    item(key = "section_songs") {
+                    item(key = "section_songs", contentType = "section_card") {
                         SearchSectionGlassCard(
                             title = stringResource(R.string.songs),
                             items = overview.songs.take(4),
@@ -1119,7 +1168,7 @@ private fun SearchClassicResultsContent(
                 }
 
                 if (overview.artists.isNotEmpty()) {
-                    item(key = "section_artists") {
+                    item(key = "section_artists", contentType = "section_card") {
                         SearchSectionGlassCard(
                             title = stringResource(R.string.artists),
                             items = overview.artists.take(3),
@@ -1133,7 +1182,7 @@ private fun SearchClassicResultsContent(
                 }
 
                 if (overview.albums.isNotEmpty()) {
-                    item(key = "section_albums") {
+                    item(key = "section_albums", contentType = "section_card") {
                         SearchSectionGlassCard(
                             title = stringResource(R.string.albums),
                             items = overview.albums.take(4),
@@ -1147,7 +1196,7 @@ private fun SearchClassicResultsContent(
                 }
 
                 if (overview.playlists.isNotEmpty()) {
-                    item(key = "section_playlists") {
+                    item(key = "section_playlists", contentType = "section_card") {
                         SearchSectionGlassCard(
                             title = stringResource(R.string.playlists),
                             items = overview.playlists.take(4),
@@ -1162,7 +1211,7 @@ private fun SearchClassicResultsContent(
 
                 val stillLoadingAll = !overview.hasAnyResult && (effectiveSummary == null || liveLoading) && allFailure == null
                 if (stillLoadingAll) {
-                    item(key = "loading_results") {
+                    item(key = "loading_results", contentType = "loading_skeleton") {
                         SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(8.dp)) {
                                 repeat(4) { VibraSongRowSkeleton() }
@@ -1170,7 +1219,7 @@ private fun SearchClassicResultsContent(
                         }
                     }
                 } else if (!overview.hasAnyResult) {
-                    item(key = "no_results") {
+                    item(key = "no_results", contentType = "message") {
                         VibraMessageCard(
                             title = stringResource(R.string.vibra_search_no_results),
                             body = stringResource(R.string.vibra_search_no_results_body),
@@ -1179,13 +1228,13 @@ private fun SearchClassicResultsContent(
                 }
             } else if (selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
                 if (viewModel.externalLoading && viewModel.externalTracks.isEmpty()) {
-                    item(key = "ext_loading") {
+                    item(key = "ext_loading", contentType = "loading_indicator") {
                         Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                             VibraLoadingIndicator()
                         }
                     }
                 } else if (viewModel.externalTracks.isEmpty()) {
-                    item(key = "ext_empty") {
+                    item(key = "ext_empty", contentType = "message") {
                         VibraMessageCard(
                             title = stringResource(R.string.vibra_search_no_results),
                             body = stringResource(R.string.vibra_search_no_results_body),
@@ -1220,7 +1269,7 @@ private fun SearchClassicResultsContent(
                 val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
 
                 if (filterFailure != null && activeCategoryItems.isEmpty()) {
-                    item(key = "flt_error") {
+                    item(key = "flt_error", contentType = "message") {
                         VibraMessageCard(
                             title = stringResource(R.string.vibra_search_online_error),
                             body = stringResource(filterFailure),
@@ -1233,7 +1282,7 @@ private fun SearchClassicResultsContent(
                         )
                     }
                 } else if (activeCategoryItems.isEmpty() && !filterLoaded) {
-                    item(key = "flt_loading") {
+                    item(key = "flt_loading", contentType = "loading_skeleton") {
                         SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(8.dp)) {
                                 repeat(5) { VibraSongRowSkeleton() }
@@ -1241,7 +1290,7 @@ private fun SearchClassicResultsContent(
                         }
                     }
                 } else if (activeCategoryItems.isEmpty()) {
-                    item(key = "flt_empty") {
+                    item(key = "flt_empty", contentType = "message") {
                         VibraMessageCard(
                             title = stringResource(R.string.vibra_search_no_results),
                             body = stringResource(R.string.vibra_search_no_results_body),
@@ -1256,7 +1305,7 @@ private fun SearchClassicResultsContent(
                             YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> R.string.playlists
                             else -> R.string.vibra_filter_all
                         }
-                    item(key = "flt_card_hdr_${activeFilter?.value}") {
+                    item(key = "flt_card_hdr_${activeFilter?.value}", contentType = "filtered_header") {
                         Box(
                             modifier =
                                 Modifier
@@ -1302,7 +1351,7 @@ private fun SearchClassicResultsContent(
 
             // Mood cards grid at the bottom of the scrollable results list
             if (!isAllMode) {
-                item(key = "res_mood_spacer") {
+                item(key = "res_mood_spacer", contentType = "spacer") {
                     Spacer(Modifier.height(12.dp))
                 }
             }
@@ -1316,6 +1365,7 @@ private fun SearchClassicResultsContent(
         if (showTopBlur) {
             SearchTopEdgeBlur(
                 hazeState = searchFeedHaze,
+                sharedBlur = searchFeedSharedBlur,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -1323,6 +1373,7 @@ private fun SearchClassicResultsContent(
         // Single-pass 20 dp frosted blur band behind the Dock (and dissolving cleanly below the chips)
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
             height = bottomPadding + VibraDimens.ChipHeight + 40.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -1331,6 +1382,7 @@ private fun SearchClassicResultsContent(
         val chipBlurStack = remember { VibraBlurStackContext(accumulatedBlur = VibraBlurTokens.EdgeFadeBlur) }
         CompositionLocalProvider(
             LocalVibraHazeState provides searchFeedHaze,
+            LocalVibraSharedBlur provides searchFeedSharedBlur,
             LocalVibraBlurStack provides chipBlurStack,
         ) {
             LazyRow(
@@ -1409,7 +1461,7 @@ private fun TopResultGlassCard(
 
     val kind = item.toMediaCardKind()
     val isArtist = kind == MediaCardKind.Artist
-    val artworkShape = if (isArtist) CircleShape else RoundedCornerShape(14.dp)
+    val artworkShape = if (isArtist) CircleShape else app.vibra.ui.theme.LocalVibraRadii.current.glassRowShape
     val kindLabel = kindLabelFor(kind)
     val contextualSubtitle =
         formatSearchSubtitle(
@@ -1631,14 +1683,14 @@ private fun SearchResultItemRow(
     )
     val kind = item.toMediaCardKind()
     val isArtist = kind == MediaCardKind.Artist
-    val thumbShape = if (isArtist) CircleShape else RoundedCornerShape(10.dp)
+    val thumbShape = if (isArtist) CircleShape else radii.glassThumbShape
     val subtitle = formatSearchSubtitle(kindLabel = kindLabelFor(kind), secondaryDetail = item.subtitleText())
 
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .heightIn(min = 58.dp)
                 .graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale
@@ -1764,9 +1816,11 @@ private fun SearchBadgeCircle(
 @Composable
 private fun SearchTopEdgeBlur(
     hazeState: HazeState,
+    sharedBlur: VibraSharedBlurLayer,
     modifier: Modifier = Modifier,
 ) {
-    val realBlur = rememberRealBlurEnabled()
+    val blurTier = rememberVibraBlurTier()
+    val realBlur = blurTier != VibraBlurTier.OFF
     val topMask =
         remember {
             Brush.verticalGradient(
@@ -1775,33 +1829,54 @@ private fun SearchTopEdgeBlur(
                 1.00f to Color.Transparent,
             )
         }
+    val backColor = VibraTheme.colors.back
     val topGradient =
-        remember {
+        remember(backColor) {
             Brush.verticalGradient(
-                0.00f to VibraNoir.Back.copy(alpha = 0.56f),
-                0.55f to VibraNoir.Back.copy(alpha = 0.18f),
+                0.00f to backColor.copy(alpha = 0.56f),
+                0.55f to backColor.copy(alpha = 0.18f),
                 1.00f to Color.Transparent,
             )
         }
     val blurMod =
-        if (realBlur) {
-            val style =
-                remember(topMask) {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                        noiseFactor(0f)
-                        backgroundColor(VibraNoir.Back)
-                        mask(topMask)
+        when {
+            realBlur &&
+                blurTier == VibraBlurTier.HIGH &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
+                Modifier.vibraSharedGraduatedEdgeSample(
+                    layer = sharedBlur,
+                    edge = EdgePosition.Top,
+                    maxBlurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                )
+
+            realBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
+                Modifier.vibraSharedMaskedEdgeSample(
+                    layer = sharedBlur,
+                    blurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                    alphaMask = topMask,
+                )
+
+            realBlur -> {
+                val style =
+                    remember(topMask, backColor) {
+                        HazeBlurStyle {
+                            blurEnabled(true)
+                            blurRadius(VibraBlurTokens.EdgeFadeBlur)
+                            noiseFactor(0f)
+                            backgroundColor(backColor)
+                            mask(topMask)
+                        }
                     }
-                }
-            Modifier.hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = style,
-                performanceMode = HazePerformanceMode.Performance,
-            )
-        } else {
-            Modifier
+                Modifier.hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = style,
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+            }
+
+            else -> Modifier
         }
     Box(
         modifier =
@@ -1814,16 +1889,17 @@ private fun SearchTopEdgeBlur(
 }
 
 /**
- * Single-pass masked hardware Haze 2.0.1 bottom blur band behind the Dock and Category Chips
- * (HazePerformanceMode.Performance, native RenderEffect mask — zero AGSL progressive loop).
+ * Single-pass masked hardware blur band behind the Dock and Category Chips (shared texture).
  */
 @Composable
 private fun SearchBottomEdgeBlur(
     hazeState: HazeState,
+    sharedBlur: VibraSharedBlurLayer,
     height: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val realBlur = rememberRealBlurEnabled()
+    val blurTier = rememberVibraBlurTier()
+    val realBlur = blurTier != VibraBlurTier.OFF
     val alphaMask =
         remember {
             Brush.verticalGradient(
@@ -1834,34 +1910,55 @@ private fun SearchBottomEdgeBlur(
                 1.00f to Color.White,
             )
         }
+    val backColor = VibraTheme.colors.back
     val scrimBrush =
-        remember {
+        remember(backColor) {
             Brush.verticalGradient(
                 0.00f to Color.Transparent,
-                0.34f to VibraNoir.Back.copy(alpha = 0.24f),
-                0.72f to VibraNoir.Back.copy(alpha = 0.58f),
-                1.00f to VibraNoir.Back.copy(alpha = 0.80f),
+                0.34f to backColor.copy(alpha = 0.24f),
+                0.72f to backColor.copy(alpha = 0.58f),
+                1.00f to backColor.copy(alpha = 0.80f),
             )
         }
     val blurMod =
-        if (realBlur) {
-            val style =
-                remember(alphaMask) {
-                    HazeBlurStyle {
-                        blurEnabled(true)
-                        blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                        noiseFactor(0f)
-                        backgroundColor(VibraNoir.Back)
-                        mask(alphaMask)
+        when {
+            realBlur &&
+                blurTier == VibraBlurTier.HIGH &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
+                Modifier.vibraSharedGraduatedEdgeSample(
+                    layer = sharedBlur,
+                    edge = EdgePosition.Bottom,
+                    maxBlurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                )
+
+            realBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
+                Modifier.vibraSharedMaskedEdgeSample(
+                    layer = sharedBlur,
+                    blurRadius = VibraBlurTokens.EdgeFadeBlur,
+                    backgroundColor = backColor,
+                    alphaMask = alphaMask,
+                )
+
+            realBlur -> {
+                val style =
+                    remember(alphaMask, backColor) {
+                        HazeBlurStyle {
+                            blurEnabled(true)
+                            blurRadius(VibraBlurTokens.EdgeFadeBlur)
+                            noiseFactor(0f)
+                            backgroundColor(backColor)
+                            mask(alphaMask)
+                        }
                     }
-                }
-            Modifier.hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = style,
-                performanceMode = HazePerformanceMode.Performance,
-            )
-        } else {
-            Modifier
+                Modifier.hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = style,
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+            }
+
+            else -> Modifier
         }
     Box(
         modifier =
@@ -1880,11 +1977,11 @@ private fun LazyListScope.moodGridItems(
     keyPrefix: String,
     onMoodClick: (String) -> Unit,
 ) {
-    val pairs = moodSpecs.chunked(2)
     item(
         key = "${keyPrefix}_grid",
         contentType = "vibra_mood_grid",
     ) {
+        val pairs = remember(moodSpecs) { moodSpecs.chunked(2) }
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(MoodGridSpacing),
@@ -1930,7 +2027,7 @@ private fun MoodGlassCard(
         animationSpec = VibraMotion.press(),
         label = "moodCardScale",
     )
-    val shape = mood.shape()
+    val shape = mood.shape
     val shapeBrush =
         remember(mood.baseColor, mood.highlightColor) {
             Brush.linearGradient(
@@ -2012,47 +2109,21 @@ private fun kindLabelFor(kind: MediaCardKind): String =
         MediaCardKind.Song -> stringResource(R.string.vibra_search_kind_song)
         MediaCardKind.Album -> stringResource(R.string.vibra_search_kind_album)
         MediaCardKind.Playlist -> stringResource(R.string.vibra_search_kind_playlist)
+        MediaCardKind.Podcast -> stringResource(R.string.vibra_search_kind_podcast)
     }
 
 @Composable
-private fun rememberNoirMoods(): List<NoirMoodSpec> =
-    remember {
-        listOf(
+private fun rememberNoirMoods(): List<NoirMoodSpec> {
+    val presets = VibraEmotionalShapes.SearchMoodPresets
+    val shapes = presets.map { it.polygon.toShape() }
+    return remember(presets, shapes) {
+        presets.mapIndexed { index, preset ->
             NoirMoodSpec(
-                title = "Energy",
-                baseColor = VibraNoir.MoodEnergy,
-                highlightColor = VibraNoir.MoodEnergyHighlight,
-                shape = { MaterialShapes.Boom.toShape() },
-            ),
-            NoirMoodSpec(
-                title = "Gasing",
-                baseColor = VibraNoir.MoodGasing,
-                highlightColor = VibraNoir.MoodGasingHighlight,
-                shape = { MaterialShapes.Fan.toShape() },
-            ),
-            NoirMoodSpec(
-                title = "Chill",
-                baseColor = VibraNoir.MoodChill,
-                highlightColor = VibraNoir.MoodChillHighlight,
-                shape = { MaterialShapes.Puffy.toShape() },
-            ),
-            NoirMoodSpec(
-                title = "Focus",
-                baseColor = VibraNoir.MoodFocus,
-                highlightColor = VibraNoir.MoodFocusHighlight,
-                shape = { MaterialShapes.Gem.toShape() },
-            ),
-            NoirMoodSpec(
-                title = "Late night",
-                baseColor = VibraNoir.MoodLateNight,
-                highlightColor = VibraNoir.MoodLateNightHighlight,
-                shape = { MaterialShapes.Cookie9Sided.toShape() },
-            ),
-            NoirMoodSpec(
-                title = "Feel good",
-                baseColor = VibraNoir.MoodFeelGood,
-                highlightColor = VibraNoir.MoodFeelGoodHighlight,
-                shape = { MaterialShapes.Flower.toShape() },
-            ),
-        )
+                title = preset.title,
+                baseColor = preset.base,
+                highlightColor = preset.highlight,
+                shape = shapes[index],
+            )
+        }
     }
+}

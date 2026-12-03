@@ -44,25 +44,19 @@ import moe.rukamori.archivetune.ui.screens.search.OnlineSearchResultArgument
 import moe.rukamori.archivetune.ui.screens.search.decodeOnlineSearchQuery
 import moe.rukamori.archivetune.ui.screens.search.OnlineSearchResultRoute
 import moe.rukamori.archivetune.ui.screens.search.SearchScreen
-import moe.rukamori.archivetune.ui.screens.settings.AboutScreen
 import moe.rukamori.archivetune.ui.screens.settings.ThirdPartyLicensesScreen
 import moe.rukamori.archivetune.ui.screens.settings.FontLicensesScreen
 import moe.rukamori.archivetune.ui.screens.settings.OpenSourceLicensesScreen
 import moe.rukamori.archivetune.ui.screens.settings.LicenseTextScreen
 import moe.rukamori.archivetune.ui.screens.settings.AccountSettings
 import moe.rukamori.archivetune.ui.screens.settings.AiIntegrationSettings
-import moe.rukamori.archivetune.ui.screens.settings.AppearanceSettings
 import moe.rukamori.archivetune.ui.screens.settings.BackupAndRestore
 import moe.rukamori.archivetune.ui.screens.settings.AdvancedContentSettings
 import moe.rukamori.archivetune.ui.screens.settings.AdvancedSettings
 import moe.rukamori.archivetune.ui.screens.settings.AdvancedAccountSettings
 import moe.rukamori.archivetune.ui.screens.settings.LastFMSettings
 import moe.rukamori.archivetune.ui.screens.settings.LogcatScreen
-import moe.rukamori.archivetune.ui.screens.settings.LyricsSettings
 import moe.rukamori.archivetune.ui.screens.settings.PlayerSettings
-import moe.rukamori.archivetune.ui.screens.settings.PrivacySettings
-import moe.rukamori.archivetune.ui.screens.settings.SettingsScreen
-import moe.rukamori.archivetune.ui.screens.settings.StorageSettings
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 import moe.rukamori.archivetune.viewmodels.OnlineSearchSort
 
@@ -394,121 +388,104 @@ fun NavGraphBuilder.navigationBuilder(
         YouTubeBrowseScreen(navController)
             }
     }
+    // Vibra: redesigned 1:1 Figma Settings screens (native 120 Hz VibraSettingsScaffold, no EnginePageSurface wrapper)
     composable("settings") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        SettingsScreen(navController)
-            }
+        app.vibra.ui.settings.VibraSettingsScreen(
+            navController = navController,
+            homeViewModel = homeViewModel,
+        )
     }
     composable("settings/account") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         AccountSettings(
             navController = navController,
             viewModel = homeViewModel,
         )
-            }
+    }
+
+    composable("settings/homepage") {
+        app.vibra.ui.settings.VibraAppearanceSettingsScreen(navController)
     }
 
     composable("settings/appearance") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        AppearanceSettings(navController)
-            }
+        app.vibra.ui.settings.VibraAppearanceSettingsScreen(navController)
     }
 
+    composable("settings/streaming_quality") {
+        app.vibra.ui.settings.VibraStreamingQualityScreen(navController)
+    }
+
+    composable("settings/library_sources") {
+        app.vibra.ui.settings.VibraLibrarySourcesScreen(navController)
+    }
+
+    composable("settings/notifications") {
+        app.vibra.ui.settings.VibraNotificationsSettingsScreen(navController)
+    }
 
     composable("settings/advanced/content") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         AdvancedContentSettings(navController)
-            }
     }
     composable("settings/lyrics") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        LyricsSettings(navController)
-            }
+        app.vibra.ui.settings.VibraLyricsSettingsScreen(navController)
     }
     composable("settings/advanced/account") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface { AdvancedAccountSettings(navController)         }
+        AdvancedAccountSettings(navController)
     }
     composable("settings/advanced") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         AdvancedSettings(navController)
-            }
     }
     composable("settings/advanced/playback") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface { PlayerSettings(navController, advanced = true)         }
+        PlayerSettings(navController, advanced = true)
     }
     composable("settings/player") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        PlayerSettings(navController)
-            }
+        app.vibra.ui.settings.VibraPlaybackSettingsScreen(navController)
     }
     // Vibra: external modules & addons (Mochy + BitChord).
     composable("settings/modules") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-            app.vibra.modules.ui.ModulesSettingsScreen(navController)
-        }
+        app.vibra.modules.ui.ModulesSettingsScreen(navController)
     }
     composable("settings/modules/{moduleId}") { backStackEntry ->
         val moduleId = android.net.Uri.decode(backStackEntry.arguments?.getString("moduleId").orEmpty())
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-            app.vibra.modules.ui.ModuleDetailScreen(navController, moduleId)
-        }
+        app.vibra.modules.ui.ModuleDetailScreen(navController, moduleId)
     }
 
     composable("settings/storage") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        StorageSettings(navController)
-            }
+        app.vibra.ui.settings.VibraDownloadsSettingsScreen(navController)
     }
     composable("settings/privacy") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        PrivacySettings(navController)
-            }
+        app.vibra.ui.settings.VibraPrivacySettingsScreen(navController)
     }
     composable("settings/backup_restore") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         BackupAndRestore(navController)
-            }
     }
 
     composable("settings/integrations") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        moe.rukamori.archivetune.ui.screens.settings.IntegrationsSettings(navController)
-            }
+        app.vibra.ui.settings.VibraLibrarySourcesScreen(navController)
     }
     composable("settings/ai_integration") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         AiIntegrationSettings(navController)
-            }
     }
     composable("settings/lastfm") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         LastFMSettings(navController)
-            }
     }
 
     composable("settings/logcat") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         LogcatScreen(navController)
-            }
     }
     composable("settings/about/licenses") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface { ThirdPartyLicensesScreen(navController)         }
+        ThirdPartyLicensesScreen(navController)
     }
     composable("settings/about/open-source") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface { OpenSourceLicensesScreen(navController) }
+        OpenSourceLicensesScreen(navController)
     }
     composable("settings/about/fonts") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface { FontLicensesScreen(navController)         }
+        FontLicensesScreen(navController)
     }
     composable("settings/about/license/{kind}") { entry ->
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
         LicenseTextScreen(navController, entry.arguments?.getString("kind").orEmpty())
-            }
     }
     composable("settings/about") {
-        moe.rukamori.archivetune.ui.component.EnginePageSurface {
-        AboutScreen(navController)
-            }
+        app.vibra.ui.settings.VibraAboutSettingsScreen(navController)
     }
 
     composable(

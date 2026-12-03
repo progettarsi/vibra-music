@@ -20,6 +20,7 @@ class ListeningStatsRepository @Inject constructor(
             clearListenHistory()
             resetTotalPlayTime()
             clearPlayCounts()
+            statsImport.clearAllTopStats()
         }
     }
 }

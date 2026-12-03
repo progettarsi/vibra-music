@@ -15,6 +15,7 @@ import moe.rukamori.archivetune.innertube.models.getItems
 
 data class HistoryPage(
     val sections: List<HistorySection>?,
+    val continuation: String? = null,
 ) {
     data class HistorySection(
         val title: String,
@@ -63,6 +64,15 @@ data class HistoryPage(
                             .orEmpty(),
                     songs = emptyList(),
                 )
+
+        fun fromMusicShelfContents(contents: List<MusicShelfRenderer.Content>?): HistorySection? {
+            val songs =
+                contents
+                    .orEmpty()
+                    .getItems()
+                    .mapNotNull { it.toSongItem(albumColumnIndex = 3) }
+            return if (songs.isEmpty()) null else HistorySection(title = "", songs = songs)
+        }
 
         private fun fromMusicResponsiveListItemRenderer(renderer: MusicResponsiveListItemRenderer): SongItem? =
             renderer.toSongItem(albumColumnIndex = 3)

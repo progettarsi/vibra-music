@@ -58,13 +58,19 @@ fun MediaMenuSheet(
       modifier = modifier.fillMaxWidth(),
       verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
     ) {
-      header()
+      Box(modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 0)) {
+        header()
+      }
       if (actions.isNotEmpty()) {
-        MediaMenuActions(actions = actions, layout = layout)
+        MediaMenuActions(
+          actions = actions,
+          layout = layout,
+          modifier = Modifier.vibraDialogParallax(tier = 1),
+        )
       }
       val rowsScroll = rememberScrollState()
       VibraDialogSection(
-        modifier = Modifier.weight(1f, fill = false),
+        modifier = Modifier.weight(1f, fill = false).vibraDialogParallax(tier = 2),
         contentPadding = PaddingValues(vertical = 4.dp),
       ) {
         Column(

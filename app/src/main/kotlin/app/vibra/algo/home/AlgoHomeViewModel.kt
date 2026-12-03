@@ -153,6 +153,16 @@ class AlgoHomeViewModel
             }
         }
 
+        /** Starts direct playback or radio for any Spotify Home item (Playlist, Album, Artist). */
+        fun playSpotifyItem(
+            item: SpotifyHomeFeedItem,
+            playback: PlaybackFacade?,
+        ) {
+            viewModelScope.launch {
+                spotifyActions.playItem(item, playback)
+            }
+        }
+
         /**
          * Updates the Home plan for the current feed load.
          *

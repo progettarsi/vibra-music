@@ -34,6 +34,7 @@ fun buildSettingsGroups(
     )
     val appTopics = listOf(
         Triple("account", R.drawable.account, R.string.account),
+        Triple("homepage", R.drawable.home_filled, R.string.vibra_settings_homepage),
         Triple("appearance", R.drawable.palette, R.string.appearance),
         Triple("about", R.drawable.info, R.string.about),
         Triple("advanced", R.drawable.tune, R.string.settings_advanced),

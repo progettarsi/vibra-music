@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -19,8 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
@@ -86,21 +88,22 @@ fun VibraMarquee(
     var containerWidth by remember { mutableIntStateOf(0) }
     val ownOffset = remember(text) { Animatable(0f) }
     val offset = scroll?.offset ?: ownOffset
+    val currentOffset by rememberUpdatedState(offset)
     val gapPx = with(density) { gap.toPx() }
-    val overflow = textWidth > containerWidth && containerWidth > 0
+    val overflow by remember { derivedStateOf { textWidth > containerWidth && containerWidth > 0 } }
     val isPaused by rememberUpdatedState(paused)
     val homeFraction by rememberUpdatedState(home)
     // Where the text is drawn: the scroll, pulled [home] of the way back to the start.
+    // Always 0f when the text fits (prevents a stale shared MarqueeScroll from pushing a
+    // short title off-screen when no second copy is placed) and clamped to [-travel, 0f].
     val shownOffset = {
-        val raw = offset.value
-        val pull = homeFraction().coerceIn(0f, 1f)
-        if (pull == 0f) {
-            raw
-        } else {
-            val travel = textWidth + gapPx
-            val start = if (raw < -travel / 2f) -travel else 0f
-            raw + (start - raw) * pull
-        }
+        resolveMarqueeShownOffset(
+            rawOffset = currentOffset.value,
+            textWidth = textWidth,
+            containerWidth = containerWidth,
+            gapPx = gapPx,
+            homeFraction = homeFraction(),
+        )
     }
 
     LaunchedEffect(text, overflow, textWidth, animationsDisabled, offset, follow) {
@@ -138,43 +141,66 @@ fun VibraMarquee(
         },
         modifier =
             modifier
-                .clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val fadePx = fadeWidth.toPx().coerceAtMost(size.width / 3f)
-                    // Read in draw: follows the scroll without recomposing, and uses this
-                    // frame's measured widths (a copy that has just appeared is right at once).
-                    val overflowing = textWidth > containerWidth && containerWidth > 0
-                    val trailingFade = if (overflowing) 1f else 0f
-                    val travelled = -shownOffset()
-                    val remaining = textWidth + gapPx - travelled
-                    val leadingFade =
-                        if (overflowing) (minOf(travelled, remaining) / fadePx).coerceIn(0f, 1f) else 0f
-                    if (leadingFade > 0f) {
+                // Keep a single static semantics node so scrolling marquee text never triggers
+                // per-frame accessibility boundUpdates / getAllUncoveredSemanticsNodes on Main Thread.
+                .clearAndSetSemantics { contentDescription = text }
+                .graphicsLayer {
+                    clip = true
+                    compositingStrategy = if (overflow) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                }
+                .drawWithCache {
+                    val fadePx =
+                        if (size.width > 0f && size.height > 0f) {
+                            fadeWidth.toPx().coerceAtMost(size.width / 3f)
+                        } else {
+                            0f
+                        }
+                    val leadingBrush =
+                        if (fadePx > 0f) {
+                            Brush.horizontalGradient(
+                                0f to Color.Black,
+                                1f to Color.Transparent,
+                                startX = 0f,
+                                endX = fadePx,
+                            )
+                        } else {
+                            null
+                        }
+                    val trailingBrush =
+                        if (fadePx > 0f) {
+                            Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                1f to Color.Black,
+                                startX = size.width - fadePx,
+                                endX = size.width,
+                            )
+                        } else {
+                            null
+                        }
+                    val trailingTopLeft = Offset(size.width - fadePx, 0f)
+                    val fadeSize = Size(fadePx, size.height)
+                    onDrawWithContent {
+                        drawContent()
+                        if (leadingBrush == null || trailingBrush == null) return@onDrawWithContent
+                        // Read in draw: follows the scroll without recomposing, and uses this
+                        // frame's measured widths (a copy that has just appeared is right at once).
+                        val overflowing = textWidth > containerWidth && containerWidth > 0
+                        if (!overflowing) return@onDrawWithContent
+                        val travelled = -shownOffset()
+                        val remaining = textWidth + gapPx - travelled
+                        val leadingFade = (minOf(travelled, remaining) / fadePx).coerceIn(0f, 1f)
+                        if (leadingFade > 0f) {
+                            drawRect(
+                                brush = leadingBrush,
+                                size = fadeSize,
+                                alpha = leadingFade,
+                                blendMode = BlendMode.DstOut,
+                            )
+                        }
                         drawRect(
-                            brush =
-                                Brush.horizontalGradient(
-                                    0f to Color.Black.copy(alpha = leadingFade),
-                                    1f to Color.Transparent,
-                                    startX = 0f,
-                                    endX = fadePx,
-                                ),
-                            size = Size(fadePx, size.height),
-                            blendMode = BlendMode.DstOut,
-                        )
-                    }
-                    if (trailingFade > 0f) {
-                        drawRect(
-                            brush =
-                                Brush.horizontalGradient(
-                                    0f to Color.Transparent,
-                                    1f to Color.Black.copy(alpha = trailingFade),
-                                    startX = size.width - fadePx,
-                                    endX = size.width,
-                                ),
-                            topLeft = Offset(size.width - fadePx, 0f),
-                            size = Size(fadePx, size.height),
+                            brush = trailingBrush,
+                            topLeft = trailingTopLeft,
+                            size = fadeSize,
                             blendMode = BlendMode.DstOut,
                         )
                     }
@@ -182,17 +208,49 @@ fun VibraMarquee(
     ) { measurables, constraints ->
         val free = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)
         val first = measurables[0].measure(free)
-        val second = measurables[1].measure(free)
+        val boundedContainerWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else first.width
+        val isOverflowing = first.width > boundedContainerWidth && boundedContainerWidth > 0
+        val second = if (isOverflowing) measurables[1].measure(free) else null
         textWidth = first.width
-        containerWidth = constraints.maxWidth
+        containerWidth = boundedContainerWidth
         val width = constraints.constrainWidth(first.width)
+        val gapInt = gapPx.roundToInt()
         layout(width, first.height) {
-            // Reading the offset here keeps scrolling in the layout phase (no recomposition).
-            val x = shownOffset().roundToInt()
-            first.place(x, 0)
-            if (textWidth > containerWidth) second.place(x + first.width + gapPx.roundToInt(), 0)
+            // Translate purely in the graphicsLayer draw phase (0 per-frame relayouts, 0 semantics diffs!).
+            first.placeWithLayer(0, 0) {
+                translationX = shownOffset()
+            }
+            if (second != null) {
+                second.placeWithLayer(first.width + gapInt, 0) {
+                    translationX = shownOffset()
+                }
+            }
         }
     }
+}
+
+/**
+ * Pure offset resolution for [VibraMarquee]:
+ * - Always returns `0f` when the text fits (or before bounds are measured) so a stale shared
+ *   [MarqueeScroll] can never shift a short title off-screen.
+ * - Clamps [rawOffset] to `[-travel, 0f]` so a wider previous track's scroll offset can never
+ *   push both copies past the container when switching tracks or following a shared scroll.
+ */
+internal fun resolveMarqueeShownOffset(
+    rawOffset: Float,
+    textWidth: Int,
+    containerWidth: Int,
+    gapPx: Float,
+    homeFraction: Float,
+): Float {
+    if (textWidth <= containerWidth || containerWidth <= 0) return 0f
+    val travel = textWidth + gapPx
+    if (travel <= 0f) return 0f
+    val raw = rawOffset.coerceIn(-travel, 0f)
+    val pull = homeFraction.coerceIn(0f, 1f)
+    if (pull == 0f) return raw
+    val start = if (raw < -travel / 2f) -travel else 0f
+    return raw + (start - raw) * pull
 }
 
 /** Scroll position shared by two copies of one marquee; see [VibraMarquee]. */

@@ -7,7 +7,8 @@ package app.vibra.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +39,8 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -117,19 +120,19 @@ object VibraDialogTokens {
         @Composable get() = concentric(ShellRadius, ShellInset + 4.dp).coerceAtLeast(14.dp)
 
     val ShellShape: Shape
-        @Composable get() = RoundedCornerShape(ShellRadius)
+        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(ShellRadius)
 
     val SectionShape: Shape
-        @Composable get() = RoundedCornerShape(SectionRadius)
+        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(SectionRadius)
 
     val QuickTileShape: Shape
-        @Composable get() = RoundedCornerShape(QuickTileRadius)
+        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(QuickTileRadius)
 
     val RowShape: Shape
-        @Composable get() = RoundedCornerShape(RowRadius)
+        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(RowRadius)
 
     val BadgeShape: Shape
-        @Composable get() = RoundedCornerShape(BadgeRadius)
+        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(BadgeRadius)
 }
 
 /**
@@ -166,20 +169,29 @@ fun VibraDialogSheet(
     var contentHeightPx by remember { mutableIntStateOf(0) }
     val initialMaxHeightPx = with(density) { initialMaxHeight.toPx() }
     val isTall = contentHeightPx > 0 && contentHeightPx >= (initialMaxHeightPx - 12f)
-    if (controller != null) {
-        controller.canExpand = isTall
-        if (openExpanded && !controller.isExpanded) {
-            controller.expand()
+    androidx.compose.runtime.SideEffect {
+        if (controller != null) {
+            if (controller.canExpand != isTall) {
+                controller.canExpand = isTall
+            }
+            if (openExpanded && !controller.isExpanded) {
+                controller.expand()
+            }
         }
     }
 
     val targetMaxHeight =
         if (openExpanded || controller?.isExpanded == true) expandedMaxHeight else initialMaxHeight
-    val animatedMaxHeight by animateDpAsState(
-        targetValue = targetMaxHeight,
-        animationSpec = VibraMotion.expand(),
-        label = "dialogSheetMaxHeight",
-    )
+    val expandSpec = VibraMotion.expand<Dp>()
+    val heightAnim = remember { Animatable(targetMaxHeight, Dp.VectorConverter) }
+    LaunchedEffect(targetMaxHeight) {
+        if (heightAnim.targetValue != targetMaxHeight) {
+            heightAnim.animateTo(targetMaxHeight, expandSpec)
+        }
+    }
+    val animatedMaxHeight = heightAnim.value
+    val isAnimatingHeight =
+        heightAnim.isRunning || kotlin.math.abs(animatedMaxHeight.value - targetMaxHeight.value) > 0.5f
 
     // Nested scroll bridge: scrolling upward in a tall list expands/centers the sheet;
     // pulling down at the top of a list drags to dismiss cleanly.
@@ -233,7 +245,7 @@ fun VibraDialogSheet(
             modifier
                 .fillMaxWidth()
                 .heightIn(max = animatedMaxHeight)
-                .vibraOuterShadow(VibraElevation.Level3, shape)
+                .vibraOuterShadow(VibraElevation.Level3, shape, isMorphing = isAnimatingHeight)
                 .vibraGlassSurface(
                     shape = shape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -253,9 +265,9 @@ fun VibraDialogSheet(
         ) {
             val dialogShapes =
                 MaterialTheme.shapes.copy(
-                    extraSmall = RoundedCornerShape(VibraDialogTokens.RowRadius),
-                    small = RoundedCornerShape(VibraDialogTokens.RowRadius),
-                    medium = RoundedCornerShape(VibraDialogTokens.SectionRadius),
+                    extraSmall = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.RowRadius),
+                    small = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.RowRadius),
+                    medium = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.SectionRadius),
                 )
             MaterialTheme(shapes = dialogShapes) {
                 CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
@@ -282,51 +294,74 @@ fun Modifier.vibraScrollEdgeFade(
     canScrollForward: Boolean,
     fadeHeight: Dp = 32.dp,
 ): Modifier = composed {
-    val topAlpha by animateFloatAsState(
-        targetValue = if (canScrollBackward) 1f else 0f,
-        animationSpec = VibraMotion.screen(),
-        label = "dialogScrollTopFade",
-    )
-    val bottomAlpha by animateFloatAsState(
-        targetValue = if (canScrollForward) 1f else 0f,
-        animationSpec = VibraMotion.screen(),
-        label = "dialogScrollBottomFade",
-    )
-    if (topAlpha <= 0.01f && bottomAlpha <= 0.01f) {
+    val topAlphaState =
+        animateFloatAsState(
+            targetValue = if (canScrollBackward) 1f else 0f,
+            animationSpec = VibraMotion.screen(),
+            label = "dialogScrollTopFade",
+        )
+    val bottomAlphaState =
+        animateFloatAsState(
+            targetValue = if (canScrollForward) 1f else 0f,
+            animationSpec = VibraMotion.screen(),
+            label = "dialogScrollBottomFade",
+        )
+    val hasFade by remember {
+        derivedStateOf { topAlphaState.value > 0.01f || bottomAlphaState.value > 0.01f }
+    }
+    if (!hasFade) {
         this
     } else {
         this
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val fadePx = fadeHeight.toPx().coerceAtMost(size.height * 0.35f)
-                if (fadePx <= 0f) return@drawWithContent
-                if (topAlpha > 0.01f) {
-                    drawRect(
-                        brush =
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 1f - topAlpha), Color.Black),
-                                startY = 0f,
-                                endY = fadePx,
-                            ),
-                        topLeft = Offset.Zero,
-                        size = Size(size.width, fadePx),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
-                if (bottomAlpha > 0.01f) {
-                    val startY = size.height - fadePx
-                    drawRect(
-                        brush =
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - bottomAlpha)),
-                                startY = startY,
-                                endY = size.height,
-                            ),
-                        topLeft = Offset(0f, startY),
-                        size = Size(size.width, fadePx),
-                        blendMode = BlendMode.DstIn,
-                    )
+                val topBrush =
+                    if (fadePx > 0f) {
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startY = 0f,
+                            endY = fadePx,
+                        )
+                    } else {
+                        null
+                    }
+                val bottomStartY = size.height - fadePx
+                val bottomBrush =
+                    if (fadePx > 0f) {
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black),
+                            startY = bottomStartY,
+                            endY = size.height,
+                        )
+                    } else {
+                        null
+                    }
+                val fadeSize = Size(size.width, fadePx)
+                val bottomTopLeft = Offset(0f, bottomStartY)
+                onDrawWithContent {
+                    drawContent()
+                    if (topBrush == null || bottomBrush == null) return@onDrawWithContent
+                    val topAlpha = topAlphaState.value
+                    if (topAlpha > 0.01f) {
+                        drawRect(
+                            brush = topBrush,
+                            topLeft = Offset.Zero,
+                            size = fadeSize,
+                            alpha = topAlpha,
+                            blendMode = BlendMode.DstOut,
+                        )
+                    }
+                    val bottomAlpha = bottomAlphaState.value
+                    if (bottomAlpha > 0.01f) {
+                        drawRect(
+                            brush = bottomBrush,
+                            topLeft = bottomTopLeft,
+                            size = fadeSize,
+                            alpha = bottomAlpha,
+                            blendMode = BlendMode.DstOut,
+                        )
+                    }
                 }
             }
     }

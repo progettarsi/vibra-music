@@ -63,6 +63,7 @@ enum class MediaCardKind {
     Album,
     Playlist,
     Artist,
+    Podcast,
     ;
 
     @get:DrawableRes
@@ -73,6 +74,7 @@ enum class MediaCardKind {
                 Album -> R.drawable.album
                 Playlist -> VibraIcons.List
                 Artist -> R.drawable.person
+                Podcast -> VibraIcons.Mic
             }
 
     @get:DrawableRes
@@ -83,6 +85,7 @@ enum class MediaCardKind {
                 Album -> R.drawable.album
                 Playlist -> R.drawable.queue_music
                 Artist -> R.drawable.artist
+                Podcast -> VibraIcons.Mic
             }
 }
 
@@ -103,7 +106,7 @@ fun VibraAlbumCover(
     onLongClick: (() -> Unit)? = null,
     kind: MediaCardKind = MediaCardKind.Album,
     compact: Boolean = false,
-    cornerRadius: Dp = VibraDimens.GlassRadius,
+    cornerRadius: Dp = app.vibra.ui.theme.LocalVibraRadii.current.glassCard,
     titleSize: TextUnit = 16.sp,
     titleWeight: FontWeight = FontWeight.SemiBold,
     @DrawableRes fallbackIcon: Int = kind.defaultFallbackIcon,
@@ -117,7 +120,9 @@ fun VibraAlbumCover(
         label = "albumCoverScale",
     )
     val isArtist = kind == MediaCardKind.Artist
-    val shape: Shape = remember(isArtist, cornerRadius) { if (isArtist) CircleShape else RoundedCornerShape(cornerRadius) }
+    val shape: Shape = remember(isArtist, cornerRadius) {
+        if (isArtist) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius)
+    }
 
     Box(
         modifier =

@@ -111,4 +111,174 @@ class VibraBlurPolicyTest {
         assertEquals(VibraNoir.Surface, compositeOverlayTint(Color.Transparent, VibraNoir.Surface))
         assertEquals(VibraNoir.Scrim, compositeOverlayTint(VibraNoir.Scrim, Color.Transparent))
     }
+
+    @Test
+    fun `resolveTier classifies OFF, LOW, HIGH and respects probeDowngraded`() {
+        assertEquals(
+            VibraBlurTier.OFF,
+            VibraBlurPolicy.resolveTier(
+                sdkInt = 30,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                mediaPerformanceClass = 33,
+                socModel = "SM8650",
+            ),
+        )
+        assertEquals(
+            VibraBlurTier.OFF,
+            VibraBlurPolicy.resolveTier(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = true,
+                mediaPerformanceClass = 34,
+                socModel = "SM8750",
+            ),
+        )
+        // Media Performance Class >= 31 -> HIGH even with unknown SoC
+        assertEquals(
+            VibraBlurTier.HIGH,
+            VibraBlurPolicy.resolveTier(
+                sdkInt = 34,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                mediaPerformanceClass = 31,
+                socModel = "",
+            ),
+        )
+        // Flagship silicon codes & marketing strings -> HIGH even when MPC == 0
+        for (soc in listOf("SM8450", "SM8650", "SM8750", "MT6989", "MT6991", "s5e9945", "GS201", "Google Tensor G4")) {
+            assertEquals(
+                "Expected HIGH tier for flagship SoC $soc",
+                VibraBlurTier.HIGH,
+                VibraBlurPolicy.resolveTier(
+                    sdkInt = 34,
+                    reducedMotion = false,
+                    isLowRamDevice = false,
+                    powerSaveActive = false,
+                    mediaPerformanceClass = 0,
+                    socModel = soc,
+                ),
+            )
+        }
+        // Mid-range SoC with MPC 0 -> LOW
+        for (soc in listOf("SM7450", "SM6375", "MT6878", "s5e8835", "")) {
+            assertEquals(
+                "Expected LOW tier for mid-range SoC $soc",
+                VibraBlurTier.LOW,
+                VibraBlurPolicy.resolveTier(
+                    sdkInt = 34,
+                    reducedMotion = false,
+                    isLowRamDevice = false,
+                    powerSaveActive = false,
+                    mediaPerformanceClass = 0,
+                    socModel = soc,
+                ),
+            )
+        }
+        // Probe downgrade drops HIGH -> LOW (never OFF)
+        assertEquals(
+            VibraBlurTier.LOW,
+            VibraBlurPolicy.resolveTier(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                mediaPerformanceClass = 34,
+                socModel = "SM8750",
+                probeDowngraded = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `evaluateFrameDurations flags sustained jank and passes smooth 120 Hz runs`() {
+        val budget120Hz = 8_333_333L // 8.33 ms
+        val smooth = LongArray(60) { 6_200_000L }
+        assertFalse(evaluateFrameDurations(smooth, smooth.size, budget120Hz))
+
+        // Occasional single hitch (< 25% and p90 still within budget) should not downgrade
+        val occasionalHitch = LongArray(60) { idx -> if (idx < 4) 16_000_000L else 6_500_000L }
+        assertFalse(evaluateFrameDurations(occasionalHitch, occasionalHitch.size, budget120Hz))
+
+        // Sustained jank (> 25% frames above 1.5x budget) triggers downgrade
+        val janky = LongArray(60) { idx -> if (idx < 20) 14_000_000L else 7_000_000L }
+        assertTrue(evaluateFrameDurations(janky, janky.size, budget120Hz))
+
+        // High p90 (> 1.8x budget) triggers downgrade even with <= 25% janky frames
+        val highP90 = LongArray(60) { idx -> if (idx < 8) 17_000_000L else 7_000_000L }
+        assertTrue(evaluateFrameDurations(highP90, highP90.size, budget120Hz))
+    }
+
+    @Test
+    fun `computeRegionBoundsPx expands inner strip edges by bleed and clamps safely`() {
+        // density = 3f, MaxStackedBlur = 44 dp -> bleedPx = 132 px
+        assertEquals(0 to 2400, computeRegionBoundsPx(VibraBlurRegion.Full, hostHeightPx = 2400, density = 3f))
+        assertEquals(
+            0 to 732,
+            computeRegionBoundsPx(VibraBlurRegion.TopStrip(200.dp), hostHeightPx = 2400, density = 3f),
+        )
+        assertEquals(
+            (2400 - 912) to 912,
+            computeRegionBoundsPx(VibraBlurRegion.BottomStrip(260.dp), hostHeightPx = 2400, density = 3f),
+        )
+        // Small host clamps to [0, hostHeightPx]
+        assertEquals(
+            0 to 400,
+            computeRegionBoundsPx(VibraBlurRegion.TopStrip(200.dp), hostHeightPx = 400, density = 3f),
+        )
+        assertEquals(
+            0 to 400,
+            computeRegionBoundsPx(VibraBlurRegion.BottomStrip(260.dp), hostHeightPx = 400, density = 3f),
+        )
+    }
+
+    @Test
+    fun `computeGraduatedBandPlan builds seamless 2-band plan and residual sigma math`() {
+        assertEquals(4f, computeResidualSigma(targetSigmaPx = 5f, preSigmaPx = 3f), 0.001f)
+        assertEquals(0f, computeResidualSigma(targetSigmaPx = 2f, preSigmaPx = 3f), 0.001f)
+
+        for (edge in listOf(EdgePosition.Top, EdgePosition.Bottom)) {
+            val plan = computeGraduatedBandPlan(edge = edge, edgeHeightPx = 480, maxRadiusPx = 45f)
+            assertEquals(2, plan.size)
+            val band0 = plan[0]
+            val band1 = plan[1]
+            assertEquals(2, band0.downscale)
+            assertEquals(4, band1.downscale)
+            // Band 1 fades in strictly inside Band 0's opaque region (zero SrcOver seam darkening)
+            assertTrue(band1.fadeInStartU >= band0.fadeInEndU)
+            assertTrue(band1.fadeInEndU <= band0.uEnd)
+            // Full coverage of [0, 480] with no uncovered gap and proper capture padding
+            val minDraw = minOf(band0.drawStartPx, band1.drawStartPx)
+            val maxDraw = maxOf(band0.drawEndPx, band1.drawEndPx)
+            assertEquals(0, minDraw)
+            assertEquals(480, maxDraw)
+            for (b in plan) {
+                assertTrue(b.captureStartPx <= b.drawStartPx)
+                assertTrue(b.captureEndPx >= b.drawEndPx)
+                assertTrue(b.preSigmaScaledPx >= 0.5f)
+            }
+            // Outer screen edge is clamped to real bounds (no off-screen #171717 bleed into extreme margins)
+            if (edge == EdgePosition.Top) {
+                assertEquals(0, band1.captureStartPx)
+                assertTrue(band0.captureEndPx > band0.drawEndPx)
+            } else {
+                assertEquals(480, band1.captureEndPx)
+                assertTrue(band0.captureStartPx < band0.drawStartPx)
+            }
+        }
+        // Monotonic curve peaks at u = 1.0 (never peaks in the middle)
+        assertEquals(0f, graduatedBlurCurve(0f), 0.001f)
+        assertTrue(graduatedBlurCurve(0.5f) < graduatedBlurCurve(0.8f))
+        assertTrue(graduatedBlurCurve(0.8f) < graduatedBlurCurve(1.0f))
+        assertEquals(1f, graduatedBlurCurve(1f), 0.001f)
+    }
+
+    @Test
+    fun `micro-grain token is dark-calibrated and uses 128px tile`() {
+        assertEquals(128, VibraFrostGrain.TILE_SIZE)
+        assertTrue(VibraBlurTokens.SurfaceGrainAlpha in 0.012f..0.022f)
+    }
 }

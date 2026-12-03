@@ -44,6 +44,10 @@ object VibraIcons {
     @DrawableRes val Login: Int = R.drawable.ic_solar_login_bold
     @DrawableRes val Fire: Int = R.drawable.ic_solar_fire_bold
     @DrawableRes val Bell: Int = R.drawable.ic_solar_bell_bold
+    @DrawableRes val BellOutline: Int = R.drawable.ic_solar_bell
+    @DrawableRes val VolumeLoud: Int = R.drawable.ic_solar_volume_loud
+    @DrawableRes val PaletteOutline: Int = R.drawable.ic_solar_palette
+    @DrawableRes val ShieldOutline: Int = R.drawable.ic_solar_shield
     @DrawableRes val Headphones: Int = R.drawable.ic_solar_headphones
     @DrawableRes val MusicNote: Int = R.drawable.ic_solar_music_note
     @DrawableRes val MusicNoteBold: Int = R.drawable.ic_solar_music_note_bold
@@ -63,5 +67,6 @@ object VibraIcons {
     @DrawableRes val List: Int = R.drawable.ic_solar_list
     @DrawableRes val Offline: Int = R.drawable.ic_solar_offline
     @DrawableRes val Check: Int = R.drawable.ic_solar_check
+    @DrawableRes val Mic: Int = R.drawable.mic
     @DrawableRes val VibraLogo: Int = R.drawable.ic_vibra_wave_logo
 }

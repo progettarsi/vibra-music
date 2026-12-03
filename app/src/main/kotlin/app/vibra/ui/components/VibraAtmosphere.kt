@@ -60,6 +60,8 @@ import androidx.core.graphics.ColorUtils
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 import app.vibra.ui.theme.MoodTone
+import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import androidx.palette.graphics.Palette
 import coil3.imageLoader
 import app.vibra.ui.motion.Liquid
@@ -149,7 +151,7 @@ fun artworkAccent(vivid: Color): ArtworkAccent {
  */
 fun playerAccent(
     vivid: Color,
-    backdropColor: Color = Color(0xFF171717),
+    backdropColor: Color = VibraNoir.Back,
 ): ArtworkAccent {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(vivid.toArgb(), hsl)
@@ -191,38 +193,51 @@ fun playerAccent(
     return ArtworkAccent(accent, on)
 }
 
+private fun peekPlayerAccentBase(palette: androidx.palette.graphics.Palette): Color? =
+    vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
+
+private suspend fun extractPlayerAccentBase(
+    palette: androidx.palette.graphics.Palette,
+    fallback: Color,
+): Color? {
+    val vivid = peekPlayerAccentBase(palette)
+    if (vivid != null) return vivid
+    val extracted =
+        PlayerColorExtractor.extractGradientColors(
+            palette = palette,
+            fallbackColor = fallback.toArgb(),
+        )
+    return if (extracted.isNotEmpty()) {
+        extracted.map { it.copy(alpha = 1f) }.maxBy { color ->
+            val hsl = FloatArray(3)
+            ColorUtils.colorToHSL(color.toArgb(), hsl)
+            hsl[1] * (1f - abs(hsl[2] - 0.5f))
+        }
+    } else {
+        null
+    }
+}
+
 @Composable
 fun rememberPlayerAccent(
     url: String?,
-    backdropColor: Color = Color(0xFF171717),
+    backdropColor: Color = VibraTheme.colors.back,
 ): ArtworkAccent {
     val context = LocalContext.current
     val fallback = Color(0xFF8C9FD1)
     val fallbackAccent = remember(backdropColor) { playerAccent(fallback, backdropColor) }
-    var baseColor by remember { mutableStateOf<Color?>(null) }
+    var baseColor by remember {
+        mutableStateOf(
+            url?.let { app.vibra.performance.ArtworkPalettes.peek(it) }?.let(::peekPlayerAccentBase),
+        )
+    }
     LaunchedEffect(url) {
         if (url == null) return@LaunchedEffect
-        val palette = app.vibra.performance.ArtworkPalettes.load(context, url) ?: return@LaunchedEffect
-        val vivid = vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
-        baseColor =
-            if (vivid != null) {
-                vivid
-            } else {
-                val extracted =
-                    PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = fallback.toArgb(),
-                    )
-                if (extracted.isNotEmpty()) {
-                    extracted.map { it.copy(alpha = 1f) }.maxBy { color ->
-                        val hsl = FloatArray(3)
-                        ColorUtils.colorToHSL(color.toArgb(), hsl)
-                        hsl[1] * (1f - abs(hsl[2] - 0.5f))
-                    }
-                } else {
-                    null
-                }
-            }
+        val palette =
+            app.vibra.performance.ArtworkPalettes.peek(url)
+                ?: app.vibra.performance.ArtworkPalettes.load(context, url)
+                ?: return@LaunchedEffect
+        baseColor = extractPlayerAccentBase(palette, fallback)
     }
     val target = remember(baseColor, backdropColor) { baseColor?.let { playerAccent(it, backdropColor) } ?: fallbackAccent }
     val spec = Liquid.effects<Color>(LiquidSpeed.Fast)
@@ -499,7 +514,7 @@ private fun MoodBlob(
     turnMs: Int,
     blur: Dp = 46.dp,
 ) {
-    val moving = ambientMotionAllowed
+    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current
     val wander = rememberDrift(moving, driftMs)
     val turn = rememberDrift(moving, abs(turnMs))
     val direction = if (turnMs < 0) -1f else 1f
@@ -539,8 +554,9 @@ fun ShapeWallpaper(
     modifier: Modifier = Modifier,
 ) {
     val path = remember(polygon) { polygon.toPath().asComposePath() }
+    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current
     val turn =
-        if (!ambientMotionAllowed) {
+        if (!moving) {
             null
         } else {
             rememberInfiniteTransition(label = "wallpaper").animateFloat(

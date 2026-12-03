@@ -2,8 +2,8 @@
 package app.vibra.ui.components
 
 import androidx.compose.runtime.Composable
+import app.vibra.ui.theme.ContinuousRoundedCornerShape
 import app.vibra.ui.theme.LocalVibraRadii
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -20,12 +20,12 @@ object MenuTokens {
   val SheetHandleHeight = 20.dp
   val Gutter = 20.dp
   val CardRadius: Dp @Composable get() = LocalVibraRadii.current.card
-  /** Sheet top corners: concentric with the cards inside, [Gutter] away. */
-  val SheetRadius: Dp @Composable get() = CardRadius + Gutter
+  /** Sheet top corners aligned to physical display corners (32 dp Classic, <= 38 dp Automatic). */
+  val SheetRadius: Dp @Composable get() = LocalVibraRadii.current.sheet
   /** Inset of a list of rows inside its card. */
   val CardInset = 8.dp
   /** A row's press shape inside its card. */
-  val RowShape: androidx.compose.ui.graphics.Shape @Composable get() = RoundedCornerShape(concentric(CardRadius, CardInset))
+  val RowShape: androidx.compose.ui.graphics.Shape @Composable get() = ContinuousRoundedCornerShape(concentric(CardRadius, CardInset))
   /** Inner margin of a header card, all four sides. */
   val ExpandedHeaderInset = 16.dp
   val CompactHeaderInset = 12.dp

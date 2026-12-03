@@ -91,6 +91,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.VibraBlurRegion
+import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.VibraBlurredHeader
@@ -102,14 +107,14 @@ import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
-import app.vibra.ui.components.rememberRealBlurEnabled
-import app.vibra.ui.components.rememberSkeletonAlpha
+import app.vibra.ui.components.rememberSkeletonAlphaState
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -163,7 +168,7 @@ fun VibraArtistListSubScreenScaffold(
     val tintedBackColor =
         rememberMediaDetailBackdropColor(
             artworkUrl = primaryArtUrl,
-            fallback = VibraNoir.Back,
+            fallback = VibraTheme.colors.back,
             tintStrength = if (useScatteredBackdrop) 0.28f else 0.40f,
         )
 
@@ -179,8 +184,10 @@ fun VibraArtistListSubScreenScaffold(
             enabled = true,
         )
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+    val backdropBlur = rememberVibraSharedBlurLayer("ArtistSubBackdrop")
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistSubChrome", region = VibraBlurRegion.TopStrip(200.dp))
     val heroAboveFeed by remember(headerState) { derivedStateOf { headerState.progress < 0.015f } }
-    val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.45f } }
+    val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.42f } }
     var playWidthPx by remember { mutableIntStateOf(0) }
 
     CompositionLocalProvider(
@@ -196,13 +203,23 @@ fun VibraArtistListSubScreenScaffold(
         ) {
             val viewportWidth = maxWidth
 
+            // Layer 0 + 0.5 + 1 recorded ONCE into screenChromeBlur for Layer 2 TopBar
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraSharedBlurSource(screenChromeBlur),
+            ) {
             // Layer 0 (zIndex = 0f): Luminous full-viewport artwork atmosphere
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .zIndex(0f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                        .vibraSharedBlurSource(
+                            layer = backdropBlur,
+                            frozen = { headerState.progress >= 0.999f },
+                        ),
             ) {
                 if (useScatteredBackdrop) {
                     ArtistScatteredCoverBackdrop(
@@ -221,14 +238,14 @@ fun VibraArtistListSubScreenScaffold(
                 }
             }
 
-            // Layer 0.5 (zIndex = 0.5f in Haze): Subtitle + Hero action row passing behind scrolling content
+            // Layer 0.5: Subtitle + Hero action row sampling shared backdropBlur
             if (showBehindHero) {
+                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .zIndex(if (heroAboveFeed) 1.5f else 0f)
-                            .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                            .zIndex(if (heroAboveFeed) 1.5f else 0f),
                 ) {
                     SubScreenBehindHeroContent(
                         topPadding = topPadding,
@@ -242,15 +259,16 @@ fun VibraArtistListSubScreenScaffold(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
+                }
             }
 
             // Layer 1 (zIndex = 1f): Scrolling list + O(1) virtualized blurred tracklist backing
+            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .zIndex(1f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                        .zIndex(1f),
             ) {
                 VibraVirtualizedGlassGroupBackdrop(
                     listState = listState,
@@ -288,8 +306,11 @@ fun VibraArtistListSubScreenScaffold(
                     }
                 }
             }
+            }
+            }
 
             // Layer 2 (zIndex = 2f): Choreographed Morphing Sub-Screen TopBar
+            CompositionLocalProvider(LocalVibraSharedBlur provides screenChromeBlur) {
             Box(
                 modifier =
                     Modifier
@@ -311,6 +332,7 @@ fun VibraArtistListSubScreenScaffold(
                     onExpandToHero = { headerState.expandToHero() },
                     onTopBarShuffle = onShuffle,
                 )
+            }
             }
 
             snackbarHost?.let { host ->
@@ -347,7 +369,7 @@ fun VibraArtistGridSubScreenScaffold(
     val tintedBackColor =
         rememberMediaDetailBackdropColor(
             artworkUrl = primaryArtUrl,
-            fallback = VibraNoir.Back,
+            fallback = VibraTheme.colors.back,
             tintStrength = 0.36f,
         )
 
@@ -362,7 +384,9 @@ fun VibraArtistGridSubScreenScaffold(
         )
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
-    val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.45f } }
+    val backdropBlur = rememberVibraSharedBlurLayer("ArtistGridBackdrop")
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistGridChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.42f } }
 
     CompositionLocalProvider(
         LocalArtistBackdropColor provides tintedBackColor,
@@ -382,8 +406,17 @@ fun VibraArtistGridSubScreenScaffold(
                 modifier =
                     Modifier
                         .fillMaxSize()
+                        .vibraSharedBlurSource(screenChromeBlur),
+            ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
                         .zIndex(0f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                        .vibraSharedBlurSource(
+                            layer = backdropBlur,
+                            frozen = { headerState.progress >= 0.999f },
+                        ),
             ) {
                 ArtistSubScreenBackdrop(
                     primaryArtUrl = primaryArtUrl,
@@ -395,12 +428,12 @@ fun VibraArtistGridSubScreenScaffold(
             }
 
             if (showBehindHero) {
+                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .zIndex(0f)
-                            .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                            .zIndex(0f),
                 ) {
                     SubScreenBehindHeroContent(
                         topPadding = topPadding,
@@ -414,14 +447,15 @@ fun VibraArtistGridSubScreenScaffold(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
+                }
             }
 
+            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .zIndex(1f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                        .zIndex(1f),
             ) {
                 LazyVerticalGrid(
                     columns = columns,
@@ -454,7 +488,10 @@ fun VibraArtistGridSubScreenScaffold(
                     content()
                 }
             }
+            }
+            }
 
+            CompositionLocalProvider(LocalVibraSharedBlur provides screenChromeBlur) {
             Box(
                 modifier =
                     Modifier
@@ -476,6 +513,7 @@ fun VibraArtistGridSubScreenScaffold(
                     onExpandToHero = { headerState.expandToHero() },
                     onTopBarShuffle = null,
                 )
+            }
             }
 
             snackbarHost?.let { host ->
@@ -861,7 +899,8 @@ private fun ArtistSubScreenBackdrop(
     fallbackHeight: Dp,
     scrollProgress: () -> Float,
 ) {
-    val realBlur = rememberRealBlurEnabled()
+    val resolvedUrls = remember(artworkUrls, primaryArtUrl) { artworkUrls.ifEmpty { listOf(primaryArtUrl) } }
+    val fallbackGradientColors = remember(tintedBackColor) { listOf(tintedBackColor, tintedBackColor) }
     Box(
         modifier =
             Modifier
@@ -869,12 +908,12 @@ private fun ArtistSubScreenBackdrop(
                 .background(tintedBackColor),
     ) {
         VibraBlurredHeader(
-            imageUrls = artworkUrls.ifEmpty { listOf(primaryArtUrl) },
+            imageUrls = resolvedUrls,
             height = fallbackHeight,
             backColor = tintedBackColor,
             tintAlpha = 0.22f,
             blurRadius = 30,
-            fallbackGradientColors = listOf(tintedBackColor, tintedBackColor),
+            fallbackGradientColors = fallbackGradientColors,
             modifier =
                 Modifier.graphicsLayer {
                     val p = scrollProgress().coerceIn(0f, 1f)
@@ -907,6 +946,7 @@ private fun SubScreenBehindHeroContent(
     val subtitleStartY = titleStartY + with(density) { 36.dp.toPx() }
     val subtitleEndY = subtitleStartY - with(density) { 18.dp.toPx() }
     val heroInteractive by remember(isLoading) { derivedStateOf { !isLoading && scrollProgress() < 0.08f } }
+    val behindHeroBlurEnabled by remember { derivedStateOf { scrollProgress() < 0.40f } }
 
     Box(modifier = modifier.fillMaxWidth()) {
         if (!subtitle.isNullOrBlank()) {
@@ -967,7 +1007,7 @@ private fun SubScreenBehindHeroContent(
                         icon = VibraIcons.Play,
                         height = actionHeight,
                         iconSize = 16.dp,
-                        useRealBlur = true,
+                        useRealBlur = behindHeroBlurEnabled,
                         interactive = heroInteractive,
                         onClick = onPlay,
                         modifier = Modifier.onSizeChanged { onPlayWidthMeasured(it.width) },
@@ -1031,14 +1071,13 @@ private fun MorphingSubScreenHeader(
     val titleEndY = railCenterY - titleHeightPx * 0.5f
 
     val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
-    val skeletonAlpha = rememberSkeletonAlpha()
 
     Box(modifier = modifier.fillMaxWidth()) {
         val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         // Masked hardware top edge blur
         VibraEdgeFade(
             edge = EdgePosition.Top,
-            height = topPadding + 118.dp,
+            height = topPadding + VibraBlurTokens.TopEdgeFadeReach,
             backColor = tintedBackColor,
             visibilityAlpha = scrollProgress,
         )
@@ -1144,9 +1183,10 @@ private fun MorphingSubScreenHeader(
                 durationMs = 360,
             ) { resolvedTitle ->
                 if (resolvedTitle == null) {
+                    val skeletonAlpha = rememberSkeletonAlphaState()
                     VibraSkeletonBox(
+                        alphaProvider = { skeletonAlpha.value * 0.48f },
                         shape = CircleShape,
-                        alpha = skeletonAlpha * 0.48f,
                         modifier = Modifier.width(156.dp).height(24.dp),
                     )
                 } else {
@@ -1174,8 +1214,10 @@ fun VibraArtistSubListSkeleton(
     rows: Int = 8,
     modifier: Modifier = Modifier,
 ) {
-    val alpha = rememberSkeletonAlpha() * 0.44f
-    val cardShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
+    val alphaState = rememberSkeletonAlphaState()
+    val alphaProvider: () -> Float = { alphaState.value * 0.44f }
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val cardShape = radii.glassCardShape
     Column(
         modifier =
             modifier
@@ -1189,12 +1231,12 @@ fun VibraArtistSubListSkeleton(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                VibraSkeletonBox(Modifier.size(44.dp), RoundedCornerShape(11.dp), alpha)
+                VibraSkeletonBox(alphaProvider, Modifier.size(44.dp), radii.glassThumbShape)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VibraSkeletonBox(Modifier.fillMaxWidth(0.56f).height(14.dp), CircleShape, alpha)
-                    VibraSkeletonBox(Modifier.fillMaxWidth(0.32f).height(11.dp), CircleShape, alpha)
+                    VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.56f).height(14.dp), CircleShape)
+                    VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.32f).height(11.dp), CircleShape)
                 }
-                VibraSkeletonBox(Modifier.width(30.dp).height(12.dp), CircleShape, alpha)
+                VibraSkeletonBox(alphaProvider, Modifier.width(30.dp).height(12.dp), CircleShape)
             }
         }
     }
@@ -1206,11 +1248,11 @@ fun VibraArtistGridTileSkeleton(
     circular: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val alpha = rememberSkeletonAlpha() * 0.44f
-    val shape = if (circular) CircleShape else RoundedCornerShape(VibraDimens.GlassRadius)
+    val alphaState = rememberSkeletonAlphaState()
+    val shape = if (circular) CircleShape else app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape
     VibraSkeletonBox(
+        alphaProvider = { alphaState.value * 0.44f },
         shape = shape,
-        alpha = alpha,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     )
 }

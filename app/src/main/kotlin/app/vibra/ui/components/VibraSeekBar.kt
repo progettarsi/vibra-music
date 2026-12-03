@@ -192,9 +192,11 @@ fun VibraSeekBar(
     val currentPhase: () -> Float = {
         if (sharedSpin != null) {
             // 360° / 12 lobes = 30° per full wave cycle -> identical 2.0 s period as 1 lobe of the Play cookie.
-            (sharedSpin.degrees / 30f) % 1f
+            // Gate sharedSpin.degrees behind moving() so a parked/closed seek bar stops redrawing at 60–120 fps.
+            val degrees = if (moving()) sharedSpin.degrees else 0f
+            (degrees / 30f) % 1f
         } else {
-            fallbackPhase.value
+            if (moving()) fallbackPhase.value else 0f
         }
     }
     val seekLabel = stringResource(R.string.vibra_seek)
@@ -265,7 +267,6 @@ fun VibraSeekBar(
             val thumbWidth = ThumbWidth.toPx()
             val gap = ThumbGap.toPx()
             val activeBrush = fillBrushProvider?.invoke() ?: fillBrush
-            val wavePhase = currentPhase()
             // Remaining track: thinner, after a gap from the thumb.
             val restStart = thumbX + thumbWidth / 2f + gap
             if (restStart < size.width) {
@@ -281,22 +282,43 @@ fun VibraSeekBar(
             val playedEnd = thumbX - thumbWidth / 2f - gap
             if (playedEnd > stroke / 2f) {
                 val amp = WaveAmplitude.toPx() * amplitudeState.value
-                val wavelength = WaveLength.toPx()
-                wavePath.reset()
-                wavePath.moveTo(stroke / 2f, cy)
-                var x = stroke / 2f
-                val step = 2.dp.toPx()
-                while (x < playedEnd) {
-                    x = (x + step).coerceAtMost(playedEnd)
-                    // The wave fades in from the start so the line begins flat.
-                    val ramp = (x / wavelength).coerceAtMost(1f)
-                    val y = cy + amp * ramp * sin((x / wavelength - wavePhase) * 2f * PI.toFloat())
-                    wavePath.lineTo(x, y)
-                }
-                if (activeBrush != null) {
-                    drawPath(wavePath, brush = activeBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                if (amp <= 0.01f) {
+                    if (activeBrush != null) {
+                        drawLine(
+                            brush = activeBrush,
+                            start = Offset(stroke / 2f, cy),
+                            end = Offset(playedEnd, cy),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round,
+                        )
+                    } else {
+                        drawLine(
+                            color = fillColor,
+                            start = Offset(stroke / 2f, cy),
+                            end = Offset(playedEnd, cy),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round,
+                        )
+                    }
                 } else {
-                    drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    val wavePhase = currentPhase()
+                    val wavelength = WaveLength.toPx()
+                    wavePath.reset()
+                    wavePath.moveTo(stroke / 2f, cy)
+                    var x = stroke / 2f
+                    val step = 2.dp.toPx()
+                    while (x < playedEnd) {
+                        x = (x + step).coerceAtMost(playedEnd)
+                        // The wave fades in from the start so the line begins flat.
+                        val ramp = (x / wavelength).coerceAtMost(1f)
+                        val y = cy + amp * ramp * sin((x / wavelength - wavePhase) * 2f * PI.toFloat())
+                        wavePath.lineTo(x, y)
+                    }
+                    if (activeBrush != null) {
+                        drawPath(wavePath, brush = activeBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    } else {
+                        drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    }
                 }
             }
             // Thumb: classic Vibra short rounded bar.

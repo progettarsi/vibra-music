@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,20 +44,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -76,17 +84,22 @@ import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.components.vibraGroupedGlassItem
+import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.library.VibraStatsViewModel
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.VibraTextStyles
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.constants.AccountNameKey
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.utils.rememberPreference
 
 /** Selectable time ranges. */
 enum class StatsPeriod(
@@ -111,6 +124,14 @@ fun VibraStatsScreen(navController: NavController) {
     val streakDays by stats.streakDays.collectAsStateWithLifecycle()
     val weeklyRhythm by stats.weeklyRhythm.collectAsStateWithLifecycle()
     val periodCounters by stats.periodCounters.collectAsStateWithLifecycle()
+    val topGenre by stats.topGenre.collectAsStateWithLifecycle()
+
+    val profileStyle = rememberProfileStyle()
+    val (accountName) = rememberPreference(AccountNameKey, "")
+    val effectiveUserName = profileStyle.customName.ifBlank { accountName }
+    val haptics = rememberVibraHaptics()
+    var showWrappedExport by rememberSaveable { mutableStateOf(false) }
+    val saveLegacyWrapped = rememberLegacyStatsWrappedSaver()
 
     val playCounts = remember(songStats) { songStats.associate { it.id to it.songCountListened } }
     val totalMinutes = (songStats.sumOf { it.timeListened ?: 0L } / 60_000L).toInt()
@@ -134,7 +155,7 @@ fun VibraStatsScreen(navController: NavController) {
         label = "streakCharge",
     )
 
-    Box(Modifier.fillMaxSize().background(VibraNoir.Back)) {
+    Box(Modifier.fillMaxSize().background(VibraTheme.colors.back)) {
         LazyColumn(
             state = listState,
             contentPadding =
@@ -193,7 +214,7 @@ fun VibraStatsScreen(navController: NavController) {
                             )
                             Text(
                                 text = "$shownMinutes",
-                                style = VibraTextStyles.StatNumber,
+                                style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.StatNumber, androidx.compose.ui.platform.LocalDensity.current.fontScale),
                                 color = listenChargeColor,
                             )
                             Text(
@@ -228,7 +249,7 @@ fun VibraStatsScreen(navController: NavController) {
                             }
                             Text(
                                 text = "$shownStreak",
-                                style = VibraTextStyles.StatNumber,
+                                style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.StatNumber, androidx.compose.ui.platform.LocalDensity.current.fontScale),
                                 color = streakChargeColor,
                             )
                             Text(
@@ -260,6 +281,27 @@ fun VibraStatsScreen(navController: NavController) {
                     )
                 }
             } else {
+                // Wrapped recap export card
+                item(key = "stats_wrapped_export") {
+                    WrappedExportCard(
+                        periodLabel = stringResource(period.label),
+                        topArtistThumbUrl = artists.firstOrNull()?.thumbnailUrl ?: songs.firstOrNull()?.song?.thumbnailUrl,
+                        onClick = {
+                            haptics.press()
+                            showWrappedExport = true
+                        },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraBlurRevealOnChange(
+                                    triggerKey = statsRevealKey,
+                                    maxBlur = VibraRevealTokens.SubtleBlur,
+                                    drift = VibraRevealTokens.SubtleDrift,
+                                    durationMs = VibraRevealTokens.FastRevealDurationMs,
+                                ),
+                    )
+                }
+
                 // WEEKLY RHYTHM 7-bar card + 3 counters
                 item(key = "stats_weekly_rhythm") {
                     Box(
@@ -425,6 +467,195 @@ fun VibraStatsScreen(navController: NavController) {
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }
+
+    if (showWrappedExport) {
+        val fallbackGenre = stringResource(R.string.vibra_wrapped_genre_fallback)
+        val initialContent =
+            remember(artists, songs, totalMinutes, topGenre, effectiveUserName, fallbackGenre) {
+                StatsWrappedContent(
+                    topArtists = artists.take(5).map { it.artist.name },
+                    topSongs = songs.take(5).map { it.song.title },
+                    minutesListened = totalMinutes,
+                    topGenre = topGenre?.takeIf { it.isNotBlank() } ?: fallbackGenre,
+                    artistPortraitUrl = artists.firstOrNull()?.thumbnailUrl ?: songs.firstOrNull()?.song?.thumbnailUrl,
+                    userName = effectiveUserName,
+                )
+            }
+        StatsWrappedExportDialog(
+            initialContent = initialContent,
+            resolvePortraitUrl = stats::resolveTopArtistPortraitUrl,
+            resolveTopGenre = stats::resolveTopGenreForExport,
+            onDismiss = { showWrappedExport = false },
+            saveLegacy = saveLegacyWrapped,
+        )
+    }
+}
+
+@Composable
+private fun WrappedExportCard(
+    periodLabel: String,
+    topArtistThumbUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val radii = LocalVibraRadii.current
+    val cardShape = radii.glassCardShape
+    val coral = Color(0xFFF89791)
+    val darkBase = Color(0xFF1D1D1D)
+    val bgBrush =
+        remember {
+            Brush.linearGradient(
+                colors =
+                    listOf(
+                        Color(0xFF282022),
+                        Color(0xFF1D1D1D),
+                        Color(0xFF1B2421),
+                        Color(0xFF1E222D),
+                    ),
+            )
+        }
+    val strokeBrush =
+        remember {
+            Brush.linearGradient(
+                colors =
+                    listOf(
+                        Color(0x70F89791),
+                        Color(0x5504CE80),
+                        Color(0x664C88F6),
+                    ),
+            )
+        }
+    val miniRibbonBrush =
+        remember {
+            Brush.linearGradient(
+                colors =
+                    listOf(
+                        Color(0xFFA64A4C),
+                        Color(0xFF04CE80),
+                        Color(0xFF4C88F6),
+                    ),
+            )
+        }
+
+    Row(
+        modifier =
+            modifier
+                .interactiveSurface(
+                    shape = cardShape,
+                    containerColor = darkBase,
+                    onClick = onClick,
+                )
+                .background(bgBrush, cardShape)
+                .border(1.dp, strokeBrush, cardShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Compact 9:16 miniature preview of the exported card
+        Box(
+            modifier =
+                Modifier
+                    .size(width = 48.dp, height = 76.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(darkBase)
+                    .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                    .clearAndSetSemantics {},
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .background(miniRibbonBrush),
+            )
+            Column(
+                modifier = Modifier.fillMaxSize().padding(top = 5.dp, start = 5.dp, end = 5.dp, bottom = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                VibraArtwork(
+                    url = topArtistThumbUrl,
+                    shape = RectangleShape,
+                    sizePx = SmallArtworkPx,
+                    fallbackIcon = R.drawable.person,
+                    modifier = Modifier.size(26.dp),
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.fillMaxWidth(0.9f).height(2.dp).background(coral, CircleShape))
+                            Box(Modifier.fillMaxWidth(0.7f).height(2.dp).background(coral.copy(alpha = 0.8f), CircleShape))
+                            Box(Modifier.fillMaxWidth(0.8f).height(2.dp).background(coral.copy(alpha = 0.65f), CircleShape))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.fillMaxWidth(0.85f).height(2.dp).background(coral, CircleShape))
+                            Box(Modifier.fillMaxWidth(0.95f).height(2.dp).background(coral.copy(alpha = 0.8f), CircleShape))
+                            Box(Modifier.fillMaxWidth(0.65f).height(2.dp).background(coral.copy(alpha = 0.65f), CircleShape))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(5.dp).background(coral, CircleShape))
+                        Box(Modifier.width(16.dp).height(2.dp).background(coral, CircleShape))
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = "WRAPPED · ${periodLabel.uppercase()}",
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                fontWeight = FontWeight.Bold,
+                color = coral,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.vibra_wrapped_card_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.vibra_wrapped_card_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.70f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Box(
+            modifier =
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(coral),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(VibraIcons.Share),
+                contentDescription = null,
+                tint = darkBase,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -443,7 +674,7 @@ private fun WeeklyRhythmCard(
         ) {
             Text(
                 text = stringResource(R.string.vibra_weekly_rhythm),
-                style = VibraTextStyles.Eyebrow,
+                style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.Eyebrow, androidx.compose.ui.platform.LocalDensity.current.fontScale),
                 color = VibraNoir.Secondary,
             )
 
@@ -477,7 +708,14 @@ private fun WeeklyRhythmCard(
                                     Modifier
                                         .fillMaxWidth(0.55f)
                                         .fillMaxHeight(animatedFraction)
-                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                        .clip(
+                                            app.vibra.ui.theme.adaptiveRoundedCornerShape(
+                                                topStart = 8.dp,
+                                                topEnd = 8.dp,
+                                                bottomStart = 4.dp,
+                                                bottomEnd = 4.dp,
+                                            ),
+                                        )
                                         .background(if (isPeak) VibraNoir.Accent else Color(0x40FFFFFF)),
                             )
                         }

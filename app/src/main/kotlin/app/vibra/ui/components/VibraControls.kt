@@ -89,6 +89,7 @@ fun VibraChip(
                 blurRadius = VibraBlurTokens.SurfaceBlur,
                 tint = glassTint,
                 strokeColor = Color.Transparent,
+                enabled = useRealBlur && selectedProgress < 0.995f,
             )
         } else {
             Modifier
@@ -118,7 +119,7 @@ fun VibraChip(
     Box(
         modifier =
             modifier
-                .height(VibraDimens.ChipHeight)
+                .heightIn(min = VibraDimens.ChipHeight)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale

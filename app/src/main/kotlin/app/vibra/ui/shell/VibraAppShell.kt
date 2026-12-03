@@ -8,6 +8,7 @@
 package app.vibra.ui.shell
 
 import android.app.Activity
+import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -82,12 +83,16 @@ import app.vibra.ui.components.LocalScreenHazeSourceRegistry
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraModalHost
+import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.ScreenHazeSourceRegistry
+import app.vibra.ui.components.VibraBlurRegion
 import app.vibra.ui.components.VibraBlurStackContext
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.dock.DockLeading
 import app.vibra.ui.dock.DockMode
 import app.vibra.ui.dock.VibraDock
@@ -106,6 +111,7 @@ import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -199,10 +205,12 @@ fun VibraAppShell(
     val route = currentRoute
     val library = currentLibraryFacade()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
-    val spin = rememberPlaybackSpin(connection?.isPlaying)
-
     // Screens that own the whole display hide the dock (and its mini-player).
     val dockVisible = route == null || route !in FullScreenRoutes && !route.startsWith(LoginRoutePrefix)
+    val spinActive by remember(dockVisible, playerSheet) {
+        derivedStateOf { dockVisible || playerSheet.isOpenOrOpening }
+    }
+    val spin = rememberPlaybackSpin(if (spinActive) connection?.isPlaying else null)
 
     // Content insets = system bars + (top) the engine's app-bar slot + (bottom) the dock
     // and its margins, so lists never end under the dock.
@@ -233,12 +241,24 @@ fun VibraAppShell(
     val appHazeState = LocalVibraHazeState.current
     val modalHost = LocalVibraModalHost.current
     val searchFeedHaze = rememberHazeState()
+    val appSharedBlur = rememberVibraSharedBlurLayer("AppShell", region = VibraBlurRegion.BottomStrip(260.dp))
+    val searchBackdropBlur = rememberVibraSharedBlurLayer("SearchBackdrop")
+    val searchFeedSharedBlur = rememberVibraSharedBlurLayer("SearchFeed")
+    LaunchedEffect(dock.mode) {
+        if (dock.mode != DockMode.Search) searchBackdropBlur.discard()
+    }
     val screenHazeRegistry = remember { ScreenHazeSourceRegistry() }
     val queueFlight = LocalQueueFlight.current
     // Keep scroll-fade and background chrome blur alive throughout the player open/close transition;
     // only pause background GPU blur once the full player completely occludes the screen.
     // (VibraPlayerSheet provides its own LocalChromeBlurEnabled = true while open.)
-    val chromeBlurEnabled = !(playerSheet.isExpanded && playerSheet.progress >= 0.999f)
+    val chromeBlurEnabled by remember(playerSheet) {
+        derivedStateOf { !(playerSheet.isExpanded && playerSheet.progress >= 0.999f) }
+    }
+    // Dock alpha reaches 0f at progress >= 0.5f; detach Dock & Bottom EdgeFade GPU blurs once invisible.
+    val dockChromeBlurEnabled by remember(playerSheet) {
+        derivedStateOf { chromeBlurEnabled && playerSheet.progress < 0.52f }
+    }
 
     CompositionLocalProvider(
         LocalPlaybackSpin provides spin,
@@ -270,15 +290,13 @@ fun VibraAppShell(
                         } while (event.changes.any { it.pressed })
                         pageMotion.onRelease(SystemClock.uptimeMillis())
                     }
-                }.background(if (pureBlack) Color.Black else VibraNoir.Back),
+                }.background(VibraTheme.colors.back),
     ) {
-        // ── Content (fallback hazeSource zIndex = 1.5f ONLY for screens that don't own appHazeState) ──
-        // Must sit strictly above screen-internal hazeSource layers (0f / 0.5f / 1f) so that during a
-        // transition frame before DisposableEffect updates screenHazeRegistry.activeCount, inner
-        // Layer 1 (zIndex = 1f) glass cards using HazeSourceSelection.Behind never select this
-        // ancestor wrapper (which would crash Haze 2.x with "cannot draw an ancestor hazeSource").
+        // ── Content (single-pass shared RenderNode blur source for Dock & Bottom EdgeFade) ──
+        // Fallback Haze source stays strictly above screen Layer 1 (zIndex = 1.5f) and disabled
+        // on API 31+ where VibraSharedBlurLayer handles every foreground glass consumer in 1 pass.
         val shellHazeMod =
-            if (appHazeState != null && screenHazeRegistry.activeCount == 0) {
+            if (appHazeState != null && screenHazeRegistry.activeCount == 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 Modifier.hazeSource(state = appHazeState, zIndex = 1.5f)
             } else {
                 Modifier
@@ -287,11 +305,22 @@ fun VibraAppShell(
             modifier =
                 Modifier
                     .fillMaxSize()
+                    .vibraSharedBlurSource(
+                        layer = searchBackdropBlur,
+                        enabled = { dock.mode == DockMode.Search },
+                        frozen = { true },
+                    )
+                    .vibraSharedBlurSource(
+                        layer = appSharedBlur,
+                        enabled = { dockVisible && dockChromeBlurEnabled && dock.mode != DockMode.Search },
+                        frozen = { modalHost?.isActiveOrAnimating == true },
+                    )
                     .then(shellHazeMod),
         ) {
             CompositionLocalProvider(
                 LocalPlayerAwareWindowInsets provides contentInsets,
                 LocalPageMotion provides pageMotion,
+                LocalVibraSharedBlur provides null,
             ) {
                 VibraNavHost(
                     navController = navController,
@@ -305,7 +334,8 @@ fun VibraAppShell(
         // The flight belongs to the page and stays below search, the dock and the player.
         app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset.value })
 
-        // ── Search overlay: unified 20 dp real Haze blur + 45% scrim over the active screen ──
+        // ── Search overlay: clean Noir darkening scrim (0 full-screen blur pass; foreground
+        //    chips, edge fades & Dock share ONE downscaled blurred pass over searchFeedSharedBlur) ──
         AnimatedVisibility(
             visible = dock.mode == DockMode.Search,
             enter = fadeIn(VibraMotion.expand()) + slideInVertically(VibraMotion.expand()) { it / 28 },
@@ -321,32 +351,10 @@ fun VibraAppShell(
                     dock.closeSearch()
                 }
             }
-            val realBlurEnabled = rememberRealBlurEnabled()
-            val realBlur = realBlurEnabled && appHazeState != null
-            val searchBlurMod =
-                if (realBlurEnabled && appHazeState != null) {
-                    val style =
-                        remember {
-                            HazeBlurStyle {
-                                blurEnabled(true)
-                                blurRadius(VibraBlurTokens.SearchBackdropBlur)
-                                noiseFactor(0f)
-                                backgroundColor(VibraNoir.Back)
-                            }
-                        }
-                    Modifier.hazeBlur(
-                        input = HazeInput.Sources(appHazeState),
-                        style = style,
-                        performanceMode = HazePerformanceMode.Performance,
-                    )
-                } else {
-                    Modifier
-                }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .then(searchBlurMod)
-                    .background(if (realBlur) VibraNoir.Scrim else Color.Black.copy(alpha = 0.88f)),
+                    .background(Color.Black.copy(alpha = 0.72f)),
             ) {
                 app.vibra.ui.search.VibraSearchLayer(
                     dock = dock,
@@ -355,6 +363,8 @@ fun VibraAppShell(
                     onDismiss = dock::closeSearch,
                     bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
                     searchFeedHaze = searchFeedHaze,
+                    searchBackdropBlur = searchBackdropBlur,
+                    searchFeedSharedBlur = searchFeedSharedBlur,
                     suggestionViewModel = liveSearch,
                 )
             }
@@ -368,11 +378,16 @@ fun VibraAppShell(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val navBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            VibraEdgeFade(
-                edge = EdgePosition.Bottom,
-                height = navBarHeight + VibraDimens.DockBottomMargin + VibraDimens.DockHeight + 56.dp,
-                backColor = VibraNoir.Back,
-            )
+            CompositionLocalProvider(
+                LocalVibraSharedBlur provides appSharedBlur,
+                LocalChromeBlurEnabled provides dockChromeBlurEnabled,
+            ) {
+                VibraEdgeFade(
+                    edge = EdgePosition.Bottom,
+                    height = navBarHeight + VibraDimens.DockBottomMargin + VibraDimens.DockHeight + 56.dp,
+                    backColor = VibraTheme.colors.back,
+                )
+            }
         }
 
         // ── Dock (unified 20 dp glass blur summed over 15 dp bottom edge fade = 35 dp) ──
@@ -389,7 +404,8 @@ fun VibraAppShell(
                     .onPlaced { dockBounds.rect = it.boundsInWindow() },
         ) {
             val dockHaze = if (dock.mode == DockMode.Search) searchFeedHaze else appHazeState
-            val dockBackColor = VibraNoir.Back
+            val dockSharedBlur = if (dock.mode == DockMode.Search) searchFeedSharedBlur else appSharedBlur
+            val dockBackColor = VibraTheme.colors.back
             val dockBlurStack =
                 remember(dockBackColor) {
                     VibraBlurStackContext(
@@ -399,7 +415,9 @@ fun VibraAppShell(
                 }
             CompositionLocalProvider(
                 LocalVibraHazeState provides dockHaze,
+                LocalVibraSharedBlur provides dockSharedBlur,
                 LocalVibraBlurStack provides dockBlurStack,
+                LocalChromeBlurEnabled provides dockChromeBlurEnabled,
             ) {
                 VibraDockHost(
                     dock = dock,
@@ -437,10 +455,10 @@ fun VibraAppShell(
         // ── Profile picture in flight (above pages and dock, below the player) ───────────
         AvatarFlightOverlay(flight = avatarFlight, shellOffset = { shellOffset.value })
 
-        // ── Full player (zIndex = 2f; acts as appHazeState source ONLY when a ModalHost dialog is open) ─
+        // ── Full player (zIndex = 2f; captured automatically by MainActivity's modalBackdropBlur) ─
         if (connection != null) {
             val playerHazeMod =
-                if (appHazeState != null && playerSheet.isOpenOrOpening && modalHost?.isActiveOrAnimating == true) {
+                if (appHazeState != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && modalHost?.isActiveOrAnimating == true && playerSheet.isOpenOrOpening) {
                     Modifier.hazeSource(state = appHazeState, zIndex = 2f)
                 } else {
                     Modifier

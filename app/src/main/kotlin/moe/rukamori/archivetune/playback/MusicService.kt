@@ -2612,7 +2612,7 @@ class MusicService :
                                 (elapsedMs.toFloat() / remainingDurationMs.toFloat()).coerceIn(0f, 1f)
                             if (emitAutoDjVisual) {
                                 autoDjTransition.value =
-                                    autoDjTransition.value.copy(progress = crossfadeProgress)
+                                    autoDjTransition.value.copy(progress = crossfadeProgress, paused = false)
                             }
                             val liveOutNorm = normalizationFactorForMediaId(outgoingMediaId)
                             val liveInNorm = normalizationFactorForMediaId(target.mediaId)
@@ -2670,6 +2670,8 @@ class MusicService :
                                 committed = true
                                 currentMediaMetadata.value = player.currentMetadata
                             }
+                        } else if (emitAutoDjVisual && !autoDjTransition.value.paused) {
+                            autoDjTransition.value = autoDjTransition.value.copy(paused = true)
                         }
                         lastTickMs = nowMs
                         delay(CROSSFADE_FRAME_MS)

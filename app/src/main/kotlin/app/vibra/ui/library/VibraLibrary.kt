@@ -72,6 +72,9 @@ import app.vibra.ui.blocks.SongsBlock
 import app.vibra.ui.blocks.VibraBlock
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraHazeState
+import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.ProvideVibraBlurStack
@@ -99,6 +102,7 @@ import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.VibraShapes
 import dev.chrisbanes.haze.hazeSource
 import androidx.compose.foundation.layout.Spacer
@@ -386,6 +390,8 @@ fun VibraLibraryScreen(
     }
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
+    val backdropBlur = rememberVibraSharedBlurLayer("LibraryBackdrop")
+    val screenChromeBlur = rememberVibraSharedBlurLayer("LibraryChrome")
     val morphDistance = 142.dp
     val isLoading = !data.isLoaded && data.isEmpty
     val headerState =
@@ -400,7 +406,7 @@ fun VibraLibraryScreen(
         derivedStateOf { !isLoading && headerState.progress < 0.015f }
     }
     val showBehindHero by remember(headerState, isLoading) {
-        derivedStateOf { !isLoading && headerState.progress < 0.45f }
+        derivedStateOf { !isLoading && headerState.progress < 0.42f }
     }
 
     CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
@@ -408,18 +414,28 @@ fun VibraLibraryScreen(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(VibraNoir.Back)
+                    .background(VibraTheme.colors.back)
                     .vibraCollapsibleHeaderPointerWatcher(headerState),
         ) {
             val viewportWidth = maxWidth
 
+            // Layer 0 + 0.5 + 1 recorded ONCE into screenChromeBlur for Layer 2 TopBar & Filter Chips
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraSharedBlurSource(screenChromeBlur),
+            ) {
             // Layer 0 (zIndex = 0f): Pre-blurred 2-cover backdrop melting into Noir #171717
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .zIndex(0f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 0f),
+                        .vibraSharedBlurSource(
+                            layer = backdropBlur,
+                            frozen = { headerState.progress >= 0.999f },
+                        ),
             ) {
                 VibraBlurredHeader(
                     imageUrls = headerUrls,
@@ -435,14 +451,14 @@ fun VibraLibraryScreen(
                 )
             }
 
-            // Layer 0.5 (zIndex = 0.5f in Haze): Subtitle + Hero Play/Shuffle passing behind content
+            // Layer 0.5: Subtitle + Hero Play/Shuffle sampling shared backdropBlur
             if (showBehindHero) {
+                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .zIndex(if (heroAboveFeed) 1.5f else 0f)
-                            .hazeSource(state = scrollFeedHaze, zIndex = 0.5f),
+                            .zIndex(if (heroAboveFeed) 1.5f else 0f),
                 ) {
                     LibraryBehindHeroContent(
                         viewportWidth = viewportWidth,
@@ -454,15 +470,16 @@ fun VibraLibraryScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
+                }
             }
 
             // Layer 1 (zIndex = 1f): Scrolling library feed + O(1) continuous blurred glass backing
+            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .zIndex(1f)
-                        .hazeSource(state = scrollFeedHaze, zIndex = 1f),
+                        .zIndex(1f),
             ) {
                 VibraAutoDjBlurCrossfade(
                     targetState = isLoading,
@@ -507,7 +524,7 @@ fun VibraLibraryScreen(
                                 .fillMaxSize()
                                 .nestedScroll(headerState.nestedScrollConnection),
                     ) {
-                        item(key = "lib_header_spacer") {
+                        item(key = "lib_header_spacer", contentType = "spacer") {
                             Spacer(
                                 Modifier
                                     .fillMaxWidth()
@@ -520,7 +537,7 @@ fun VibraLibraryScreen(
                         }
 
                         if (data.isEmpty) {
-                            item(key = "lib_empty") {
+                            item(key = "lib_empty", contentType = "empty") {
                                 Spacer(Modifier.size(16.dp))
                                 app.vibra.ui.components.VibraMessageCard(
                                     title = stringResource(R.string.vibra_your_library),
@@ -543,14 +560,14 @@ fun VibraLibraryScreen(
                             }
                         } else {
                             if (selectedTab == null) {
-                                item(key = "lib_collections_hdr") {
+                                item(key = "lib_collections_hdr", contentType = "section_header") {
                                     Spacer(Modifier.height(8.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
                                         title = stringResource(R.string.vibra_collections),
                                         modifier = Modifier.padding(bottom = 12.dp),
                                     )
                                 }
-                                item(key = "lib_collections_bento") {
+                                item(key = "lib_collections_bento", contentType = "collections_bento") {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -595,7 +612,7 @@ fun VibraLibraryScreen(
                             }
 
                             if ((selectedTab == null || selectedTab == LibraryFilter.PLAYLISTS) && data.playlists.isNotEmpty()) {
-                                item(key = "lib_pl_hdr") {
+                                item(key = "lib_pl_hdr", contentType = "section_header") {
                                     Spacer(Modifier.height(if (selectedTab == LibraryFilter.PLAYLISTS) 8.dp else 22.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
                                         title = stringResource(R.string.playlists),
@@ -605,6 +622,7 @@ fun VibraLibraryScreen(
                                 vibraGlassItems(
                                     items = data.playlists,
                                     key = { _, p -> "lib_pl_${p.id}" },
+                                    contentType = { _, _ -> "lib_pl_row" },
                                 ) { _, playlist, pos ->
                                     app.vibra.ui.components.VibraRow(
                                         title = playlist.playlist.name,
@@ -635,7 +653,7 @@ fun VibraLibraryScreen(
                             }
 
                             if ((selectedTab == null || selectedTab == LibraryFilter.ALBUMS) && data.albums.isNotEmpty()) {
-                                item(key = "lib_al_hdr") {
+                                item(key = "lib_al_hdr", contentType = "section_header") {
                                     Spacer(Modifier.height(if (selectedTab == LibraryFilter.ALBUMS) 8.dp else 22.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
                                         title = stringResource(R.string.albums),
@@ -645,6 +663,7 @@ fun VibraLibraryScreen(
                                 vibraGlassItems(
                                     items = data.albums,
                                     key = { _, a -> "lib_al_${a.id}" },
+                                    contentType = { _, _ -> "lib_al_row" },
                                 ) { _, album, pos ->
                                     app.vibra.ui.components.VibraRow(
                                         title = album.album.title,
@@ -675,7 +694,7 @@ fun VibraLibraryScreen(
                             }
 
                             if ((selectedTab == null || selectedTab == LibraryFilter.ARTISTS) && data.artists.isNotEmpty()) {
-                                item(key = "lib_ar_hdr") {
+                                item(key = "lib_ar_hdr", contentType = "section_header") {
                                     Spacer(Modifier.height(if (selectedTab == LibraryFilter.ARTISTS) 8.dp else 22.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
                                         title = stringResource(R.string.artists),
@@ -685,6 +704,7 @@ fun VibraLibraryScreen(
                                 vibraGlassItems(
                                     items = data.artists,
                                     key = { _, a -> "lib_ar_${a.id}" },
+                                    contentType = { _, _ -> "lib_ar_row" },
                                 ) { _, artist, pos ->
                                     app.vibra.ui.components.VibraRow(
                                         title = artist.artist.name,
@@ -710,7 +730,7 @@ fun VibraLibraryScreen(
                             }
 
                             if (selectedTab == null) {
-                                item(key = "lib_local_files") {
+                                item(key = "lib_local_files", contentType = "local_files") {
                                     Spacer(Modifier.size(22.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
                                         title = stringResource(R.string.vibra_local_files),
@@ -731,8 +751,11 @@ fun VibraLibraryScreen(
                     }
                 }
             }
+            }
+            }
 
             // Layer 2 (zIndex = 2f): Choreographed Morphing Library Header & floating bottom filter chips
+            CompositionLocalProvider(LocalVibraSharedBlur provides screenChromeBlur) {
             Box(
                 modifier =
                     Modifier
@@ -788,6 +811,7 @@ fun VibraLibraryScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -812,6 +836,7 @@ private fun LibraryBehindHeroContent(
     val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
     val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
     val actionsInteractive by remember(headerState) { derivedStateOf { headerState.progress < 0.08f } }
+    val behindHeroBlurEnabled by remember(headerState) { derivedStateOf { headerState.progress < 0.40f } }
 
     Box(modifier = modifier.fillMaxWidth()) {
         Text(
@@ -850,7 +875,7 @@ private fun LibraryBehindHeroContent(
                 text = stringResource(R.string.play),
                 icon = VibraIcons.Play,
                 height = 53.dp,
-                useRealBlur = true,
+                useRealBlur = behindHeroBlurEnabled,
                 interactive = actionsInteractive,
                 onClick = onPlay,
             )
@@ -858,7 +883,7 @@ private fun LibraryBehindHeroContent(
                 icon = VibraIcons.Shuffle,
                 contentDescription = stringResource(R.string.shuffle),
                 size = 53.dp,
-                useRealBlur = true,
+                useRealBlur = behindHeroBlurEnabled,
                 interactive = actionsInteractive,
                 onClick = onShuffle,
             )
@@ -916,7 +941,7 @@ private fun MorphingLibraryHeader(
         val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         VibraEdgeFade(
             edge = EdgePosition.Top,
-            height = topPadding + 132.dp,
+            height = topPadding + VibraBlurTokens.TopEdgeFadeReach,
             visibilityAlpha = scrollProgress,
         )
 

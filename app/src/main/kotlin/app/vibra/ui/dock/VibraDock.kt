@@ -6,8 +6,9 @@
 package app.vibra.ui.dock
 
 import android.content.Context
-import android.graphics.BlurMaskFilter
+import android.graphics.ComposeShader
 import android.graphics.LinearGradient
+import android.graphics.PorterDuff
 import android.graphics.Shader
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
@@ -58,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -98,6 +100,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -117,6 +120,7 @@ import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
 import app.vibra.ui.components.rememberArtworkColors
+import app.vibra.ui.components.vibraDamageBoundary
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.haptics.VibraHaptics
@@ -135,6 +139,7 @@ import app.vibra.ui.shell.LocalAvatarFlight
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -284,6 +289,7 @@ fun MiniPlayerTrackText(
             text = track.title,
             style = MaterialTheme.typography.titleMedium,
             color = VibraNoir.Accent,
+            modifier = Modifier.fillMaxWidth(),
             scroll = scroll,
             follow = followScroll,
             paused = scrollPaused,
@@ -343,16 +349,18 @@ fun VibraDock(
         }
     }
 
-    val scrubExpand by animateFloatAsState(
-        targetValue = if (scrubbing) 1f else 0f,
-        animationSpec = Liquid.spatial(LiquidSpeed.Default),
-        label = "dockScrubExpand",
-    )
-    val sideAlpha by animateFloatAsState(
-        targetValue = if (scrubbing) 0f else 1f,
-        animationSpec = Liquid.effects(LiquidSpeed.Fast),
-        label = "dockSideAlpha",
-    )
+    val scrubExpandState =
+        animateFloatAsState(
+            targetValue = if (scrubbing) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Default),
+            label = "dockScrubExpand",
+        )
+    val sideAlphaState =
+        animateFloatAsState(
+            targetValue = if (scrubbing) 0f else 1f,
+            animationSpec = Liquid.effects(LiquidSpeed.Fast),
+            label = "dockSideAlpha",
+        )
 
     // Impact squash (0.93 -> 1) + 5 dp outward nudge on siblings (read only in graphicsLayer)
     val impactAnim = remember { Animatable(0f) }
@@ -380,7 +388,20 @@ fun VibraDock(
         state.clearConfirmation(conf.id)
     }
 
-    val isMorphing = searching || confirming || scrubbing || scrubExpand > 0.01f || impactAnim.value > 0.01f
+    var searchMorphing by remember { mutableStateOf(false) }
+    var previousSearching by remember { mutableStateOf(searching) }
+    LaunchedEffect(searching) {
+        if (searching != previousSearching) {
+            previousSearching = searching
+            searchMorphing = true
+            delay(380L)
+            searchMorphing = false
+        }
+    }
+
+    val isScrubExpanded by remember { derivedStateOf { scrubExpandState.value > 0.01f } }
+    val isImpactActive by remember { derivedStateOf { impactAnim.value > 0.01f } }
+    val isMorphing = searchMorphing || confirming || scrubbing || isScrubExpanded || isImpactActive
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val density = LocalDensity.current
@@ -421,10 +442,15 @@ fun VibraDock(
                                 .liquid(LiquidSpeed.Default)
                                 .graphicsLayer {
                                     translationX = -5.dp.toPx() * impactAnim.value
-                                    alpha = sideAlpha
+                                    alpha = sideAlphaState.value
                                 }.fillMaxSize()
                                 .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                                .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur),
+                                .vibraGlassSurface(
+                                    shape = CircleShape,
+                                    blurRadius = VibraBlurTokens.DockBlur,
+                                    tint = VibraTheme.colors.floatingSurface,
+                                    fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                                ),
                     ) {
                         if (searching) {
                             val closeSearchDesc = stringResource(R.string.vibra_close_search)
@@ -456,12 +482,12 @@ fun VibraDock(
                 Box(
                     modifier =
                         Modifier
-                            .zIndex(if (scrubbing || scrubExpand > 0.01f) 1f else 0f)
+                            .zIndex(if (scrubbing || isScrubExpanded) 1f else 0f)
                             .liquid(LiquidSpeed.Default)
                             .graphicsLayer {
                                 val impactScale = 1f - 0.07f * impactAnim.value
                                 scaleX = impactScale
-                                scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpand)
+                                scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpandState.value)
                             }.offset { IntOffset(swipe.offsetPx.roundToInt(), 0) }
                             .fillMaxHeight()
                             .then(
@@ -470,10 +496,15 @@ fun VibraDock(
                                     else -> Modifier.weight(1f)
                                 },
                             ).vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                            .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                            .vibraGlassSurface(
+                                shape = CircleShape,
+                                blurRadius = VibraBlurTokens.DockBlur,
+                                tint = VibraTheme.colors.floatingSurface,
+                                fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                            )
                             .onPlaced { coords ->
                                 miniPlayerOriginInRoot = coords.positionInRoot()
-                                if (!scrubbing && scrubExpand < 0.01f) {
+                                if (!scrubbing && scrubExpandState.value < 0.01f) {
                                     onMiniPlayerBounds(coords.boundsInRoot())
                                 }
                             },
@@ -543,10 +574,15 @@ fun VibraDock(
                                     .liquid(LiquidSpeed.Default)
                                     .graphicsLayer {
                                         translationX = 5.dp.toPx() * impactAnim.value
-                                        alpha = if (searching) 1f else sideAlpha
+                                        alpha = if (searching) 1f else sideAlphaState.value
                                     }.fillMaxSize()
                                     .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                                    .vibraGlassSurface(CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                                    .vibraGlassSurface(
+                                        shape = CircleShape,
+                                        blurRadius = VibraBlurTokens.DockBlur,
+                                        tint = VibraTheme.colors.floatingSurface,
+                                        fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                                    )
                                     .onSizeChanged { searchWidthPx = it.width },
                         ) {
                             DockSearch(
@@ -770,6 +806,11 @@ private fun MiniPlayer(
             showBuffering = false
         }
     }
+    // Always reset the shared marquee scroll when the track changes, even while the mini-player
+    // text is hidden (e.g. Search mode), so neither the pill nor FlyingMiniText inherits a stale offset.
+    LaunchedEffect(metadata?.id, metadata?.title) {
+        titleScroll.offset.snapTo(0f)
+    }
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -797,7 +838,13 @@ private fun MiniPlayer(
     val platformContext = LocalPlatformContext.current
     LaunchedEffect(metadata?.thumbnailUrl) {
         metadata?.thumbnailUrl?.let { url ->
-            imageLoader.enqueue(ImageRequest.Builder(platformContext).data(url.resize(PlayerArtworkPx, PlayerArtworkPx)).build())
+            imageLoader.enqueue(
+                ImageRequest
+                    .Builder(platformContext)
+                    .data(url.resize(PlayerArtworkPx, PlayerArtworkPx))
+                    .size(PlayerArtworkPx, PlayerArtworkPx)
+                    .build(),
+            )
         }
     }
 
@@ -1031,6 +1078,7 @@ private fun MiniPlayer(
                 },
                 artworkUrl = metadata.thumbnailUrl,
                 size = MiniPlayerGeometry.CookieSize,
+                spinActive = { artworkInMiniPlayer(playerProgress()) },
                 modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
             )
             when {
@@ -1080,11 +1128,12 @@ private fun MiniPlayer(
                             alpha = if (playerProgress() > 0.001f) 0f else detailsAlpha
                         },
             ) { track ->
-                Column {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     VibraMarquee(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = VibraNoir.Accent.copy(alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f),
+                        modifier = Modifier.fillMaxWidth(),
                         scroll = titleScroll.takeIf { track.id == metadata.id },
                         paused = { playerSheet.isOpenOrOpening },
                         home = { MiniPlayerGeometry.titleHome(playerProgress()) },
@@ -1113,9 +1162,10 @@ private fun MiniPlayer(
 /**
  * Soft cover-coloured progress glow hugging the bottom edge of the mini-player pill.
  *
- * Uses a single Gaussian-blurred gradient ribbon bleeding past the bottom/left edges so the
- * parent pill's stadium clip forms the outer edge while the top and leading tip feather
- * organically with zero rectangular contour. Position updates are read only in the draw phase.
+ * Uses a pure-GPU feathered [ComposeShader] (horizontal cover gradient with soft leading-tip
+ * taper multiplied by a smooth Gaussian-like vertical falloff) — visually identical to a blurred
+ * ribbon with ZERO per-frame `BlurMaskFilter` mask uploads, ZERO FBOs, and damage-isolated inside
+ * [vibraDamageBoundary]. Position updates are read only in the draw phase.
  */
 @Composable
 private fun MiniPlayerProgressBar(
@@ -1138,20 +1188,75 @@ private fun MiniPlayerProgressBar(
         }
     val animated = remember(trackId) { Animatable(progress().coerceIn(0f, 1f)) }
     val seekSpec = Liquid.spatial<Float>(LiquidSpeed.Fast)
-    val scrubEmphasis by animateFloatAsState(
-        targetValue = if (scrubbing) 1f else 0f,
-        animationSpec = Liquid.spatial(LiquidSpeed.Fast),
-        label = "miniProgressScrubEmphasis",
-    )
+    val scrubEmphasisState =
+        animateFloatAsState(
+            targetValue = if (scrubbing) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "miniProgressScrubEmphasis",
+        )
     val density = LocalDensity.current
     val blurPx = with(density) { ProgressGlowBlur.toPx() }
     val baseBarHeightPx = with(density) { ProgressGlowThickness.toPx() }
     val scrubBarHeightPx = with(density) { ScrubProgressGlowThickness.toPx() }
-    val paint =
-        remember(blurPx) {
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                maskFilter = BlurMaskFilter(blurPx.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
-            }
+    val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val colorShader =
+        remember(glowIntColors) {
+            LinearGradient(
+                0f,
+                0f,
+                1f,
+                0f,
+                glowIntColors,
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+    val tipMaskShader =
+        remember {
+            LinearGradient(
+                0f,
+                0f,
+                1f,
+                0f,
+                intArrayOf(
+                    0xFFFFFFFF.toInt(),
+                    0xF2FFFFFF.toInt(),
+                    0x99FFFFFF.toInt(),
+                    0x2EFFFFFF,
+                    0x00FFFFFF,
+                ),
+                floatArrayOf(0f, 0.25f, 0.55f, 0.80f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+    val verticalFalloffShader =
+        remember {
+            LinearGradient(
+                0f,
+                0f,
+                0f,
+                1f,
+                intArrayOf(
+                    0x00FFFFFF,
+                    0x1FFFFFFF,
+                    0x66FFFFFF,
+                    0xCCFFFFFF.toInt(),
+                    0xFFFFFFFF.toInt(),
+                ),
+                floatArrayOf(0f, 0.28f, 0.56f, 0.82f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+    val colorMatrix = remember { android.graphics.Matrix() }
+    val tipMatrix = remember { android.graphics.Matrix() }
+    val verticalMatrix = remember { android.graphics.Matrix() }
+    val combinedShader =
+        remember(colorShader, tipMaskShader, verticalFalloffShader) {
+            ComposeShader(
+                ComposeShader(colorShader, tipMaskShader, PorterDuff.Mode.DST_IN),
+                verticalFalloffShader,
+                PorterDuff.Mode.DST_IN,
+            )
         }
 
     LaunchedEffect(trackId, scrubbing) {
@@ -1170,37 +1275,47 @@ private fun MiniPlayerProgressBar(
     }
 
     Canvas(
-        modifier = modifier.graphicsLayer { this.alpha = alpha() },
+        modifier =
+            modifier
+                .clearAndSetSemantics { }
+                .graphicsLayer { this.alpha = alpha() }
+                .vibraDamageBoundary(),
     ) {
         val fraction = animated.value.coerceIn(0f, 1f)
         if (fraction <= 0.001f || size.width <= 0f || size.height <= 0f) return@Canvas
 
-        val emphasis = scrubEmphasis.coerceIn(0f, 1.15f)
+        val emphasis = scrubEmphasisState.value.coerceIn(0f, 1.15f)
         val barHeightPx = baseBarHeightPx + (scrubBarHeightPx - baseBarHeightPx) * emphasis
+        val glowBandHeight = barHeightPx + blurPx * 1.45f
+        val topY = (size.height - glowBandHeight).coerceAtLeast(0f)
         val progressWidth = size.width * fraction
-        val startBleed = blurPx * (fraction / 0.05f).coerceIn(0f, 1f)
-        val endBleed = blurPx * ((fraction - 0.95f) / 0.05f).coerceIn(0f, 1f)
+        val tipSpan = (blurPx * 1.55f).coerceAtLeast(1f)
+        val tipStart = (progressWidth - tipSpan * 0.45f).coerceAtLeast(0f)
+        val tipEnd = (progressWidth + tipSpan * 0.55f).coerceAtMost(size.width)
         val edgeAlpha = (fraction / 0.02f).coerceIn(0f, 1f)
         val peakAlpha = (0.85f + 0.15f * emphasis).coerceIn(0f, 1f)
 
         paint.alpha = (255f * peakAlpha * edgeAlpha).roundToInt().coerceIn(0, 255)
-        paint.shader =
-            LinearGradient(
-                0f,
-                0f,
-                progressWidth.coerceAtLeast(1f),
-                0f,
-                glowIntColors,
-                null,
-                Shader.TileMode.CLAMP,
-            )
+        colorMatrix.setScale(progressWidth.coerceAtLeast(1f), 1f)
+        colorShader.setLocalMatrix(colorMatrix)
 
+        tipMatrix.reset()
+        tipMatrix.setScale((tipEnd - tipStart).coerceAtLeast(1f), 1f)
+        tipMatrix.postTranslate(tipStart, 0f)
+        tipMaskShader.setLocalMatrix(tipMatrix)
+
+        verticalMatrix.reset()
+        verticalMatrix.setScale(1f, (size.height - topY).coerceAtLeast(1f))
+        verticalMatrix.postTranslate(0f, topY)
+        verticalFalloffShader.setLocalMatrix(verticalMatrix)
+
+        paint.shader = combinedShader
         drawIntoCanvas { canvas ->
             canvas.nativeCanvas.drawRect(
-                -startBleed,
-                size.height - barHeightPx,
-                progressWidth + endBleed,
-                size.height + blurPx,
+                0f,
+                topY,
+                tipEnd,
+                size.height,
                 paint,
             )
         }

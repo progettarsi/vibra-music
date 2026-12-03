@@ -75,6 +75,7 @@ class SyncUtils
         private val database: MusicDatabase,
         val libraryActions: LibraryActions,
         private val downloadUtil: moe.rukamori.archivetune.playback.DownloadUtil,
+        private val listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>,
         @ApplicationContext private val context: Context,
     ) {
         private val syncScope = CoroutineScope(Dispatchers.IO)
@@ -138,6 +139,9 @@ class SyncUtils
                         ).awaitAll()
                         results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
                         if (!authoritative) syncAutoSyncPlaylists(propagateFailures)
+                        syncScope.launch {
+                            listeningHistoryImporter.get().importYouTubeMusicHistory()
+                        }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppBarHeight
 
@@ -62,7 +63,7 @@ fun VibraFloatingTopBar(
     title: String = "",
     artworkUrl: String? = null,
     @DrawableRes leadingGlyphRes: Int? = null,
-    artworkShape: Shape = RoundedCornerShape(8.dp),
+    artworkShape: Shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
     showBackLabel: Boolean = true,
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium,
     scrollProgress: () -> Float = { 0f },
@@ -77,7 +78,7 @@ fun VibraFloatingTopBar(
         if (showTopFadeOnScroll) {
             VibraEdgeFade(
                 edge = EdgePosition.Top,
-                height = statusTop + 132.dp,
+                height = statusTop + VibraBlurTokens.TopEdgeFadeReach,
                 visibilityAlpha = scrollProgress,
             )
         }
@@ -137,6 +138,7 @@ fun VibraFloatingTopBar(
                                         url = artworkUrl,
                                         shape = artworkShape,
                                         sizePx = SmallArtworkPx,
+                                        participateInExpansionFlight = false,
                                         modifier = Modifier.size(28.dp),
                                     )
                                 }
@@ -154,6 +156,7 @@ fun VibraFloatingTopBar(
                                 text = title,
                                 style = titleStyle,
                                 color = VibraNoir.Accent,
+                                paused = { scrollProgress() < 0.05f },
                                 modifier = Modifier.semantics { heading() },
                             )
                         }
@@ -265,7 +268,7 @@ fun WithVibraTopBar(
 /** Soft fade + progressive edge blur at the top of scrolling screens. */
 @Composable
 fun TopScrim(modifier: Modifier = Modifier) {
-    val color = VibraNoir.Back
+    val color = VibraTheme.colors.back
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Box(modifier = modifier.fillMaxWidth()) {
         VibraEdgeFade(

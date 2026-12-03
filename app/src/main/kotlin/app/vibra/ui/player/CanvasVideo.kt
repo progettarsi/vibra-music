@@ -27,7 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
@@ -337,14 +337,15 @@ internal fun CanvasSurface(
             if (wanted) {
                 playback.prepare(true)
             } else {
+                playback.player?.playWhenReady = false
                 delay(ParkDelayMillis)
                 playback.park()
             }
         }
     }
-    // Paused whenever the cover is not settled in front: no decoding for a hidden surface.
+    // Paused whenever the cover is not settled in front or parked: no decoding for a hidden surface.
     LaunchedEffect(playback) {
-        snapshotFlow { currentActive() && playback.player != null }.collect { running ->
+        snapshotFlow { currentActive() && currentPrepare() && playback.player != null }.collect { running ->
             playback.player?.playWhenReady = running
         }
     }
@@ -364,6 +365,14 @@ internal fun CanvasSurface(
         // The video, recorded once so the blurred copy below can draw the very same frames.
         val frames = rememberGraphicsLayer()
         val blurPx = with(LocalDensity.current) { PortraitBlur.toPx() }
+        val portraitBlurEffect =
+            remember(blurPx) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BlurEffect(blurPx, blurPx)
+                } else {
+                    null
+                }
+            }
         Box(modifier.clipToBounds().graphicsLayer { alpha = playback.reveal.value * currentVisibility() }) {
             Box(
                 Modifier.fillMaxSize().drawWithContent {
@@ -381,33 +390,39 @@ internal fun CanvasSurface(
                 // The lower part carries the title and the controls. The picture there blurs
                 // progressively (from nothing, higher up, to PortraitBlur) and darkens a little,
                 // as the cover's own backdrop does behind them.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (portraitBlurEffect != null) {
                     Box(
                         Modifier.fillMaxSize()
                             .graphicsLayer {
                                 compositingStrategy = CompositingStrategy.Offscreen
-                                renderEffect = BlurEffect(blurPx, blurPx)
-                            }.drawWithContent {
-                                drawLayer(frames)
-                                drawRect(
+                                renderEffect = portraitBlurEffect
+                            }.drawWithCache {
+                                val maskBrush =
                                     Brush.verticalGradient(
                                         PortraitBlurStart to Color.Transparent,
                                         PortraitBlurFull to Color.Black,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
-                                )
+                                    )
+                                onDrawWithContent {
+                                    drawLayer(frames)
+                                    drawRect(
+                                        brush = maskBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             },
                     )
                 }
                 Box(
-                    Modifier.fillMaxSize().drawBehind {
-                        drawRect(
+                    Modifier.fillMaxSize().drawWithCache {
+                        val scrimBrush =
                             Brush.verticalGradient(
                                 PortraitBlurStart to Color.Transparent,
                                 PortraitBlurFull to Color.Black.copy(alpha = PortraitScrimAlpha),
                                 1f to Color.Black.copy(alpha = PortraitScrimAlpha),
-                            ),
-                        )
+                            )
+                        onDrawBehind {
+                            drawRect(brush = scrimBrush)
+                        }
                     },
                 )
             }

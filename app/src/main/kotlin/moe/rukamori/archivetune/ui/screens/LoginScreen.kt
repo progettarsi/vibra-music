@@ -18,24 +18,26 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import app.vibra.ui.components.VibraAlertDialog as AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
+import app.vibra.ui.components.VibraFloatingTopBar
+import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraTheme
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -61,8 +62,6 @@ import app.vibra.login.isTrustedLoginUrl
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.innertube.utils.hasCompleteYouTubeLoginCookies
-import moe.rukamori.archivetune.ui.component.IconButton
-import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.utils.resetAuthWebViewSession
 import moe.rukamori.archivetune.viewmodels.LoginError
 import moe.rukamori.archivetune.viewmodels.LoginScreenState
@@ -93,7 +92,6 @@ private val YOUTUBE_COOKIE_URLS =
     )
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     navController: NavController,
@@ -103,6 +101,9 @@ fun LoginScreen(
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val colors = VibraTheme.colors
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topBarClearance = statusTop + VibraDimens.TopBarButtonHeight + 20.dp
 
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val loginSuccessMessage = stringResource(R.string.onboarding_profile_loaded)
@@ -124,108 +125,123 @@ fun LoginScreen(
         }
     }
 
-    Scaffold(topBar = {
-    TopAppBar(
-        title = { Text(stringResource(R.string.login)) },
-        navigationIcon = {
-            IconButton(
-                onClick = {
-                    if (onNavigateBack != null) {
-                        onNavigateBack()
-                    } else {
-                        navController.navigateUp()
-                    }
-                },
-                onLongClick = {
-                    if (onNavigateBack != null) {
-                        onNavigateBack()
-                    } else {
-                        navController.backToMain()
-                    }
-                },
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = stringResource(R.string.back_button_desc),
-                )
-            }
-        },
-    )
-    }) { padding ->
-        Box(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(colors.back),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .padding(top = topBarClearance)
+                    .fillMaxSize(),
+        ) {
             // A crashed renderer cannot be reused: a new generation recreates the WebView.
             key(webViewGeneration) {
-            AndroidView(
-                modifier =
-                    Modifier
-                        .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                        .fillMaxSize(),
-                factory = { context ->
-                    WebView(context).apply {
-                        val cookieManager = CookieManager.getInstance()
-                        webViewClient =
-                            YouTubeLoginWebViewClient(
-                                cookieManager = cookieManager,
-                                onCookiesCaptured = viewModel::onCookiesCaptured,
-                                onVisitorData = viewModel::onVisitorDataExtracted,
-                                onDataSyncId = viewModel::onDataSyncIdExtracted,
-                                onAccountIndex = viewModel::onAccountIndexExtracted,
-                                onHistoryChanged = { webViewCanGoBack = it },
-                                onPageLoadingChanged = { loading ->
-                                    pageLoading = loading
-                                    if (loading) pageError = false
-                                },
-                                onMainFrameError = { pageError = true },
-                        onRenderProcessGone = {
-                            pageError = true
-                            webViewGeneration++
-                        },
-                            )
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            setSupportZoom(true)
-                            builtInZoomControls = true
-                            displayZoomControls = false
-                        }
-                        webView = this
-                        resetAuthWebViewSession(context, this, clearCookies = true) {
-                            // Vibra: this route can be reached from outside the app.
-                            if (webView === this) {
-                                loadUrl(startUrl?.takeIf(::isTrustedLoginStartUrl) ?: DEFAULT_LOGIN_URL)
+                AndroidView(
+                    modifier =
+                        Modifier
+                            .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                            .fillMaxSize(),
+                    factory = { context ->
+                        WebView(context).apply {
+                            val cookieManager = CookieManager.getInstance()
+                            webViewClient =
+                                YouTubeLoginWebViewClient(
+                                    cookieManager = cookieManager,
+                                    onCookiesCaptured = viewModel::onCookiesCaptured,
+                                    onVisitorData = viewModel::onVisitorDataExtracted,
+                                    onDataSyncId = viewModel::onDataSyncIdExtracted,
+                                    onAccountIndex = viewModel::onAccountIndexExtracted,
+                                    onHistoryChanged = { webViewCanGoBack = it },
+                                    onPageLoadingChanged = { loading ->
+                                        pageLoading = loading
+                                        if (loading) pageError = false
+                                    },
+                                    onMainFrameError = { pageError = true },
+                                    onRenderProcessGone = {
+                                        pageError = true
+                                        webViewGeneration++
+                                    },
+                                )
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                setSupportZoom(true)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                            }
+                            webView = this
+                            resetAuthWebViewSession(context, this, clearCookies = true) {
+                                // Vibra: this route can be reached from outside the app.
+                                if (webView === this) {
+                                    loadUrl(startUrl?.takeIf(::isTrustedLoginStartUrl) ?: DEFAULT_LOGIN_URL)
+                                }
                             }
                         }
-                    }
-                },
-                onRelease = { releasedWebView ->
-                    (releasedWebView.webViewClient as? YouTubeLoginWebViewClient)?.release(releasedWebView)
-                    releasedWebView.stopLoading()
-                    releasedWebView.destroy()
-                    if (webView === releasedWebView) {
-                        webView = null
-                    }
-                },
-            )
+                    },
+                    onRelease = { releasedWebView ->
+                        (releasedWebView.webViewClient as? YouTubeLoginWebViewClient)?.release(releasedWebView)
+                        releasedWebView.stopLoading()
+                        releasedWebView.destroy()
+                        if (webView === releasedWebView) {
+                            webView = null
+                        }
+                    },
+                )
             }
             val loadedProfile = (screenState as? LoginScreenState.Success)?.account
             if (loadedProfile != null) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(colors.back),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(loginSuccessMessage, style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = loginSuccessMessage,
+                            style = VibraSettingsTokens.RowTitleStyle,
+                            color = colors.accent,
+                        )
                         if (loadedProfile.name.isNotBlank()) {
-                            Text(loadedProfile.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = loadedProfile.name,
+                                style = VibraSettingsTokens.RowSubtitleStyle,
+                                color = colors.muted,
+                            )
                         }
                     }
                 }
             }
             if (loadedProfile == null && (pageLoading || screenState is LoginScreenState.Loading)) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.accent,
+                    trackColor = colors.accent.copy(alpha = 0.14f),
+                )
             }
         }
+
+        VibraFloatingTopBar(
+            onBack = {
+                if (onNavigateBack != null) {
+                    onNavigateBack()
+                } else {
+                    navController.navigateUp()
+                }
+            },
+            title = stringResource(R.string.login),
+            scrollProgress = { 1f },
+            showTopFadeOnScroll = false,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
     val loginError = (screenState as? LoginScreenState.Error)?.error

@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -262,64 +263,68 @@ private fun placeholderBrush(): Brush {
 fun VibraLikedSongsCover(modifier: Modifier = Modifier) {
     val cookieShape = MaterialShapes.Cookie9Sided.toShape()
     val flowerShape = MaterialShapes.Flower.toShape()
-
-    Box(
-        modifier =
-            modifier.background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF8C145B), Color(0xFF560938), Color(0xFF2B041C)),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush =
-                    Brush.radialGradient(
-                        colors = listOf(Color(0x55D93282), Color.Transparent),
-                        center = Offset(size.width * 0.82f, size.height * 0.16f),
-                        radius = size.maxDimension * 0.72f,
-                    ),
-            )
-            drawRect(
-                brush =
-                    Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                        radius = size.maxDimension * 0.78f,
-                    ),
-            )
-
-            val strokePx = (size.minDimension * 0.028f).coerceIn(1.2.dp.toPx(), 6.dp.toPx())
-            val strokeStyle = Stroke(width = strokePx)
-
-            val cookieDiam = size.minDimension * 0.78f
-            val cookieOutline = cookieShape.createOutline(Size(cookieDiam, cookieDiam), layoutDirection, this)
-            withTransform({
-                translate(left = -cookieDiam * 0.42f, top = -cookieDiam * 0.28f)
-                rotate(degrees = -14f, pivot = Offset(cookieDiam * 0.5f, cookieDiam * 0.5f))
-            }) {
-                drawOutline(outline = cookieOutline, color = Color.White.copy(alpha = 0.22f), style = strokeStyle)
-            }
-
-            val flowerDiam = size.minDimension * 0.80f
-            val flowerOutline = flowerShape.createOutline(Size(flowerDiam, flowerDiam), layoutDirection, this)
-            withTransform({
-                translate(left = size.width - flowerDiam * 0.56f, top = size.height - flowerDiam * 0.68f)
-                rotate(degrees = 18f, pivot = Offset(flowerDiam * 0.5f, flowerDiam * 0.5f))
-            }) {
-                drawOutline(outline = flowerOutline, color = Color.White.copy(alpha = 0.18f), style = strokeStyle)
-            }
-
-            drawRect(
-                brush =
-                    Brush.radialGradient(
-                        colors = listOf(Color(0x38FF6BA8), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                        radius = size.minDimension * 0.42f,
-                    ),
+    val backgroundBrush =
+        remember {
+            Brush.linearGradient(
+                colors = listOf(Color(0xFF8C145B), Color(0xFF560938), Color(0xFF2B041C)),
             )
         }
+
+    Box(
+        modifier = modifier.background(backgroundBrush),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val bloomBrush =
+                            Brush.radialGradient(
+                                colors = listOf(Color(0x55D93282), Color.Transparent),
+                                center = Offset(size.width * 0.82f, size.height * 0.16f),
+                                radius = size.maxDimension * 0.72f,
+                            )
+                        val vignetteBrush =
+                            Brush.radialGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
+                                center = Offset(size.width * 0.5f, size.height * 0.5f),
+                                radius = size.maxDimension * 0.78f,
+                            )
+                        val centerGlowBrush =
+                            Brush.radialGradient(
+                                colors = listOf(Color(0x38FF6BA8), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.5f),
+                                radius = size.minDimension * 0.42f,
+                            )
+                        val strokePx = (size.minDimension * 0.028f).coerceIn(1.2.dp.toPx(), 6.dp.toPx())
+                        val strokeStyle = Stroke(width = strokePx)
+                        val cookieDiam = size.minDimension * 0.78f
+                        val cookieOutline = cookieShape.createOutline(Size(cookieDiam, cookieDiam), layoutDirection, this)
+                        val flowerDiam = size.minDimension * 0.80f
+                        val flowerOutline = flowerShape.createOutline(Size(flowerDiam, flowerDiam), layoutDirection, this)
+                        val cookieColor = Color.White.copy(alpha = 0.22f)
+                        val flowerColor = Color.White.copy(alpha = 0.18f)
+
+                        onDrawBehind {
+                            drawRect(brush = bloomBrush)
+                            drawRect(brush = vignetteBrush)
+                            withTransform({
+                                translate(left = -cookieDiam * 0.42f, top = -cookieDiam * 0.28f)
+                                rotate(degrees = -14f, pivot = Offset(cookieDiam * 0.5f, cookieDiam * 0.5f))
+                            }) {
+                                drawOutline(outline = cookieOutline, color = cookieColor, style = strokeStyle)
+                            }
+                            withTransform({
+                                translate(left = size.width - flowerDiam * 0.56f, top = size.height - flowerDiam * 0.68f)
+                                rotate(degrees = 18f, pivot = Offset(flowerDiam * 0.5f, flowerDiam * 0.5f))
+                            }) {
+                                drawOutline(outline = flowerOutline, color = flowerColor, style = strokeStyle)
+                            }
+                            drawRect(brush = centerGlowBrush)
+                        }
+                    },
+        )
 
         Icon(
             painter = painterResource(app.vibra.ui.theme.VibraIcons.HeartFilled),

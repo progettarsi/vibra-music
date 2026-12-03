@@ -138,6 +138,7 @@ data class SpotifySyncOptions(
     val syncPlaylists: Boolean = true,
     val forceFullSweep: Boolean = false,
     val confirmMassRemovals: Boolean = false,
+    val includeTopTracks: Boolean = true,
     val timeBudgetMs: Long = DEFAULT_TIME_BUDGET_MS,
 ) {
     companion object {
@@ -461,7 +462,7 @@ class SpotifySyncEngine(
         }
 
         // ── Step 7: Top Tracks for AlgoEngine (Best-Effort) ──────────────
-        if (!budgetExceeded()) {
+        if (options.includeTopTracks && !budgetExceeded()) {
             runCatching { syncTopTracksForAlgo(accountId, resolveGate, trackMatchCache) }
                 .onFailure { if (it is CancellationException) throw it }
         }

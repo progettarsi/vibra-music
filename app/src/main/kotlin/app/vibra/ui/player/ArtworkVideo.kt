@@ -181,7 +181,11 @@ internal class ArtworkVideoPlayback(
                 try {
                     while (!failed) {
                         val wait = align(video, master, true)
-                        withTimeoutOrNull(wait) { nudge.receive() }
+                        if (wait == Long.MAX_VALUE) {
+                            nudge.receive()
+                        } else {
+                            withTimeoutOrNull(wait) { nudge.receive() }
+                        }
                     }
                 } finally {
                     master.removeListener(listener)
@@ -219,7 +223,7 @@ internal class ArtworkVideoPlayback(
         // A video shorter than its audio rests on its last frame.
         if (duration != C.TIME_UNSET && target >= duration - DriftToleranceMillis) {
             video.playWhenReady = false
-            return SyncIntervalMillis
+            return if (playing) SyncIntervalMillis else Long.MAX_VALUE
         }
         if (video.playbackState == Player.STATE_BUFFERING) {
             video.playWhenReady = false
@@ -241,7 +245,7 @@ internal class ArtworkVideoPlayback(
             return (ahead / speed).toLong()
         }
         video.playWhenReady = playing
-        return SyncIntervalMillis
+        return if (playing) SyncIntervalMillis else Long.MAX_VALUE
     }
 
     @OptIn(UnstableApi::class)

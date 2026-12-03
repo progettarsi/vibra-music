@@ -98,7 +98,7 @@ fun DefaultDialog(
     ) {
       if (icon != null || title != null) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+          modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 0).padding(horizontal = 6.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -139,7 +139,8 @@ fun DefaultDialog(
         modifier =
           (if (contentScrollable || constrainContentHeight) Modifier.weight(1f, fill = false)
             else Modifier)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .vibraDialogParallax(tier = 1),
       ) {
         Column(
           horizontalAlignment = horizontalAlignment,
@@ -178,7 +179,7 @@ fun DefaultDialog(
 
       if (buttons != null) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 2),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) buttonRow@{
@@ -212,17 +213,17 @@ fun ActionPromptDialog(
     ) {
       if (titleBar != null) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+          modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 0).padding(horizontal = 4.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           titleBar()
         }
       } else if (title != null) {
-        VibraDialogHeader(title = title)
+        VibraDialogHeader(title = title, modifier = Modifier.vibraDialogParallax(tier = 0))
       }
 
       VibraDialogSection(
-        modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+        modifier = Modifier.weight(1f, fill = false).fillMaxWidth().vibraDialogParallax(tier = 1),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
       ) {
         val readableBody = Color.White.copy(alpha = 0.86f)
@@ -242,7 +243,7 @@ fun ActionPromptDialog(
       Row(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 2),
       ) {
         if (onReset != null) {
           VibraDialogButton(onClick = onReset, modifier = Modifier.weight(1f)) {
@@ -276,7 +277,7 @@ fun ListDialog(
     contentPadding = PaddingValues(0.dp),
   ) {
     VibraDialogSection(
-      modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+      modifier = Modifier.weight(1f, fill = false).fillMaxWidth().vibraDialogParallax(tier = 1),
       contentPadding = PaddingValues(VibraDialogTokens.RowInset),
     ) {
       LazyColumn(
@@ -364,7 +365,7 @@ fun TextFieldDialog(
     ) {
       if (icon != null || title != null) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+          modifier = Modifier.fillMaxWidth().vibraDialogParallax(tier = 0).padding(horizontal = 4.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -403,6 +404,7 @@ fun TextFieldDialog(
           Modifier
             .weight(1f, fill = false)
             .fillMaxWidth()
+            .vibraDialogParallax(tier = 1)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
@@ -476,6 +478,7 @@ fun TextFieldDialog(
         textFields?.all { isInputValid(it.second.text) } ?: isInputValid(currentLegacyValue)
       VibraDialogFooter(
         primaryLabel = stringResource(android.R.string.ok),
+        modifier = Modifier.vibraDialogParallax(tier = 2),
         onPrimaryClick = {
           if (textFields != null && onDoneMultiple != null) {
             onDoneMultiple(textFields.map { it.second.text })

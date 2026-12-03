@@ -41,10 +41,91 @@ class VibraRoundingTest {
             assertEquals(base * 0.875f, radii.albumCover.value, 0.001f)
             assertEquals(radii.card, radii.innerArtwork + 8.dp)
             assertEquals(radii.row, radii.rowThumbnail + 8.dp)
-            assertEquals(radii.sheet, radii.card + 20.dp)
+            assertEquals(radii.base.coerceAtMost(38.dp), radii.sheet)
             assertEquals(0.dp, radii.inset(4.dp, 8.dp))
         }
         assertEquals(16.dp, VibraRadii().rowThumbnail)
+        assertEquals(32.dp, VibraRadii().sheet)
+        assertEquals(38.dp, VibraRadii(40.dp).sheet)
+    }
+
+    @Test fun continuousCornerGeometryMaintainsG2BoundsAndNeverOverlapsEdges() {
+        val geom =
+            ContinuousCornerGeometry.compute(
+                width = 200f,
+                height = 120f,
+                topLeft = 24f,
+                topRight = 24f,
+                bottomRight = 24f,
+                bottomLeft = 24f,
+            )
+        assertFalse(geom.isPureRectangle)
+        assertFalse(geom.isPureRoundedRect)
+        for (c in listOf(geom.topLeft, geom.topRight, geom.bottomRight, geom.bottomLeft)) {
+            assertEquals(24f, c.radius, 0.001f)
+            assertEquals(ContinuousCornerGeometry.DefaultSmoothing, c.effectiveSmoothing, 0.001f)
+            assertTrue("p > x1 > x2 > arcStartU", c.p > c.x1 && c.x1 > c.x2 && c.x2 > c.arcStartU)
+            assertTrue("arcStartV > 0", c.arcStartV > 0f)
+        }
+        assertTrue(geom.topLeft.p + geom.topRight.p <= geom.width + 0.001f)
+        assertTrue(geom.bottomLeft.p + geom.bottomRight.p <= geom.width + 0.001f)
+        assertTrue(geom.topLeft.p + geom.bottomLeft.p <= geom.height + 0.001f)
+        assertTrue(geom.topRight.p + geom.bottomRight.p <= geom.height + 0.001f)
+    }
+
+    @Test fun continuousCornerCollapsesToPureArcForStadiumsAndRectForZero() {
+        val pill =
+            ContinuousCornerGeometry.compute(
+                width = 200f,
+                height = 60f,
+                topLeft = 30f,
+                topRight = 30f,
+                bottomRight = 30f,
+                bottomLeft = 30f,
+            )
+        assertTrue("Full pill should take pure circular arc fast-path", pill.isPureRoundedRect)
+        assertEquals(0f, pill.topLeft.effectiveSmoothing, 0.001f)
+
+        val rect = ContinuousCornerGeometry.compute(100f, 100f, 0f, 0f, 0f, 0f)
+        assertTrue("Zero radii should take pure rectangle fast-path", rect.isPureRectangle)
+    }
+
+    @Test fun continuousCornerAsymmetricSheetNeverOverlapsTopEdge() {
+        val sheet =
+            ContinuousCornerGeometry.compute(
+                width = 80f,
+                height = 120f,
+                topLeft = 32f,
+                topRight = 32f,
+                bottomRight = 0f,
+                bottomLeft = 0f,
+            )
+        assertTrue(sheet.topLeft.p + sheet.topRight.p <= sheet.width + 0.001f)
+        assertTrue(sheet.bottomLeft.isSharp && sheet.bottomRight.isSharp)
+        assertTrue(sheet.topLeft.effectiveSmoothing < ContinuousCornerGeometry.DefaultSmoothing)
+    }
+
+    @Test fun extractCornerRadiiSupportsContinuousAndMirrorsRtl() {
+        val shape = ContinuousRoundedCornerShape(topStart = 20.dp, topEnd = 10.dp, bottomEnd = 6.dp, bottomStart = 2.dp)
+        val ltr = extractCornerRadiiPx(shape, Size(200f, 200f), LayoutDirection.Ltr, Density(1f))!!
+        assertEquals(20f, ltr.topLeft, 0.001f)
+        assertEquals(10f, ltr.topRight, 0.001f)
+        assertEquals(6f, ltr.bottomRight, 0.001f)
+        assertEquals(2f, ltr.bottomLeft, 0.001f)
+
+        val rtl = extractCornerRadiiPx(shape, Size(200f, 200f), LayoutDirection.Rtl, Density(1f))!!
+        assertEquals(10f, rtl.topLeft, 0.001f)
+        assertEquals(20f, rtl.topRight, 0.001f)
+        assertEquals(2f, rtl.bottomRight, 0.001f)
+        assertEquals(6f, rtl.bottomLeft, 0.001f)
+    }
+
+    @Test fun insetRoundedShapePreservesContinuousFamily() {
+        val outer = VibraRadii(32.dp).albumCoverShape
+        val child = insetRoundedShape(outer, 7.dp)
+        assertTrue(child is ContinuousRoundedCornerShape)
+        val radii = extractCornerRadiiPx(child, Size(100f, 100f), LayoutDirection.Ltr, Density(1f))!!
+        assertEquals(21f, radii.topLeft, 0.001f)
     }
 
     @Test fun inheritedArtworkSubtractsSpacingAfterScalingAndHonoursCustomParents() {

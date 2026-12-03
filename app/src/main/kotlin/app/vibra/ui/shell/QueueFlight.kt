@@ -195,11 +195,11 @@ fun QueueFlightOverlay(
                         shape = RoundedCornerShape(corner)
                         clip = true
                         alpha = if (t >= 0.98f) 0f else 1f
-                    }.vibraOuterShadow(VibraElevation.Level4, RoundedCornerShape(11.dp), isMorphing = true),
+                    }.vibraOuterShadow(VibraElevation.Level4, app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape, isMorphing = true),
         ) {
             VibraArtwork(
                 url = request.artworkUrl,
-                shape = RoundedCornerShape(11.dp),
+                shape = app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape,
                 sizePx = SmallArtworkPx,
                 fallbackIcon = R.drawable.music_note,
                 modifier = Modifier.fillMaxSize(),

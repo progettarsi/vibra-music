@@ -7,41 +7,33 @@ package app.vibra.modules.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -61,15 +53,24 @@ import app.vibra.modules.core.SignInCapability
 import app.vibra.modules.mochy.ModuleSignInActivity
 import app.vibra.modules.mochy.MochyDexLoader
 import app.vibra.modules.security.ModuleUrlGuard
-import app.vibra.ui.components.VibraAlertDialog
+import app.vibra.ui.components.ConfirmSeverity
+import app.vibra.ui.components.VibraChip
+import app.vibra.ui.components.VibraConfirmDialog
 import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.vibraOutlinedTextFieldColors
 import app.vibra.ui.haptics.rememberVibraHaptics
-import app.vibra.ui.theme.adaptiveRoundedCornerShape
+import app.vibra.ui.settings.VibraSettingsActionButton
+import app.vibra.ui.settings.VibraSettingsCard
+import app.vibra.ui.settings.VibraSettingsInfoBanner
+import app.vibra.ui.settings.VibraSettingsRow
+import app.vibra.ui.settings.VibraSettingsScaffold
+import app.vibra.ui.settings.VibraSettingsSectionHeader
+import app.vibra.ui.settings.VibraSettingsSliderRow
+import app.vibra.ui.settings.VibraSettingsSwitchRow
+import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.ui.component.EnginePageTopBar
-import moe.rukamori.archivetune.ui.component.IconButton
-import moe.rukamori.archivetune.ui.screens.settings.SettingsDimensions
-import moe.rukamori.archivetune.ui.utils.backToMain
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +81,7 @@ fun ModuleDetailScreen(
 ) {
     val context = LocalContext.current
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val lastRouteNotes by viewModel.lastRouteNotes.collectAsStateWithLifecycle()
     val diagnosticSteps by viewModel.diagnosticSteps.collectAsStateWithLifecycle()
@@ -87,238 +89,260 @@ fun ModuleDetailScreen(
 
     val entry = entries.firstOrNull { it.id == moduleId }
     if (entry == null) {
-        Scaffold(
-            topBar = {
-                EnginePageTopBar(
-                    title = stringResource(R.string.vibra_modules_title),
-                    onBack = { navController.navigateUp() },
+        VibraSettingsScaffold(
+            title = stringResource(R.string.vibra_modules_title),
+            onBack = navController::navigateUp,
+        ) {
+            item(key = "not_found") {
+                VibraSettingsInfoBanner(
+                    text = stringResource(R.string.vibra_modules_not_found),
+                    isError = false,
                 )
-            },
-        ) { padding ->
-            Column(Modifier.padding(padding).padding(20.dp)) {
-                Text(stringResource(R.string.vibra_modules_not_found))
             }
         }
         return
     }
 
-    var showRemoveConfirm by remember { mutableStateOf(false) }
+    var showRemoveConfirm by rememberSaveable { mutableStateOf(false) }
     var serverInput by remember { mutableStateOf("") }
     var serverError by remember { mutableStateOf<String?>(null) }
 
-    val signInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) {
-        viewModel.refresh()
-        viewModel.verifyHealth(moduleId)
-    }
+    val signInLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult(),
+        ) {
+            viewModel.refresh()
+            viewModel.verifyHealth(moduleId)
+        }
 
     val mod = entry.module
     val signInCap = mod as? SignInCapability
     val serverCap = mod as? ServerListCapability
     val diagCap = mod as? DiagnosticsCapability
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            EnginePageTopBar(
-                title = mod.info.name,
-                navigationIcon = {
-                    IconButton(
-                        onClick = navController::navigateUp,
-                        onLongClick = navController::backToMain,
-                    ) {
-                        Icon(painterResource(R.drawable.arrow_back), contentDescription = stringResource(R.string.back_button_desc))
+    if (showRemoveConfirm) {
+        VibraConfirmDialog(
+            title = stringResource(R.string.vibra_modules_remove),
+            body = stringResource(R.string.vibra_modules_remove_confirm, mod.info.name),
+            confirmLabel = stringResource(R.string.vibra_modules_remove),
+            severity = ConfirmSeverity.Destructive,
+            onConfirm = {
+                haptics.confirm()
+                showRemoveConfirm = false
+                viewModel.remove(moduleId)
+                navController.navigateUp()
+            },
+            onDismiss = { showRemoveConfirm = false },
+        )
+    }
+
+    VibraSettingsScaffold(
+        title = mod.info.name,
+        onBack = navController::navigateUp,
+    ) {
+        item(key = "header", contentType = "summary") {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(VibraSettingsTokens.CardShape)
+                        .background(colors.surface, VibraSettingsTokens.CardShape)
+                        .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
+                        .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val author = mod.info.author?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                Text(
+                    text = "v${mod.info.version}$author",
+                    style = VibraSettingsTokens.RowValueStyle,
+                    color = colors.muted,
+                )
+                if (mod.info.description.isNotBlank()) {
+                    Text(
+                        text = mod.info.description,
+                        style = VibraSettingsTokens.RowSubtitleStyle,
+                        color = colors.accent.copy(alpha = 0.86f),
+                    )
+                }
+                val originDesc =
+                    when (val o = entry.origin) {
+                        is ModuleOrigin.WebUrl -> ModuleUrlGuard.redactUrl(o.baseUrl)
+                        is ModuleOrigin.QuickJsIndex -> ModuleUrlGuard.redactUrl(o.indexUrl)
+                        is ModuleOrigin.MochyCodeZip ->
+                            "${o.fileName} (${MochyDexLoader.formatFingerprint(o.certSha256).take(23)}…)"
+                        is ModuleOrigin.GitHubRelease -> "github.com/${o.owner}/${o.repo} (${o.tag})"
                     }
-                },
-            )
-        },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = 36.dp,
-                start = SettingsDimensions.ScreenHorizontalPadding,
-                end = SettingsDimensions.ScreenHorizontalPadding,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "header") {
-                Surface(
-                    shape = adaptiveRoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = originDesc,
+                    style = VibraSettingsTokens.FooterNoteStyle,
+                    color = colors.secondary,
+                )
+
+                lastRouteNotes[moduleId]?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(
+                        text = note,
+                        style = VibraSettingsTokens.RowSubtitleStyle,
+                        color = colors.accent,
+                    )
+                }
+
+                if (entry.uiStripped) {
+                    Text(
+                        text = stringResource(R.string.vibra_modules_ui_stripped_notice),
+                        style = VibraSettingsTokens.FooterNoteStyle,
+                        color = colors.muted,
+                    )
+                }
+            }
+        }
+
+        if (signInCap?.signInSpec != null) {
+            item(key = "account", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.account))
+                VibraSettingsCard(hasLeadingIcons = true) {
+                    row {
+                        val statusLabel =
+                            when (val h = entry.health) {
+                                is ModuleHealth.Ok -> h.detail ?: stringResource(R.string.vibra_modules_status_ready)
+                                is ModuleHealth.Expired -> h.reason
+                                else -> stringResource(R.string.vibra_modules_status_signin)
+                            }
+                        val isSignedIn = entry.health is ModuleHealth.Ok
+                        VibraSettingsRow(
+                            title =
+                                if (isSignedIn) {
+                                    stringResource(R.string.vibra_modules_sign_out)
+                                } else {
+                                    stringResource(R.string.login)
+                                },
+                            subtitle = statusLabel,
+                            iconRes = if (isSignedIn) VibraIcons.UserPlus else VibraIcons.Login,
+                            showChevron = false,
+                            onClick = {
+                                if (isSignedIn) {
+                                    viewModel.signOut(moduleId)
+                                } else {
+                                    signInLauncher.launch(ModuleSignInActivity.intent(context, moduleId))
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (mod.choices.isNotEmpty()) {
+            item(key = "choices", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.options))
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(VibraSettingsTokens.CardShape)
+                            .background(colors.surface, VibraSettingsTokens.CardShape)
+                            .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
+                            .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(mod.info.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        val author = mod.info.author?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                        Text("v${mod.info.version}$author", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (mod.info.description.isNotBlank()) {
-                            Text(mod.info.description, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        val originDesc = when (val o = entry.origin) {
-                            is ModuleOrigin.WebUrl -> ModuleUrlGuard.redactUrl(o.baseUrl)
-                            is ModuleOrigin.QuickJsIndex -> ModuleUrlGuard.redactUrl(o.indexUrl)
-                            is ModuleOrigin.MochyCodeZip -> "${o.fileName} (${MochyDexLoader.formatFingerprint(o.certSha256).take(23)}…)"
-                            is ModuleOrigin.GitHubRelease -> "github.com/${o.owner}/${o.repo} (${o.tag})"
-                        }
-                        Text(originDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                        lastRouteNotes[moduleId]?.takeIf { it.isNotBlank() }?.let { note ->
-                            Text(
-                                text = note,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-
-                        if (entry.uiStripped) {
-                            Text(
-                                text = stringResource(R.string.vibra_modules_ui_stripped_notice),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (signInCap?.signInSpec != null) {
-                item(key = "account") {
-                    Surface(
-                        shape = adaptiveRoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    mod.choices.forEach { choice ->
+                        Text(
+                            text = choice.label,
+                            style = VibraSettingsTokens.RowTitleStyle,
+                            color = colors.accent,
+                        )
+                        val current = entry.picks[choice.id] ?: choice.options.firstOrNull()?.id
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.account), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                val label = when (val h = entry.health) {
-                                    is ModuleHealth.Ok -> h.detail ?: stringResource(R.string.vibra_modules_status_ready)
-                                    is ModuleHealth.Expired -> h.reason
-                                    else -> stringResource(R.string.vibra_modules_status_signin)
-                                }
-                                Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (entry.health is ModuleHealth.Ok) {
-                                OutlinedButton(
+                            choice.options.forEach { opt ->
+                                VibraChip(
+                                    label = opt.label,
+                                    selected = opt.id == current,
                                     onClick = {
-                                        haptics.press()
-                                        viewModel.signOut(moduleId)
+                                        haptics.tick()
+                                        viewModel.setPick(moduleId, choice.id, opt.id)
                                     },
-                                    shape = CircleShape,
-                                ) {
-                                    Text(stringResource(R.string.vibra_modules_sign_out))
-                                }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        haptics.press()
-                                        signInLauncher.launch(ModuleSignInActivity.intent(context, moduleId))
-                                    },
-                                    shape = CircleShape,
-                                ) {
-                                    Text(stringResource(R.string.login))
-                                }
+                                )
                             }
                         }
                     }
                 }
             }
+        }
 
-            if (mod.choices.isNotEmpty()) {
-                item(key = "choices") {
-                    Surface(
-                        shape = adaptiveRoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            mod.choices.forEach { choice ->
-                                Text(choice.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                val current = entry.picks[choice.id] ?: choice.options.firstOrNull()?.id
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    choice.options.forEach { opt ->
-                                        FilterChip(
-                                            selected = opt.id == current,
-                                            onClick = {
-                                                haptics.tick()
-                                                viewModel.setPick(moduleId, choice.id, opt.id)
-                                            },
-                                            label = { Text(opt.label) },
+        if (mod.fields.isNotEmpty()) {
+            item(key = "fields", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.settings))
+                VibraSettingsCard {
+                    mod.fields.forEach { field ->
+                        val value = entry.fieldValues[field.id] ?: field.default
+                        row {
+                            when (field.kind) {
+                                FieldKind.TOGGLE -> {
+                                    VibraSettingsSwitchRow(
+                                        title = field.label,
+                                        subtitle = field.description.ifBlank { null },
+                                        checked = value.equals("true", true),
+                                        onCheckedChange = { checked ->
+                                            viewModel.setField(moduleId, field.id, checked.toString())
+                                        },
+                                    )
+                                }
+
+                                FieldKind.SELECT -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = field.label,
+                                            style = VibraSettingsTokens.RowTitleStyle,
+                                            color = colors.accent,
                                         )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (mod.fields.isNotEmpty()) {
-                item(key = "fields") {
-                    Surface(
-                        shape = adaptiveRoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            mod.fields.forEach { field ->
-                                val value = entry.fieldValues[field.id] ?: field.default
-                                when (field.kind) {
-                                    FieldKind.TOGGLE -> {
-                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(field.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                                if (field.description.isNotBlank()) {
-                                                    Text(field.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                            }
-                                            Switch(
-                                                checked = value.equals("true", true),
-                                                onCheckedChange = {
-                                                    haptics.toggle(it)
-                                                    viewModel.setField(moduleId, field.id, it.toString())
-                                                },
-                                            )
-                                        }
-                                    }
-                                    FieldKind.SELECT -> {
-                                        Text(field.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
                                             field.options.forEach { opt ->
-                                                FilterChip(
+                                                VibraChip(
+                                                    label = opt.label,
                                                     selected = opt.id == value,
                                                     onClick = {
                                                         haptics.tick()
                                                         viewModel.setField(moduleId, field.id, opt.id)
                                                     },
-                                                    label = { Text(opt.label) },
                                                 )
                                             }
                                         }
                                     }
-                                    FieldKind.SLIDER -> {
-                                        val r = field.range
-                                        val num = value.toFloatOrNull() ?: r?.start ?: 0f
-                                        Text("${field.label}: $value", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                        if (r != null) {
-                                            Slider(
-                                                value = num.coerceIn(r.start, r.end),
-                                                onValueChange = { viewModel.setField(moduleId, field.id, it.toString()) },
-                                                valueRange = r.start..r.end,
-                                            )
-                                        }
+                                }
+
+                                FieldKind.SLIDER -> {
+                                    val r = field.range
+                                    val num = value.toFloatOrNull() ?: r?.start ?: 0f
+                                    if (r != null) {
+                                        VibraSettingsSliderRow(
+                                            title = field.label,
+                                            valueLabel = value,
+                                            value = num.coerceIn(r.start, r.end),
+                                            valueRange = r.start..r.end,
+                                            onValueChange = { next ->
+                                                viewModel.setField(moduleId, field.id, next.toString())
+                                            },
+                                            minLabel = r.start.toString(),
+                                            maxLabel = r.end.toString(),
+                                            snapToInt = false,
+                                        )
                                     }
-                                    FieldKind.TEXT -> {
-                                        var draft by remember(value) { mutableStateOf(value) }
+                                }
+
+                                FieldKind.TEXT -> {
+                                    var draft by remember(value) { mutableStateOf(value) }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         OutlinedTextField(
                                             value = draft,
                                             onValueChange = {
@@ -328,164 +352,170 @@ fun ModuleDetailScreen(
                                             label = { Text(field.label) },
                                             placeholder = if (field.hint.isNotBlank()) ({ Text(field.hint) }) else null,
                                             singleLine = true,
+                                            colors = vibraOutlinedTextFieldColors(),
+                                            shape = VibraSettingsTokens.InnerButtonShape,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = adaptiveRoundedCornerShape(14.dp),
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
-
-            if (serverCap != null) {
-                item(key = "servers") {
-                    Surface(
-                        shape = adaptiveRoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            serverCap.servers.forEach { srv ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(srv.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(ModuleUrlGuard.redactUrl(srv.url), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (!srv.builtIn) {
-                                        IconButton(onClick = { viewModel.removeServer(moduleId, srv.url) }, onLongClick = {}) {
-                                            Icon(painterResource(R.drawable.delete), contentDescription = null)
-                                        }
-                                    }
-                                }
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = serverInput,
-                                    onValueChange = { serverInput = it; serverError = null },
-                                    singleLine = true,
-                                    placeholder = { Text("https://…") },
-                                    modifier = Modifier.weight(1f),
-                                    shape = adaptiveRoundedCornerShape(14.dp),
-                                )
-                                Button(
-                                    onClick = {
-                                        viewModel.addServer(moduleId, serverInput) { err ->
-                                            if (err == null) serverInput = "" else serverError = err
-                                        }
-                                    },
-                                    enabled = serverInput.isNotBlank(),
-                                    shape = CircleShape,
-                                ) {
-                                    Text(stringResource(R.string.vibra_modules_add_short))
-                                }
-                            }
-                            if (serverError != null) {
-                                Text(serverError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (diagCap != null) {
-                item(key = "diagnostics") {
-                    Surface(
-                        shape = adaptiveRoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(R.string.vibra_modules_diagnostics),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        haptics.press()
-                                        viewModel.runDiagnostics(
-                                            moduleId,
-                                            ExternalTrackQuery(
-                                                title = "Blinding Lights",
-                                                artists = listOf("The Weeknd"),
-                                                durationMs = 200_000L,
-                                            ),
-                                        )
-                                    },
-                                    enabled = !isDiagnosing,
-                                    shape = CircleShape,
-                                ) {
-                                    if (isDiagnosing) {
-                                        VibraLoadingIndicator(modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    Text(stringResource(R.string.vibra_modules_test))
-                                }
-                            }
-                            diagnosticSteps.forEach { step ->
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    when (step.ok) {
-                                        true -> Icon(painterResource(R.drawable.check), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                        false -> Icon(painterResource(R.drawable.error), contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                        null -> VibraLoadingIndicator(modifier = Modifier.size(16.dp))
-                                    }
-                                    Text("${step.name}: ${step.detail}", style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "remove") {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = {
-                        haptics.press()
-                        showRemoveConfirm = true
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(painterResource(R.drawable.delete), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.vibra_modules_remove))
                 }
             }
         }
-    }
 
-    if (showRemoveConfirm) {
-        VibraAlertDialog(
-            onDismissRequest = { showRemoveConfirm = false },
-            title = { Text(stringResource(R.string.vibra_modules_remove)) },
-            text = { Text(stringResource(R.string.vibra_modules_remove_confirm, mod.info.name)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        haptics.confirm()
-                        showRemoveConfirm = false
-                        viewModel.remove(moduleId)
-                        navController.navigateUp()
-                    },
-                ) {
-                    Text(stringResource(R.string.vibra_modules_remove), color = MaterialTheme.colorScheme.error)
+        if (serverCap != null) {
+            item(key = "servers", contentType = "section") {
+                VibraSettingsSectionHeader(title = "Servers")
+                VibraSettingsCard {
+                    serverCap.servers.forEach { srv ->
+                        row {
+                            VibraSettingsRow(
+                                title = srv.name,
+                                subtitle = ModuleUrlGuard.redactUrl(srv.url),
+                                showChevron = false,
+                                trailing =
+                                    if (!srv.builtIn) {
+                                        {
+                                            Box(
+                                                modifier =
+                                                    Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable { viewModel.removeServer(moduleId, srv.url) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(VibraIcons.Trash),
+                                                    contentDescription = null,
+                                                    tint = colors.danger,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
+                    }
+                    row {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = serverInput,
+                                onValueChange = {
+                                    serverInput = it
+                                    serverError = null
+                                },
+                                singleLine = true,
+                                placeholder = { Text("https://…") },
+                                colors = vibraOutlinedTextFieldColors(),
+                                shape = VibraSettingsTokens.InnerButtonShape,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            VibraSettingsActionButton(
+                                text = stringResource(R.string.vibra_modules_add_short),
+                                iconRes = VibraIcons.AddCircle,
+                                primary = true,
+                                enabled = serverInput.isNotBlank(),
+                                onClick = {
+                                    viewModel.addServer(moduleId, serverInput) { err ->
+                                        if (err == null) serverInput = "" else serverError = err
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            serverError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = VibraSettingsTokens.RowSubtitleStyle,
+                                    color = colors.danger,
+                                )
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRemoveConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
+            }
+        }
+
+        if (diagCap != null) {
+            item(key = "diagnostics", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.vibra_modules_diagnostics))
+                VibraSettingsCard {
+                    row {
+                        VibraSettingsRow(
+                            title = stringResource(R.string.vibra_modules_test),
+                            iconRes = VibraIcons.Restart,
+                            showChevron = false,
+                            enabled = !isDiagnosing,
+                            onClick = {
+                                viewModel.runDiagnostics(
+                                    moduleId,
+                                    ExternalTrackQuery(
+                                        title = "Blinding Lights",
+                                        artists = listOf("The Weeknd"),
+                                        durationMs = 200_000L,
+                                    ),
+                                )
+                            },
+                            trailing =
+                                if (isDiagnosing) {
+                                    { VibraLoadingIndicator(modifier = Modifier.size(20.dp)) }
+                                } else {
+                                    null
+                                },
+                        )
+                    }
+                    diagnosticSteps.forEach { step ->
+                        row {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                when (step.ok) {
+                                    true ->
+                                        Icon(
+                                            painter = painterResource(VibraIcons.Check),
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    false ->
+                                        Icon(
+                                            painter = painterResource(VibraIcons.DangerTriangle),
+                                            contentDescription = null,
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    null -> VibraLoadingIndicator(modifier = Modifier.size(16.dp))
+                                }
+                                Text(
+                                    text = "${step.name}: ${step.detail}",
+                                    style = VibraSettingsTokens.RowSubtitleStyle,
+                                    color = colors.accent.copy(alpha = 0.85f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
                 }
-            },
-        )
+            }
+        }
+
+        item(key = "remove", contentType = "action") {
+            Spacer(Modifier.height(18.dp))
+            VibraSettingsActionButton(
+                text = stringResource(R.string.vibra_modules_remove),
+                iconRes = VibraIcons.Trash,
+                destructive = true,
+                onClick = { showRemoveConfirm = true },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
