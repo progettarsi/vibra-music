@@ -6,10 +6,15 @@
 package app.vibra.ui.shell
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Rect
 import app.vibra.ui.onboarding.OnboardingMorphTarget
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -26,6 +31,36 @@ class VibraHomeAnchors {
     private val _homeLogoBounds = MutableStateFlow<Rect?>(null)
     private val _heroPlayBounds = MutableStateFlow<Rect?>(null)
     private val _dockMiniPlayerBounds = MutableStateFlow<Rect?>(null)
+    private val _mobileFeedPending = MutableStateFlow(false)
+
+    /**
+     * True during the brief window on Mobile `HomeStyle.VIBRA` when `HomeViewModel` has emitted
+     * `Success` while `AlgoHomeViewModel.composedFeed` is still assembling its first off-main-thread
+     * layout. Observed by `MainActivity` so `VibraBrandLoader` lands directly on real blocks instead
+     * of an intermediate skeleton/empty state.
+     */
+    val mobileFeedPending: StateFlow<Boolean> = _mobileFeedPending.asStateFlow()
+
+    fun setMobileFeedPending(pending: Boolean) {
+        if (_mobileFeedPending.value != pending) {
+            _mobileFeedPending.value = pending
+        }
+    }
+
+    private var _homeLogoHiddenByLoader by mutableStateOf(false)
+
+    /**
+     * Draw-phase suppression flag read ONLY inside Home's `VibraLogoMark` `graphicsLayer {}`
+     * so the underlying Home logo stays hidden (`alpha = 0f`) while `VibraBrandLoader` is
+     * visible or flying, returning to `1f` at exact landing (0 recompositions, 0 double logo).
+     */
+    val isHomeLogoHiddenByLoader: Boolean get() = _homeLogoHiddenByLoader
+
+    fun setHomeLogoHiddenByLoader(hidden: Boolean) {
+        if (_homeLogoHiddenByLoader != hidden) {
+            _homeLogoHiddenByLoader = hidden
+        }
+    }
 
     val homeLogoBounds: Rect? get() = _homeLogoBounds.value
     val heroPlayBounds: Rect? get() = _heroPlayBounds.value

@@ -1845,6 +1845,7 @@ class MusicService :
         dataStore.data
             .map(::readEqSettingsFromPrefs)
             .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .collectLatest(scope) { settings ->
                 desiredEqSettings.value = settings
                 applyEqSettingsToEffects(settings)
@@ -1861,6 +1862,7 @@ class MusicService :
         ) { mediaId, format, normalizeAudio ->
             normalizeAudio to resolveAudioNormalizationFactor(mediaId, format, normalizeAudio)
         }.distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .collectLatest(scope) { (normalizeAudio, factor) ->
                 audioNormalizationEnabled = normalizeAudio
                 normalizeFactor.value = factor
@@ -1890,6 +1892,7 @@ class MusicService :
                 enabled && hasSession && serviceConfigured && !historyPaused
             }.debounce(300)
             .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .collect(scope) { shouldEnable ->
                 if (shouldEnable && scrobbleManager == null) {
                     val delayPercent = dataStore.get(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
@@ -1913,6 +1916,7 @@ class MusicService :
         dataStore.data
             .map { it[LastFMUseNowPlaying] ?: false }
             .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .collectLatest(scope) {
                 scrobbleManager?.useNowPlaying = it
             }
@@ -1925,6 +1929,7 @@ class MusicService :
                     prefs[ScrobbleDelaySecondsKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
                 )
             }.distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .collect(scope) { (delayPercent, minSongDuration, delaySeconds) ->
                 scrobbleManager?.let {
                     it.scrobbleDelayPercent = delayPercent
@@ -2001,10 +2006,16 @@ class MusicService :
         }
 
         scope.launch {
+            var lastSavedSignature: String? = null
             while (isActive) {
                 delay(if (player.isPlaying) 15.seconds else 60.seconds)
-                if (player.mediaItemCount > 0) {
-                    saveQueueToDisk()
+                val count = player.mediaItemCount
+                if (count > 0) {
+                    val sig = "$count|${player.currentMediaItemIndex}|${player.currentMediaItem?.mediaId}|${player.currentPosition / 5_000L}"
+                    if (sig != lastSavedSignature) {
+                        lastSavedSignature = sig
+                        saveQueueToDisk()
+                    }
                 }
             }
         }
@@ -5892,7 +5903,7 @@ class MusicService :
         if (events.contains(Player.EVENT_DEVICE_VOLUME_CHANGED)) {
             handleDeviceMuteStateChanged()
         }
-        if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && isDeviceMutedNow() && this.player.playWhenReady) {
+        if (pauseOnDeviceMuteEnabled && events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && this.player.playWhenReady && isDeviceMutedNow()) {
             handleDeviceMuteStateChanged(playbackRequestedWhileMuted = true)
         }
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
@@ -5902,9 +5913,10 @@ class MusicService :
             unregisterMuteRecoveryObserver()
             updateAudiblePlaybackRecovery()
         }
-        if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
-            isDeviceMutedNow() &&
-            this.player.playWhenReady
+        if (pauseOnDeviceMuteEnabled &&
+            events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
+            this.player.playWhenReady &&
+            isDeviceMutedNow()
         ) {
             handleDeviceMuteStateChanged(playbackRequestedWhileMuted = true)
         }
@@ -5928,110 +5940,53 @@ class MusicService :
 
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {
             currentMediaMetadata.value = player.currentMetadata
-
-            val currentMediaId = player.currentMediaItem?.mediaId
-            val currentMetadata = player.currentMetadata
-            val currentDuration = player.duration
-            val currentPosition = player.currentPosition
-            scope.launch {
-                try {
-                    if (currentMetadata?.isPodcast == true) return@launch
-                    val song = if (currentMediaId != null) withContext(Dispatchers.IO) { database.song(currentMediaId).first() } else null
-                    val finalSong =
-                        resolveScrobbleSong(
-                            dbSong = song,
-                            mediaMetadata = currentMetadata,
-                            durationMs = currentDuration,
-                        ) ?: return@launch
-                    try {
-                        val lbEnabled = dataStore.get(ListenBrainzEnabledKey, false)
-                        val lbToken = dataStore.get(ListenBrainzTokenKey, "")
-                        val historyPaused = dataStore.get(PauseListenHistoryKey, false)
-                        if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    ListenBrainzManager.submitPlayingNow(
-                                        this@MusicService,
-                                        lbToken,
-                                        finalSong,
-                                        currentPosition,
-                                    )
-                                } catch (ie: Exception) {
-                                    Timber.tag("MusicService").v(ie, "ListenBrainz playing_now submit failed on transition")
-                                }
-                            }
-                        }
-
-                        // Last.fm now playing - handled by ScrobbleManager
-                    } catch (_: Exception) {
-                    }
-                } catch (e: Exception) {
-                    Timber.tag("MusicService").v(e, "timeline/position follow-up work failed")
-                }
-            }
         }
         if (events.contains(EVENT_TIMELINE_CHANGED) && !isCrossfading) {
             scheduleCrossfade()
         }
+        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+            currentMediaMetadata.value = player.currentMetadata
+        }
 
-        // Also handle immediate update for play state and media item transition events explicitly
+        // Single unified ListenBrainz playing_now follow-up: checks cached prefs BEFORE querying Room
+        // so default (disabled) installations do 0 SQLite queries per playback event.
         if (events.containsAny(
+                EVENT_TIMELINE_CHANGED,
+                EVENT_POSITION_DISCONTINUITY,
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED,
                 Player.EVENT_IS_PLAYING_CHANGED,
                 Player.EVENT_MEDIA_ITEM_TRANSITION,
             )
         ) {
-            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                currentMediaMetadata.value = player.currentMetadata
-            }
-
-            // Capture player state on Main thread
-            val currentMediaId = player.currentMediaItem?.mediaId
             val currentMetadata = player.currentMetadata
-            val currentPosition = player.currentPosition
-            val currentDuration = player.duration
-            val isPlaying = player.isPlaying
-
-            scope.launch {
-                try {
-                    if (currentMetadata?.isPodcast == true) return@launch
-                    val song =
-                        if (currentMediaId !=
-                            null
-                        ) {
-                            withContext(Dispatchers.IO) { database.song(currentMediaId).first() }
-                        } else {
-                            null
-                        }
-                    val finalSong =
-                        resolveScrobbleSong(
-                            dbSong = song,
-                            mediaMetadata = currentMetadata,
-                            durationMs = currentDuration,
-                        ) ?: return@launch
+            if (currentMetadata?.isPodcast != true) {
+                val currentMediaId = player.currentMediaItem?.mediaId
+                val currentDuration = player.duration
+                val currentPosition = player.currentPosition
+                ioScope.launch {
                     try {
-                        val lbEnabled = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzEnabledKey, false) }
-                        val lbToken = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzTokenKey, "") }
-                        val historyPaused = withContext(Dispatchers.IO) { dataStore.get(PauseListenHistoryKey, false) }
-                        if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    ListenBrainzManager.submitPlayingNow(this@MusicService, lbToken, finalSong, currentPosition)
-                                } catch (ie: Exception) {
-                                    Timber
-                                        .tag(
-                                            "MusicService",
-                                        ).v(ie, "ListenBrainz playing_now submit failed for isPlaying/mediaTransition")
-                                }
-                            }
-                        }
-
-                        // Last.fm now playing - handled by ScrobbleManager
-                    } catch (_: Exception) {
+                        val lbEnabled = dataStore.get(ListenBrainzEnabledKey, false)
+                        if (!lbEnabled) return@launch
+                        val lbToken = dataStore.get(ListenBrainzTokenKey, "")
+                        val historyPaused = dataStore.get(PauseListenHistoryKey, false)
+                        if (lbToken.isNullOrBlank() || historyPaused) return@launch
+                        val song = if (currentMediaId != null) database.song(currentMediaId).first() else null
+                        val finalSong =
+                            resolveScrobbleSong(
+                                dbSong = song,
+                                mediaMetadata = currentMetadata,
+                                durationMs = currentDuration,
+                            ) ?: return@launch
+                        ListenBrainzManager.submitPlayingNow(
+                            this@MusicService,
+                            lbToken,
+                            finalSong,
+                            currentPosition,
+                        )
+                    } catch (e: Exception) {
+                        Timber.tag("MusicService").v(e, "ListenBrainz playing_now submit failed")
                     }
-                } catch (e: Exception) {
-                    Timber.tag("MusicService").v(e, "isPlaying/mediaTransition follow-up work failed")
                 }
             }
         }

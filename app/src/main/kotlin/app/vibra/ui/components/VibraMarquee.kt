@@ -86,7 +86,11 @@ fun VibraMarquee(
     home: () -> Float = { 0f },
 ) {
     val density = LocalDensity.current
-    val animationsDisabled = rememberReducedMotion()
+    val animationsDisabled =
+        rememberReducedMotion() ||
+            !LocalChromeBlurEnabled.current ||
+            LocalSharedBlurFrozen.current ||
+            !app.vibra.ui.motion.LocalAmbientMotion.current
     var textWidth by remember { mutableIntStateOf(0) }
     var containerWidth by remember { mutableIntStateOf(0) }
     val ownOffset = remember(text) { Animatable(0f) }

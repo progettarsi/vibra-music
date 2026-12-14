@@ -271,7 +271,10 @@ fun VibraAppShell(
     val searchBackdropBlur = rememberVibraSharedBlurLayer("SearchBackdrop")
     val searchFeedSharedBlur = rememberVibraSharedBlurLayer("SearchFeed", minCaptureIntervalMs = 32L)
     LaunchedEffect(dock.mode) {
-        if (dock.mode != DockMode.Search) searchBackdropBlur.discard()
+        if (dock.mode != DockMode.Search) {
+            searchBackdropBlur.discard()
+            searchFeedSharedBlur.discard()
+        }
     }
     val screenHazeRegistry = remember { ScreenHazeSourceRegistry() }
     val queueFlight = LocalQueueFlight.current
@@ -286,35 +289,13 @@ fun VibraAppShell(
         derivedStateOf { chromeBlurEnabled && playerSheet.progress < 0.52f }
     }
 
-    val networkStatus by homeViewModel.networkStatus.collectAsStateWithLifecycle()
-    val downloadedIds by homeViewModel.completedDownloadIds.collectAsStateWithLifecycle()
-    val offlineAvailability =
-        remember(networkStatus, downloadedIds) {
-            app.vibra.network.OfflineAvailabilityState(
-                isOffline = networkStatus.isOffline,
-                downloadedIds = downloadedIds,
-            )
-        }
     val glassToast = remember { app.vibra.ui.components.VibraGlassToastController() }
     val shellHaptics = app.vibra.ui.haptics.rememberVibraHaptics()
-    val nowPlayingTrack by
-        remember(connection) {
-            if (connection != null) {
-                app.vibra.ui.components.combineNowPlayingTrackKey(
-                    mediaIdFlow = connection.resolvedMediaMetadata.map { it?.id },
-                    isPlayingFlow = connection.isPlaying,
-                )
-            } else {
-                flowOf(app.vibra.ui.components.NowPlayingTrackKey.None)
-            }
-        }.collectAsStateWithLifecycle(
-            initialValue =
-                app.vibra.ui.components.NowPlayingTrackKey(
-                    mediaId = connection?.resolvedMediaMetadata?.value?.id,
-                    isPlaying = connection?.isPlaying?.value == true,
-                ),
-        )
 
+    ProvideReactiveShellLocals(
+        homeViewModel = homeViewModel,
+        connection = connection,
+    ) {
     CompositionLocalProvider(
         LocalPlaybackSpin provides spin,
         LocalAvatarFlight provides avatarFlight,
@@ -323,10 +304,8 @@ fun VibraAppShell(
         LocalChromeBlurEnabled provides chromeBlurEnabled,
         LocalScreenHazeSourceRegistry provides screenHazeRegistry,
         app.vibra.ui.dock.LocalVibraDockState provides dock,
-        app.vibra.network.LocalOfflineAvailability provides offlineAvailability,
         app.vibra.ui.components.LocalVibraToastHost provides glassToast,
         app.vibra.ui.haptics.LocalVibraHaptics provides shellHaptics,
-        app.vibra.ui.components.LocalNowPlayingTrack provides nowPlayingTrack,
     ) {
     Box(
         modifier =
@@ -606,6 +585,60 @@ fun VibraAppShell(
         VibraUpdatePrompt()
     }
     }
+    }
+}
+
+/**
+ * Isolates reactive shell CompositionLocals (`LocalOfflineAvailability`, `LocalNowPlayingTrack`)
+ * into a dedicated recomposition boundary so play/pause, track skips, and download completions
+ * never recompose `VibraAppShell` itself. While online (`!isOffline`), `downloadedIds` is not
+ * subscribed to at all (0 recompositions per completed download).
+ */
+@Composable
+private fun ProvideReactiveShellLocals(
+    homeViewModel: HomeViewModel,
+    connection: PlaybackFacade?,
+    content: @Composable () -> Unit,
+) {
+    val isOffline by remember(homeViewModel) {
+        homeViewModel.networkStatus
+            .map { it.isOffline }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = homeViewModel.networkStatus.value.isOffline)
+    val offlineAvailability =
+        if (isOffline) {
+            val downloadedIds by homeViewModel.completedDownloadIds.collectAsStateWithLifecycle()
+            remember(downloadedIds) {
+                app.vibra.network.OfflineAvailabilityState(
+                    isOffline = true,
+                    downloadedIds = downloadedIds,
+                )
+            }
+        } else {
+            app.vibra.network.OfflineAvailabilityState.Online
+        }
+    val nowPlayingTrack by
+        remember(connection) {
+            if (connection != null) {
+                app.vibra.ui.components.combineNowPlayingTrackKey(
+                    mediaIdFlow = connection.resolvedMediaMetadata.map { it?.id },
+                    isPlayingFlow = connection.isPlaying,
+                )
+            } else {
+                flowOf(app.vibra.ui.components.NowPlayingTrackKey.None)
+            }
+        }.collectAsStateWithLifecycle(
+            initialValue =
+                app.vibra.ui.components.NowPlayingTrackKey(
+                    mediaId = connection?.resolvedMediaMetadata?.value?.id,
+                    isPlaying = connection?.isPlaying?.value == true,
+                ),
+        )
+    CompositionLocalProvider(
+        app.vibra.network.LocalOfflineAvailability provides offlineAvailability,
+        app.vibra.ui.components.LocalNowPlayingTrack provides nowPlayingTrack,
+        content = content,
+    )
 }
 
 /** Isolates mini-player playback and avatar observation so changes only recompose the dock. */

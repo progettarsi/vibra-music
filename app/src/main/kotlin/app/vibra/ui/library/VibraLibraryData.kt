@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
@@ -252,6 +253,7 @@ class VibraStatsViewModel
         ) : this(library, savedState, null, metadataEnrichmentRegistry, null)
 
         private val effectiveScope: CoroutineScope = scope ?: viewModelScope
+        private val offloadToDefault: Boolean = scope == null
 
         val period: StateFlow<StatsPeriod> = savedState.getStateFlow(PeriodKey, StatsPeriod.Week)
 
@@ -370,18 +372,30 @@ class VibraStatsViewModel
         private fun startPrewarmIfNeeded() {
             if (!prewarmStarted.compareAndSet(false, true)) return
             effectiveScope.launch {
-                for (target in StatsPeriod.entries) {
-                    if (target == period.value || target in periodSnapshotsCache.value) continue
-                    try {
-                        val snap = observePeriodSnapshot(target).first()
-                        periodSnapshotsCache.update { cache ->
-                            if (target in cache) cache else cache + (target to snap)
+                // Defer multi-period Room prewarm off the Main Thread until after the Profile -> Stats
+                // opening morph settles so Frame 0..24 stay strictly inside the 8.33 ms 120 Hz budget.
+                if (offloadToDefault) {
+                    delay(450L)
+                }
+                val prewarmBlock: suspend () -> Unit = {
+                    for (target in StatsPeriod.entries) {
+                        if (target == period.value || target in periodSnapshotsCache.value) continue
+                        try {
+                            val snap = observePeriodSnapshot(target).first()
+                            periodSnapshotsCache.update { cache ->
+                                if (target in cache) cache else cache + (target to snap)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            // Best-effort prewarm; active period flow handles retries via resilientLibraryFlow.
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        // Best-effort prewarm; active period flow handles retries via resilientLibraryFlow.
                     }
+                }
+                if (offloadToDefault) {
+                    withContext(Dispatchers.Default) { prewarmBlock() }
+                } else {
+                    prewarmBlock()
                 }
             }
         }
@@ -775,6 +789,8 @@ private fun <T> Flow<T>.retainEagerIn(
     initial: T,
 ): StateFlow<T> =
     resilientLibraryFlow()
+        .distinctUntilChanged()
+        .let { flow -> if (scope == null) flow.flowOn(Dispatchers.Default) else flow }
         .stateIn(scope ?: owner.viewModelScope, SharingStarted.Eagerly, initial)
 
 /**
@@ -787,6 +803,8 @@ private fun <T> Flow<T>.retainIn(
     initial: T,
 ): StateFlow<T> =
     resilientLibraryFlow()
+        .distinctUntilChanged()
+        .let { flow -> if (scope == null) flow.flowOn(Dispatchers.Default) else flow }
         .stateIn(scope ?: owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
 
 private const val StopTimeoutMillis = 5_000L

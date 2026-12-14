@@ -173,6 +173,15 @@ object VibraMotion {
         if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 400f)
 
     /**
+     * Signature cold-start brand logo flight (~400 ms eased curve per DESIGN.md §5 automatic
+     * non-gesture choreography) gliding from screen center onto the Home top VIBRA logo.
+     */
+    const val BrandLoaderFlightDurationMs: Int = 400
+
+    fun brandLoaderFlightSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else tween(durationMillis = BrandLoaderFlightDurationMs, easing = FastOutSlowInEasing)
+
+    /**
      * Reactive, crisp container-morph opening spring (~225-250 ms perceived, zero rubbery bounce
      * and tight overshoot bound so unionBounds never clips).
      */

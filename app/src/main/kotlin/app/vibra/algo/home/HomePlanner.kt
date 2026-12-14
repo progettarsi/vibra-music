@@ -4,6 +4,7 @@
  */
 package app.vibra.algo.home
 
+import androidx.compose.runtime.Immutable
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
 import app.vibra.home.HomeShelf
@@ -14,6 +15,7 @@ import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.models.MediaMetadata
 
 /** A block the engine adds to the Home, drawn with the existing song-list block. */
+@Immutable
 data class AlgoHomeSection(val kind: Kind, val songs: List<MediaMetadata>) {
     enum class Kind { MOMENT, DISCOVERIES, ROTATION }
 
@@ -24,6 +26,7 @@ data class AlgoHomeSection(val kind: Kind, val songs: List<MediaMetadata>) {
  * What the engine decided about the Home for one load of the feed. It is computed when the feed
  * arrives and then left alone, so nothing moves while the page is being looked at.
  */
+@Immutable
 data class AlgoHomePlan(
     /** Feed load identifier this plan belongs to, preventing stale-plan flashes on refresh. */
     val feedId: String? = null,

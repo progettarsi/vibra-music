@@ -119,7 +119,7 @@ data class ShareEntityEndpoint(
 
 @Serializable
 data class DefaultServiceEndpoint(
-    var subscribeEndpoint: SubscribeEndpoint? = null,
+    val subscribeEndpoint: SubscribeEndpoint? = null,
 ) : Endpoint() {
     @Serializable
     data class SubscribeEndpoint(

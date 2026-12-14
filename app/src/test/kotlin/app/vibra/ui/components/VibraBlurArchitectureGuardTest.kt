@@ -964,4 +964,51 @@ class VibraBlurArchitectureGuardTest {
             ptrViolations.isEmpty(),
         )
     }
+
+    @Test
+    fun `Passata 2 Compose runtime guards protect ReducedMotion, PlayButton endpoints, and Flight bounds`() {
+        val motionCode = stripComments(File(vibraUiDir(), "motion/VibraMotion.kt").readText())
+        assertTrue(
+            "rememberReducedMotion() must read hoisted LocalReducedMotion instead of collecting PowerSave per item.",
+            motionCode.contains("LocalReducedMotion.current") && !motionCode.contains("collectAsStateWithLifecycle"),
+        )
+
+        val buttonsCode = stripComments(File(vibraUiDir(), "components/VibraButtons.kt").readText())
+        assertTrue(
+            "VibraPlayButton must cache static LiquidMorphShape endpoints (startShape/endShape) instead of allocating on every 120 Hz spin frame.",
+            buttonsCode.contains("startShape") && buttonsCode.contains("endShape"),
+        )
+
+        val avatarFlightCode = stripComments(File(vibraUiDir(), "shell/AvatarFlight.kt").readText())
+        assertTrue(
+            "AvatarFlight.rest must be a plain field (not mutableStateOf) so Profile scroll causes 0 overlay recompositions.",
+            !avatarFlightCode.contains("var rest by mutableStateOf"),
+        )
+
+        val statsFlightCode = stripComments(File(vibraUiDir(), "shell/StatsFlight.kt").readText())
+        assertTrue(
+            "StatsFlightController bounds must be plain fields (not mutableStateOf) so Profile/Stats scroll causes 0 overlay recompositions.",
+            !statsFlightCode.contains("var profileBounds by mutableStateOf") &&
+                !statsFlightCode.contains("var statsBounds by mutableStateOf"),
+        )
+    }
+
+    @Test
+    fun `rememberExpansionSource persists id with rememberSaveable without UUID randomUUID`() {
+        val code = stripComments(File(vibraUiDir(), "motion/ExpansionMotion.kt").readText())
+        val start = code.indexOf("internal fun rememberExpansionSource()")
+        val end = code.indexOf("internal fun Modifier.expansionSource(")
+        assertTrue("Expected rememberExpansionSource bounds in ExpansionMotion.kt", start >= 0 && end > start)
+        val body = code.substring(start, end)
+        assertTrue(
+            "rememberExpansionSource() must persist its id with rememberSaveable so returning pages " +
+                "resolve their original ExpansionSource after NavHost back-stack leave/re-enter instead of " +
+                "glitching to DepthZoom mid-close.",
+            body.contains("rememberSaveable"),
+        )
+        assertTrue(
+            "rememberExpansionSource() must avoid UUID.randomUUID() (SecureRandom overhead during scroll).",
+            !body.contains("UUID.randomUUID"),
+        )
+    }
 }

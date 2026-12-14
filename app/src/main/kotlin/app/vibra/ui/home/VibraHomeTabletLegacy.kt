@@ -806,6 +806,7 @@ private fun MorphingHomeHeader(
         val logoEndX = gutterPx + with(density) { 4.dp.toPx() }
         val logoStartY = statusTopPx + with(density) { 36.dp.toPx() }
         val logoEndY = railCenterY - logoHeightPx * 0.5f
+        val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
         Box(
             modifier =
                 Modifier
@@ -817,13 +818,13 @@ private fun MorphingHomeHeader(
                         val s = lerpFloat(1f, 0.74f, t)
                         scaleX = s
                         scaleY = s
+                        alpha = if (homeAnchors?.isHomeLogoHiddenByLoader == true) 0f else 1f
                     }.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onLogoClick,
                     ).semantics { contentDescription = appName },
         ) {
-            val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
             VibraLogoMark(
                 state = logoState,
                 color = VibraNoir.Accent.copy(alpha = 0.86f),
@@ -831,7 +832,9 @@ private fun MorphingHomeHeader(
                 height = logoHeight,
                 modifier =
                     Modifier.onGloballyPositioned { coords ->
-                        homeAnchors?.updateHomeLogo(coords.boundsInRoot())
+                        if (scrollProgress() <= 0.001f || homeAnchors?.homeLogoBounds == null) {
+                            homeAnchors?.updateHomeLogo(coords.boundsInRoot())
+                        }
                     },
             )
         }

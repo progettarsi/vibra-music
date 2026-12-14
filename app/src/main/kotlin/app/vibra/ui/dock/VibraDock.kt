@@ -177,7 +177,9 @@ enum class DockMode { Browse, Search }
 enum class SearchPhase { Idle, Typing, Results }
 
 /** What the leading (left) dock button shows. */
+@Immutable
 sealed interface DockLeading {
+    @Immutable
     data class Profile(val avatarUrl: String?) : DockLeading
     data object Settings : DockLeading
 }

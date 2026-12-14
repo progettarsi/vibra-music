@@ -545,6 +545,7 @@ class MainActivity : ComponentActivity() {
                     remember(brandLoaderScope) {
                         app.vibra.ui.components.VibraBrandLoaderController(brandLoaderScope)
                     }
+                var coldStartBrandLoaderHandled by rememberSaveable { mutableStateOf(false) }
 
                 val haptic = LocalHapticFeedback.current
                 val (enableHapticFeedback) = rememberPreference(EnableHapticFeedbackKey, true)
@@ -591,13 +592,18 @@ class MainActivity : ComponentActivity() {
                     )
 
                 // Observe Home readiness off-composition (0 root recompositions) to gate VibraBrandLoader
-                // strictly on real loading without ever delaying instant cache starts.
-                LaunchedEffect(homeViewModel, brandLoaderController) {
-                    homeViewModel.screenState.collect { state ->
-                        brandLoaderController.onHomeReadyChanged(
-                            state !is moe.rukamori.archivetune.home.HomeScreenState.Loading,
-                        )
-                    }
+                // strictly on real loading, including Mobile VIBRA's async AlgoHomeViewModel composition.
+                LaunchedEffect(homeViewModel, homeAnchors, brandLoaderController) {
+                    kotlinx.coroutines.flow
+                        .combine(
+                            homeViewModel.screenState,
+                            homeAnchors.mobileFeedPending,
+                        ) { state, mobileFeedPending ->
+                            state !is moe.rukamori.archivetune.home.HomeScreenState.Loading && !mobileFeedPending
+                        }.distinctUntilChanged()
+                        .collect { ready ->
+                            brandLoaderController.onHomeReadyChanged(ready)
+                        }
                 }
 
                 if (shouldShowOnboarding) {
@@ -693,12 +699,16 @@ class MainActivity : ComponentActivity() {
                                         (currentState as? moe.rukamori.archivetune.home.HomeScreenState.Success)?.uiState
                                     val homeReadyNow =
                                         currentState !is moe.rukamori.archivetune.home.HomeScreenState.Loading
+                                    coldStartBrandLoaderHandled = true
                                     onboardingViewModel.complete()
                                     // Best-effort silent playback launch from preloaded For You session:
                                     // never blocks entry into Home if anonymous, empty, or offline.
                                     forYouViewModel.play(latestHomeUi, playbackFacade) {}
                                     val loaderActivated =
-                                        brandLoaderController.startOnboardingExit(homeReadyNow = homeReadyNow)
+                                        brandLoaderController.startOnboardingExit(
+                                            homeReadyNow = homeReadyNow,
+                                            reducedMotion = rootReducedMotion,
+                                        )
                                     if (loaderActivated) {
                                         onboardingLaunchTransition.cancel()
                                     } else {
@@ -743,20 +753,43 @@ class MainActivity : ComponentActivity() {
                         else -> Screens.Home.route
                     }
 
-                // Deep links, shared links, voice search and launcher shortcuts.
+                // Deep links, shared links, voice search, launcher shortcuts, and Opzione B
+                // Signature Cold-Start Flight (runs once per process/activity lifecycle — never
+                // re-triggered on rotation/config changes, ACTION_SEARCH, deep links, or backup URIs).
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
                     handleIntent(initialIntent, navController)
                     if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
-                }
 
-                // Cold-start loader gate: stays completely invisible unless Home remains loading
-                // beyond 160 ms (zero cold-start regression on cached starts).
-                LaunchedEffect(Unit) {
-                    brandLoaderController.startColdStartGate(
-                        homeReadyNow = homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading,
-                    )
+                    if (!coldStartBrandLoaderHandled) {
+                        coldStartBrandLoaderHandled = true
+                        val currentRoute = navController.currentDestination?.route
+                        val onHomeRoute =
+                            startDestination == Screens.Home.route &&
+                                (currentRoute == null || currentRoute == Screens.Home.route)
+                        val launchedIntoOverlayOrDeepLink =
+                            initialIntent != null &&
+                                (
+                                    initialIntent.action == ACTION_SEARCH ||
+                                        !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
+                                        isBackupUri(initialIntent.data) ||
+                                        initialIntent.data != null ||
+                                        initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
+                                )
+                        if (onHomeRoute && !launchedIntoOverlayOrDeepLink) {
+                            brandLoaderController.updateEnvironment(
+                                reducedMotion = rootReducedMotion,
+                                anchors = homeAnchors,
+                            )
+                            brandLoaderController.startColdStartGate(
+                                homeReadyNow =
+                                    homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading &&
+                                        !homeAnchors.mobileFeedPending.value,
+                                reducedMotion = rootReducedMotion,
+                            )
+                        }
+                    }
                 }
 
                 val appHazeState = rememberHazeState()

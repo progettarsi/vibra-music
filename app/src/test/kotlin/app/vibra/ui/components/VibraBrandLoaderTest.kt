@@ -19,45 +19,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class VibraBrandLoaderTest {
     @Test
-    fun `cold start with cache ready inside 160 ms never shows loader`() =
-        runTest {
-            val controller =
-                VibraBrandLoaderController(
-                    scope = this,
-                    coldStartGraceMs = 160L,
-                    safetyTimeoutMs = 4_500L,
-                    logoAnchorWaitMs = 350L,
-                )
-
-            // Start cold-start gate while Home is briefly restoring home_cache (~5 ms)
-            controller.startColdStartGate(homeReadyNow = false)
-            assertEquals(BrandLoaderPhase.PendingColdStart, controller.currentPhase)
-            assertFalse("PendingColdStart must never be visible or capture blur", controller.isVisible)
-
-            advanceTimeBy(20L)
-            controller.onHomeReadyChanged(ready = true)
-            runCurrent()
-
-            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
-            assertFalse(controller.isVisible)
-
-            // Advancing past the grace window must NEVER retroactively show the loader
-            advanceTimeBy(500L)
-            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
-            assertFalse(controller.isVisible)
-        }
-
-    @Test
-    fun `cold start already ready at frame 0 stays hidden immediately`() =
-        runTest {
-            val controller = VibraBrandLoaderController(scope = this)
-            controller.startColdStartGate(homeReadyNow = true)
-            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
-            assertFalse(controller.isVisible)
-        }
-
-    @Test
-    fun `uncached cold start shows loader after grace window and flies logo to Home anchor on ready`() =
+    fun `option B cold start with warm cache holds briefly then flies to Home logo without double logo`() =
         runTest {
             val anchors = VibraHomeAnchors()
             val logoRect = Rect(440f, 110f, 640f, 248f)
@@ -66,69 +28,114 @@ class VibraBrandLoaderTest {
             val controller =
                 VibraBrandLoaderController(
                     scope = this,
-                    coldStartGraceMs = 160L,
+                    coldStartMinHoldMs = 200L,
                     safetyTimeoutMs = 4_500L,
-                    logoAnchorWaitMs = 350L,
+                    logoAnchorWaitMs = 600L,
                 )
             controller.updateEnvironment(reducedMotion = false, anchors = anchors)
-            controller.startColdStartGate(homeReadyNow = false)
 
-            advanceTimeBy(159L)
-            assertEquals(BrandLoaderPhase.PendingColdStart, controller.currentPhase)
-            assertFalse(controller.isVisible)
-
-            advanceTimeBy(2L)
+            // Warm cache: Home is already ready at frame 0 -> still shows signature cold-start beat (~200 ms)
+            controller.startColdStartGate(homeReadyNow = true, reducedMotion = false)
             assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START), controller.currentPhase)
             assertTrue(controller.isVisible)
+            assertTrue("Underlying Home logo must stay hidden while loader is active", anchors.isHomeLogoHiddenByLoader)
+            assertFalse("Shared blur stays live during Showing so Home is captured cleanly", controller.isFlyingOut)
 
-            // Content settles -> transitions directly into FlyingLogo with measured logo bounds
-            controller.onHomeReadyChanged(ready = true)
+            // Still holding before 200 ms visual beat completes
+            advanceTimeBy(150L)
+            runCurrent()
+            assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START), controller.currentPhase)
+
+            // Right after 200 ms -> transitions straight into FlyingLogo with measured bounds
+            advanceTimeBy(55L)
+            runCurrent()
             assertEquals(BrandLoaderPhase.FlyingLogo(logoRect), controller.currentPhase)
             assertTrue("Shared blur must freeze while logo is flying out", controller.isFlyingOut)
+            assertTrue("Underlying Home logo stays hidden during flight", anchors.isHomeLogoHiddenByLoader)
 
+            // Atomic landing restores Home logo and unmounts overlay
             controller.onLogoFlightCompleted()
             assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
             assertFalse(controller.isVisible)
+            assertFalse("Underlying Home logo must return to alpha=1f on landing", anchors.isHomeLogoHiddenByLoader)
         }
 
     @Test
-    fun `safety timeout releases loader cleanly even if Home stays loading indefinitely`() =
+    fun `option B cold start with cache 0 waits for Home content then flies to Home anchor`() =
+        runTest {
+            val anchors = VibraHomeAnchors()
+            val logoRect = Rect(460f, 190f, 620f, 300f)
+
+            val controller =
+                VibraBrandLoaderController(
+                    scope = this,
+                    coldStartMinHoldMs = 200L,
+                    safetyTimeoutMs = 4_500L,
+                    logoAnchorWaitMs = 600L,
+                )
+            controller.updateEnvironment(reducedMotion = false, anchors = anchors)
+            controller.startColdStartGate(homeReadyNow = false, reducedMotion = false)
+
+            assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START), controller.currentPhase)
+            assertTrue(controller.isVisible)
+
+            // Past 200 ms min-hold, Home is still loading -> loader keeps looping smoothly
+            advanceTimeBy(800L)
+            runCurrent()
+            assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START), controller.currentPhase)
+
+            // Home finishes loading before anchor arrives -> awaits anchor, then flies
+            controller.onHomeReadyChanged(ready = true)
+            assertTrue(controller.currentPhase is BrandLoaderPhase.AwaitingLogoTarget)
+
+            advanceTimeBy(50L)
+            anchors.updateHomeLogo(logoRect)
+            runCurrent()
+            assertEquals(BrandLoaderPhase.FlyingLogo(logoRect), controller.currentPhase)
+
+            controller.onLogoFlightCompleted()
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
+        }
+
+    @Test
+    fun `safety timeout 4_5s releases loader cleanly even if Home stays loading indefinitely`() =
         runTest {
             val anchors = VibraHomeAnchors()
             val controller =
                 VibraBrandLoaderController(
                     scope = this,
-                    coldStartGraceMs = 160L,
+                    coldStartMinHoldMs = 200L,
                     safetyTimeoutMs = 4_500L,
-                    logoAnchorWaitMs = 350L,
+                    logoAnchorWaitMs = 600L,
                 )
             controller.updateEnvironment(reducedMotion = false, anchors = anchors)
 
-            // Onboarding exit when Home is not yet ready -> shows immediately
-            val shown = controller.startOnboardingExit(homeReadyNow = false)
+            val shown = controller.startOnboardingExit(homeReadyNow = false, reducedMotion = false)
             assertTrue(shown)
             assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.ONBOARDING_EXIT), controller.currentPhase)
 
-            // Stalls for 4.5 s -> safety timeout fires, awaits logo anchor (350 ms), then fades out
+            // Stalls for 4.5 s -> safety timeout fires, awaits logo anchor (600 ms), then fades out
             advanceTimeBy(4_500L)
             runCurrent()
             assertTrue(controller.currentPhase is BrandLoaderPhase.AwaitingLogoTarget)
 
-            advanceTimeBy(350L)
+            advanceTimeBy(600L)
             runCurrent()
             assertEquals(BrandLoaderPhase.DismissingFade, controller.currentPhase)
 
             controller.onFadeDismissCompleted()
             assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
         }
 
     @Test
-    fun `reducedMotion and LITE disable live blur, disable mesh animation, and dismiss via direct fade`() =
+    fun `reducedMotion bypasses cold start immediately and LITE disables live blur and mesh loop`() =
         runTest {
             val litePolicy = VibraBrandLoaderDefaults.resolveRenderPolicy(VibraRenderMode.LITE, reducedMotion = false)
             assertFalse("LITE mode must never run live blur", litePolicy.usesLiveBlur)
             assertFalse("LITE mode must never run mesh animation loop", litePolicy.usesMeshAnimation)
-            assertTrue(litePolicy.usesLogoFlight)
+            assertTrue("LITE mode keeps pure graphicsLayer logo flight", litePolicy.usesLogoFlight)
 
             val reducedPolicy = VibraBrandLoaderDefaults.resolveRenderPolicy(VibraRenderMode.FULL, reducedMotion = true)
             assertFalse("ReducedMotion must disable live blur", reducedPolicy.usesLiveBlur)
@@ -140,16 +147,105 @@ class VibraBrandLoaderTest {
             assertTrue(fullPolicy.usesMeshAnimation)
             assertTrue(fullPolicy.usesLogoFlight)
 
-            // Verify ReducedMotion skips AwaitingLogoTarget / FlyingLogo and jumps straight to DismissingFade
+            // ReducedMotion bypasses cold start immediately (zero loop, zero flight, Home logo stays visible)
             val anchors = VibraHomeAnchors().apply { updateHomeLogo(Rect(10f, 10f, 110f, 80f)) }
             val controller = VibraBrandLoaderController(scope = this)
             controller.updateEnvironment(reducedMotion = true, anchors = anchors)
-            controller.startOnboardingExit(homeReadyNow = false)
-            assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.ONBOARDING_EXIT), controller.currentPhase)
-
-            controller.onHomeReadyChanged(ready = true)
-            assertEquals(BrandLoaderPhase.DismissingFade, controller.currentPhase)
-            controller.onFadeDismissCompleted()
+            controller.startColdStartGate(homeReadyNow = false, reducedMotion = true)
             assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(controller.isVisible)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
+
+            // Onboarding exit in ReducedMotion also bypasses immediately
+            val shown = controller.startOnboardingExit(homeReadyNow = false, reducedMotion = true)
+            assertFalse(shown)
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+        }
+
+    @Test
+    fun `toggling reducedMotion mid-flight and forceHide always restore underlying Home logo`() =
+        runTest {
+            val anchors = VibraHomeAnchors().apply { updateHomeLogo(Rect(440f, 110f, 640f, 248f)) }
+            val controller = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 200L)
+            controller.updateEnvironment(reducedMotion = false, anchors = anchors)
+            controller.startColdStartGate(homeReadyNow = true, reducedMotion = false)
+
+            advanceTimeBy(205L)
+            runCurrent()
+            assertTrue(controller.currentPhase is BrandLoaderPhase.FlyingLogo)
+            assertTrue(anchors.isHomeLogoHiddenByLoader)
+
+            // Mid-flight reducedMotion toggle immediately hides overlay and restores Home logo
+            controller.updateEnvironment(reducedMotion = true, anchors = anchors)
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
+
+            // Safety-net forceHide (e.g. unexpected overlay dispose during Showing/FlyingLogo)
+            val secondController = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 200L)
+            secondController.updateEnvironment(reducedMotion = false, anchors = anchors)
+            secondController.startColdStartGate(homeReadyNow = false, reducedMotion = false)
+            assertTrue(anchors.isHomeLogoHiddenByLoader)
+
+            secondController.forceHide()
+            assertEquals(BrandLoaderPhase.Hidden, secondController.currentPhase)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
+        }
+
+    @Test
+    fun `missing anchors fall back to fade and swapping anchors resets previous hidden flag`() =
+        runTest {
+            // Null anchors -> immediate DismissingFade after hold (never hangs)
+            val noAnchorController = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 200L)
+            noAnchorController.updateEnvironment(reducedMotion = false, anchors = null)
+            noAnchorController.startColdStartGate(homeReadyNow = true, reducedMotion = false)
+            advanceTimeBy(205L)
+            runCurrent()
+            assertEquals(BrandLoaderPhase.DismissingFade, noAnchorController.currentPhase)
+            noAnchorController.onFadeDismissCompleted()
+            assertEquals(BrandLoaderPhase.Hidden, noAnchorController.currentPhase)
+
+            // Swapping anchors clears old anchor's hidden flag and applies it to the new anchor
+            val oldAnchors = VibraHomeAnchors()
+            val newAnchors = VibraHomeAnchors()
+            val swapController = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 200L)
+            swapController.updateEnvironment(reducedMotion = false, anchors = oldAnchors)
+            swapController.startColdStartGate(homeReadyNow = false, reducedMotion = false)
+            assertTrue(oldAnchors.isHomeLogoHiddenByLoader)
+
+            swapController.updateEnvironment(reducedMotion = false, anchors = newAnchors)
+            assertFalse("Old anchors must release hidden logo flag on swap", oldAnchors.isHomeLogoHiddenByLoader)
+            assertTrue("New anchors must inherit hidden logo flag while loader is visible", newAnchors.isHomeLogoHiddenByLoader)
+
+            swapController.forceHide()
+            assertFalse(newAnchors.isHomeLogoHiddenByLoader)
+        }
+
+    @Test
+    fun `mobileFeedPending holds warm cold-start flight until composedFeed publishes`() =
+        runTest {
+            val anchors = VibraHomeAnchors().apply { updateHomeLogo(Rect(440f, 110f, 640f, 248f)) }
+            val controller = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 200L)
+            controller.updateEnvironment(reducedMotion = false, anchors = anchors)
+
+            // HomeViewModel emitted Success, but Mobile VIBRA's AlgoHomeViewModel is still composing
+            anchors.setMobileFeedPending(true)
+            assertTrue(anchors.mobileFeedPending.value)
+            controller.startColdStartGate(homeReadyNow = !anchors.mobileFeedPending.value, reducedMotion = false)
+
+            advanceTimeBy(350L)
+            runCurrent()
+            assertEquals(
+                "Loader must stay in Showing while Mobile composedFeed is still pending",
+                BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START),
+                controller.currentPhase,
+            )
+
+            anchors.setMobileFeedPending(false)
+            controller.onHomeReadyChanged(ready = !anchors.mobileFeedPending.value)
+            assertTrue(controller.currentPhase is BrandLoaderPhase.FlyingLogo)
+
+            controller.onLogoFlightCompleted()
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
         }
 }

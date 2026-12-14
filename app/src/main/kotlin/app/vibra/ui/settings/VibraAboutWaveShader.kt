@@ -91,7 +91,11 @@ internal fun VibraShaderWaveHero(
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = rememberVibraHaptics()
-    val animationsDisabled = rememberReducedMotion()
+    val animationsDisabled =
+        rememberReducedMotion() ||
+            !app.vibra.ui.components.LocalChromeBlurEnabled.current ||
+            app.vibra.ui.components.LocalSharedBlurFrozen.current ||
+            !app.vibra.ui.motion.LocalAmbientMotion.current
     val tapBounceSpec = VibraMotion.press<Float>()
     val scope = rememberCoroutineScope()
     val waveCd = stringResource(R.string.app_name)

@@ -247,23 +247,33 @@ fun VibraPullToRefresh(
     }
     val latestRelease by rememberUpdatedState(release)
     val pullProvider = remember(travel) { { travel.value.coerceIn(0f, VibraHeroZoom.MaxPull) } }
-    val logo =
-        RefreshLogoState(
-            isRefreshing = shown,
-            pull = pullProvider,
-            drain = {
+    val latestRefreshing = rememberUpdatedState(refreshing)
+    val drainProvider =
+        remember(travel, flash) {
+            {
                 when {
-                    refreshing || holdDrain -> 1f
+                    latestRefreshing.value || holdDrain -> 1f
                     // Under the flash the wave is already full again, while the stock state
                     // eases back on its own; a new pull takes over once the finger is followed.
                     !following && (flash.value > 0f || flash.isRunning) -> 0f
                     else -> travel.value.coerceIn(0f, 1f)
                 }
-            },
-            liquid = { liquid.value },
-            liquidClockMs = { liquidClockMs },
-            flash = { flash.value },
-        )
+            }
+        }
+    val liquidProvider = remember(liquid) { { liquid.value } }
+    val liquidClockProvider = remember { { liquidClockMs } }
+    val flashProvider = remember(flash) { { flash.value } }
+    val logo =
+        remember(shown, pullProvider, drainProvider, liquidProvider, liquidClockProvider, flashProvider) {
+            RefreshLogoState(
+                isRefreshing = shown,
+                pull = pullProvider,
+                drain = drainProvider,
+                liquid = liquidProvider,
+                liquidClockMs = liquidClockProvider,
+                flash = flashProvider,
+            )
+        }
 
     PullToRefreshBox(
         isRefreshing = shown,
@@ -547,6 +557,7 @@ fun Modifier.vibraElasticOverscrollPointerWatcher(state: VibraElasticOverscrollS
  * @property liquidClockMs the liquid's own clock.
  * @property flash white glow on completion, 0..1.
  */
+@androidx.compose.runtime.Stable
 class RefreshLogoState(
     val isRefreshing: Boolean,
     val pull: () -> Float,

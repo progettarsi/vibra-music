@@ -443,12 +443,11 @@ fun VibraPlayerSheet(
     val crossfadeFrame = rememberCoverCrossfade(metadata.thumbnailUrl, coverHandoff, backdropBaker)
     val coverCrossfade = crossfadeFrame.state
     val fadingUrl = crossfadeFrame.fadingUrl
-    val visualBackdropUrl =
-        if (fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f) {
-            fadingUrl
-        } else {
-            metadata.thumbnailUrl
+    val useFadingBackdrop by
+        remember(fadingUrl, coverCrossfade) {
+            derivedStateOf { fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f }
         }
+    val visualBackdropUrl = if (useFadingBackdrop && fadingUrl != null) fadingUrl else metadata.thumbnailUrl
     val detailPalette = rememberMediaDetailPalette(visualBackdropUrl, tintStrength = 0.62f)
     val effectiveBackdropColor =
         rememberCoverCrop(visualBackdropUrl)?.plainBottom?.takeIf { it.weight > 0.35f }?.color
@@ -523,6 +522,13 @@ fun VibraPlayerSheet(
     // Transport, Bottom Row, Lyrics) samples ONE downscaled GPU texture (0 cost when parked or static).
     val playerHazeState = rememberHazeState()
     val playerSharedBlur = rememberVibraSharedBlurLayer("PlayerBackdrop", minCaptureIntervalMs = 32L)
+    LaunchedEffect(playerSharedBlur, sheet) {
+        snapshotFlow { sheet.isOpenOrOpening }
+            .distinctUntilChanged()
+            .collect { open ->
+                if (!open) playerSharedBlur.discard()
+            }
+    }
     val playerBlurStack = remember(effectiveBackdropColor) { VibraBlurStackContext(backgroundColor = effectiveBackdropColor) }
 
     // Bright covers (a white sleeve) flip the free ink — title, artists, times — to near-black so
@@ -1398,57 +1404,50 @@ fun VibraPlayerSheet(
             }
 
             // ── Persistent unified TopBar across Player, Queue, and Lyrics ──────────────────
-            // Left button morphs continuously from the down-arrow circle into `< Back` pill while
-            // rotating 90°; the right `⋯` button stays stationary with contextual screen options.
-            val topBarEdgeBlur =
-                rememberQuantizedEdgeBlur {
-                    val queueFrac = if (queueSheet.isOpenOrOpening) queueTopEdgeFraction.floatValue * queueProgress() else 0f
-                    val lyricsFrac = if (lyricsVisible || lyricsComposed) lyricsTopEdgeFraction.floatValue * lyrics() else 0f
-                    maxOf(queueFrac, lyricsFrac)
-                }
-            ProvideVibraBlurStack(addedBlur = topBarEdgeBlur) {
-                PlayerUnifiedTopBar(
-                    contentAlpha = { 1f },
-                    lyricsProgress = lyrics,
-                    queueProgress = queueProgress,
-                    lyricsVisible = lyricsVisible,
-                    queueOpen = queueSheet.isOpenOrOpening,
-                    trackTitle = metadata.title,
-                    trackArtworkUrl = metadata.thumbnailUrl,
-                    onLeftClick = {
-                        when {
-                            lyricsVisible -> lyricsVisible = false
-                            queueSheet.isOpenOrOpening -> queueSheet.collapse()
-                            else -> sheet.collapse()
-                        }
-                    },
-                    onMoreClick = {
-                        if (lyricsVisible) {
-                            (lyricsMoreAction ?: showPlayerMenu)()
-                        } else {
-                            showPlayerMenu()
-                        }
-                    },
-                    moreButtonModifier = moreMorphTrigger.triggerModifier,
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .vibraUnboundedBlurLayer(bleed = blurBleedFor(TimerBlur)) {
-                                val pose =
-                                    PlayerTransitionMath.topBarPose(
-                                        progress = sheet.progress,
-                                        containerTopPx = containerBounds().top,
-                                        statusTopPx = statusTopPx,
-                                    )
-                                transformOrigin = TransformOrigin(0.5f, 0f)
-                                alpha = pose.alpha
-                                scaleX = pose.scale
-                                scaleY = pose.scale
-                                translationY = pose.translationYPx
-                                renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
-                            },
-                )
-            }
+            // Isolated into its own recomposition scope so Queue/Lyrics scroll edge-blur steps
+            // never recompose the full VibraPlayerSheet tree.
+            PlayerUnifiedTopBarHost(
+                queueEdgeFraction = { if (queueSheet.isOpenOrOpening) queueTopEdgeFraction.floatValue * queueProgress() else 0f },
+                lyricsEdgeFraction = { if (lyricsVisible || lyricsComposed) lyricsTopEdgeFraction.floatValue * lyrics() else 0f },
+                lyricsProgress = lyrics,
+                queueProgress = queueProgress,
+                lyricsVisible = lyricsVisible,
+                queueOpen = queueSheet.isOpenOrOpening,
+                trackTitle = metadata.title,
+                trackArtworkUrl = metadata.thumbnailUrl,
+                onLeftClick = {
+                    when {
+                        lyricsVisible -> lyricsVisible = false
+                        queueSheet.isOpenOrOpening -> queueSheet.collapse()
+                        else -> sheet.collapse()
+                    }
+                },
+                onMoreClick = {
+                    if (lyricsVisible) {
+                        (lyricsMoreAction ?: showPlayerMenu)()
+                    } else {
+                        showPlayerMenu()
+                    }
+                },
+                moreButtonModifier = moreMorphTrigger.triggerModifier,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .vibraUnboundedBlurLayer(bleed = blurBleedFor(TimerBlur)) {
+                            val pose =
+                                PlayerTransitionMath.topBarPose(
+                                    progress = sheet.progress,
+                                    containerTopPx = containerBounds().top,
+                                    statusTopPx = statusTopPx,
+                                )
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            alpha = pose.alpha
+                            scaleX = pose.scale
+                            scaleY = pose.scale
+                            translationY = pose.translationYPx
+                            renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
+                        },
+            )
             } // end unified clipped Player container
 
             // ── Sleep timer: its button grows into the panel, over a softened, lightly dimmed player ──
@@ -1523,6 +1522,42 @@ private class SlotGeometry {
         val child = slot?.takeIf { it.isAttached } ?: return null
         // La maschera animata dei controlli non deve ridimensionare le coordinate canoniche.
         return parent.localBoundingBoxOf(child, clipBounds = false)
+    }
+}
+
+@Composable
+private fun PlayerUnifiedTopBarHost(
+    queueEdgeFraction: () -> Float,
+    lyricsEdgeFraction: () -> Float,
+    lyricsProgress: () -> Float,
+    queueProgress: () -> Float,
+    lyricsVisible: Boolean,
+    queueOpen: Boolean,
+    trackTitle: String,
+    trackArtworkUrl: String?,
+    onLeftClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    moreButtonModifier: Modifier,
+    modifier: Modifier = Modifier,
+) {
+    val topBarEdgeBlur =
+        rememberQuantizedEdgeBlur {
+            maxOf(queueEdgeFraction(), lyricsEdgeFraction())
+        }
+    ProvideVibraBlurStack(addedBlur = topBarEdgeBlur) {
+        PlayerUnifiedTopBar(
+            contentAlpha = { 1f },
+            lyricsProgress = lyricsProgress,
+            queueProgress = queueProgress,
+            lyricsVisible = lyricsVisible,
+            queueOpen = queueOpen,
+            trackTitle = trackTitle,
+            trackArtworkUrl = trackArtworkUrl,
+            onLeftClick = onLeftClick,
+            onMoreClick = onMoreClick,
+            moreButtonModifier = moreButtonModifier,
+            modifier = modifier,
+        )
     }
 }
 
@@ -1747,6 +1782,7 @@ private fun FlyingCover(
         ) {
             // A track without artwork (often a local file) shows the themed placeholder, not
             // an empty backdrop.
+            val isFullRenderMode = app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
             if (url == null) app.vibra.ui.components.ArtworkPlaceholder(R.drawable.music_note)
             listOfNotNull(url, fadingUrl?.takeIf { it != url }).forEach { layerUrl ->
                 key(layerUrl) {
@@ -1765,8 +1801,8 @@ private fun FlyingCover(
                                     Modifier.graphicsLayer {
                                         val a = fadingAlpha()
                                         alpha = a
-                                        val radius = (1f - a) * CrossfadeBlur.toPx()
-                                        renderEffect = cachedClampedBlurEffect(radius)
+                                        val radius = if (isFullRenderMode) (1f - a) * CrossfadeBlur.toPx() else 0f
+                                        renderEffect = if (radius > 0.5f) cachedClampedBlurEffect(radius) else null
                                     }
                                 } else {
                                     Modifier

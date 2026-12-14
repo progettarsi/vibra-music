@@ -274,8 +274,20 @@ internal fun VibraClassicHome(
         }
 
     // 2×3 Quick Picks: chip-reactive and resilient across local/remote/Spotify-only accounts
+    // Keyed strictly on data fields (never ui.isLoadingMore / ui.isRefreshing) so pagination/refresh
+    // flags never recompute Quick Picks or deduplicated shelves.
     val quickPickItems =
-        remember(ui, algoPlan.blendedShelves, actions, onOpenSpotify) {
+        remember(
+            ui?.speedDialItems,
+            ui?.quickPicks,
+            ui?.remoteQuickPicks,
+            ui?.keepListening,
+            ui?.selectedChip,
+            ui?.homePage,
+            algoPlan.blendedShelves,
+            actions,
+            onOpenSpotify,
+        ) {
             buildClassicQuickPickItems(
                 ui = ui,
                 blendedShelves = algoPlan.blendedShelves,
@@ -328,7 +340,12 @@ internal fun VibraClassicHome(
     // Unified, normalized & deduplicated Classic Home carousel sections
     val classicSections =
         remember(
-            ui,
+            ui?.homePage,
+            ui?.selectedChip,
+            ui?.communitySection,
+            ui?.similarRecommendations,
+            ui?.forgottenFavorites,
+            ui?.accountPlaylists,
             keepListeningEntries,
             madeForYouEntries,
             algoPlan.blendedShelves,
@@ -562,9 +579,16 @@ internal fun VibraClassicHome(
                                 width = 46.dp,
                                 height = 32.dp,
                                 modifier =
-                                    Modifier.onGloballyPositioned { coords ->
-                                        homeAnchors?.updateHomeLogo(coords.boundsInRoot())
-                                    },
+                                    Modifier
+                                        .graphicsLayer {
+                                            alpha = if (homeAnchors?.isHomeLogoHiddenByLoader == true) 0f else 1f
+                                        }.onGloballyPositioned { coords ->
+                                            if ((listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) ||
+                                                homeAnchors?.homeLogoBounds == null
+                                            ) {
+                                                homeAnchors?.updateHomeLogo(coords.boundsInRoot())
+                                            }
+                                        },
                             )
                         }
                     }

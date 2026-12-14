@@ -389,7 +389,8 @@ fun ArtworkAtmosphere(
                 }
             },
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && url != null && textureAlpha > 0f) {
+        val isFullRender = rememberVibraRenderMode() == VibraRenderMode.FULL
+        if (isFullRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && url != null && textureAlpha > 0f) {
             VibraArtwork(
                 url = url,
                 shape = RectangleShape,

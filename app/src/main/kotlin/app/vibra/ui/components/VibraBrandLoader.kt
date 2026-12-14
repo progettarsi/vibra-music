@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +36,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,11 +59,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Reason why [VibraBrandLoaderController] activated the glass/mesh overlay. */
 enum class BrandLoaderReason {
-    /** Cold start stayed uncached/loading past [VibraBrandLoaderDefaults.COLD_START_GRACE_MS]. */
+    /** Signature cold-start entrance choreography (Opzione B). */
     COLD_START,
 
     /** User finished Onboarding while Home has not yet published its first useful content. */
@@ -68,14 +74,8 @@ enum class BrandLoaderReason {
 
 /** Deterministic lifecycle phases of [VibraBrandLoaderController]. */
 sealed interface BrandLoaderPhase {
-    /** Not visible; zero composables, zero blur capture, zero cold-start overhead. */
+    /** Not visible; zero composables, zero blur capture, zero overhead. */
     data object Hidden : BrandLoaderPhase
-
-    /**
-     * Silent cold-start grace window (`<= 160 ms`). If Home cache/content becomes ready before
-     * this window elapses, transitions straight back to [Hidden] without ever showing the loader.
-     */
-    data object PendingColdStart : BrandLoaderPhase
 
     /** Overlay visible (glass/mesh + central faux-3D glass VIBRA logo). */
     data class Showing(val reason: BrandLoaderReason) : BrandLoaderPhase
@@ -98,14 +98,18 @@ data class VibraBrandLoaderRenderPolicy(
 )
 
 object VibraBrandLoaderDefaults {
-    /** Cold-start grace window: instant cache hits (`~5 ms`) NEVER trigger the loader. */
-    const val COLD_START_GRACE_MS: Long = 160L
+    /**
+     * Signature cold-start visual hold (`~200 ms`): gives a crisp, readable frosted glass
+     * beat (and guarantees `modalBackdropBlur` captures Home cleanly) before launching the flight
+     * onto the top Home logo even on warm cache hits, without adding long splash waits.
+     */
+    const val COLD_START_MIN_HOLD_MS: Long = 200L
 
     /** Hard upper bound guaranteeing the loader can never remain stuck on network stalls. */
     const val MAX_SAFETY_TIMEOUT_MS: Long = 4_500L
 
     /** Bounded wait for the Home header logo anchor before falling back to fade dismissal. */
-    const val LOGO_ANCHOR_WAIT_MS: Long = 350L
+    const val LOGO_ANCHOR_WAIT_MS: Long = 600L
 
     fun resolveRenderPolicy(
         renderMode: VibraRenderMode,
@@ -119,19 +123,23 @@ object VibraBrandLoaderDefaults {
 }
 
 /**
- * Reusable, JVM-testable state machine governing [VibraBrandLoaderOverlay].
+ * Reusable, JVM-testable state machine governing [VibraBrandLoaderOverlay] (Opzione B — Signature
+ * Cold-Start Flight).
  *
- * Non-negotiable fast-start invariant:
- * - Never injects artificial splash delays.
- * - On cold start, stays invisible during [coldStartGraceMs] (`160 ms`); if `home_cache` or Home
- *   content becomes ready inside that window, the loader is NEVER shown.
- * - On onboarding exit, shows immediately ONLY if Home has not yet produced useful content.
- * - Enforces [safetyTimeoutMs] (`4.5 s`) so network errors or slow responses never trap the user.
+ * - On cold start (when `!reducedMotion`), ALWAYS shows the centered frosted faux-3D glass VIBRA
+ *   logo over subtle Noir mesh + blurred Home for at least [coldStartMinHoldMs] (`200 ms`), then
+ *   flies & scales smoothly (`~400 ms`, pure `graphicsLayer`) onto Home's top `VibraLogoMark`.
+ * - If Home is still loading (cache 0 / slow network / onboarding exit), holds the soft mesh loop
+ *   until Home publishes content (bounded by [safetyTimeoutMs] = `4.5 s`), then executes the exact
+ *   same flight onto Home's top logo.
+ * - In `ReducedMotion`, bypasses immediately (`Hidden`, zero loop, zero flight).
+ * - Suppresses Home's underlying `VibraLogoMark` (`alpha = 0f` in `graphicsLayer`) while visible
+ *   or flying and restores it atomically at landing for a 1:1 handoff with zero double logo.
  */
 @Stable
 class VibraBrandLoaderController(
     private val scope: CoroutineScope,
-    private val coldStartGraceMs: Long = VibraBrandLoaderDefaults.COLD_START_GRACE_MS,
+    private val coldStartMinHoldMs: Long = VibraBrandLoaderDefaults.COLD_START_MIN_HOLD_MS,
     private val safetyTimeoutMs: Long = VibraBrandLoaderDefaults.MAX_SAFETY_TIMEOUT_MS,
     private val logoAnchorWaitMs: Long = VibraBrandLoaderDefaults.LOGO_ANCHOR_WAIT_MS,
 ) {
@@ -141,11 +149,12 @@ class VibraBrandLoaderController(
     var currentPhase by mutableStateOf<BrandLoaderPhase>(BrandLoaderPhase.Hidden)
         private set
 
-    private var graceJob: Job? = null
+    private var minHoldJob: Job? = null
     private var safetyJob: Job? = null
     private var anchorWaitJob: Job? = null
     private var coldStartHandled = false
     private var homeReady = false
+    private var minHoldElapsed = true
     private var reducedMotionEnabled = false
     private var anchorsRef: VibraHomeAnchors? = null
 
@@ -158,9 +167,7 @@ class VibraBrandLoaderController(
                 is BrandLoaderPhase.FlyingLogo,
                 BrandLoaderPhase.DismissingFade,
                 -> true
-                BrandLoaderPhase.Hidden,
-                BrandLoaderPhase.PendingColdStart,
-                -> false
+                BrandLoaderPhase.Hidden -> false
             }
 
     /** True once the overlay starts exiting so the shared blur layer freezes (0 ms/frame). */
@@ -173,6 +180,7 @@ class VibraBrandLoaderController(
     private fun setPhase(next: BrandLoaderPhase) {
         currentPhase = next
         _phase.value = next
+        anchorsRef?.setHomeLogoHiddenByLoader(next != BrandLoaderPhase.Hidden)
     }
 
     fun updateEnvironment(
@@ -180,45 +188,58 @@ class VibraBrandLoaderController(
         anchors: VibraHomeAnchors?,
     ) {
         reducedMotionEnabled = reducedMotion
-        anchorsRef = anchors
+        if (anchorsRef !== anchors) {
+            anchorsRef?.setHomeLogoHiddenByLoader(false)
+            anchorsRef = anchors
+        }
+        anchorsRef?.setHomeLogoHiddenByLoader(isVisible)
+        if (reducedMotion && isVisible && currentPhase !is BrandLoaderPhase.DismissingFade) {
+            cancelTimers()
+            setPhase(BrandLoaderPhase.Hidden)
+        }
     }
 
     /**
      * Called once when the app enters the Home shell on cold start (i.e. onboarding already done).
-     * If [homeReadyNow] is true, the loader stays [BrandLoaderPhase.Hidden].
+     *
+     * Opzione B:
+     * - Bypass immediately when [reducedMotionEnabled] is `true`.
+     * - Otherwise always show the signature frosted glass logo for at least [coldStartMinHoldMs]
+     *   (`200 ms`) while Home settles, then fly seamlessly onto Home's top `VibraLogoMark`.
      */
-    fun startColdStartGate(homeReadyNow: Boolean) {
+    fun startColdStartGate(
+        homeReadyNow: Boolean,
+        reducedMotion: Boolean = reducedMotionEnabled,
+    ) {
         if (coldStartHandled) return
         coldStartHandled = true
+        reducedMotionEnabled = reducedMotion
         homeReady = homeReadyNow
-        if (homeReadyNow) {
+        if (reducedMotionEnabled) {
+            cancelTimers()
             setPhase(BrandLoaderPhase.Hidden)
             return
         }
-        cancelTimers()
-        setPhase(BrandLoaderPhase.PendingColdStart)
-        graceJob =
-            scope.launch {
-                delay(coldStartGraceMs)
-                if (!homeReady && currentPhase == BrandLoaderPhase.PendingColdStart) {
-                    enterShowing(BrandLoaderReason.COLD_START)
-                }
-            }
+        enterShowing(BrandLoaderReason.COLD_START, minHoldMs = coldStartMinHoldMs)
     }
 
     /**
      * Called when exiting Onboarding (`▶ Let's go`). Shows the loader immediately ONLY if Home
-     * still has no useful content ready; otherwise remains [BrandLoaderPhase.Hidden].
+     * still has no useful content ready (and `!reducedMotion`); otherwise remains [BrandLoaderPhase.Hidden].
      */
-    fun startOnboardingExit(homeReadyNow: Boolean): Boolean {
+    fun startOnboardingExit(
+        homeReadyNow: Boolean,
+        reducedMotion: Boolean = reducedMotionEnabled,
+    ): Boolean {
         coldStartHandled = true
+        reducedMotionEnabled = reducedMotion
         homeReady = homeReadyNow
-        if (homeReadyNow) {
+        if (homeReadyNow || reducedMotionEnabled) {
             cancelTimers()
             setPhase(BrandLoaderPhase.Hidden)
             return false
         }
-        enterShowing(BrandLoaderReason.ONBOARDING_EXIT)
+        enterShowing(BrandLoaderReason.ONBOARDING_EXIT, minHoldMs = coldStartMinHoldMs)
         return true
     }
 
@@ -228,12 +249,11 @@ class VibraBrandLoaderController(
         if (!ready) return
         when (val p = currentPhase) {
             BrandLoaderPhase.Hidden -> Unit
-            BrandLoaderPhase.PendingColdStart -> {
-                // Fast cache hit inside grace window: cancel silently without ever showing!
-                cancelTimers()
-                setPhase(BrandLoaderPhase.Hidden)
+            is BrandLoaderPhase.Showing -> {
+                if (minHoldElapsed) {
+                    beginRelease(p.reason)
+                }
             }
-            is BrandLoaderPhase.Showing -> beginRelease(p.reason)
             is BrandLoaderPhase.AwaitingLogoTarget,
             is BrandLoaderPhase.FlyingLogo,
             BrandLoaderPhase.DismissingFade,
@@ -255,9 +275,38 @@ class VibraBrandLoaderController(
         }
     }
 
-    private fun enterShowing(reason: BrandLoaderReason) {
+    /**
+     * Safety-net dismissal called when [VibraBrandLoaderOverlay] leaves composition unexpectedly
+     * (e.g., shell unmount or onboarding reset mid-flight) so Home's underlying logo can never
+     * remain trapped invisible (`alpha = 0f`) and timers are always cancelled.
+     */
+    fun forceHide() {
         cancelTimers()
+        if (currentPhase != BrandLoaderPhase.Hidden) {
+            setPhase(BrandLoaderPhase.Hidden)
+        } else {
+            anchorsRef?.setHomeLogoHiddenByLoader(false)
+        }
+    }
+
+    private fun enterShowing(
+        reason: BrandLoaderReason,
+        minHoldMs: Long,
+    ) {
+        cancelTimers()
+        minHoldElapsed = minHoldMs <= 0L
         setPhase(BrandLoaderPhase.Showing(reason))
+        if (minHoldMs > 0L) {
+            minHoldJob =
+                scope.launch {
+                    delay(minHoldMs)
+                    minHoldElapsed = true
+                    val p = currentPhase
+                    if (homeReady && p is BrandLoaderPhase.Showing) {
+                        beginRelease(p.reason)
+                    }
+                }
+        }
         safetyJob =
             scope.launch {
                 delay(safetyTimeoutMs)
@@ -269,8 +318,10 @@ class VibraBrandLoaderController(
     }
 
     private fun beginRelease(reason: BrandLoaderReason) {
-        graceJob?.cancel()
+        minHoldJob?.cancel()
+        minHoldJob = null
         safetyJob?.cancel()
+        safetyJob = null
         if (reducedMotionEnabled) {
             setPhase(BrandLoaderPhase.DismissingFade)
             return
@@ -300,8 +351,8 @@ class VibraBrandLoaderController(
     }
 
     private fun cancelTimers() {
-        graceJob?.cancel()
-        graceJob = null
+        minHoldJob?.cancel()
+        minHoldJob = null
         safetyJob?.cancel()
         safetyJob = null
         anchorWaitJob?.cancel()
@@ -317,7 +368,8 @@ class VibraBrandLoaderController(
  *   FBOs, frozen during exit flight) + slow monochrome/neutral drifting mesh blobs cached in
  *   `drawWithCache`.
  * - `VibraRenderMode.LITE`: **zero live blur, zero RenderEffect, zero AGSL**, static scrim + static
- *   monochrome mesh + zero Choreographer frame loop.
+ *   monochrome mesh + pure `graphicsLayer` logo flight.
+ * - `ReducedMotion`: bypassed immediately (`Hidden`, zero loop, zero flight).
  */
 @Composable
 fun VibraBrandLoaderOverlay(
@@ -325,7 +377,15 @@ fun VibraBrandLoaderOverlay(
     modifier: Modifier = Modifier,
 ) {
     val phase = controller.currentPhase
-    if (phase is BrandLoaderPhase.Hidden || phase is BrandLoaderPhase.PendingColdStart) return
+    if (phase is BrandLoaderPhase.Hidden) return
+
+    DisposableEffect(controller) {
+        onDispose {
+            if (controller.isVisible) {
+                controller.forceHide()
+            }
+        }
+    }
 
     val renderMode = rememberVibraRenderMode()
     val reducedMotion = rememberReducedMotion()
@@ -338,9 +398,18 @@ fun VibraBrandLoaderOverlay(
     val density = LocalDensity.current
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var overlayBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     val flightProgress = remember(phase) { Animatable(0f) }
     val fadeOutAlpha = remember(phase) { Animatable(1f) }
     val meshClock = remember { mutableFloatStateOf(0f) }
+    val flightStartScale =
+        remember(phase) {
+            if (phase is BrandLoaderPhase.FlyingLogo && policy.usesMeshAnimation) {
+                1f + 0.025f * sin(meshClock.floatValue * 1.9f)
+            } else {
+                1f
+            }
+        }
 
     // Slow ambient drift ONLY in FULL + !reducedMotion while loader is waiting (0 wakeups in LITE/ReducedMotion).
     val animateMesh =
@@ -363,8 +432,14 @@ fun VibraBrandLoaderOverlay(
             is BrandLoaderPhase.FlyingLogo -> {
                 flightProgress.snapTo(0f)
                 fadeOutAlpha.snapTo(1f)
-                flightProgress.animateTo(1f, VibraMotion.expandSpec(reducedMotion))
-                fadeOutAlpha.animateTo(0f, VibraMotion.fadeFastSpec(reducedMotion))
+                if (overlayBoundsInRoot.isEmpty && containerSize == IntSize.Zero) {
+                    withTimeoutOrNull(120L) {
+                        snapshotFlow { !overlayBoundsInRoot.isEmpty || containerSize != IntSize.Zero }.first { it }
+                    }
+                }
+                flightProgress.animateTo(1f, VibraMotion.brandLoaderFlightSpec(reducedMotion))
+                // Atomic 1:1 landing: logo is already solid Accent at exact target bounds & backdrop
+                // has dissolved to 0f, so unmounting restores Home's VibraLogoMark on the exact pixel.
                 controller.onLogoFlightCompleted()
             }
             BrandLoaderPhase.DismissingFade -> {
@@ -404,6 +479,12 @@ fun VibraBrandLoaderOverlay(
                 .fillMaxSize()
                 .zIndex(9f)
                 .onSizeChanged { containerSize = it }
+                .onGloballyPositioned { coords ->
+                    val rect = coords.boundsInRoot()
+                    if (!rect.isEmpty && rect != overlayBoundsInRoot) {
+                        overlayBoundsInRoot = rect
+                    }
+                }
                 .clearAndSetSemantics {},
     ) {
         // Layer 1: Underlay blur (FULL) or clean dark scrim (LITE) + cached atmospheric Noir mesh
@@ -414,7 +495,7 @@ fun VibraBrandLoaderOverlay(
                     .graphicsLayer {
                         val backdropFade =
                             when (phase) {
-                                is BrandLoaderPhase.FlyingLogo -> (1f - flightProgress.value * 1.35f).coerceIn(0f, 1f)
+                                is BrandLoaderPhase.FlyingLogo -> (1f - flightProgress.value * 1.40f).coerceIn(0f, 1f)
                                 BrandLoaderPhase.DismissingFade -> fadeOutAlpha.value
                                 else -> 1f
                             }
@@ -471,7 +552,7 @@ fun VibraBrandLoaderOverlay(
         // Layer 2: Central faux-3D glass VIBRA logo flying onto Home's top VibraLogoMark
         val solidBlendProvider: () -> Float =
             when (phase) {
-                is BrandLoaderPhase.FlyingLogo -> { { flightProgress.value.coerceIn(0f, 1f) } }
+                is BrandLoaderPhase.FlyingLogo -> { { (flightProgress.value / 0.85f).coerceIn(0f, 1f) } }
                 else -> { { 0f } }
             }
         val pulseProvider: () -> Float =
@@ -490,18 +571,20 @@ fun VibraBrandLoaderOverlay(
                         when (phase) {
                             is BrandLoaderPhase.FlyingLogo -> {
                                 val t = flightProgress.value.coerceIn(0f, 1f)
-                                val rootCenterX = containerSize.width * 0.5f
-                                val rootCenterY = containerSize.height * 0.5f
+                                val originCenterX =
+                                    if (!overlayBoundsInRoot.isEmpty) overlayBoundsInRoot.center.x else containerSize.width * 0.5f
+                                val originCenterY =
+                                    if (!overlayBoundsInRoot.isEmpty) overlayBoundsInRoot.center.y else containerSize.height * 0.5f
                                 val target = phase.targetBounds
-                                val dx = target.center.x - rootCenterX
-                                val dy = target.center.y - rootCenterY
+                                val dx = target.center.x - originCenterX
+                                val dy = target.center.y - originCenterY
                                 val endScaleX = (target.width / logoRestWidthPx.coerceAtLeast(1f)).coerceIn(0.25f, 2f)
                                 val endScaleY = (target.height / logoRestHeightPx.coerceAtLeast(1f)).coerceIn(0.25f, 2f)
                                 translationX = lerp(0f, dx, t)
                                 translationY = lerp(0f, dy, t)
-                                scaleX = lerp(1f, endScaleX, t)
-                                scaleY = lerp(1f, endScaleY, t)
-                                alpha = fadeOutAlpha.value
+                                scaleX = lerp(flightStartScale, endScaleX, t)
+                                scaleY = lerp(flightStartScale, endScaleY, t)
+                                alpha = 1f
                             }
                             BrandLoaderPhase.DismissingFade -> {
                                 alpha = fadeOutAlpha.value
@@ -580,7 +663,7 @@ internal fun VibraGlassLogoMark(
 
                     onDrawBehind {
                         val blend = solidBlend().coerceIn(0f, 1f)
-                        val glassAlpha = (1f - blend * 0.85f).coerceIn(0f, 1f)
+                        val glassAlpha = (1f - blend * 1.15f).coerceIn(0f, 1f)
                         val shimmerBoost = 1f + 0.18f * specularPulse().coerceIn(0f, 1f)
 
                         if (glassAlpha > 0.01f) {

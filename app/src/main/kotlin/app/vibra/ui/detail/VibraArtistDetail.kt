@@ -835,18 +835,16 @@ private fun ArtistBehindHeroContent(
         }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Hero Caption with Auto DJ blur-dissolve (passes behind scrolling cards)
+        // Hero Caption with Auto DJ blur-dissolve (passes behind scrolling cards, 100% graphicsLayer)
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = VibraDimens.Gutter)
-                    .offset {
+                    .graphicsLayer {
                         val dropPx = logoHeroDropDp().dp.toPx()
                         val t = scrollProgress()
-                        IntOffset(0, lerpFloat(subtitleStartY + dropPx, subtitleEndY + dropPx, t).roundToInt())
-                    }.graphicsLayer {
-                        val t = scrollProgress()
+                        translationY = lerpFloat(subtitleStartY + dropPx, subtitleEndY + dropPx, t)
                         alpha = (1f - t * 2.6f).coerceIn(0f, 1f)
                     },
         ) {
@@ -1452,27 +1450,7 @@ fun ArtistReleaseSpotlightSection(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    repeat(2) { index ->
-                        val selected = pagerState.currentPage == index
-                        val dotWidth by animateDpAsState(
-                            targetValue = if (selected) 16.dp else 5.dp,
-                            animationSpec = Liquid.spatial(),
-                            label = "releaseSpotlightDotWidth_$index",
-                        )
-                        val dotColor by animateColorAsState(
-                            targetValue = if (selected) VibraNoir.Accent else VibraNoir.Accent.copy(alpha = 0.28f),
-                            animationSpec = Liquid.effects(),
-                            label = "releaseSpotlightDotColor_$index",
-                        )
-                        Box(
-                            modifier =
-                                Modifier
-                                    .width(dotWidth)
-                                    .height(5.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
-                        )
-                    }
+                    ArtistReleaseSpotlightDots(pagerState = pagerState)
                 }
             }
 
@@ -1519,6 +1497,31 @@ fun ArtistReleaseSpotlightSection(
                 onClick = onUpcomingClick?.let { click -> { click(upcomingRelease) } },
             )
         }
+    }
+}
+
+@Composable
+private fun ArtistReleaseSpotlightDots(pagerState: androidx.compose.foundation.pager.PagerState) {
+    repeat(2) { index ->
+        val selected = pagerState.currentPage == index
+        val dotWidth by animateDpAsState(
+            targetValue = if (selected) 16.dp else 5.dp,
+            animationSpec = Liquid.spatial(),
+            label = "releaseSpotlightDotWidth_$index",
+        )
+        val dotColor by animateColorAsState(
+            targetValue = if (selected) VibraNoir.Accent else VibraNoir.Accent.copy(alpha = 0.28f),
+            animationSpec = Liquid.effects(),
+            label = "releaseSpotlightDotColor_$index",
+        )
+        Box(
+            modifier =
+                Modifier
+                    .width(dotWidth)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+        )
     }
 }
 

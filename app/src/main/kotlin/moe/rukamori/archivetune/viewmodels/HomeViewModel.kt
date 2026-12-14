@@ -10,6 +10,7 @@ package moe.rukamori.archivetune.viewmodels
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.common.collect.ImmutableList
@@ -90,6 +91,8 @@ import moe.rukamori.archivetune.utils.toPlaybackAuthState
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+
+private val Context.vibraHomeExposureDataStore by preferencesDataStore(name = "vibra_home_exposure")
 
 sealed interface AccountChannelsState {
     data object Loading : AccountChannelsState
@@ -307,6 +310,11 @@ class HomeViewModel
             moe.rukamori.archivetune.home.HomeFeedExposure()
         }
 
+        /** Dedicated DataStore for Home exposure history so scroll pauses never wake shared `settings` collectors. */
+        private val homeExposureStore by lazy {
+            context.vibraHomeExposureDataStore
+        }
+
         /** Called by the home UI when an item actually becomes visible, not on prefetch. */
         fun markHomeItemsShown(items: Collection<YTItem>) {
             if (items.isEmpty()) return
@@ -317,7 +325,7 @@ class HomeViewModel
                 val keys = snapshot.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) }
                 feedPolicy(account).markShown(keys, now)
                 val key = androidx.datastore.preferences.core.stringSetPreferencesKey("vibraHomeShownAt_$account")
-                context.dataStore.edit { preferences ->
+                homeExposureStore.edit { preferences ->
                     val history = preferences[key].orEmpty().mapNotNull { entry ->
                         entry.substringBefore('|').toLongOrNull()?.let { entry.substringAfter('|') to it }
                     }.toMap().toMutableMap()

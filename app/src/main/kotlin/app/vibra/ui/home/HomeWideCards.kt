@@ -164,11 +164,12 @@ internal fun HomeWideCoverCard(
         val palette = ArtworkPalettes.load(context, artworkUrl)
         extractReadableDominantTint(palette)?.let { targetTint = it }
     }
-    val gradientColor by animateColorAsState(
-        targetValue = targetTint,
-        animationSpec = Liquid.effects(LiquidSpeed.Default),
-        label = "wideCoverTint",
-    )
+    val gradientColorState =
+        animateColorAsState(
+            targetValue = targetTint,
+            animationSpec = Liquid.effects(LiquidSpeed.Default),
+            label = "wideCoverTint",
+        )
 
     HomeBlockSectionWrapper(
         header = block.sectionHeader,
@@ -210,27 +211,36 @@ internal fun HomeWideCoverCard(
             )
 
             // Dominant bottom-up color gradient + contrast-safe dark floor, cached in drawWithCache.
+            // Reads gradientColorState inside onDrawBehind so color transitions cause 0 recompositions.
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .clearAndSetSemantics {}
                         .drawWithCache {
-                            val dominantBrush =
-                                Brush.verticalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.42f to Color.Transparent,
-                                    0.72f to gradientColor.copy(alpha = 0.44f),
-                                    0.90f to gradientColor.copy(alpha = 0.64f),
-                                    1.00f to gradientColor.copy(alpha = 0.74f),
-                                )
                             val contrastSafety =
                                 Brush.verticalGradient(
                                     0.00f to Color.Transparent,
                                     0.62f to Color.Transparent,
                                     1.00f to Color.Black.copy(alpha = 0.22f),
                                 )
+                            var cachedColor = Color.Unspecified
+                            var cachedDominantBrush: Brush? = null
                             onDrawBehind {
+                                val current = gradientColorState.value
+                                val dominantBrush =
+                                    if (cachedDominantBrush != null && cachedColor == current) {
+                                        cachedDominantBrush!!
+                                    } else {
+                                        cachedColor = current
+                                        Brush.verticalGradient(
+                                            0.00f to Color.Transparent,
+                                            0.42f to Color.Transparent,
+                                            0.72f to current.copy(alpha = 0.44f),
+                                            0.90f to current.copy(alpha = 0.64f),
+                                            1.00f to current.copy(alpha = 0.74f),
+                                        ).also { cachedDominantBrush = it }
+                                    }
                                 drawRect(brush = dominantBrush)
                                 drawRect(brush = contrastSafety)
                             }

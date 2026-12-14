@@ -112,7 +112,11 @@ fun VibraNowPlayingEqualizer(
     color: Color = vibraNowPlayingAccentColor(),
     size: Dp = 16.dp,
 ) {
-    val animate = isPlaying && !rememberReducedMotion()
+    val ambientAllowed =
+        LocalChromeBlurEnabled.current &&
+            !LocalSharedBlurFrozen.current &&
+            app.vibra.ui.motion.LocalAmbientMotion.current
+    val animate = isPlaying && !rememberReducedMotion() && ambientAllowed
     if (animate) {
         AnimatedEqualizerCanvas(
             color = color,

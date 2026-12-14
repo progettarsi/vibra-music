@@ -69,8 +69,23 @@ internal data class AvatarFlightSource(
 class AvatarFlight {
     internal var source by mutableStateOf<AvatarFlightSource?>(null)
 
-    /** Where the avatar sits on the profile page at rest, in window coordinates. */
-    internal var rest by mutableStateOf<Rect?>(null)
+    /** Where the avatar sits on the profile page at rest, in window coordinates (plain field: 0 scroll recompositions). */
+    internal var rest: Rect? = null
+        private set
+
+    /** Snapshot size updated ONLY when avatar resting dimensions actually change (never on scroll translation). */
+    internal var restSize by mutableStateOf<androidx.compose.ui.geometry.Size?>(null)
+        private set
+
+    internal fun updateRest(rect: Rect?) {
+        rest = rect
+        val size = rect?.size
+        if (size != null && restSize != size) {
+            restSize = size
+        } else if (size == null && restSize != null) {
+            restSize = null
+        }
+    }
 
     /** True while the avatar is in the air (read in draw/layer blocks only). */
     fun flying(): Boolean = currentFlight() != null
@@ -107,7 +122,7 @@ fun Modifier.avatarFlightSource(
     return this
         .onGloballyPositioned { coordinates ->
             // Only the resting layout counts: mid-transition the page is scaled and moved.
-            if (page.progress() == null) flight.rest = page.restBoundsInWindow(coordinates)
+            if (page.progress() == null) flight.updateRest(page.restBoundsInWindow(coordinates))
         }.graphicsLayer { alpha = if (flight.flying()) 0f else 1f }
 }
 
@@ -124,7 +139,7 @@ internal fun AvatarFlightOverlay(
     // frame of a flight, no longer matching the outline on the page, which fits its own bounds.
     val morph = remember(source.shape) { Morph(source.shape.fittedToUnitSquare(), MaterialShapes.Circle.fittedToUnitSquare()) }
     // The picture is laid out once at its resting size and only transformed per frame.
-    val restSize = flight.rest?.size ?: return
+    val restSize = flight.restSize ?: return
     with(density) {
         Box(
             modifier =

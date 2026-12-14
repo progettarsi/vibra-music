@@ -248,7 +248,9 @@ private fun ForYouMosaic(
     compact: Boolean = false,
 ) {
     val haptics = rememberVibraHaptics()
-    val blurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val blurSupported =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+            app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
     Box(
         modifier =
             modifier
@@ -262,7 +264,7 @@ private fun ForYouMosaic(
                 },
     ) {
         // The collage: two rows of three covers, oversized and tilted so no card edge or gap
-        // shows, then blurred as one layer.
+        // shows, then blurred as one layer in FULL mode (zero live blur in LITE mode).
         Column(
             modifier =
                 Modifier
@@ -271,7 +273,13 @@ private fun ForYouMosaic(
                         scaleX = MosaicOverscan
                         scaleY = MosaicOverscan
                         rotationZ = MosaicTilt
-                    }.blur(MosaicBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+                    }.then(
+                        if (blurSupported) {
+                            Modifier.blur(MosaicBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                        } else {
+                            Modifier
+                        },
+                    ),
         ) {
             urls.take(MosaicCovers).chunked(MosaicCovers / 2).forEach { row ->
                 Row(Modifier.weight(1f).fillMaxWidth()) {

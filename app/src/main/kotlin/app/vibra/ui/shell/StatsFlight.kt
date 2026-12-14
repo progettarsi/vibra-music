@@ -102,26 +102,33 @@ data class StatsCardBounds(
  */
 @Stable
 class StatsFlightController {
-    internal var profileBounds by mutableStateOf<StatsCardBounds?>(null)
+    // Plain fields: updated by onGloballyPositioned during Profile/Stats scroll with ZERO snapshot churn.
+    internal var profileBounds: StatsCardBounds? = null
         private set
-    internal var statsBounds by mutableStateOf<StatsCardBounds?>(null)
+    internal var statsBounds: StatsCardBounds? = null
         private set
     internal var profileSeed by mutableStateOf<StatsOpeningSeed?>(null)
         private set
     internal var statsSnapshot by mutableStateOf<StatsOpeningSeed?>(null)
         private set
-    internal var boundWindow by mutableStateOf(IntSize.Zero)
+    internal var boundWindow: IntSize = IntSize.Zero
         private set
     internal var liveAccentColor: () -> Color = { Color(0xFF7D8FC7) }
 
     internal var progressProvider by mutableStateOf<(() -> Float?)?>(null)
+    // Only incremented when bounds update while a transition is actually attached.
+    internal var activeBoundsRevision by mutableStateOf(0)
+        private set
 
     fun publishProfileBounds(
         bounds: StatsCardBounds,
         windowSize: IntSize,
     ) {
         if (!bounds.isValid()) return
-        profileBounds = bounds
+        if (profileBounds != bounds) {
+            profileBounds = bounds
+            if (progressProvider != null) activeBoundsRevision++
+        }
         if (windowSize.width > 0 && windowSize.height > 0) {
             boundWindow = windowSize
         }
@@ -157,6 +164,7 @@ class StatsFlightController {
             } else {
                 null
             }
+        activeBoundsRevision++
     }
 
     fun publishStatsTargets(
@@ -166,11 +174,15 @@ class StatsFlightController {
         accentColor: () -> Color = { snapshot.accentColor },
     ) {
         if (!bounds.isValid()) return
+        val changed = statsBounds != bounds
         statsBounds = bounds
         statsSnapshot = snapshot
         liveAccentColor = accentColor
         if (boundWindow == IntSize.Zero && windowSize.width > 0 && windowSize.height > 0) {
             boundWindow = windowSize
+        }
+        if (changed && progressProvider != null) {
+            activeBoundsRevision++
         }
     }
 
@@ -263,9 +275,13 @@ internal fun StatsFlightOverlay(
     shellOffset: () -> Offset,
     modifier: Modifier = Modifier,
 ) {
+    // Only mount overlay while a Stats page transition is actually attached (0 cost & 0 recompositions during scroll).
+    if (controller.progressProvider == null) return
+    val fromSeed = controller.profileSeed ?: return
+    @Suppress("UNUSED_VARIABLE")
+    val revision = controller.activeBoundsRevision
     val pb = controller.profileBounds ?: return
     val sb = controller.statsBounds ?: return
-    val fromSeed = controller.profileSeed ?: return
     val toSeed = controller.statsSnapshot ?: fromSeed
     if (!pb.isValid() || !sb.isValid()) return
 

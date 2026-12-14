@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -730,6 +732,17 @@ private fun VibraMobileFeedColumn(
 
     // Unified single-pass interaction handlers (with Offline Tap Guard)
     val offlineAvailability = app.vibra.network.LocalOfflineAvailability.current
+    val anchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
+    val isMobileFeedPending =
+        state is HomeScreenState.Success && displayedFeed == null && !offlineAvailability.isOffline
+    SideEffect {
+        anchors?.setMobileFeedPending(isMobileFeedPending)
+    }
+    DisposableEffect(anchors) {
+        onDispose {
+            anchors?.setMobileFeedPending(false)
+        }
+    }
     val glassToast = app.vibra.ui.components.LocalVibraToastHost.current
     val offlineUnavailableText = stringResource(R.string.vibra_offline_item_unavailable)
     val haptics = rememberVibraHaptics()
@@ -1009,39 +1022,47 @@ private fun VibraMobileFeedColumn(
             when {
                 // Render composed blocks whenever available (even on partial YT error if Spotify succeeded!)
                 uniqueBlocks.isNotEmpty() -> {
-                    uniqueBlocks.forEach { block ->
-                        item(key = block.key, contentType = block.family) {
-                            val itemMod =
-                                Modifier
-                                    .animateItem(
-                                        fadeInSpec = null,
-                                        fadeOutSpec = null,
-                                        placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
-                                    ).vibraRevealOnEnter(
-                                        itemKey = block.key,
-                                        session = revealSession,
-                                    ).padding(
-                                        horizontal =
-                                            if (block is HomeBlock.GroupedTracklist) {
-                                                MobileTracklistHorizontalPadding
-                                            } else {
-                                                VibraDimens.Gutter
-                                            },
-                                    ).padding(bottom = block.spacingAfter.toBottomPaddingDp())
+                    val emptyRemindedIds = emptySet<String>()
+                    items(
+                        items = uniqueBlocks,
+                        key = { it.key },
+                        contentType = { it.family },
+                    ) { block ->
+                        val itemMod =
+                            Modifier
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
+                                    placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                                ).vibraRevealOnEnter(
+                                    itemKey = block.key,
+                                    session = revealSession,
+                                ).padding(
+                                    horizontal =
+                                        if (block is HomeBlock.GroupedTracklist) {
+                                            MobileTracklistHorizontalPadding
+                                        } else {
+                                            VibraDimens.Gutter
+                                        },
+                                ).padding(bottom = block.spacingAfter.toBottomPaddingDp())
 
-                            RenderMobileHomeBlock(
-                                block = block,
-                                showSectionTitles = showSectionTitles,
-                                remindedIds = reminderController.remindedIds,
-                                onItemClick = handleTargetClick,
-                                onItemPlay = handleTargetPlay,
-                                onItemLongClick = handleTargetLongClick,
-                                onBrowse = handleBrowse,
-                                onOpenArtist = handleOpenArtist,
-                                onToggleReminder = handleToggleReminder,
-                                modifier = itemMod,
-                            )
-                        }
+                        RenderMobileHomeBlock(
+                            block = block,
+                            showSectionTitles = showSectionTitles,
+                            remindedIds =
+                                if (block is HomeBlock.UpcomingReleases) {
+                                    reminderController.remindedIds
+                                } else {
+                                    emptyRemindedIds
+                                },
+                            onItemClick = handleTargetClick,
+                            onItemPlay = handleTargetPlay,
+                            onItemLongClick = handleTargetLongClick,
+                            onBrowse = handleBrowse,
+                            onOpenArtist = handleOpenArtist,
+                            onToggleReminder = handleToggleReminder,
+                            modifier = itemMod,
+                        )
                     }
 
                     if (homeUi?.isLoadingMore == true) {
@@ -1056,7 +1077,7 @@ private fun VibraMobileFeedColumn(
                     }
                 }
 
-                state == HomeScreenState.Loading && !offlineAvailability.isOffline -> {
+                (state == HomeScreenState.Loading || isMobileFeedPending) && !offlineAvailability.isOffline -> {
                     item(key = "vibra_skeleton", contentType = "skeleton") {
                         Box(Modifier.padding(horizontal = VibraDimens.Gutter)) {
                             VibraHomeVibraSkeleton()
@@ -1326,34 +1347,30 @@ private fun MobileMorphingHomeHeader(
     var titleWidthPx by remember { mutableIntStateOf(0) }
     var titleHeightPx by remember { mutableIntStateOf(0) }
     var subtitleHeightPx by remember { mutableIntStateOf(0) }
-    val showSubtitle by remember(scrollProgress) { derivedStateOf { scrollProgress() < 0.55f } }
-    val showHeroTopScrim by remember(scrollProgress) { derivedStateOf { scrollProgress() < 0.995f } }
-    val useChromeBlurForPlay by remember(scrollProgress) { derivedStateOf { scrollProgress() >= 0.50f } }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        // Protective top scrim behind status bar & VIBRA logo at hero rest (smoothly hands off to VibraEdgeFade)
-        if (showHeroTopScrim) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(topPadding + 132.dp)
-                        .clearAndSetSemantics {}
-                        .graphicsLayer {
-                            val t = scrollProgress().coerceIn(0f, 1f)
-                            alpha = 1f - heroSmoothstep(0.20f, 0.95f, t)
-                        }.drawWithCache {
-                            val topScrim =
-                                Brush.verticalGradient(
-                                    0.00f to Color.Black.copy(alpha = 0.72f),
-                                    0.36f to Color.Black.copy(alpha = 0.46f),
-                                    0.68f to Color.Black.copy(alpha = 0.14f),
-                                    1.00f to Color.Transparent,
-                                )
-                            onDrawBehind { drawRect(brush = topScrim) }
-                        },
-            )
-        }
+        // Protective top scrim behind status bar & VIBRA logo at hero rest (smoothly hands off to VibraEdgeFade;
+        // always mounted with layer-phase alpha so hero collapse/expand causes 0 header recompositions).
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(topPadding + 132.dp)
+                    .clearAndSetSemantics {}
+                    .graphicsLayer {
+                        val t = scrollProgress().coerceIn(0f, 1f)
+                        alpha = 1f - heroSmoothstep(0.20f, 0.95f, t)
+                    }.drawWithCache {
+                        val topScrim =
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.72f),
+                                0.36f to Color.Black.copy(alpha = 0.46f),
+                                0.68f to Color.Black.copy(alpha = 0.14f),
+                                1.00f to Color.Transparent,
+                            )
+                        onDrawBehind { drawRect(brush = topScrim) }
+                    },
+        )
 
         // Aggressive pure-black top scrim + graduated/masked hardware blur on scroll
         VibraEdgeFade(
@@ -1369,6 +1386,7 @@ private fun MobileMorphingHomeHeader(
         val logoEndX = gutterPx
         val logoStartY = statusTopPx + with(density) { (heroContentHeight * 0.11f).coerceIn(20.dp, 40.dp).toPx() }
         val logoEndY = railCenterY - logoHeightPx * 0.5f
+        val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
         Box(
             modifier =
                 Modifier
@@ -1380,13 +1398,13 @@ private fun MobileMorphingHomeHeader(
                         val s = lerpFloatMobile(1f, 0.80f, t)
                         scaleX = s
                         scaleY = s
+                        alpha = if (homeAnchors?.isHomeLogoHiddenByLoader == true) 0f else 1f
                     }.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onLogoClick,
                     ).semantics { contentDescription = appName },
         ) {
-            val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
             VibraLogoMark(
                 state = logoState,
                 color = VibraNoir.Accent.copy(alpha = 0.92f),
@@ -1394,7 +1412,9 @@ private fun MobileMorphingHomeHeader(
                 height = logoHeight,
                 modifier =
                     Modifier.onGloballyPositioned { coords ->
-                        homeAnchors?.updateHomeLogo(coords.boundsInRoot())
+                        if (scrollProgress() <= 0.001f || homeAnchors?.homeLogoBounds == null) {
+                            homeAnchors?.updateHomeLogo(coords.boundsInRoot())
+                        }
                     },
             )
         }
@@ -1452,80 +1472,108 @@ private fun MobileMorphingHomeHeader(
                     }.semantics { heading() },
         )
 
-        // 2b. Dynamic muted artists subtitle directly below "For You" (measured height, layer-only motion)
-        if (showSubtitle) {
-            val subEndY = subStartY - with(density) { 26.dp.toPx() }
-            val maxSubWidth = (viewportWidth - VibraDimens.Gutter * 2 - playSize - 16.dp).coerceAtLeast(120.dp)
-            Box(
-                modifier =
-                    Modifier
-                        .onSizeChanged { subtitleHeightPx = it.height }
-                        .graphicsLayer {
-                            val t = scrollProgress().coerceIn(0f, 1f)
-                            translationX = gutterPx
-                            translationY = lerpFloatMobile(subStartY, subEndY, t)
-                            alpha = (1f - t * 2.5f).coerceIn(0f, 1f)
-                        },
-            ) {
-                Text(
-                    text = artistsSubtitle,
-                    style =
-                        MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 16.sp,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeightStyle = trimmedLineHeightStyle,
-                        ),
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = maxSubWidth),
-                )
-            }
+        // 2b. Dynamic muted artists subtitle directly below "For You" (measured height, pure layer-only motion: 0 recompositions)
+        val subEndY = subStartY - with(density) { 26.dp.toPx() }
+        val maxSubWidth = (viewportWidth - VibraDimens.Gutter * 2 - playSize - 16.dp).coerceAtLeast(120.dp)
+        Box(
+            modifier =
+                Modifier
+                    .onSizeChanged { subtitleHeightPx = it.height }
+                    .graphicsLayer {
+                        val t = scrollProgress().coerceIn(0f, 1f)
+                        translationX = gutterPx
+                        translationY = lerpFloatMobile(subStartY, subEndY, t)
+                        alpha = (1f - t * 2.5f).coerceIn(0f, 1f)
+                    },
+        ) {
+            Text(
+                text = artistsSubtitle,
+                style =
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 16.sp,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = trimmedLineHeightStyle,
+                    ),
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = maxSubWidth),
+            )
         }
 
         // 3. Circular frosted glass Play icon button (64 dp hero -> 48 dp TopBar right; NO text pill)
-        // Moves on the render layer so scrolling avoids per-frame layout invalidation.
+        // Isolated into its own recomposition scope so quantized edge-blur steps never recompose the header.
         val heroBlockCenterY = (titleStartY + subStartY + resolvedSubH) * 0.5f
         val playStartY =
             (heroBlockCenterY - playSizePx * 0.5f)
                 .coerceAtMost(heroBottomY - subToCardsGapPx - playSizePx)
                 .coerceAtLeast(minTitleTopY)
         val playEndY = railCenterY - playSizePx * 0.5f
-        val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
-        Box(
+        MobileHeroPlayButtonHost(
+            scrollProgress = scrollProgress,
+            playStartY = playStartY,
+            playEndY = playEndY,
+            endPlayScale = endPlayScale,
+            playSize = playSize,
+            playContentDesc = playContentDesc,
+            backdropBlur = backdropBlur,
+            screenChromeBlur = screenChromeBlur,
+            onPlayForYou = onPlayForYou,
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = VibraDimens.Gutter)
-                    .graphicsLayer {
-                        val t = scrollProgress().coerceIn(0f, 1f)
-                        transformOrigin = TransformOrigin(1f, 0.5f)
-                        translationY = lerpFloatMobile(playStartY, playEndY, t)
-                        val s = lerpFloatMobile(1f, endPlayScale, t)
-                        scaleX = s
-                        scaleY = s
-                    },
+                    .padding(end = VibraDimens.Gutter),
+        )
+    }
+}
+
+@Composable
+private fun MobileHeroPlayButtonHost(
+    scrollProgress: () -> Float,
+    playStartY: Float,
+    playEndY: Float,
+    endPlayScale: Float,
+    playSize: Dp,
+    playContentDesc: String,
+    backdropBlur: VibraSharedBlurLayer,
+    screenChromeBlur: VibraSharedBlurLayer,
+    onPlayForYou: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val useChromeBlurForPlay by remember(scrollProgress) { derivedStateOf { scrollProgress() >= 0.50f } }
+    val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
+    val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
+    Box(
+        modifier =
+            modifier.graphicsLayer {
+                val t = scrollProgress().coerceIn(0f, 1f)
+                transformOrigin = TransformOrigin(1f, 0.5f)
+                translationY = lerpFloatMobile(playStartY, playEndY, t)
+                val s = lerpFloatMobile(1f, endPlayScale, t)
+                scaleX = s
+                scaleY = s
+            },
+    ) {
+        CompositionLocalProvider(
+            LocalVibraSharedBlur provides if (useChromeBlurForPlay) screenChromeBlur else backdropBlur,
         ) {
-            CompositionLocalProvider(
-                LocalVibraSharedBlur provides if (useChromeBlurForPlay) screenChromeBlur else backdropBlur,
-            ) {
-                ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = Color.Black) {
-                    val homeAnchors = app.vibra.ui.shell.LocalVibraHomeAnchors.current
-                    VibraGlassIconButton(
-                        icon = VibraIcons.Play,
-                        contentDescription = playContentDesc,
-                        onClick = onPlayForYou,
-                        size = playSize,
-                        iconSize = 26.dp,
-                        useRealBlur = true,
-                        modifier =
-                            Modifier.onGloballyPositioned { coords ->
+            ProvideVibraBlurStack(addedBlur = topEdgeBlur, backgroundColor = Color.Black) {
+                VibraGlassIconButton(
+                    icon = VibraIcons.Play,
+                    contentDescription = playContentDesc,
+                    onClick = onPlayForYou,
+                    size = playSize,
+                    iconSize = 26.dp,
+                    useRealBlur = true,
+                    modifier =
+                        Modifier.onGloballyPositioned { coords ->
+                            if (scrollProgress() <= 0.001f || homeAnchors?.heroPlayBounds == null) {
                                 homeAnchors?.updateHeroPlay(coords.boundsInRoot())
-                            },
-                    )
-                }
+                            }
+                        },
+                )
             }
         }
     }

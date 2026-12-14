@@ -123,10 +123,17 @@ class ExpansionSession internal constructor(
     internal fun dispose() { release?.invoke(); release = null; layer = null; resources.forEach { it() }; resources.clear(); parts.clear() }
 }
 
+private val expansionSessionPrefix =
+    java.lang.Long.toHexString(System.currentTimeMillis() xor System.nanoTime())
+private val expansionSourceIdCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
 @Composable
 internal fun rememberExpansionSource(): ExpansionSource? {
     val page = LocalPageFlight.current ?: return null
-    val id = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    // Must survive NavHost back-stack leave/re-enter via SaveableStateHolder so returning pages
+    // match their original ExpansionSource id in PageMotion.tryResolveReturnOrigin without
+    // falling back mid-close to DepthZoom.
+    val id = rememberSaveable { "exp_${expansionSessionPrefix}_${expansionSourceIdCounter.incrementAndGet()}" }
     return remember(page, id) { ExpansionSource(page.entryId, id, page) }
 }
 
