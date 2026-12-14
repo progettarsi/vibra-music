@@ -26,7 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -58,7 +58,7 @@ fun AccountScreen(
     viewModel: AccountViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -100,7 +100,7 @@ fun AccountScreen(
                                         navController.navigate("online_playlist/${item.id}")
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.longPress()
                                         menuState.show {
                                             YouTubePlaylistMenu(
                                                 playlist = item,
@@ -137,7 +137,7 @@ fun AccountScreen(
                                         navController.navigateToAlbum(item.id)
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.longPress()
                                         menuState.show {
                                             YouTubeAlbumMenu(
                                                 albumItem = item,
@@ -174,7 +174,7 @@ fun AccountScreen(
                                         navController.navigateToArtist(item.id)
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.longPress()
                                         menuState.show {
                                             YouTubeArtistMenu(
                                                 artist = item,

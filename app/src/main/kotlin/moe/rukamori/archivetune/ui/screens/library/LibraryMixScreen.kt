@@ -67,7 +67,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -115,7 +114,6 @@ fun LibraryMixScreen(
     viewModel: LibraryMixViewModel = hiltViewModel(),
     spotifyLibraryViewModel: SpotifyLibraryViewModel = hiltViewModel(),
 ) {
-    val haptic = LocalHapticFeedback.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -194,13 +192,8 @@ fun LibraryMixScreen(
             .calculateBottomPadding() + 12.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
-        ExpressivePullToRefreshBox(
-            isRefreshing = refreshState is LibraryRefreshState.Loading,
-            onRefresh = refreshLibrary,
-            modifier = Modifier.fillMaxSize(),
-            indicatorOffset = LibraryPullToRefreshIndicatorOffset,
-        ) {
-            LazyColumn(
+        // Pull-to-refresh is exclusive to Home.
+        LazyColumn(
                 state = rememberLazyListState(),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 contentPadding =
@@ -480,25 +473,12 @@ fun LibraryMixScreen(
                                         )
 
                                     val interactionSource = remember { MutableInteractionSource() }
-                                    val isPressed by interactionSource.collectIsPressedAsState()
-                                    val scale by animateFloatAsState(
-                                        targetValue = 1f,
-                                        animationSpec =
-                                            spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessLow,
-                                            ),
-                                        label = "MixPlaylistCardScale",
-                                    )
 
                                     Column(
                                         modifier =
                                             Modifier
                                                 .width(130.dp)
-                                                .graphicsLayer {
-                                                    scaleX = scale
-                                                    scaleY = scale
-                                                }.clip(adaptiveRoundedCornerShape(32.dp))
+                                                .clip(adaptiveRoundedCornerShape(32.dp))
                                                 .background(cardBgColor)
                                                 .clickable(
                                                     interactionSource = interactionSource,
@@ -742,7 +722,6 @@ fun LibraryMixScreen(
                     }
                 }
             }
-        }
 
         SnackbarHost(
             hostState = snackbarHostState,
@@ -767,21 +746,12 @@ private fun SpotifyPlaylistCompactCard(
             fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
         )
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "SpotifyPlaylistCompactCardScale",
-    )
 
     Column(
         modifier =
             modifier
                 .width(130.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clip(adaptiveRoundedCornerShape(32.dp))
+                .clip(adaptiveRoundedCornerShape(32.dp))
                 .background(cardBgColor)
                 .clickable(
                     interactionSource = interactionSource,
@@ -1057,22 +1027,13 @@ private fun LibraryTopMixCard(
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "LibraryTopMixCardScale",
-    )
 
     Card(
         modifier =
             modifier
                 .width(180.dp)
                 .height(130.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clickable(
+                .clickable(
                     interactionSource = interactionSource,
                     indication = null,
                     onClick = onPlay,
@@ -1345,12 +1306,6 @@ fun ShortcutCard(
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "ShortcutCardScale",
-    )
 
     val isDark =
         MaterialTheme.colorScheme.surface.let {
@@ -1379,10 +1334,7 @@ fun ShortcutCard(
     Box(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clip(adaptiveRoundedCornerShape(26.dp))
+                .clip(adaptiveRoundedCornerShape(26.dp))
                 .background(finalBgColor)
                 .clickable(
                     interactionSource = interactionSource,

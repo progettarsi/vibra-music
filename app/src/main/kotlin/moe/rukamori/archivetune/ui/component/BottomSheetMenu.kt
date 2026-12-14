@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import app.vibra.ui.components.VibraBottomSheet
+import app.vibra.ui.components.VibraModalMorphOrigin
 import app.vibra.ui.theme.VibraDimens
 
 val LocalMenuState = compositionLocalOf { MenuState() }
@@ -30,12 +31,18 @@ val LocalMenuState = compositionLocalOf { MenuState() }
 class MenuState(isVisible: Boolean = false, content: @Composable ColumnScope.() -> Unit = {}) {
   var isVisible by mutableStateOf(isVisible)
   var content by mutableStateOf(content)
+  var morphOrigin by mutableStateOf<VibraModalMorphOrigin?>(null)
+    internal set
   internal var dialogContent by mutableStateOf<(@Composable () -> Unit)?>(null)
     private set
 
   @OptIn(ExperimentalMaterial3Api::class)
-  fun show(content: @Composable ColumnScope.() -> Unit) {
+  fun show(
+    morphOrigin: VibraModalMorphOrigin? = null,
+    content: @Composable ColumnScope.() -> Unit,
+  ) {
     dialogContent = null
+    this.morphOrigin = morphOrigin
     isVisible = true
     this.content = content
   }
@@ -72,6 +79,7 @@ fun BottomSheetMenu(modifier: Modifier = Modifier, state: MenuState) {
       },
       modifier = modifier,
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+      morphOrigin = state.morphOrigin,
     ) {
       Column(modifier = Modifier.fillMaxWidth().padding(horizontal = app.vibra.ui.components.VibraDialogTokens.ShellHorizontalPadding)) {
         state.content(this)

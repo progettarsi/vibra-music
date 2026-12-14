@@ -35,7 +35,7 @@ import app.vibra.ui.motion.rememberLiquidNudge
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraShapes
 import app.vibra.update.VibraUpdates
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.R
 
 /**
@@ -57,7 +57,7 @@ fun VibraAboutHero(modifier: Modifier = Modifier) {
             VibraUpdates.CheckStatus.Unavailable -> R.string.vibra_update_check_unavailable
         },
     )
-    val loader = rememberShapeTracingLoaderState(checking && !LocalAnimationsDisabled.current)
+    val loader = rememberShapeTracingLoaderState(checking && !rememberReducedMotion())
     val haptics = rememberVibraHaptics()
     val squeeze = rememberLiquidNudge()
     Column(

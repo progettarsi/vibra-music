@@ -78,8 +78,11 @@ fun NavGraphBuilder.navigationBuilder(
         )
     }
     composable(Screens.Library.route) {
-        // Vibra: the library is a block screen ordered by the user's habits.
-        app.vibra.ui.library.VibraLibraryScreen(navController = navController)
+        // Vibra: Library is natively integrated into the Profile screen.
+        app.vibra.ui.profile.VibraProfileScreen(
+            navController = navController,
+            homeViewModel = homeViewModel,
+        )
     }
     composable(
         route = "${app.vibra.ui.library.LibraryListRoute}?filter={filter}",

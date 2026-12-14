@@ -27,11 +27,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.ui.theme.VibraShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.TextUnit
@@ -146,7 +149,7 @@ fun HomeEditorialSection(
     title: String?,
     modifier: Modifier = Modifier,
     onTitleClick: (() -> Unit)? = null,
-    overlapFraction: Float = 0.31f,
+    overlapFraction: Float = 0.40f,
     content: @Composable () -> Unit,
 ) {
     val resolvedTitle = title?.trim()?.takeIf { it.isNotBlank() }
@@ -224,7 +227,7 @@ fun HomeEditorialBackdropTitle(
         val availableWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val fontFamily = if (uppercase.length <= 8) VibraEditorialWide else VibraEditorialCompact
 
-        val fittedStyle =
+        val fit =
             remember(uppercase, availableWidthPx, fontFamily, density.fontScale) {
                 val referenceSp = 56f
                 val baseStyle =
@@ -252,24 +255,74 @@ fun HomeEditorialBackdropTitle(
                         ).size.width
                         .coerceAtLeast(1)
                 val targetWidthPx = availableWidthPx * 0.96f
-                val scaledSp = (referenceSp * (targetWidthPx / measuredWidth)).coerceIn(32f, 88f)
-                baseStyle.copy(
-                    fontSize = scaledSp.sp,
-                    lineHeight = (scaledSp * 0.88f).sp,
+                val rawSp = referenceSp * (targetWidthPx / measuredWidth)
+                resolveHomeBackdropTitleFit(
+                    rawSingleLineSp = rawSp,
+                    baseStyle = baseStyle,
+                    fitsInTwoLines = { sp ->
+                        val candidate = baseStyle.copy(fontSize = sp.sp, lineHeight = (sp * 0.88f).sp)
+                        val layout =
+                            textMeasurer.measure(
+                                text = uppercase,
+                                style = candidate,
+                                overflow = TextOverflow.Clip,
+                                softWrap = true,
+                                maxLines = 2,
+                                constraints = Constraints(maxWidth = targetWidthPx.toInt().coerceAtLeast(1)),
+                            )
+                        !layout.didOverflowWidth && !layout.didOverflowHeight
+                    },
                 )
             }
 
+        // Long names never get clipped on the right: below the single-line floor the title wraps on
+        // two lines (still sized to fit), and only a name too long even for that ellipsizes.
         Text(
             text = uppercase,
-            style = fittedStyle,
+            style = fit.style,
             color = colors.secondary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
+            maxLines = fit.maxLines,
+            softWrap = fit.maxLines > 1,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+/** Result of [resolveHomeBackdropTitleFit]: the style to draw and how many lines it may use. */
+internal data class HomeBackdropTitleFit(
+    val style: TextStyle,
+    val maxLines: Int,
+)
+
+internal const val HomeBackdropTitleMinSingleLineSp = 32f
+internal const val HomeBackdropTitleMaxSp = 88f
+private const val HomeBackdropTitleMinWrappedSp = 18f
+
+/**
+ * Picks how the editorial backdrop title is drawn:
+ *  - the name fits one line at [HomeBackdropTitleMinSingleLineSp] or more: single line at that size
+ *    (capped to [HomeBackdropTitleMaxSp]);
+ *  - otherwise the old code clamped to the 32 sp floor and clipped the tail of the name, so a long
+ *    artist / playlist name was cut off. Now it wraps on two lines at the largest size that fits
+ *    ([fitsInTwoLines]); a name too long even for two lines at the minimum size ellipsizes.
+ */
+internal fun resolveHomeBackdropTitleFit(
+    rawSingleLineSp: Float,
+    baseStyle: TextStyle,
+    fitsInTwoLines: (Float) -> Boolean,
+): HomeBackdropTitleFit {
+    fun styled(sp: Float) = baseStyle.copy(fontSize = sp.sp, lineHeight = (sp * 0.88f).sp)
+    if (rawSingleLineSp >= HomeBackdropTitleMinSingleLineSp) {
+        return HomeBackdropTitleFit(styled(rawSingleLineSp.coerceAtMost(HomeBackdropTitleMaxSp)), maxLines = 1)
+    }
+    var sp = HomeBackdropTitleMinSingleLineSp
+    while (sp >= HomeBackdropTitleMinWrappedSp) {
+        if (fitsInTwoLines(sp)) return HomeBackdropTitleFit(styled(sp), maxLines = 2)
+        sp -= 1f
+    }
+    return HomeBackdropTitleFit(styled(HomeBackdropTitleMinWrappedSp), maxLines = 2)
 }
 
 /**
@@ -294,6 +347,13 @@ fun HomeHorizontalFadeCard(
     titleSize: TextUnit = 16.sp,
     titleWeight: FontWeight = FontWeight.SemiBold,
     titleMaxLines: Int = 1,
+    /**
+     * How strongly the extracted dark cover tint infuses VIBRA's base Noir glass surface:
+     * - `0.18f` (default for songs): ultra-subtle smoked-glass whisper (~+8..10 RGB shift) so
+     *   track lists stay calm & Noir while the artwork dissolve feels warm and physical.
+     * - `1.0f` (large Mix / Playlist hero cards): rich, immersive cover-tinted glass.
+     */
+    tintStrength: Float = 0.18f,
     @DrawableRes fallbackIcon: Int = R.drawable.music_note,
     trailing: (@Composable () -> Unit)? = null,
     bottomAction: (@Composable () -> Unit)? = null,
@@ -307,12 +367,23 @@ fun HomeHorizontalFadeCard(
         animationSpec = VibraMotion.press(),
         label = "horizontalFadeCardScale",
     )
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val shape = remember(cornerRadius) { VibraShapes.adaptive(cornerRadius) }
+    val clampedStrength = tintStrength.coerceIn(0f, 1f)
     val extractedTint = rememberEditorialCardTint(artworkUrl)
     val baseGlassSurface = if (pressed) colors.tappedSurface else colors.surface
+    val isFullTint = extractedTint != null && clampedStrength >= 0.99f
     val targetGlassTint =
-        remember(extractedTint, baseGlassSurface) {
-            extractedTint?.copy(alpha = 0.64f) ?: baseGlassSurface
+        remember(extractedTint, baseGlassSurface, clampedStrength, isFullTint) {
+            when {
+                extractedTint == null || clampedStrength <= 0.001f -> baseGlassSurface
+                isFullTint -> extractedTint.copy(alpha = 0.64f)
+                else ->
+                    lerp(
+                        baseGlassSurface.copy(alpha = 1f),
+                        extractedTint.copy(alpha = 1f),
+                        clampedStrength,
+                    ).copy(alpha = baseGlassSurface.alpha)
+            }
         }
     val animatedGlassTint by animateColorAsState(
         targetValue = targetGlassTint,
@@ -320,11 +391,11 @@ fun HomeHorizontalFadeCard(
         label = "horizontalFadeGlassTint",
     )
     val targetFadeBridge =
-        remember(extractedTint, colors.back, baseGlassSurface) {
-            if (extractedTint != null) {
+        remember(extractedTint, colors.back, targetGlassTint, isFullTint) {
+            if (isFullTint && extractedTint != null) {
                 extractedTint
             } else {
-                compositeOverlayTint(colors.back, baseGlassSurface).copy(alpha = 1f)
+                compositeOverlayTint(colors.back, targetGlassTint).copy(alpha = 1f)
             }
         }
     val animatedFadeBridge by animateColorAsState(
@@ -332,13 +403,20 @@ fun HomeHorizontalFadeCard(
         animationSpec = Liquid.effects(LiquidSpeed.Fast),
         label = "horizontalFadeBridge",
     )
+    // The card is a fixed-height glass pill: at a large system font the text column (eyebrow, up to
+    // two title lines, subtitle, action) outgrows it and the lower lines vanish. Grow the pill with
+    // the user's font scale (never below the designed height at 1x).
+    val fontScale = LocalDensity.current.fontScale
+    val resolvedHeight = remember(height, fontScale) { height * fontScale.coerceIn(1f, 1.6f) }
+    // Artwork width follows the designed height, so a larger font only makes the pill taller and
+    // never steals horizontal room from the text.
     val artWidth = remember(height) { (height.value * 1.18f).dp }
 
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(height)
+                .height(resolvedHeight)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -397,7 +475,7 @@ fun HomeHorizontalFadeCard(
                         val safeStart = (artRatio * 0.54f).coerceIn(0.08f, artRatio - 0.04f)
                         val midRamp = (artRatio * 0.86f).coerceIn(safeStart + 0.02f, artRatio - 0.01f)
                         val glassRelease = (artRatio + (1f - artRatio) * 0.34f).coerceIn(artRatio + 0.02f, 0.98f)
-                        val tailAlpha = if (extractedTint != null) 0.56f else 0.18f
+                        val tailAlpha = if (isFullTint) 0.56f else 0.18f
                         val brush =
                             Brush.horizontalGradient(
                                 0.0f to Color.Transparent,
@@ -504,6 +582,7 @@ fun HomeEditorialCoverTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    artworkDescription: String? = null,
     onLongClick: (() -> Unit)? = null,
     kind: MediaCardKind = MediaCardKind.Album,
     cornerRadius: Dp = LocalVibraRadii.current.glassCard,
@@ -524,7 +603,7 @@ fun HomeEditorialCoverTile(
         label = "editorialCoverScale",
     )
     val isArtist = kind == MediaCardKind.Artist && aspectRatio == 1f
-    val shape = remember(isArtist, cornerRadius) { if (isArtist) CircleShape else RoundedCornerShape(cornerRadius) }
+    val shape = remember(isArtist, cornerRadius) { if (isArtist) CircleShape else VibraShapes.adaptive(cornerRadius) }
     val displayTitle = remember(title, uppercaseTitle) { if (uppercaseTitle) title.uppercase() else title }
 
     Box(
@@ -558,7 +637,7 @@ fun HomeEditorialCoverTile(
         VibraArtwork(
             url = artworkUrl,
             shape = RectangleShape,
-            contentDescription = title.takeIf { it.isNotBlank() },
+            contentDescription = (artworkDescription ?: title).takeIf { it.isNotBlank() },
             sizePx = if (aspectRatio == null) 640 else 480,
             fallbackIcon = fallbackIcon,
             modifier = Modifier.fillMaxSize(),
@@ -700,7 +779,7 @@ fun HomeVerticalBecauseSection(
                                 modifier =
                                     Modifier
                                         .weight(1f)
-                                        .height(54.dp)
+                                        .heightIn(min = 54.dp)
                                         .graphicsLayer {
                                             scaleX = scale
                                             scaleY = scale

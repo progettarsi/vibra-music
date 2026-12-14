@@ -456,15 +456,16 @@ private fun PlaylistTagFilterChip(
     val scale by animateFloatAsState(
         targetValue =
             if (isPressed) {
-                0.92f
+                app.vibra.ui.motion.VibraPressScale.Card
             } else if (selected) {
                 1.05f
             } else {
                 1.0f
             },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
         label = "PlaylistTagFilterChipScale",
     )
+    val chipColorSpec = app.vibra.ui.motion.VibraMotion.fadeFast<androidx.compose.ui.graphics.Color>()
     val containerColor by animateColorAsState(
         targetValue =
             if (selected) {
@@ -472,7 +473,7 @@ private fun PlaylistTagFilterChip(
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = chipColorSpec,
         label = "PlaylistTagFilterChipContainerColor",
     )
     val contentColor by animateColorAsState(
@@ -482,7 +483,7 @@ private fun PlaylistTagFilterChip(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = chipColorSpec,
         label = "PlaylistTagFilterChipContentColor",
     )
 
@@ -543,16 +544,17 @@ fun ExpressiveTabChip(
     val scale by animateFloatAsState(
         targetValue =
             if (isPressed) {
-                0.92f
+                app.vibra.ui.motion.VibraPressScale.Card
             } else if (selected) {
                 1.05f
             } else {
                 1.0f
             },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
         label = "TabChipScale",
     )
 
+    val tabColorSpec = app.vibra.ui.motion.VibraMotion.fadeFast<androidx.compose.ui.graphics.Color>()
     val bgColor by animateColorAsState(
         targetValue =
             if (selected) {
@@ -560,7 +562,7 @@ fun ExpressiveTabChip(
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = tabColorSpec,
         label = "TabChipBgColor",
     )
 
@@ -571,7 +573,7 @@ fun ExpressiveTabChip(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = tabColorSpec,
         label = "TabChipContentColor",
     )
 

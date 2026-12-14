@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.spotify
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -105,7 +106,7 @@ object SpotifyAuth {
 
             val body =
                 withContext(Dispatchers.IO) {
-                    httpGet(tokenUrl, mapOf("Cookie" to cookieHeader))
+                    httpGetWithRetry(tokenUrl, mapOf("Cookie" to cookieHeader))
                 }
 
             val token = json.decodeFromString<SpotifyInternalToken>(body)
@@ -134,7 +135,7 @@ object SpotifyAuth {
                 }
 
                 try {
-                    val nuances = json.decodeFromString<List<Nuance>>(httpGet(NUANCE_URL, emptyMap()))
+                    val nuances = json.decodeFromString<List<Nuance>>(httpGetWithRetry(NUANCE_URL, emptyMap()))
                     val latest =
                         nuances
                             .asSequence()
@@ -165,7 +166,7 @@ object SpotifyAuth {
         withContext(Dispatchers.IO) {
             val body =
                 try {
-                    httpGet(SERVER_TIME_URL, emptyMap())
+                    httpGetWithRetry(SERVER_TIME_URL, emptyMap())
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -236,6 +237,38 @@ object SpotifyAuth {
         return output.toByteArray()
     }
 
+    private suspend fun httpGetWithRetry(
+        urlString: String,
+        extraHeaders: Map<String, String>,
+        maxAttempts: Int = 3,
+    ): String {
+        var lastError: Throwable? = null
+        for (attempt in 0 until maxAttempts) {
+            try {
+                return httpGet(urlString, extraHeaders)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Spotify.SpotifyException) {
+                // Retry only on transient server/timeout/429 statuses, never on 401/403/400.
+                val retryable = e.statusCode == 408 || e.statusCode == 429 || e.statusCode in 500..599
+                if (!retryable || attempt >= maxAttempts - 1) throw e
+                lastError = e
+                val delayMs =
+                    if (e.statusCode == 429 && e.retryAfterSec > 0L) {
+                        (e.retryAfterSec.coerceIn(1L, 15L) * 1_000L) + (100L..400L).random()
+                    } else {
+                        (450L shl attempt).coerceAtMost(4_000L) + (50L..250L).random()
+                    }
+                delay(delayMs)
+            } catch (e: java.io.IOException) {
+                if (attempt >= maxAttempts - 1) throw e
+                lastError = e
+                delay((450L shl attempt).coerceAtMost(4_000L) + (50L..250L).random())
+            }
+        }
+        throw lastError ?: Spotify.SpotifyException(503, "Spotify authentication request failed")
+    }
+
     private fun httpGet(
         urlString: String,
         extraHeaders: Map<String, String>,
@@ -255,10 +288,13 @@ object SpotifyAuth {
 
             val responseCode = connection.responseCode
             if (responseCode !in 200..299) {
+                val retryAfterSec =
+                    connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 60L) ?: 0L
                 connection.errorStream?.close()
                 throw Spotify.SpotifyException(
-                    responseCode,
-                    "Request failed with HTTP $responseCode",
+                    statusCode = responseCode,
+                    message = "Request failed with HTTP $responseCode",
+                    retryAfterSec = retryAfterSec,
                 )
             }
 

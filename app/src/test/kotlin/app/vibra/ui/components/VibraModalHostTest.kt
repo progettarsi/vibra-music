@@ -56,4 +56,10 @@ class VibraModalHostTest {
         assertEquals(listOf("parent", "child"), state.entries.map { it.id })
         assertFalse(state.entries[0].dismissOnOutsideTap)
     }
+
+    @Test
+    fun `modal scrim intercepts input only while an active entry exists`() {
+        assertTrue(shouldInterceptModalScrimInput(hasActiveEntry = true))
+        assertFalse(shouldInterceptModalScrimInput(hasActiveEntry = false))
+    }
 }

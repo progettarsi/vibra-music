@@ -152,10 +152,12 @@ class VibraBlurArchitectureGuardTest {
             setOf(
                 "home/VibraHomeScreen.kt",
                 "profile/VibraProfileScreen.kt",
+                "profile/VibraStatsScreen.kt",
                 "library/VibraLibrary.kt",
                 "detail/VibraMediaDetailScaffold.kt",
                 "detail/VibraArtistDetail.kt",
                 "detail/VibraArtistSubScreenScaffold.kt",
+                "mood/VibraMoodScreen.kt",
                 "settings/VibraSettingsComponents.kt",
             )
         val violations = mutableListOf<String>()
@@ -228,6 +230,7 @@ class VibraBlurArchitectureGuardTest {
                 "player/PlayerComponents.kt",
                 "lyrics/LyricsExportDialog.kt",
                 "components/VibraConfirmDialog.kt",
+                "components/VibraModalHost.kt",
                 "components/VibraPopups.kt",
                 "components/VibraAlertDialog.kt",
             )
@@ -254,9 +257,11 @@ class VibraBlurArchitectureGuardTest {
                 "home/VibraHomeScreen.kt",
                 "library/VibraLibrary.kt",
                 "profile/VibraProfileScreen.kt",
+                "profile/VibraStatsScreen.kt",
                 "detail/VibraArtistDetail.kt",
                 "detail/VibraArtistSubScreenScaffold.kt",
                 "detail/VibraMediaDetailScaffold.kt",
+                "mood/VibraMoodScreen.kt",
                 "player/VibraPlayer.kt",
                 "player/VibraQueue.kt",
             )
@@ -296,6 +301,8 @@ class VibraBlurArchitectureGuardTest {
                 "detail/VibraArtistSubScreenScaffold.kt",
                 "detail/VibraMediaDetailBackdrop.kt",
                 "components/VibraHomeHeaderGrid.kt",
+                "components/StatsAmbientGlow.kt",
+                "mood/MoodHeroAtmosphere.kt",
                 "settings/VibraAboutSettingsScreen.kt",
                 "settings/VibraAboutWaveShader.kt",
             )
@@ -486,15 +493,29 @@ class VibraBlurArchitectureGuardTest {
     }
 
     @Test
+    fun `navigation transitions never run live blur or RenderEffect in PageMotion`() {
+        val pageMotionFile = File(vibraUiDir(), "shell/PageMotion.kt")
+        val pageMotionCode = stripComments(pageMotionFile.readText())
+        assertTrue(
+            "PageMotion must keep navigation transitions blur-free (zero live .blur(), RenderEffect, or depth blur overlays) for stable 120 Hz frame pacing.",
+            !pageMotionCode.contains("vibraDepthBlurOverlay(") &&
+                !Regex("""\.blur\s*\(""").containsMatchIn(pageMotionCode) &&
+                !pageMotionCode.contains("RenderEffect.createBlurEffect("),
+        )
+    }
+
+    @Test
     fun `screens wire single-pass VibraSharedBlurLayer instead of per-card Haze blur`() {
         val requiredSharedBlurHosts =
             setOf(
                 "home/VibraHomeScreen.kt",
                 "library/VibraLibrary.kt",
                 "profile/VibraProfileScreen.kt",
+                "profile/VibraStatsScreen.kt",
                 "detail/VibraArtistDetail.kt",
                 "detail/VibraArtistSubScreenScaffold.kt",
                 "detail/VibraMediaDetailScaffold.kt",
+                "mood/VibraMoodScreen.kt",
                 "shell/VibraAppShell.kt",
                 "search/VibraSearchLayer.kt",
                 "player/VibraPlayer.kt",
@@ -516,48 +537,86 @@ class VibraBlurArchitectureGuardTest {
     }
 
     @Test
-    fun `scrolling card and cover shapes use hardware RoundedCornerShape instead of SWPathRenderer paths`() {
+    fun `hybrid shape system keeps small high-frequency thumbnails native and medium-large surfaces on cached SmoothCornerShape`() {
         val roundingFile = File(vibraUiDir(), "theme/VibraRounding.kt")
         assertTrue("Expected file missing: theme/VibraRounding.kt", roundingFile.isFile)
-        val code = stripComments(roundingFile.readText())
+        val roundingCode = stripComments(roundingFile.readText())
         assertTrue(
-            "Scrolling glassCardShape/glassTileShape/glassThumbShape must use hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp) to avoid thousands of CPU SWPathRenderer texture uploads per scroll.",
-            code.contains("val glassCardShape = RoundedCornerShape(") &&
-                code.contains("val glassTileShape = RoundedCornerShape(") &&
-                code.contains("val glassThumbShape = RoundedCornerShape("),
+            "Small high-frequency scrolling thumbnails & tiles must stay on native hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp).",
+            roundingCode.contains("val glassTileShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("val glassThumbShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("val homeSmallCardShape: CornerBasedShape = RoundedCornerShape("),
         )
-        val coverFile = File(vibraUiDir(), "components/VibraAlbumCover.kt")
-        assertTrue("Expected file missing: components/VibraAlbumCover.kt", coverFile.isFile)
-        val coverCode = stripComments(coverFile.readText())
         assertTrue(
-            "VibraAlbumCover must not use ContinuousRoundedCornerShape inside scrolling grids.",
-            !coverCode.contains("ContinuousRoundedCornerShape("),
+            "Medium-large surfaces (glassCardShape, albumCoverShape, sheetShape, menuShape) must use cached SmoothCornerShape.",
+            roundingCode.contains("val glassCardShape: CornerBasedShape = SmoothCornerShape(") &&
+                roundingCode.contains("internal val albumCoverShape: CornerBasedShape = SmoothCornerShape(") &&
+                roundingCode.contains("internal val sheetShape: CornerBasedShape = SmoothCornerShape(") &&
+                roundingCode.contains("internal val menuShape: CornerBasedShape = SmoothCornerShape("),
+        )
+
+        val smoothFile = File(vibraUiDir(), "theme/SmoothCornerShape.kt")
+        assertTrue("Expected file missing: theme/SmoothCornerShape.kt", smoothFile.isFile)
+        val smoothCode = stripComments(smoothFile.readText())
+        assertTrue(
+            "SmoothCornerShape must be @Immutable, cache outlines via SmoothCornerOutlineCache, and fast-path Outline.Rounded & Outline.Rectangle.",
+            smoothCode.contains("@Immutable") &&
+                smoothCode.contains("SmoothCornerOutlineCache.getOrPut") &&
+                smoothCode.contains("Outline.Rounded(") &&
+                smoothCode.contains("Outline.Rectangle("),
         )
     }
 
     @Test
-    fun `Hybrid 1B restricts ContinuousRoundedCornerShape strictly to approved fixed and hero surfaces`() {
-        val allowedFiles =
-            setOf(
-                "components/MenuTokens.kt",
-                "components/VibraDialogComponents.kt",
-                "player/VibraPlayer.kt",
-                "theme/ContinuousRoundedCornerShape.kt",
-                "theme/VibraRounding.kt",
+    fun `VibraShapes and LocalVibraShapes are wired into theme and shared card components avoid raw hardcoded RoundedCornerShape`() {
+        val shapesFile = File(vibraUiDir(), "theme/VibraShapes.kt")
+        assertTrue("Expected file missing: theme/VibraShapes.kt", shapesFile.isFile)
+        val shapesCode = stripComments(shapesFile.readText())
+        assertTrue(
+            "VibraShapes.kt must define @Immutable VibraShapeScheme, LocalVibraShapes, and semantic tokens ExtraLarge/SheetTop/Large/Medium/Small/ExtraSmall/Pill.",
+            shapesCode.contains("val LocalVibraShapes =") &&
+                shapesCode.contains("val ExtraLarge:") &&
+                shapesCode.contains("val SheetTop:") &&
+                shapesCode.contains("val Large:") &&
+                shapesCode.contains("val Medium:") &&
+                shapesCode.contains("val Small:") &&
+                shapesCode.contains("val ExtraSmall:") &&
+                shapesCode.contains("val Pill:"),
+        )
+
+        val themeCandidates =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/ui/theme/Theme.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/ui/theme/Theme.kt"),
+            )
+        val themeFile = themeCandidates.firstOrNull { it.isFile } ?: error("Could not locate Theme.kt")
+        val themeCode = stripComments(themeFile.readText())
+        assertTrue(
+            "ArchiveTuneTheme must provide LocalVibraShapes so all screens read unified semantic shapes.",
+            themeCode.contains("LocalVibraShapes provides"),
+        )
+
+        val centralizedFiles =
+            listOf(
+                "components/VibraAlbumCover.kt",
+                "components/VibraGridLinkCard.kt",
+                "settings/VibraSettingsComponents.kt",
+                "home/HomeWideCards.kt",
+                "home/HomeQuickAccessRow.kt",
+                "home/HomeTracklistCard.kt",
+                "home/HomeGridBlocks.kt",
             )
         val violations = mutableListOf<String>()
-        for (file in uiKotlinFiles()) {
-            val rel = file.relativeTo(vibraUiDir()).path.replace('\\', '/')
-            if (rel in allowedFiles) continue
+        for (rel in centralizedFiles) {
+            val file = File(vibraUiDir(), rel)
+            assertTrue("Expected file missing: $rel", file.isFile)
             val code = stripComments(file.readText())
-            if (code.contains("ContinuousRoundedCornerShape(")) {
+            if (code.contains("RoundedCornerShape(")) {
                 violations += rel
             }
         }
         assertTrue(
-            "Forbidden ContinuousRoundedCornerShape instantiation outside approved fixed/hero surfaces in $violations. " +
-                "Per Hybrid 1B (DESIGN.md §7-§8), scrolling cards/covers/rows/tiles must use hardware RoundedCornerShape " +
-                "(Outline.Rounded -> GPU CircularRRectOp) to avoid thousands of CPU SWPathRenderer texture uploads.",
+            "Raw hardcoded RoundedCornerShape(...) found in centralized Vibra components $violations. Use VibraShapes semantic tokens instead.",
             violations.isEmpty(),
         )
     }
@@ -607,8 +666,21 @@ class VibraBlurArchitectureGuardTest {
         assertTrue("Expected file missing: components/VibraMarquee.kt", marqueeFile.isFile)
         val marqueeCode = stripComments(marqueeFile.readText())
         assertTrue(
-            "VibraMarquee must animate via placeWithLayer + clearAndSetSemantics to eliminate 120 FPS layout and semantics bound diffs.",
-            marqueeCode.contains("placeWithLayer(") && marqueeCode.contains("clearAndSetSemantics"),
+            "VibraMarquee must animate in the draw phase via clipToBounds + saveLayer (no graphicsLayer/RenderNode) with static placement + clearAndSetSemantics to avoid stale hardware clip bounds, Lookahead placement crashes, and 120 FPS layout/semantics bound diffs.",
+            marqueeCode.contains("translate(left = dx)") &&
+                marqueeCode.contains(".clipToBounds()") &&
+                marqueeCode.contains("canvas.saveLayer(") &&
+                !marqueeCode.contains(".graphicsLayer") &&
+                marqueeCode.contains("first.place(0, 0)") &&
+                marqueeCode.contains("second.place(first.width + gapInt, 0)") &&
+                !marqueeCode.contains("placeWithLayer(") &&
+                marqueeCode.contains("clearAndSetSemantics"),
+        )
+        assertTrue(
+            "VibraMarquee must measure both text copies unconditionally: measuring the second copy only on overflow crashes inside the Dock's LookaheadScope (lookahead/approach passes disagree while the width animates).",
+            marqueeCode.contains("val second = measurables[1].measure(free)") &&
+                !marqueeCode.contains("if (isOverflowing) measurables[1]") &&
+                marqueeCode.contains("if (!isLookingAhead)"),
         )
 
         val glassFile = File(vibraUiDir(), "components/VibraGlass.kt")
@@ -677,6 +749,89 @@ class VibraBlurArchitectureGuardTest {
             "vibraDamageBoundary must isolate invalidations directly via graphicsLayer without a redundant DamageNodeHolder.",
             sharedBlurCode.contains("fun Modifier.vibraDamageBoundary(): Modifier = this.graphicsLayer") &&
                 !sharedBlurCode.contains("DamageNodeHolder"),
+        )
+    }
+
+    @Test
+    fun `Mobile Homepage enforces flat LazyColumn blocks, zero AGSL on Wide Card B, and zero MoreVert or live blur`() {
+        val modelFiles = listOf("home/HomeFeedModels.kt", "home/HomeLayoutComposer.kt")
+        for (rel in modelFiles) {
+            val file = File(vibraUiDir(), rel)
+            assertTrue("Expected file missing: $rel", file.isFile)
+            val code = stripComments(file.readText())
+            assertTrue(
+                "Forbidden CoupledSection composite item found in $rel. Emit flat LazyColumn blocks with explicit spacingAfter.",
+                !code.contains("CoupledSection"),
+            )
+        }
+
+        val wideCardsFile = File(vibraUiDir(), "home/HomeWideCards.kt")
+        assertTrue("Expected file missing: home/HomeWideCards.kt", wideCardsFile.isFile)
+        val wideCardsCode = stripComments(wideCardsFile.readText())
+        assertTrue(
+            "Wide Card Tipo B in HomeWideCards.kt must use off-thread pre-baked StackBlur LRU (never RuntimeShader/AGSL).",
+            !wideCardsCode.contains("RuntimeShader"),
+        )
+
+        val mobileHomeComponents =
+            listOf(
+                "home/HomeCardPrimitives.kt",
+                "home/HomeQuickAccessRow.kt",
+                "home/HomeWideCards.kt",
+                "home/HomeTracklistCard.kt",
+                "home/HomeGridBlocks.kt",
+                "home/HomeCanvasAtmosphere.kt",
+            )
+        val violations = mutableListOf<String>()
+        for (rel in mobileHomeComponents) {
+            val file = File(vibraUiDir(), rel)
+            assertTrue("Expected file missing: $rel", file.isFile)
+            val code = stripComments(file.readText())
+            if (code.contains("MoreVert") ||
+                Regex("""\.blur\s*\(""").containsMatchIn(code) ||
+                code.contains("CompositingStrategy.Offscreen") ||
+                code.contains("vibraGlassSurface(")
+            ) {
+                violations += rel
+            }
+        }
+        assertTrue(
+            "Forbidden MoreVert / live .blur() / Offscreen / per-card vibraGlassSurface found in $violations.",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `Home refresh never blurs or dims the feed and pull-to-refresh is exclusive to Home`() {
+        for (homeRel in listOf("home/VibraHomeScreen.kt", "home/VibraHomeTabletLegacy.kt")) {
+            val file = File(vibraUiDir(), homeRel)
+            val code = stripComments(file.readText())
+            assertTrue(
+                "$homeRel must never apply blocking cachedDetailBlurEffect or reloadReveal dim on the Home LazyColumn during refresh.",
+                !code.contains("cachedDetailBlurEffect(") && !code.contains("holdFeedDuringReload"),
+            )
+        }
+
+        val nonHomeScreens =
+            listOf(
+                "detail/VibraArtistDetail.kt",
+                "detail/VibraMediaDetailScaffold.kt",
+                "mood/VibraMoodScreen.kt",
+                "profile/VibraProfileScreen.kt",
+                "profile/VibraStatsScreen.kt",
+                "library/VibraLibrary.kt",
+            )
+        val ptrViolations = mutableListOf<String>()
+        for (rel in nonHomeScreens) {
+            val file = File(vibraUiDir(), rel)
+            val code = stripComments(file.readText())
+            if (code.contains("VibraPullToRefresh(") || code.contains("PullToRefreshBox(")) {
+                ptrViolations += rel
+            }
+        }
+        assertTrue(
+            "Pull-to-refresh must be mounted exclusively in Home; found forbidden usage in $ptrViolations.",
+            ptrViolations.isEmpty(),
         )
     }
 }

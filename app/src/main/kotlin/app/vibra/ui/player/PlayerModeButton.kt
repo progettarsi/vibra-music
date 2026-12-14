@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
@@ -39,6 +38,7 @@ internal fun PlayerModeButton(
     modifier: Modifier = Modifier,
     repeatOne: Boolean = false,
 ) {
+    val accent = LocalPlayerAccent.current
     val activation = animateFloatAsState(
         if (active) 1f else 0f,
         animationSpec = Liquid.effects(),
@@ -50,7 +50,7 @@ internal fun PlayerModeButton(
         label = "playerRepeatOne",
     )
     val tint by animateColorAsState(
-        if (active) Color.Black else Color.White.copy(alpha = 0.6f),
+        if (active) accent.color else Color.White.copy(alpha = 0.6f),
         animationSpec = Liquid.effects(),
         label = "playerModeInk",
     )
@@ -61,14 +61,6 @@ internal fun PlayerModeButton(
             .semantics {
                 this.contentDescription = contentDescription
                 selected = active
-            }
-            .drawBehind {
-                val progress = activation.value.coerceIn(0f, 1f)
-                drawCircle(
-                    Color.White,
-                    radius = 20.dp.toPx() * (0.88f + 0.12f * progress),
-                    alpha = progress,
-                )
             },
         contentAlignment = Alignment.Center,
     ) {

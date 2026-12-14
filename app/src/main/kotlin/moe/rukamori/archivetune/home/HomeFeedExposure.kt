@@ -18,7 +18,22 @@ class HomeFeedExposure(private val cooldownMs: Long = 14L * 24 * 60 * 60 * 1_000
     fun restore(history: Map<String, Long>) { history.forEach { (key, time) -> lastShownAt[key] = maxOf(lastShownAt[key] ?: Long.MIN_VALUE, time) } }
 
     @Synchronized
+    fun resetSession() {
+        session.clear()
+    }
+
+    @Synchronized
     fun reserve(keys: Collection<String>) { session.addAll(keys) }
+
+    /** Deduplicates items only within the active session (used by Home continuations without 14-day starvation). */
+    @Synchronized
+    fun acceptInSession(keys: Collection<String>): Set<String> = buildSet {
+        keys.forEach { key ->
+            if (session.add(key)) {
+                add(key)
+            }
+        }
+    }
 
     @Synchronized
     fun accept(keys: Collection<String>, now: Long): Set<String> = buildSet {

@@ -72,7 +72,8 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
 import moe.rukamori.archivetune.ui.theme.PlayerColorExtractor
 
@@ -425,7 +426,7 @@ fun ArtworkGlow(
     visibility: () -> Float = { 1f },
 ) {
     val colors = rememberArtworkColors(url, fallback = Color.Transparent)
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val reveal = remember { Animatable(if (animationsDisabled) 1f else 0f) }
     val spec = Liquid.effects<Float>(LiquidSpeed.Fast)
     LaunchedEffect(animationsDisabled, spec) {
@@ -514,30 +515,35 @@ private fun MoodBlob(
     turnMs: Int,
     blur: Dp = 46.dp,
 ) {
-    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current
+    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current && rememberVibraRenderMode() == VibraRenderMode.FULL
     val wander = rememberDrift(moving, driftMs)
     val turn = rememberDrift(moving, abs(turnMs))
     val direction = if (turnMs < 0) -1f else 1f
-    val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(
         Modifier
             .offset(x, y)
             .size(side)
+            .clearAndSetSemantics {}
             .graphicsLayer {
                 val wave = (1f - cos(wander.value * 2f * PI.toFloat())) / 2f
                 translationX = drift.x.dp.toPx() * wave
                 translationY = drift.y.dp.toPx() * wave
                 rotationZ = turn.value * 360f * direction
-            }.then(if (canBlur) Modifier.blur(blur, BlurredEdgeTreatment.Unbounded) else Modifier)
-            .drawWithCache {
-                val path =
-                    polygon.toPath().asComposePath().apply {
-                        transform(Matrix().apply { scale(size.width, size.height) })
-                    }
-                val sharp = Brush.linearGradient(colors, Offset.Zero, Offset(size.width, size.height))
-                val soft = Brush.radialGradient(listOf(colors[1], Color.Transparent))
+            }.drawWithCache {
+                val primary = colors.firstOrNull() ?: Color.Transparent
+                val secondary = colors.getOrElse(1) { primary }
+                val radius = size.maxDimension * 0.62f
+                val soft =
+                    Brush.radialGradient(
+                        0.0f to primary.copy(alpha = primary.alpha * 0.92f),
+                        0.38f to secondary.copy(alpha = secondary.alpha * 0.68f),
+                        0.72f to secondary.copy(alpha = secondary.alpha * 0.22f),
+                        1.0f to Color.Transparent,
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                        radius = radius,
+                    )
                 onDrawBehind {
-                    if (canBlur) drawPath(path, sharp, alpha = alpha) else drawCircle(soft, alpha = alpha)
+                    drawCircle(brush = soft, radius = radius, alpha = alpha)
                 }
             },
     )
@@ -554,7 +560,7 @@ fun ShapeWallpaper(
     modifier: Modifier = Modifier,
 ) {
     val path = remember(polygon) { polygon.toPath().asComposePath() }
-    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current
+    val moving = ambientMotionAllowed && LocalChromeBlurEnabled.current && rememberVibraRenderMode() == VibraRenderMode.FULL
     val turn =
         if (!moving) {
             null

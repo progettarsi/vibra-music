@@ -61,6 +61,9 @@ object SpotifyMapper {
         val normalizedArtist: String,
         val artistBigrams: Set<String>,
         val durationMs: Int,
+        val rawTitle: String = normalizedTitle,
+        val rawArtists: List<String> = listOf(normalizedArtist).filter { it.isNotBlank() },
+        val rawAlbum: String? = null,
     )
 
     fun buildSearchQuery(track: SpotifyTrack): String {
@@ -70,9 +73,18 @@ object SpotifyMapper {
     }
 
     fun buildCleanSearchQuery(track: SpotifyTrack): String {
-        val artist = normalizeArtist(track.artists.firstOrNull()?.name.orEmpty())
-        val title = normalizeTitle(track.name)
+        val artist = track.artists.firstOrNull()?.name?.trim().orEmpty()
+        val title = SpotifyTrackScorer.cleanTitleForSearch(track.name)
         return listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    fun buildAlbumSearchQuery(track: SpotifyTrack): String? {
+        val albumName = track.album?.name?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val cleanAlbum = normalizeAlbumTitle(albumName)
+        if (cleanAlbum.isBlank()) return null
+        val base = buildCleanSearchQuery(track)
+        if (base.isBlank()) return null
+        return "$base $cleanAlbum"
     }
 
     fun getPlaylistThumbnail(playlist: SpotifyPlaylist): String? =
@@ -91,6 +103,8 @@ object SpotifyMapper {
         title: String,
         artist: String,
         durationMs: Int,
+        artists: List<String> = listOf(artist).filter { it.isNotBlank() },
+        album: String? = null,
     ): PrecomputedTrack {
         val normTitle = cachedNormalize(title)
         val normArtist = cachedNormalize(artist)
@@ -100,6 +114,9 @@ object SpotifyMapper {
             normalizedArtist = normArtist,
             artistBigrams = cachedBigrams(normArtist),
             durationMs = durationMs,
+            rawTitle = title,
+            rawArtists = artists,
+            rawAlbum = album,
         )
     }
 
@@ -123,28 +140,27 @@ object SpotifyMapper {
         candidateTitle: String,
         candidateArtist: String,
         candidateDurationSec: Int?,
-    ): Double {
-        val normCandidateTitle = cachedNormalize(candidateTitle)
-        val normCandidateArtist = cachedNormalize(candidateArtist)
-
-        val titleScore =
-            stringSimilarity(
-                precomputed.normalizedTitle,
-                precomputed.titleBigrams,
-                normCandidateTitle,
-                cachedBigrams(normCandidateTitle),
-            )
-        val artistScore =
-            stringSimilarity(
-                precomputed.normalizedArtist,
-                precomputed.artistBigrams,
-                normCandidateArtist,
-                cachedBigrams(normCandidateArtist),
-            )
-
-        val durationScore = durationScore(precomputed.durationMs, candidateDurationSec)
-        return titleScore * 0.45 + artistScore * 0.35 + durationScore * 0.20
-    }
+        candidateAlbum: String? = null,
+        isVideo: Boolean = false,
+    ): Double =
+        SpotifyTrackScorer.evaluate(
+            expected =
+                SpotifyTrackScorer.TrackSpec(
+                    title = precomputed.rawTitle,
+                    artists = precomputed.rawArtists,
+                    album = precomputed.rawAlbum,
+                    durationMs = precomputed.durationMs,
+                ),
+            candidate =
+                SpotifyTrackScorer.CandidateSpec(
+                    title = candidateTitle,
+                    artists = listOf(candidateArtist).filter { it.isNotBlank() },
+                    album = candidateAlbum,
+                    durationSec = candidateDurationSec,
+                    isVideo = isVideo,
+                ),
+            minThreshold = 0.0,
+        ).score
 
     /** Scores two artist names with Kana-safe Unicode normalization. */
     fun artistMatchScore(

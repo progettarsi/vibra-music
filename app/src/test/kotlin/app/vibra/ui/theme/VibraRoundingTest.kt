@@ -47,6 +47,12 @@ class VibraRoundingTest {
         assertEquals(16.dp, VibraRadii().rowThumbnail)
         assertEquals(32.dp, VibraRadii().sheet)
         assertEquals(38.dp, VibraRadii(40.dp).sheet)
+        assertEquals(12.dp, VibraRadii().homeSmallCard)
+        assertEquals(9.dp, VibraRadii(24.dp).homeSmallCard)
+        assertEquals(15.dp, VibraRadii(40.dp).homeSmallCard)
+        assertEquals(12.dp, VibraRadii().concentricInner(22.dp, 10.dp))
+        assertEquals(6.dp, VibraRadii().concentricInner(10.dp, 12.dp, minRadius = 6.dp))
+        assertEquals(8.dp, VibraRadii().concentricInner(14.dp, 10.dp, minRadius = 8.dp))
     }
 
     @Test fun continuousCornerGeometryMaintainsG2BoundsAndNeverOverlapsEdges() {

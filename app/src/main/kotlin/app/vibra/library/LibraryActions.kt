@@ -123,7 +123,10 @@ class LibraryActions internal constructor(
     @Volatile
     var spotifyHook: app.vibra.spotify.SpotifyMutationHook? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope =
+        CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("LibraryActions"),
+        )
     private val drainMutex = Mutex()
     private val playlistOutbox = PlaylistOutbox(
         database, now, { coverFile(it).takeIf(File::isFile)?.readBytes() ?: throw PlaylistEditConflict() }, { coverFile(it).delete() },
@@ -161,6 +164,8 @@ class LibraryActions internal constructor(
         insertIfMissing: Boolean = false,
         suppressSpotifyHook: Boolean = false,
     ): Job = submit {
+        // Guardrail: hybrid albums stay cached in hybrid_album_cache and are not saved as AlbumEntity yet.
+        if (app.vibra.hybrid.HybridIds.isHybridAlbumId(album.id)) return@submit
         mutate {
             val stored = libraryAlbumEntity(album.id)
             val current = stored ?: album.takeIf { insertIfMissing } ?: return@mutate
@@ -316,7 +321,9 @@ class LibraryActions internal constructor(
             val edit = playlistEditFor(playlist, ADD)
             val existing = playlistEntries(id)
             val present = existing.mapTo(mutableSetOf()) { it.songId }
-            val songs = if (allowDuplicates) songIds else songIds.filter { present.add(it) }
+            // Guardrail: never persist unresolved `hybridtrk:` IDs inside local playlists.
+            val safeSongIds = songIds.filterNot { app.vibra.hybrid.HybridIds.isAnyHybridId(it) }
+            val songs = if (allowDuplicates) safeSongIds else safeSongIds.filter { present.add(it) }
             if (songs.isEmpty()) return@mutate emptyList()
             val metadataById = metadata.associateBy { it.id }
             val firstExisting = existing.firstOrNull()
@@ -570,24 +577,33 @@ class LibraryActions internal constructor(
         metadata: MediaMetadata? = null,
         suppressSpotifyHook: Boolean = false,
         transform: (SongEntity) -> SongEntity,
-    ): Result<SongEntity> = localResult {
-        mutate {
-            val current = getSongById(id)?.song ?: run {
-                insert(requireNotNull(metadata))
-                checkNotNull(getSongById(id)?.song)
-            }
-            val next = transform(current)
-            if (current != next) {
-                update(next)
-                if (!current.isLocal) enqueue(VIDEO, id, id, next.liked)
-                if (current.liked != next.liked) {
-                    onLikeChanged?.invoke(id, next.liked)
-                    if (!current.isLocal && !suppressSpotifyHook) {
-                        spotifyQueued = spotifyQueued || (spotifyHook?.onSongLikeChangedInTx(database, id, next.liked) == true)
+    ): Result<SongEntity> {
+        // Guardrail: never persist an unresolved hybrid track ID into Room library/likes.
+        if (app.vibra.hybrid.HybridIds.isAnyHybridId(id)) {
+            return Result.failure(IllegalArgumentException("Cannot persist unresolved hybrid ID: $id"))
+        }
+        return localResult {
+            mutate {
+                val current = getSongById(id)?.song ?: run {
+                    val safeMetadata = requireNotNull(metadata).let { meta ->
+                        meta.copy(album = meta.album?.takeUnless { app.vibra.hybrid.HybridIds.isHybridAlbumId(it.id) })
+                    }
+                    insert(safeMetadata)
+                    checkNotNull(getSongById(id)?.song)
+                }
+                val next = transform(current)
+                if (current != next) {
+                    update(next)
+                    if (!current.isLocal) enqueue(VIDEO, id, id, next.liked)
+                    if (current.liked != next.liked) {
+                        onLikeChanged?.invoke(id, next.liked)
+                        if (!current.isLocal && !suppressSpotifyHook) {
+                            spotifyQueued = spotifyQueued || (spotifyHook?.onSongLikeChangedInTx(database, id, next.liked) == true)
+                        }
                     }
                 }
+                next
             }
-            next
         }
     }
 
@@ -596,6 +612,7 @@ class LibraryActions internal constructor(
      * library also notifies YTM, AlgoEngine, and Spotify outbox atomically (closes direct DB bypasses).
      */
     fun toggleSongLibrary(id: String): Job = submit {
+        if (app.vibra.hybrid.HybridIds.isAnyHybridId(id)) return@submit
         mutate {
             val current = getSongById(id)?.song ?: return@mutate
             val next = current.toggleLibrary()

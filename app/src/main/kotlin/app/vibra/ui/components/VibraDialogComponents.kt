@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -120,19 +119,34 @@ object VibraDialogTokens {
         @Composable get() = concentric(ShellRadius, ShellInset + 4.dp).coerceAtLeast(14.dp)
 
     val ShellShape: Shape
-        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(ShellRadius)
+        @Composable get() {
+            val r = ShellRadius
+            return remember(r) { app.vibra.ui.theme.SmoothCornerShape(r) }
+        }
 
     val SectionShape: Shape
-        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(SectionRadius)
+        @Composable get() {
+            val r = SectionRadius
+            return remember(r) { app.vibra.ui.theme.SmoothCornerShape(r) }
+        }
 
     val QuickTileShape: Shape
-        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(QuickTileRadius)
+        @Composable get() {
+            val r = QuickTileRadius
+            return remember(r) { app.vibra.ui.theme.SmoothCornerShape(r) }
+        }
 
     val RowShape: Shape
-        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(RowRadius)
+        @Composable get() {
+            val r = RowRadius
+            return remember(r) { app.vibra.ui.theme.SmoothCornerShape(r) }
+        }
 
     val BadgeShape: Shape
-        @Composable get() = app.vibra.ui.theme.ContinuousRoundedCornerShape(BadgeRadius)
+        @Composable get() {
+            val r = BadgeRadius
+            return remember(r) { app.vibra.ui.theme.SmoothCornerShape(r) }
+        }
 }
 
 /**
@@ -239,16 +253,24 @@ fun VibraDialogSheet(
             }
         }
 
+    val morphShellActive = LocalVibraModalMorphShellActive.current
     val shape = VibraDialogTokens.ShellShape
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
                 .heightIn(max = animatedMaxHeight)
-                .vibraOuterShadow(VibraElevation.Level3, shape, isMorphing = isAnimatingHeight)
-                .vibraGlassSurface(
-                    shape = shape,
-                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                .then(
+                    if (morphShellActive) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .vibraOuterShadow(VibraElevation.Level3, shape, isMorphing = isAnimatingHeight)
+                            .vibraGlassSurface(
+                                shape = shape,
+                                blurRadius = VibraBlurTokens.SurfaceBlur,
+                            )
+                    },
                 )
                 .nestedScroll(nestedScrollConnection)
                 .onSizeChanged { contentHeightPx = it.height },
@@ -263,12 +285,19 @@ fun VibraDialogSheet(
             addedBlur = VibraBlurTokens.SurfaceBlur,
             addedTint = VibraNoir.Surface,
         ) {
+            val baseShapes = MaterialTheme.shapes
+            val rowRadius = VibraDialogTokens.RowRadius
+            val sectionRadius = VibraDialogTokens.SectionRadius
             val dialogShapes =
-                MaterialTheme.shapes.copy(
-                    extraSmall = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.RowRadius),
-                    small = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.RowRadius),
-                    medium = app.vibra.ui.theme.ContinuousRoundedCornerShape(VibraDialogTokens.SectionRadius),
-                )
+                remember(baseShapes, rowRadius, sectionRadius) {
+                    val rowSmooth = app.vibra.ui.theme.SmoothCornerShape(rowRadius)
+                    val sectionSmooth = app.vibra.ui.theme.SmoothCornerShape(sectionRadius)
+                    baseShapes.copy(
+                        extraSmall = rowSmooth,
+                        small = rowSmooth,
+                        medium = sectionSmooth,
+                    )
+                }
             MaterialTheme(shapes = dialogShapes) {
                 CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
                     Column(

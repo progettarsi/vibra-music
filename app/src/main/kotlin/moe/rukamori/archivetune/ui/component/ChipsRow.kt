@@ -14,6 +14,7 @@ import app.vibra.ui.motion.vibraControlFeedback
 import android.annotation.SuppressLint
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandIn
@@ -201,7 +202,10 @@ fun <Int> ChoiceChipsRow(
 
         AnimatedContent(
             targetState = selectedOption,
-            transitionSpec = { slideInHorizontally() + fadeIn() togetherWith slideOutHorizontally() + fadeOut() },
+            transitionSpec = {
+                (slideInHorizontally() + fadeIn() togetherWith slideOutHorizontally() + fadeOut())
+                    .using(SizeTransform(clip = false))
+            },
             label = "",
         ) {
             Row(

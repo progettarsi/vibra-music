@@ -12,8 +12,14 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import app.vibra.diagnostics.VibraHealthLogger
+import app.vibra.network.NetworkStateMonitor
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -98,7 +104,16 @@ class App :
 
     @Inject lateinit var resolveAudioStream: moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase
 
-    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    @Inject lateinit var networkStateMonitor: NetworkStateMonitor
+
+    @Inject lateinit var detailPageCache: app.vibra.cache.DetailPageCache
+
+    private val applicationScope =
+        CoroutineScope(
+            SupervisorJob() + Dispatchers.Main + VibraHealthLogger.exceptionHandler("App"),
+        )
+
+    @Volatile private var lastBackgroundedElapsedMs: Long = 0L
 
     @Volatile private var isInitialized = false
 
@@ -124,6 +139,7 @@ class App :
         }
         // Vibra: ensure OkHttp/InnerTube connections are never blocked by the legacy gatekeeper interceptor.
         NetworkGatekeeper.setConnectionBlocked(false)
+        wireResilienceHooks()
         app.vibra.startup.StartupOptions.configure(this)
         BotGuardTokenGenerator.initialize(this)
         PreferenceStore.start(this)
@@ -148,6 +164,68 @@ class App :
         if (BuildConfig.DEVICE != "automotive") app.vibra.update.VibraUpdates.start(this)
     }
 
+    private fun wireResilienceHooks() {
+        YouTube.healthLogger = { category, message -> VibraHealthLogger.info(category, message) }
+        YouTube.onRealTrafficSuccess = { networkStateMonitor.reportRealTrafficSuccess() }
+        YouTube.onVisitorDataRefreshed = { cookieSnapshot, freshVisitorData ->
+            applicationScope.launch(Dispatchers.IO) {
+                runCatching {
+                    dataStore.edit { settings ->
+                        val persistedCookie = settings.toPlaybackAuthState().cookie
+                        if (persistedCookie == cookieSnapshot) {
+                            settings[VisitorDataKey] = freshVisitorData
+                        }
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    VibraHealthLogger.warn("INNERTUBE", "Failed to persist healed visitorData", error)
+                }
+            }
+        }
+
+        moe.rukamori.archivetune.spotify.Spotify.healthLogger = { category, message ->
+            VibraHealthLogger.info(category, message)
+        }
+        moe.rukamori.archivetune.spotify.Spotify.onRealTrafficSuccess = {
+            networkStateMonitor.reportRealTrafficSuccess()
+        }
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStop(owner: LifecycleOwner) {
+                    lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+                    applicationScope.launch(Dispatchers.IO) {
+                        BotGuardTokenGenerator.onAppBackgrounded()
+                    }
+                }
+
+                override fun onStart(owner: LifecycleOwner) {
+                    networkStateMonitor.recheckNow("process_foreground")
+                    val backgroundedAt = lastBackgroundedElapsedMs
+                    if (backgroundedAt > 0L) {
+                        lastBackgroundedElapsedMs = 0L
+                        val elapsedMs = (SystemClock.elapsedRealtime() - backgroundedAt).coerceAtLeast(0L)
+                        if (elapsedMs >= BACKGROUND_EVICT_THRESHOLD_MS) {
+                            applicationScope.launch(Dispatchers.IO) {
+                                YouTube.evictConnections("foreground_resume_${elapsedMs}ms")
+                                moe.rukamori.archivetune.spotify.Spotify.evictConnections("foreground_resume_${elapsedMs}ms")
+                                BotGuardTokenGenerator.onForegroundResume(elapsedMs)
+                            }
+                            networkStateMonitor.notifyForegroundResume(elapsedMs)
+                        }
+                    }
+                }
+            },
+        )
+
+        applicationScope.launch(Dispatchers.IO) {
+            networkStateMonitor.networkRouteChanges.collect { routeHandle ->
+                YouTube.evictConnections("network_route_$routeHandle")
+                moe.rukamori.archivetune.spotify.Spotify.evictConnections("network_route_$routeHandle")
+            }
+        }
+    }
+
     private fun initializeLauncherEntry() {
         if (BuildConfig.DEVICE == "automotive") return
         applicationScope.launch(Dispatchers.IO) {
@@ -166,12 +244,16 @@ class App :
         super.onTrimMemory(level)
         youtubeiStreamRepository.trimMemory(level)
         app.vibra.performance.ArtworkPalettes.trim()
+        detailPageCache.trim()
         app.vibra.ui.player.trimCoverImages()
         app.vibra.ui.components.trimOuterShadowCache()
         app.vibra.ui.components.trimBlurredHeaderCache()
         app.vibra.ui.components.trimSharedBlurCaches()
         if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
             app.vibra.ui.components.discardAllSharedBlurLayers()
+            applicationScope.launch(Dispatchers.IO) {
+                BotGuardTokenGenerator.onAppBackgrounded()
+            }
         }
     }
 
@@ -286,19 +368,20 @@ class App :
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            var observedFingerprint = YouTube.currentPlaybackAuthState().fingerprint
+            var observedAuthState = YouTube.currentPlaybackAuthState()
             dataStore.data
                 .map { it.toPlaybackAuthState() }
                 .distinctUntilChanged()
                 .collect { authState ->
                     YouTube.authState = authState
-                    if (observedFingerprint != authState.fingerprint) {
-                        observedFingerprint = authState.fingerprint
+                    val resolvedAuthState = YouTube.currentPlaybackAuthState()
+                    if (resolvedAuthState.requiresPlaybackCacheInvalidationFrom(observedAuthState)) {
                         resolveAudioStream.clear()
                         BotGuardTokenGenerator.invalidateAll()
                         YTPlayerUtils.clearPlaybackAuthCaches()
                         youtubeiStreamRepository.invalidateSessions()
                     }
+                    observedAuthState = resolvedAuthState
                 }
         }
 
@@ -403,6 +486,7 @@ class App :
             .Builder(this)
             .crossfade(true)
             .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCache(diskCache)
             .diskCachePolicy(imageCacheConfig.policy)
             .components {
@@ -413,6 +497,8 @@ class App :
     }
 
     companion object {
+        private const val BACKGROUND_EVICT_THRESHOLD_MS: Long = 30_000L
+
         lateinit var instance: App
             private set
 

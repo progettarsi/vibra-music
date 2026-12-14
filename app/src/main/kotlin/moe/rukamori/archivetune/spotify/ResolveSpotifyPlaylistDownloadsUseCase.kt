@@ -49,7 +49,7 @@ class ResolveSpotifyPlaylistDownloadsUseCase
             }
 
         private companion object {
-            const val MAX_CONCURRENT_RESOLUTIONS = 8
+            const val MAX_CONCURRENT_RESOLUTIONS = 3
         }
     }
 

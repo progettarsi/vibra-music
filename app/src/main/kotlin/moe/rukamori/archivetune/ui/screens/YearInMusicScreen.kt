@@ -66,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
@@ -78,7 +79,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -174,7 +175,7 @@ private fun YearInMusicRecapScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val coroutineScope = rememberCoroutineScope()
     val content = uiState as YearInMusicUiState.Content
     val disableBlur = false
@@ -219,7 +220,7 @@ private fun YearInMusicRecapScreen(
             isShareCaptureMode = isShareCaptureMode,
             onCardBoundsChanged = { currentCardBounds = it },
             onTopSongLongClick = { song ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptic.longPress()
                 menuState.show {
                     SongMenu(
                         originalSong = song,
@@ -229,7 +230,7 @@ private fun YearInMusicRecapScreen(
                 }
             },
             onTopArtistLongClick = { artist ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptic.longPress()
                 menuState.show {
                     ArtistMenu(
                         originalArtist = artist,
@@ -787,7 +788,7 @@ private fun TopSongRecapCard(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .blur(18.dp),
+                    .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
         )
         Box(
             modifier =

@@ -38,6 +38,7 @@ interface PlaybackFacade {
     val playbackState: StateFlow<Int>
     val playbackAttempt: StateFlow<PlaybackAttempt>
     val playWhenReady: StateFlow<Boolean>
+    val isResolvingOrBuffering: StateFlow<Boolean>
     val repeatMode: StateFlow<Int>
     val shuffleModeEnabled: StateFlow<Boolean>
     val canSkipPrevious: StateFlow<Boolean>
@@ -47,6 +48,7 @@ interface PlaybackFacade {
     val currentWindowIndex: StateFlow<Int>
     val currentSong: Flow<Song?>
     val error: StateFlow<PlaybackException?>
+    val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?>
     val autoDjTransition: StateFlow<AutoDjVisualTransition>
 
     fun playQueue(queue: Queue)
@@ -107,6 +109,9 @@ class PlayerConnectionPlaybackFacade(
     override val playWhenReady: StateFlow<Boolean>
         get() = connection.playWhenReady
 
+    override val isResolvingOrBuffering: StateFlow<Boolean>
+        get() = connection.isResolvingOrBuffering
+
     override val repeatMode: StateFlow<Int>
         get() = connection.repeatMode
 
@@ -133,6 +138,9 @@ class PlayerConnectionPlaybackFacade(
 
     override val error: StateFlow<PlaybackException?>
         get() = connection.error
+
+    override val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?>
+        get() = connection.activePlaybackQuality
 
     override val autoDjTransition: StateFlow<AutoDjVisualTransition>
         get() = connection.autoDjTransition

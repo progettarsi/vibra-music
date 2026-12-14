@@ -25,7 +25,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -180,6 +181,7 @@ class CoverCrossfade internal constructor(
 fun rememberCoverCrossfade(
     url: String?,
     handoff: CoverHandoff,
+    backdropBaker: BackdropBaker? = null,
 ): CoverCrossfadeFrame {
     val crossfade = remember { CoverCrossfade(url) }
     val urlChanged = url != crossfade.currentUrl
@@ -214,14 +216,25 @@ fun rememberCoverCrossfade(
         }
     }
 
-    val spec = Liquid.effects<Float>(LiquidSpeed.Slow)
-    LaunchedEffect(url, effectiveToken) {
+    val reducedMotion = rememberReducedMotion()
+    LaunchedEffect(url, effectiveToken, reducedMotion) {
         if (effectiveFading == null || crossfade.settledFadeToken >= effectiveToken) return@LaunchedEffect
         crossfade.alpha.snapTo(1f)
         crossfade.alphaOwnerToken = effectiveToken
-        // A timeout must not reveal an unanalysed or failed incoming image.
-        snapshotFlow { crossfade.drawn }.first { it == url }
-        crossfade.alpha.animateTo(0f, spec)
+        // Wait atomically until BOTH the incoming cover and its baked bleed backdrop are ready
+        // (0 ms for prefetched neighbours) so cover, previous cover, and bleed crossfade on the exact same frame.
+        withTimeoutOrNull(DrawnTimeoutMillis) {
+            snapshotFlow {
+                val coverReady = crossfade.drawn == url
+                val backdropReady = backdropBaker == null || url == null || backdropBaker.bitmap(url) != null
+                coverReady && backdropReady
+            }.first { it }
+        }
+        if (reducedMotion) {
+            crossfade.alpha.snapTo(0f)
+        } else {
+            crossfade.alpha.animateTo(0f, VibraMotion.dissolveSpec(reducedMotion = false))
+        }
         crossfade.settledFadeToken = effectiveToken
     }
     return CoverCrossfadeFrame(state = crossfade, fadingUrl = effectiveFading)
@@ -390,7 +403,7 @@ data class CoverZoom(
  * baked for [url]. [offsetX] moves it with the cover during a swipe.
  *
  * When the baked image changes (a new track) the old one stays until the new one exists,
- * then the two dissolve over [DissolveMillis] — unless [dissolve] says the new page is
+ * then the two dissolve over [VibraMotion.dissolve] — unless [dissolve] says the new page is
  * already on screen (a completed swipe), in which case it simply takes over.
  * Android 12+ only (the bake uses the blur render effect); below it the colour field
  * underneath stays.
@@ -404,28 +417,40 @@ fun CoverExtension(
     offsetX: () -> Float = { 0f },
     dissolve: () -> Boolean = { true },
     overlay: () -> Float = { 0f },
+    fadingUrl: String? = null,
+    fadingAlpha: (() -> Float)? = null,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val baked = baker.bitmap(url)
     val bakedBlurred = baker.blurredBitmap(url)
+    val syncOutgoing = if (fadingUrl != null && fadingAlpha != null) baker.bitmap(fadingUrl) else null
+    val syncOutgoingBlurred = if (fadingUrl != null && fadingAlpha != null) baker.blurredBitmap(fadingUrl) else null
+    val useSyncedClock = fadingUrl != null && fadingAlpha != null && (syncOutgoing != null || baked != null)
+
     var from by remember { mutableStateOf<ImageBitmap?>(null) }
     var to by remember { mutableStateOf(baked) }
     var fromBlurred by remember { mutableStateOf<ImageBitmap?>(null) }
     var toBlurred by remember { mutableStateOf(bakedBlurred) }
     val mix = remember { Animatable(1f) }
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     // Decided in the composition that changes the track: the baked image arrives later, when
     // the signals behind [dissolve] (a swipe handoff) have already been reset.
     val dissolveThisChange = remember(url) { dissolve() }
-    LaunchedEffect(baked) {
+    LaunchedEffect(baked, useSyncedClock) {
         if (baked == null || baked === to) return@LaunchedEffect
-        if (to != null && dissolveThisChange && !animationsDisabled) {
+        if (useSyncedClock) {
+            from = null
+            fromBlurred = null
+            to = baked
+            toBlurred = baker.blurredBitmap(url)
+            mix.snapTo(1f)
+        } else if (to != null && dissolveThisChange && !animationsDisabled) {
             from = to
             fromBlurred = toBlurred
             mix.snapTo(0f)
             to = baked
             toBlurred = baker.blurredBitmap(url)
-            mix.animateTo(1f, tween(DissolveMillis, easing = FastOutSlowInEasing))
+            mix.animateTo(1f, VibraMotion.dissolveSpec(animationsDisabled))
             from = null
             fromBlurred = null
         } else {
@@ -436,7 +461,7 @@ fun CoverExtension(
             mix.snapTo(1f)
         }
     }
-    if (to == null) return
+    if (!useSyncedClock && to == null) return
     Canvas(
         modifier
             .fillMaxSize()
@@ -445,14 +470,32 @@ fun CoverExtension(
                 translationX = offsetX()
             },
     ) {
-        // The new image fades in over the old one, which stays fully opaque below it.
-        from?.let { drawStretched(it) }
-        to?.let { drawStretched(it, alpha = mix.value) }
-        // Behind lyrics and queue the whole field is heavily blurred (the cover must not show).
         val over = overlay()
-        if (over > 0.001f) {
-            fromBlurred?.let { drawStretched(it, alpha = over) }
-            toBlurred?.let { drawStretched(it, alpha = over * mix.value) }
+        val syncAlpha = if (useSyncedClock) fadingAlpha else null
+        if (syncAlpha != null) {
+            // Atomic lockstep crossfade with CoverCrossfade: outgoing and incoming backdrops
+            // move on the exact same Animatable clock and frame as the cover above them.
+            val outAlpha = syncAlpha().coerceIn(0f, 1f)
+            val inAlpha = (1f - outAlpha).coerceIn(0f, 1f)
+            val outImg = syncOutgoing ?: to
+            val inImg = baked
+            if (outImg != null) drawStretched(outImg)
+            if (inImg != null && inAlpha > 0.001f) drawStretched(inImg, alpha = inAlpha)
+            if (over > 0.001f) {
+                val outBlur = syncOutgoingBlurred ?: toBlurred
+                val inBlur = bakedBlurred
+                if (outBlur != null) drawStretched(outBlur, alpha = over)
+                if (inBlur != null && inAlpha > 0.001f) drawStretched(inBlur, alpha = over * inAlpha)
+            }
+        } else {
+            // The new image fades in over the old one, which stays fully opaque below it.
+            from?.let { drawStretched(it) }
+            to?.let { drawStretched(it, alpha = mix.value) }
+            // Behind lyrics and queue the whole field is heavily blurred (the cover must not show).
+            if (over > 0.001f) {
+                fromBlurred?.let { drawStretched(it, alpha = over) }
+                toBlurred?.let { drawStretched(it, alpha = over * mix.value) }
+            }
         }
     }
 }
@@ -538,12 +581,10 @@ class BackdropBaker internal constructor(
         if (baked.containsKey(url)) return
         val started = generation
         val (image, crop) = loadCover(platformContext, url) ?: return
-        val (bitmap, blurred) = mutex.withLock { render(image, crop, slot, size, titleY, levels = BackdropBlurLevels) to render(image, crop, slot, size, titleY, levels = 1) }
+        val bitmap = mutex.withLock { render(image, crop, slot, size, titleY, levels = BackdropBlurLevels) }
         if (started != generation) return
         // Uploaded to the GPU now, not in the first frame that shows it.
         bitmap.prepareToDraw()
-        blurred.prepareToDraw()
-        bakedBlurred[url] = blurred
         baked[url] = bitmap
         order.addLast(url)
         while (order.size > MaxBakes) {
@@ -552,6 +593,23 @@ class BackdropBaker internal constructor(
             baked.remove(oldest)
             bakedBlurred.remove(oldest)
         }
+    }
+
+    /** Bakes the full-blur variant only when Queue or Lyrics are opened. */
+    suspend fun ensureBlurred(url: String?) {
+        if (url == null || bakedBlurred.containsKey(url)) return
+        val geom = geometry ?: return
+        val (slot, size, titleY) = geom
+        val started = generation
+        val (image, crop) = loadCover(platformContext, url) ?: return
+        val blurred =
+            mutex.withLock {
+                if (bakedBlurred.containsKey(url)) return@withLock null
+                render(image, crop, slot, size, titleY, levels = 1)
+            } ?: return
+        if (started != generation) return
+        blurred.prepareToDraw()
+        bakedBlurred[url] = blurred
     }
 
     /**
@@ -572,7 +630,7 @@ class BackdropBaker internal constructor(
         val root = graphicsContext.createGraphicsLayer()
         try {
             val small = IntSize((size.width * BakeScale).roundToInt().coerceAtLeast(1), (size.height * BakeScale).roundToInt().coerceAtLeast(1))
-            val blur = with(density) { BackdropBlur.toPx() }
+            val blur = with(density) { (if (levels == 1) OverlayBackdropBlur else BackdropBlur).toPx() }
             root.record(density, LayoutDirection.Ltr, small) {
                 drawBackdrop(
                     pictureLayers = pictureLayers,
@@ -620,6 +678,9 @@ class BackdropBaker internal constructor(
 
 /** Blur massimo (a distanza piena dalla copertina), espresso nello spazio dello schermo prima del rendering ridotto. */
 internal val BackdropBlur = 96.dp
+
+/** Calibrated overlay blur behind Queue & Lyrics: lush and recognizable without distracting from text. */
+internal val OverlayBackdropBlur = 44.dp
 
 /** Piani di blur progressivo Studio A+: raggio (quota di [BackdropBlur]) e fascia sotto la copertina in cui sfumano nel successivo. */
 private val BlurLevelRadius = floatArrayOf(0.10f, 0.28f, 0.58f)
@@ -1154,9 +1215,6 @@ private const val PlainOverlap = 0.3f
 
 /** Longest wait for a new cover before the old one dissolves anyway. */
 private const val DrawnTimeoutMillis = 1_200L
-
-/** How long a track change takes to dissolve the backdrop: quick, but not a cut. */
-internal const val DissolveMillis = 300
 
 /** Backdrops kept (current, neighbours, and a couple of recent ones). */
 private const val MaxBakes = 6

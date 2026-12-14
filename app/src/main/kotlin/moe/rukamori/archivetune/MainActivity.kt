@@ -13,14 +13,16 @@ import app.vibra.ui.components.LocalRealBlurHardwareAllowed
 import app.vibra.ui.components.LocalVibraBlurTier
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraModalHost
+import app.vibra.ui.components.LocalVibraRenderMode
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.VibraBlurPolicy
-import app.vibra.ui.components.VibraBlurTier
 import app.vibra.ui.components.VibraModalHost
+import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.discardAllSharedBlurLayers
 import app.vibra.ui.components.rememberFrameProbeDowngraded
 import app.vibra.ui.components.rememberVibraModalHostState
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.toLegacyBlurTier
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.motion.vibraControlFeedback
 import app.vibra.ui.shell.LocalQueueFlight
@@ -76,10 +78,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -209,6 +213,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var settingsRepository: app.vibra.domain.settings.SettingsRepository
 
+    @Inject
+    lateinit var metadataEnrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry
+
+    @Inject
+    lateinit var networkStateMonitor: app.vibra.network.NetworkStateMonitor
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
     private var pendingDeepLinkQueue: Queue? = null
@@ -226,7 +236,7 @@ class MainActivity : ComponentActivity() {
                 service: IBinder?,
             ) {
                 isMusicServiceBound = true
-                if (service is MusicBinder) {
+                if (service is MusicBinder && !database.isClosed) {
                     // Vibra: always dispose any previous connection before replacing it.
                     playerConnection?.dispose()
                     playerConnection =
@@ -268,6 +278,11 @@ class MainActivity : ComponentActivity() {
                 Context.BIND_AUTO_CREATE,
             )
         playPendingDeepLinkQueueIfReady()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        networkStateMonitor.recheckNow("activity_resume")
     }
 
     private fun safeUnbindMusicService() {
@@ -406,6 +421,7 @@ class MainActivity : ComponentActivity() {
                         dataStore.data.first()[moe.rukamori.archivetune.constants.RedownloadOnRestoreKey] ?: false
                     }
                     if (redownload) {
+                        if (database.isClosed) return@LaunchedEffect
                         val downloaded = withContext(Dispatchers.IO) {
                             database.downloadedSongsList()
                         }
@@ -484,6 +500,16 @@ class MainActivity : ComponentActivity() {
                 fontPreference = fontPreference,
                 customFontUri = customFontUri,
             ) {
+                val isDatabaseClosed by database.isClosedFlow.collectAsStateWithLifecycle()
+                if (isDatabaseClosed) {
+                    androidx.compose.foundation.layout.Box(
+                        androidx.compose.ui.Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                    )
+                    return@ArchiveTuneTheme
+                }
+
                 val navController = rememberNavController()
                 val onboardingViewModel: OnboardingViewModel = hiltViewModel()
                 val onboardingState by onboardingViewModel.screenState.collectAsStateWithLifecycle()
@@ -506,88 +532,15 @@ class MainActivity : ComponentActivity() {
                         is OnboardingScreenState.Success -> state.uiState.shouldShowOnboarding
                     }
 
-                if (shouldShowOnboarding) {
-                    // Vibra onboarding (app.vibra.ui.onboarding). The sign-in screens take its
-                    // place while open; its state lives in an activity-scoped ViewModel, so it
-                    // resumes where it was when they close.
-                    val vibraOnboarding: VibraOnboardingViewModel = hiltViewModel()
-                    val backupRestoreViewModel: moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel = hiltViewModel()
-                    val restoreBackupLauncher =
-                        androidx.activity.compose.rememberLauncherForActivityResult(
-                            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-                        ) { uri ->
-                            if (uri != null) {
-                                vibraOnboarding.onBackupRestoreStarted()
-                                backupRestoreViewModel.restore(
-                                    this@MainActivity,
-                                    uri,
-                                    moe.rukamori.archivetune.viewmodels.BackupCategory.entries.toSet(),
-                                )
-                            }
-                        }
-                    var showOnboardingSpotify by rememberSaveable { mutableStateOf(false) }
-                    if (showOnboardingLogin) {
-                        CompositionLocalProvider(
-                            LocalPlayerAwareWindowInsets provides WindowInsets.systemBars,
-                        ) {
-                            LoginScreen(
-                                navController = navController,
-                                onLoginComplete = {
-                                    showOnboardingLogin = false
-                                    vibraOnboarding.onYouTubeSignedIn()
-                                },
-                                onNavigateBack = { showOnboardingLogin = false },
-                            )
-                        }
-                    } else {
-                        VibraOnboarding(
-                            viewModel = vibraOnboarding,
-                            onSignInYouTube = { showOnboardingLogin = true },
-                            onSignInSpotify = { showOnboardingSpotify = true },
-                            onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
-                            onFinished = onboardingViewModel::complete,
-                        )
-                        // Spotify imports artists and playlists: its sign-in sheet opens over
-                        // the onboarding, which then marks Spotify as connected.
-                        if (showOnboardingSpotify) {
-                            SpotifyOnboardingLogin(
-                                onDismiss = { showOnboardingSpotify = false },
-                                onConnected = {
-                                    showOnboardingSpotify = false
-                                    vibraOnboarding.onSpotifySignedIn()
-                                },
-                            )
-                        }
-                    }
-                    return@ArchiveTuneTheme
-                }
-
-                // ── Vibra shell ───────────────────────────────────────────────────────
-                // The legacy scaffold (top app bar, navigation bar/rail and bottom-sheet
-                // player) is replaced by the Vibra shell (app.vibra.ui.shell). Engine
-                // screens, services, intents and composition locals are unchanged.
-                DisposableEffect(navController) {
-                    this@MainActivity.navController = navController
-                    onDispose {}
-                }
                 val homeViewModel: HomeViewModel = hiltViewModel()
-                val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
-                val networkBannerState by networkBannerViewModel.bannerState.collectAsStateWithLifecycle()
-                val shellController = remember { VibraShellController() }
-                val startDestination =
-                    when {
-                        intent?.action == ACTION_MUSIC_RECOGNITION -> MusicRecognitionRoute
-                        intent?.action == ACTION_LIBRARY -> Screens.Library.route
-                        else -> Screens.Home.route
+                val forYouViewModel: app.vibra.ui.home.ForYouViewModel = hiltViewModel()
+                val homeAnchors = remember { app.vibra.ui.shell.VibraHomeAnchors() }
+                val onboardingLaunchTransition = remember { app.vibra.ui.onboarding.OnboardingLaunchTransitionController() }
+                val brandLoaderScope = rememberCoroutineScope()
+                val brandLoaderController =
+                    remember(brandLoaderScope) {
+                        app.vibra.ui.components.VibraBrandLoaderController(brandLoaderScope)
                     }
-
-                // Deep links, shared links, voice search and launcher shortcuts.
-                LaunchedEffect(Unit) {
-                    val initialIntent = pendingIntent ?: intent
-                    pendingIntent = null
-                    handleIntent(initialIntent, navController)
-                    if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
-                }
 
                 val haptic = LocalHapticFeedback.current
                 val (enableHapticFeedback) = rememberPreference(EnableHapticFeedbackKey, true)
@@ -607,29 +560,207 @@ class MainActivity : ComponentActivity() {
                         playerConnection?.let { app.vibra.domain.playback.PlayerConnectionPlaybackFacade(it) }
                     }
 
-                val appHazeState = rememberHazeState()
-                val modalHostState = rememberVibraModalHostState()
-                val modalBackdropBlur = rememberVibraSharedBlurLayer("ModalRoot")
-                val queueFlight = remember { QueueFlightController() }
                 val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
-                val staticBlurTier =
-                    VibraBlurPolicy.resolveDeviceTier(
+                val staticRenderMode =
+                    VibraBlurPolicy.resolveDeviceRenderMode(
                         reducedMotion = disableAnimations,
                         isLowRamDevice = isLowRamDevice,
                         powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
                         probeDowngraded = false,
                     )
-                val probeDowngraded = rememberFrameProbeDowngraded(enabled = staticBlurTier == VibraBlurTier.HIGH)
-                val blurTier =
-                    if (probeDowngraded && staticBlurTier == VibraBlurTier.HIGH) {
-                        VibraBlurTier.LOW
+                val probeDowngraded = rememberFrameProbeDowngraded(enabled = staticRenderMode == VibraRenderMode.FULL)
+                val renderMode =
+                    if (probeDowngraded && staticRenderMode == VibraRenderMode.FULL) {
+                        VibraRenderMode.LITE
                     } else {
-                        staticBlurTier
+                        staticRenderMode
                     }
-                val realBlurHardwareAllowed = blurTier != VibraBlurTier.OFF
+                val blurTier = renderMode.toLegacyBlurTier()
+                val realBlurHardwareAllowed = renderMode == VibraRenderMode.FULL
+
+                // Observe Home readiness off-composition (0 root recompositions) to gate VibraBrandLoader
+                // strictly on real loading without ever delaying instant cache starts.
+                LaunchedEffect(homeViewModel, brandLoaderController) {
+                    homeViewModel.screenState.collect { state ->
+                        brandLoaderController.onHomeReadyChanged(
+                            state !is moe.rukamori.archivetune.home.HomeScreenState.Loading,
+                        )
+                    }
+                }
+
+                if (shouldShowOnboarding) {
+                    CompositionLocalProvider(
+                        LocalVibraRenderMode provides renderMode,
+                        LocalVibraBlurTier provides blurTier,
+                        LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
+                        app.vibra.ui.shell.LocalVibraHomeAnchors provides homeAnchors,
+                        app.vibra.ui.haptics.LocalVibraHapticsEnabled provides enableHapticFeedback,
+                        LocalHapticFeedback provides customHaptic,
+                        LocalAnimationsDisabled provides disableAnimations,
+                        LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),
+                    ) {
+                        val onboardingReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+                        SideEffect {
+                            brandLoaderController.updateEnvironment(
+                                reducedMotion = onboardingReducedMotion,
+                                anchors = homeAnchors,
+                            )
+                        }
+
+                        // Vibra onboarding (app.vibra.ui.onboarding). The sign-in screens take its
+                        // place while open; its state lives in an activity-scoped ViewModel, so it
+                        // resumes where it was when they close.
+                        val vibraOnboarding: VibraOnboardingViewModel = hiltViewModel()
+                        val backupRestoreViewModel: moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel = hiltViewModel()
+
+                        // Silent background For You preload as soon as onboarding advances past Step 1
+                        // or connects/imports a source so Step 5 "▶ Let's go" can play immediately.
+                        LaunchedEffect(vibraOnboarding, homeViewModel, forYouViewModel) {
+                            vibraOnboarding.state
+                                .map { it.forYouPreloadEpoch }
+                                .distinctUntilChanged()
+                                .collect { epoch ->
+                                    if (epoch <= 0) return@collect
+                                    if (epoch > 1) {
+                                        homeViewModel.onAction(moe.rukamori.archivetune.home.HomeAction.Refresh)
+                                    }
+                                    val ui =
+                                        (homeViewModel.screenState.value as? moe.rukamori.archivetune.home.HomeScreenState.Success)
+                                            ?.uiState
+                                    forYouViewModel.updatePreview(ui, forceRegenerate = epoch > 1)
+                                }
+                        }
+                        LaunchedEffect(vibraOnboarding, homeViewModel, forYouViewModel) {
+                            homeViewModel.screenState.collect { state ->
+                                if (vibraOnboarding.state.value.forYouPreloadEpoch > 0 &&
+                                    state is moe.rukamori.archivetune.home.HomeScreenState.Success
+                                ) {
+                                    forYouViewModel.updatePreview(state.uiState)
+                                }
+                            }
+                        }
+
+                        val restoreBackupLauncher =
+                            androidx.activity.compose.rememberLauncherForActivityResult(
+                                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                            ) { uri ->
+                                if (uri != null) {
+                                    vibraOnboarding.onBackupRestoreStarted()
+                                    backupRestoreViewModel.restore(
+                                        this@MainActivity,
+                                        uri,
+                                        moe.rukamori.archivetune.viewmodels.BackupCategory.entries.toSet(),
+                                    )
+                                }
+                            }
+                        var showOnboardingSpotify by rememberSaveable { mutableStateOf(false) }
+                        if (showOnboardingLogin) {
+                            CompositionLocalProvider(
+                                LocalPlayerAwareWindowInsets provides WindowInsets.systemBars,
+                            ) {
+                                LoginScreen(
+                                    navController = navController,
+                                    onLoginComplete = {
+                                        showOnboardingLogin = false
+                                        vibraOnboarding.onYouTubeSignedIn()
+                                    },
+                                    onNavigateBack = { showOnboardingLogin = false },
+                                )
+                            }
+                        } else {
+                            VibraOnboarding(
+                                viewModel = vibraOnboarding,
+                                onSignInYouTube = { showOnboardingLogin = true },
+                                onSignInSpotify = { showOnboardingSpotify = true },
+                                onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
+                                onFinished = onboardingViewModel::complete,
+                                onLaunchHome = { startBounds, target, _ ->
+                                    val currentState = homeViewModel.screenState.value
+                                    val latestHomeUi =
+                                        (currentState as? moe.rukamori.archivetune.home.HomeScreenState.Success)?.uiState
+                                    val homeReadyNow =
+                                        currentState !is moe.rukamori.archivetune.home.HomeScreenState.Loading
+                                    onboardingViewModel.complete()
+                                    // Best-effort silent playback launch from preloaded For You session:
+                                    // never blocks entry into Home if anonymous, empty, or offline.
+                                    forYouViewModel.play(latestHomeUi, playbackFacade) {}
+                                    val loaderActivated =
+                                        brandLoaderController.startOnboardingExit(homeReadyNow = homeReadyNow)
+                                    if (loaderActivated) {
+                                        onboardingLaunchTransition.cancel()
+                                    } else {
+                                        onboardingLaunchTransition.launch(
+                                            startBounds = startBounds,
+                                            target = target,
+                                            reducedMotion = onboardingReducedMotion,
+                                        )
+                                    }
+                                },
+                            )
+                            // Spotify imports artists and playlists: its sign-in sheet opens over
+                            // the onboarding, which then marks Spotify as connected.
+                            if (showOnboardingSpotify) {
+                                SpotifyOnboardingLogin(
+                                    onDismiss = { showOnboardingSpotify = false },
+                                    onConnected = {
+                                        showOnboardingSpotify = false
+                                        vibraOnboarding.onSpotifySignedIn()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    return@ArchiveTuneTheme
+                }
+
+                // ── Vibra shell ───────────────────────────────────────────────────────
+                // The legacy scaffold (top app bar, navigation bar/rail and bottom-sheet
+                // player) is replaced by the Vibra shell (app.vibra.ui.shell). Engine
+                // screens, services, intents and composition locals are unchanged.
+                DisposableEffect(navController) {
+                    this@MainActivity.navController = navController
+                    onDispose {}
+                }
+                val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
+                val shellController = remember { VibraShellController() }
+                val startDestination =
+                    when {
+                        intent?.action == ACTION_MUSIC_RECOGNITION -> MusicRecognitionRoute
+                        intent?.action == ACTION_LIBRARY -> app.vibra.ui.shell.VibraRoutes.Profile
+                        else -> Screens.Home.route
+                    }
+
+                // Deep links, shared links, voice search and launcher shortcuts.
+                LaunchedEffect(Unit) {
+                    val initialIntent = pendingIntent ?: intent
+                    pendingIntent = null
+                    handleIntent(initialIntent, navController)
+                    if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
+                }
+
+                // Cold-start loader gate: stays completely invisible unless Home remains loading
+                // beyond 160 ms (zero cold-start regression on cached starts).
+                LaunchedEffect(Unit) {
+                    brandLoaderController.startColdStartGate(
+                        homeReadyNow = homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading,
+                    )
+                }
+
+                val appHazeState = rememberHazeState()
+                val modalHostState = rememberVibraModalHostState()
+                val modalBackdropBlur = rememberVibraSharedBlurLayer("ModalRoot")
+                val queueFlight = remember { QueueFlightController() }
                 val likedSongIdsState =
-                    remember(database) {
-                        database.likedSongIds().map { it.toHashSet() }
+                    remember(database, isDatabaseClosed) {
+                        if (database.isClosed) {
+                            kotlinx.coroutines.flow.emptyFlow()
+                        } else {
+                            try {
+                                database.likedSongIds().map { it.toHashSet() }
+                            } catch (e: IllegalStateException) {
+                                if (database.isClosed) kotlinx.coroutines.flow.emptyFlow() else throw e
+                            }
+                        }
                     }.collectAsStateWithLifecycle(initialValue = emptySet())
                 val downloadsState = downloadUtil.downloads.collectAsStateWithLifecycle()
                 val trackStatusStore =
@@ -639,11 +770,15 @@ class MainActivity : ComponentActivity() {
 
                 CompositionLocalProvider(
                     LocalVibraHazeState provides appHazeState,
+                    LocalVibraRenderMode provides renderMode,
                     LocalVibraBlurTier provides blurTier,
                     LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
                     LocalVibraModalHost provides modalHostState,
                     LocalQueueFlight provides queueFlight,
+                    app.vibra.ui.shell.LocalVibraHomeAnchors provides homeAnchors,
                     app.vibra.ui.components.LocalVibraTrackStatus provides trackStatusStore,
+                    app.vibra.ui.components.LocalMetadataEnrichment provides metadataEnrichmentRegistry,
+                    app.vibra.ui.haptics.LocalVibraHapticsEnabled provides enableHapticFeedback,
                     LocalHapticFeedback provides customHaptic,
                     LocalAnimationsDisabled provides disableAnimations,
                     LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),
@@ -659,6 +794,13 @@ class MainActivity : ComponentActivity() {
                     moe.rukamori.archivetune.ui.component.LocalBottomSheetPageState provides bottomSheetPageState,
                     moe.rukamori.archivetune.ui.component.LocalMenuState provides menuState,
                 ) {
+                    val shellReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+                    SideEffect {
+                        brandLoaderController.updateEnvironment(
+                            reducedMotion = shellReducedMotion,
+                            anchors = homeAnchors,
+                        )
+                    }
                     val frameRateMod =
                         if (powerSaveLevel == PowerSaveLevel.OFF && !disableAnimations) {
                             Modifier.preferredFrameRate(FrameRateCategory.High)
@@ -672,8 +814,8 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .vibraSharedBlurSource(
                                         layer = modalBackdropBlur,
-                                        enabled = { modalHostState.isActiveOrAnimating },
-                                        frozen = { modalHostState.isAnimatingOut },
+                                        enabled = { modalHostState.isActiveOrAnimating || brandLoaderController.needsBackdropBlur },
+                                        frozen = { modalHostState.isAnimatingOut || brandLoaderController.isFlyingOut },
                                     ),
                         ) {
                             MainNavShellHost(
@@ -695,8 +837,8 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        NetworkStatusBanner(
-                            state = networkBannerState,
+                        NetworkStatusBannerHost(
+                            viewModel = networkBannerViewModel,
                             modifier =
                                 Modifier
                                     .align(Alignment.TopCenter)
@@ -707,6 +849,11 @@ class MainActivity : ComponentActivity() {
 
                         CompositionLocalProvider(LocalVibraSharedBlur provides modalBackdropBlur) {
                             VibraModalHost(state = modalHostState)
+                            app.vibra.ui.components.VibraBrandLoaderOverlay(controller = brandLoaderController)
+                            app.vibra.ui.onboarding.OnboardingLaunchTransitionOverlay(
+                                controller = onboardingLaunchTransition,
+                                anchors = homeAnchors,
+                            )
                         }
                     }
                 }
@@ -1209,6 +1356,15 @@ class MainActivity : ComponentActivity() {
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
         private val WhitespaceRegex = Regex("\\s+")
     }
+}
+
+@Composable
+private fun NetworkStatusBannerHost(
+    viewModel: NetworkBannerViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.bannerState.collectAsStateWithLifecycle()
+    NetworkStatusBanner(state = state, modifier = modifier)
 }
 
 val LocalDatabase = staticCompositionLocalOf<MusicDatabase> { error("No database provided") }

@@ -207,16 +207,36 @@ class MediaLibrarySessionCallback
                 awaitQueueRestored()
                 val player = mediaSession.player
                 val currentItems = List(player.mediaItemCount) { index -> player.getMediaItemAt(index) }
+                var restoredSnapshot: app.vibra.playback.ResumptionQueueSnapshot? = null
                 val persistedItems =
                     withContext(Dispatchers.IO) {
-                        readPersistentQueue()?.takeUnless { app.vibra.playback.QueuePersistenceDisk(context.filesDir).exists() }?.let { queue ->
+                        val diskV2 = app.vibra.playback.QueuePersistenceDisk(context.filesDir)
+                        val v2Snapshot =
+                            diskV2.read()?.let(app.vibra.playback.PlaybackResumptionSnapshotMapper::fromRestored)
+                        if (v2Snapshot != null) {
+                            restoredSnapshot = v2Snapshot
                             PlaybackResumptionPlanner.PersistedItems(
-                                items = queue.items.lazyMediaItems { metadataOf(it) },
-                                mediaItemIndex = queue.mediaItemIndex,
-                                positionMs = queue.position,
+                                items = v2Snapshot.items.lazyMediaItems { metadataOf(it) },
+                                mediaItemIndex = v2Snapshot.startIndex,
+                                positionMs = v2Snapshot.startPositionMs,
                             )
+                        } else if (!diskV2.exists()) {
+                            readPersistentQueue()?.let { queue ->
+                                PlaybackResumptionPlanner.PersistedItems(
+                                    items = queue.items.lazyMediaItems { metadataOf(it) },
+                                    mediaItemIndex = queue.mediaItemIndex,
+                                    positionMs = queue.position,
+                                )
+                            }
+                        } else {
+                            null
                         }
                     }
+                if (isForPlayback && currentItems.isEmpty() && restoredSnapshot != null) {
+                    val snapshot = restoredSnapshot!!
+                    player.repeatMode = snapshot.repeatMode
+                    player.shuffleModeEnabled = snapshot.shuffleModeEnabled
+                }
                 val result =
                     PlaybackResumptionPlanner.resolve(
                         currentItems = currentItems,

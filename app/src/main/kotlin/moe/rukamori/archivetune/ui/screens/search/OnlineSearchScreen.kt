@@ -250,7 +250,11 @@ fun OnlineSearchScreen(
                     item(key = "recent_header", contentType = "section_header") {
                         SearchSectionHeader(
                             title = stringResource(R.string.vibra_search_recent),
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         ) {
                             TextButton(onClick = viewModel::clearHistory) {
                                 Text(
@@ -266,7 +270,11 @@ fun OnlineSearchScreen(
                             onSearch = onCompletion,
                             onFill = fillField,
                             onDelete = viewModel::deleteHistory,
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         )
                     }
                 }
@@ -274,7 +282,11 @@ fun OnlineSearchScreen(
                     item(key = "moods_header", contentType = "section_header") {
                         SearchSectionHeader(
                             title = stringResource(R.string.vibra_search_browse_moods),
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         )
                     }
                     item(key = "moods", contentType = "moods") {
@@ -284,7 +296,11 @@ fun OnlineSearchScreen(
                                 navController.navigate(moe.rukamori.archivetune.ui.screens.youtubeBrowseRoute(mood))
                                 onDismiss()
                             },
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         )
                     }
                 }
@@ -316,7 +332,11 @@ fun OnlineSearchScreen(
                         typed = normalizedQuery,
                         onSearch = onCompletion,
                         onFill = fillField,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -333,7 +353,11 @@ fun OnlineSearchScreen(
                 item(key = "best_header", contentType = "section_header") {
                     SearchSectionHeader(
                         title = stringResource(R.string.vibra_search_best_result),
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
                 item(key = "best_${best::class.simpleName}_${best.id}", contentType = "best_result") {
@@ -345,7 +369,11 @@ fun OnlineSearchScreen(
                             if (!(best is SongItem && best.id == currentId)) onDismiss()
                         },
                         onMenu = { actions.showMenu(best, onDismissed = onDismiss) },
-                        modifier = cardModifier.animateItem(),
+                        modifier = cardModifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -370,7 +398,11 @@ fun OnlineSearchScreen(
                             },
                         size = BlockSize.Large,
                         rows = viewState.localItems.size,
-                        modifier = cardModifier.animateItem(),
+                        modifier = cardModifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -380,7 +412,11 @@ fun OnlineSearchScreen(
                     SongsBlock(
                         songs = results.songs.map(ytEntry),
                         size = BlockSize.Medium,
-                        modifier = cardModifier.animateItem(),
+                        modifier = cardModifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -401,7 +437,11 @@ fun OnlineSearchScreen(
                                 )
                             },
                         size = BlockSize.Medium,
-                        modifier = cardModifier.animateItem(),
+                        modifier = cardModifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -413,7 +453,11 @@ fun OnlineSearchScreen(
                         songs = results.others.map(ytEntry),
                         size = BlockSize.Large,
                         rows = results.others.size,
-                        modifier = cardModifier.animateItem(),
+                        modifier = cardModifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }
@@ -422,7 +466,11 @@ fun OnlineSearchScreen(
                 normalizedQuery.length >= 2 && !viewState.isLoading && !viewState.hasError &&
                     !hasResults && viewState.localItems.isEmpty()
             if (nothingFound) {
-                item(key = "no_results") { NoResults(modifier = Modifier.animateItem()) }
+                item(key = "no_results") { NoResults(modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            )) }
             }
         }
     }

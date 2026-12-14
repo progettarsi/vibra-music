@@ -41,6 +41,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.constants.ShowSpotifyPlaylistsKey
 import moe.rukamori.archivetune.constants.SpotifyActiveAccountIdKey
@@ -71,10 +74,13 @@ data class SpotifySyncState(
     val unmatched: Int = 0,
     val errors: Int = 0,
     val pendingOutbound: Int = 0,
+    val blockedOutbound: Int = 0,
+    val currentPlaylist: String? = null,
     val lastCompleted: Long = 0L,
     val sessionExpired: Boolean = false,
     val rateLimitedUntil: Long = 0L,
     val massRemovalWarning: String? = null,
+    val lastError: String? = null,
     val capabilities: SpotifyWriteCapabilities = SpotifyWriteCapabilities(),
 )
 
@@ -89,7 +95,10 @@ class SpotifySyncRepository
         private val listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>,
         @ApplicationContext private val context: Context,
     ) : SpotifyMutationHook {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val scope =
+            CoroutineScope(
+                SupervisorJob() + Dispatchers.IO + app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("SpotifySyncRepository"),
+            )
         private val mutex = Mutex()
         private val mutable = MutableStateFlow(SpotifySyncState())
         val state: StateFlow<SpotifySyncState> = mutable.asStateFlow()
@@ -224,16 +233,24 @@ class SpotifySyncRepository
                 }
             }
 
-            // Foreground ON_START lifecycle hook (replaces the retired 60s polling loop; min 5-min cooldown).
+            // Foreground ON_START lifecycle hook + ON_STOP background handoff so OS freeze/kill never stalls an active import.
             scope.launch(Dispatchers.Main) {
                 ProcessLifecycleOwner.get().lifecycle.addObserver(
                     object : DefaultLifecycleObserver {
                         override fun onStart(owner: LifecycleOwner) {
                             scope.launch {
                                 val elapsed = System.currentTimeMillis() - lastForegroundDeltaAt
-                                if (elapsed >= FOREGROUND_MIN_INTERVAL_MS) {
+                                val accountId = activeAccountId()
+                                val hasResume = accountId != null && readCursors(accountId).let { it.likedResumeOffset > 0 || it.hasIncompletePlaylists() }
+                                if (hasResume || elapsed >= FOREGROUND_MIN_INTERVAL_MS) {
                                     sync(automatic = true)
                                 }
+                            }
+                        }
+
+                        override fun onStop(owner: LifecycleOwner) {
+                            if (mutable.value.running) {
+                                runCatching { scheduleSpotifyContinuation(context) }
                             }
                         }
                     },
@@ -277,15 +294,29 @@ class SpotifySyncRepository
             sync(automatic = false, confirmMassRemovals = true)
         }
 
+        /** Outcome signal for [SpotifySyncWorker] to distinguish clean completion vs transient retry. */
+        enum class WorkerRunStatus { DONE, RETRY }
+
         /** Invoked by [SpotifySyncWorker] in background / continuation / cooldown runs. */
-        suspend fun runSyncFromWorker(forceFull: Boolean = false): SpotifySyncOutcome? =
-            runSyncInternal(
-                automatic = !forceFull,
-                forceFull = forceFull,
-                confirmMassRemovals = false,
-                fromWorker = true,
-                epoch = generation,
-            )
+        suspend fun runSyncFromWorker(forceFull: Boolean = false): WorkerRunStatus {
+            val prefs = context.dataStore.data.first()
+            if (prefs[SpotifySpDcKey].isNullOrBlank()) return WorkerRunStatus.DONE
+            if (!network.isCurrentlyOnline()) return WorkerRunStatus.RETRY
+            if (mutex.isLocked) {
+                // Another sync is actively running in-process; ask WorkManager to retry cleanly if it dies in background.
+                return WorkerRunStatus.RETRY
+            }
+            val outcome =
+                runSyncInternal(
+                    automatic = !forceFull,
+                    forceFull = forceFull,
+                    confirmMassRemovals = false,
+                    fromWorker = true,
+                    epoch = generation,
+                )
+            // Null outcome while still connected & online indicates a transient crash or lock race; retry with backoff.
+            return if (outcome == null && mutable.value.phase == "error") WorkerRunStatus.RETRY else WorkerRunStatus.DONE
+        }
 
         private suspend fun runSyncInternal(
             automatic: Boolean,
@@ -298,11 +329,14 @@ class SpotifySyncRepository
             try {
                 val prefs = context.dataStore.data.first()
                 if (prefs[SpotifySpDcKey].isNullOrBlank()) return null
-                if (!network.isOnline.first()) return null
+                if (!network.isCurrentlyOnline()) return null
 
                 if (automatic && prefs[SpotifySessionExpiredKey] == true) {
-                    mutable.update { it.copy(sessionExpired = true, phase = "session_expired") }
-                    return null
+                    val recovered = library.trySilentReconnectIfExpired()
+                    if (!recovered) {
+                        mutable.update { it.copy(sessionExpired = true, phase = "session_expired") }
+                        return null
+                    }
                 }
 
                 val session = library.restoreSession()
@@ -342,12 +376,21 @@ class SpotifySyncRepository
                 val cursors = readCursors(accountId)
                 val completedKey = longPreferencesKey("spotify_sync_completed_$accountId")
                 val lastCompleted = context.dataStore.data.first()[completedKey] ?: 0L
-                val isResumingChunk = cursors.likedResumeOffset > 0
+                val isFirstSync = lastCompleted == 0L
+                val isResumingChunk = cursors.likedResumeOffset > 0 || cursors.hasIncompletePlaylists()
                 // Never throttle WorkManager cooldown/continuation wakeups or resumed multi-chunk sweeps.
                 if (automatic && !fromWorker && !isResumingChunk &&
                     nowMs - lastForegroundDeltaAt < FOREGROUND_MIN_INTERVAL_MS && !hasPendingOutbound(accountId)
                 ) {
                     return null
+                }
+
+                // Cold-start boost: on first Spotify connection, kick off Top Tracks / Top Artists /
+                // Recently Played import immediately in parallel so AlgoEngine & Stats populate in seconds.
+                if (isFirstSync) {
+                    scope.launch {
+                        runCatching { listeningHistoryImporter.get().importSpotifyListeningStats(forceFull = false) }
+                    }
                 }
                 lastForegroundDeltaAt = nowMs
                 val currentPrefs = context.dataStore.data.first()
@@ -362,7 +405,7 @@ class SpotifySyncRepository
                     )
                 Log.i(
                     TAG,
-                    "sync start: auto=$automatic forceFull=$forceFull fromWorker=$fromWorker syncPlaylists=${options.syncPlaylists} bilateral=${options.bilateralEnabled} resumeOffset=${cursors.likedResumeOffset}",
+                    "sync start: auto=$automatic forceFull=$forceFull fromWorker=$fromWorker syncPlaylists=${options.syncPlaylists} bilateral=${options.bilateralEnabled} resumeOffset=${cursors.likedResumeOffset} incompletePlaylists=${cursors.playlistCheckpoints.size}",
                 )
 
                 mutable.update {
@@ -374,10 +417,12 @@ class SpotifySyncRepository
                         imported = 0,
                         unmatched = 0,
                         errors = 0,
+                        currentPlaylist = null,
                         lastCompleted = lastCompleted,
                         sessionExpired = false,
                         rateLimitedUntil = 0L,
                         massRemovalWarning = null,
+                        lastError = null,
                     )
                 }
 
@@ -397,8 +442,14 @@ class SpotifySyncRepository
                                         imported = progress.imported,
                                         unmatched = progress.unmatched,
                                         errors = progress.errors,
+                                        currentPlaylist = progress.currentPlaylist,
                                     )
                                 }
+                            }
+                        },
+                        onCheckpointPersist = { updated ->
+                            if (epoch == generation) {
+                                writeCursors(accountId, updated)
                             }
                         },
                     )
@@ -440,10 +491,13 @@ class SpotifySyncRepository
                         unmatched = outcome.unmatched,
                         errors = outcome.errors,
                         pendingOutbound = outcome.remainingPendingOutbound,
+                        blockedOutbound = outcome.blockedOutbound,
+                        currentPlaylist = null,
                         lastCompleted = if (outcome.complete) doneAt else lastCompleted,
                         sessionExpired = outcome.sessionExpired,
                         rateLimitedUntil = outcome.rateLimitedUntilMs,
                         massRemovalWarning = outcome.massRemovalWarning,
+                        lastError = outcome.lastError,
                         capabilities = outcome.capabilities,
                     )
                 }
@@ -458,7 +512,7 @@ class SpotifySyncRepository
 
                 Log.i(
                     TAG,
-                    "sync end: phase=$finalPhase processed=${outcome.processed} imported=${outcome.imported} unmatched=${outcome.unmatched} errors=${outcome.errors} cont=${outcome.needsContinuation} pendingOut=${outcome.remainingPendingOutbound}",
+                    "sync end: phase=$finalPhase processed=${outcome.processed} imported=${outcome.imported} unmatched=${outcome.unmatched} errors=${outcome.errors} cont=${outcome.needsContinuation} pendingOut=${outcome.remainingPendingOutbound} blockedOut=${outcome.blockedOutbound}",
                 )
                 onSyncCompleted?.invoke()
                 if (outcome.complete && !outcome.sessionExpired) {
@@ -468,14 +522,25 @@ class SpotifySyncRepository
                 }
                 return outcome
             } catch (e: CancellationException) {
+                mutable.update { current ->
+                    if (current.running) current.copy(running = false, phase = "idle", currentPlaylist = null) else current
+                }
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "sync crashed: ${e.javaClass.simpleName}: ${e.message?.take(80)}")
+                Log.w(TAG, "sync crashed: ${e.javaClass.simpleName}")
                 Timber.w("Spotify sync failed (%s)", e.javaClass.simpleName)
-                mutable.update { it.copy(running = false, phase = "error", errors = it.errors + 1) }
+                mutable.update {
+                    it.copy(
+                        running = false,
+                        phase = "error",
+                        currentPlaylist = null,
+                        errors = it.errors + 1,
+                        lastError = e.javaClass.simpleName,
+                    )
+                }
                 return null
             } finally {
-                mutable.update { it.copy(running = false) }
+                mutable.update { it.copy(running = false, currentPlaylist = null) }
                 mutex.unlock()
             }
         }
@@ -558,13 +623,13 @@ class SpotifySyncRepository
             }
             for (playlistId in database.spotifyImportedIds("playlist")) {
                 database.withTransaction {
-                    val playlist = playlist(playlistId).first()
+                    val playlist = getPlaylistById(playlistId)
                     if (playlist == null) {
                         deleteSpotifyImport("playlist", playlistId)
                         deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT, playlistId)
                         return@withTransaction
                     }
-                    val songs = playlistSongs(playlistId).first().map { it.song.id }
+                    val songs = playlistEntries(playlistId).map { it.songId }
                     val snapshot = spotifyImportValue(PLAYLIST_SNAPSHOT, playlistId)
                     if (!isUntouchedImport(playlist.playlist.browseId, songs, snapshot)) return@withTransaction
                     delete(playlist.playlist)
@@ -718,20 +783,25 @@ class SpotifySyncRepository
             if (link != null && !link.writable) return false
 
             val ts = System.currentTimeMillis()
+            var enqueuedAny = false
             songIds.forEach { songId ->
-                database.spotifySync.insertPlaylistOutbox(
-                    SpotifyPlaylistOutbox(
-                        accountId = accountId,
-                        localPlaylistId = playlistId,
-                        spotifyPlaylistId = link?.spotifyPlaylistId,
-                        action = SpotifyPlaylistOutbox.ACTION_ADD,
-                        songId = songId,
-                        revision = UUID.randomUUID().toString(),
-                        createdAt = ts,
-                    ),
-                )
+                val isLocalSong = database.getSongById(songId)?.song?.isLocal == true
+                if (!isLocalSong) {
+                    database.spotifySync.insertPlaylistOutbox(
+                        SpotifyPlaylistOutbox(
+                            accountId = accountId,
+                            localPlaylistId = playlistId,
+                            spotifyPlaylistId = link?.spotifyPlaylistId,
+                            action = SpotifyPlaylistOutbox.ACTION_ADD,
+                            songId = songId,
+                            revision = UUID.randomUUID().toString(),
+                            createdAt = ts,
+                        ),
+                    )
+                    enqueuedAny = true
+                }
             }
-            return true
+            return enqueuedAny
         }
 
         override suspend fun onPlaylistSongsRemovedInTx(
@@ -749,20 +819,43 @@ class SpotifySyncRepository
             if (link != null && !link.writable) return false
 
             val ts = System.currentTimeMillis()
+            var queuedAny = false
             songIds.forEach { songId ->
-                database.spotifySync.insertPlaylistOutbox(
-                    SpotifyPlaylistOutbox(
+                val pendingAdd =
+                    database.spotifySync.latestUnattemptedPlaylistAddForSong(
                         accountId = accountId,
                         localPlaylistId = playlistId,
-                        spotifyPlaylistId = link?.spotifyPlaylistId,
-                        action = SpotifyPlaylistOutbox.ACTION_REMOVE,
                         songId = songId,
-                        revision = UUID.randomUUID().toString(),
-                        createdAt = ts,
-                    ),
-                )
+                    )
+                if (pendingAdd != null) {
+                    // Coalesce offline ADD + REMOVE of the same un-sent track cleanly.
+                    database.spotifySync.deletePlaylistOutbox(pendingAdd.id)
+                } else {
+                    val knownUid =
+                        link?.spotifyPlaylistId?.let { spPlId ->
+                            database.spotifySync.remoteStateByScopeAndLocalId(
+                                accountId = accountId,
+                                kind = SpotifyRemoteState.KIND_PLAYLIST_ITEM,
+                                parentId = spPlId,
+                                localId = songId,
+                            )?.remoteExtra
+                        }
+                    database.spotifySync.insertPlaylistOutbox(
+                        SpotifyPlaylistOutbox(
+                            accountId = accountId,
+                            localPlaylistId = playlistId,
+                            spotifyPlaylistId = link?.spotifyPlaylistId,
+                            action = SpotifyPlaylistOutbox.ACTION_REMOVE,
+                            songId = songId,
+                            remoteUid = knownUid,
+                            revision = UUID.randomUUID().toString(),
+                            createdAt = ts,
+                        ),
+                    )
+                    queuedAny = true
+                }
             }
-            return true
+            return queuedAny
         }
 
         override suspend fun onPlaylistSongMovedInTx(
@@ -882,6 +975,18 @@ class SpotifySyncRepository
 
         private suspend fun readCursors(accountId: String): SpotifySyncCursors {
             val prefs = context.dataStore.data.first()
+            val checkpointsRaw = prefs[stringPreferencesKey("spotify_sync_playlist_checkpoints_$accountId")].orEmpty()
+            val checkpoints =
+                if (checkpointsRaw.isBlank()) {
+                    emptyMap()
+                } else {
+                    runCatching {
+                        checkpointJson.decodeFromString(
+                            MapSerializer(String.serializer(), SpotifyPlaylistCheckpoint.serializer()),
+                            checkpointsRaw,
+                        )
+                    }.getOrDefault(emptyMap())
+                }
             return SpotifySyncCursors(
                 lastFullLikesSweepAt = prefs[longPreferencesKey("spotify_sync_likes_full_$accountId")] ?: 0L,
                 lastLikesTotal = prefs[intPreferencesKey("spotify_sync_likes_total_$accountId")] ?: -1,
@@ -891,10 +996,23 @@ class SpotifySyncRepository
                 pendingLikesTotal = prefs[intPreferencesKey("spotify_sync_likes_pending_total_$accountId")] ?: -1,
                 pendingLikesHeadDigest = prefs[stringPreferencesKey("spotify_sync_likes_pending_head_$accountId")].orEmpty(),
                 retroactiveFusionDone = prefs[booleanPreferencesKey("spotify_sync_retro_fusion_$accountId")] == true,
+                playlistCheckpoints = checkpoints,
+                matcherVersion = prefs[intPreferencesKey("spotify_sync_matcher_version_$accountId")] ?: 0,
             )
         }
 
         private suspend fun writeCursors(accountId: String, cursors: SpotifySyncCursors) {
+            val checkpointsEncoded =
+                if (cursors.playlistCheckpoints.isEmpty()) {
+                    ""
+                } else {
+                    runCatching {
+                        checkpointJson.encodeToString(
+                            MapSerializer(String.serializer(), SpotifyPlaylistCheckpoint.serializer()),
+                            cursors.playlistCheckpoints,
+                        )
+                    }.getOrDefault("")
+                }
             context.dataStore.edit { prefs ->
                 prefs[longPreferencesKey("spotify_sync_likes_full_$accountId")] = cursors.lastFullLikesSweepAt
                 prefs[intPreferencesKey("spotify_sync_likes_total_$accountId")] = cursors.lastLikesTotal
@@ -904,6 +1022,9 @@ class SpotifySyncRepository
                 prefs[intPreferencesKey("spotify_sync_likes_pending_total_$accountId")] = cursors.pendingLikesTotal
                 prefs[stringPreferencesKey("spotify_sync_likes_pending_head_$accountId")] = cursors.pendingLikesHeadDigest
                 prefs[booleanPreferencesKey("spotify_sync_retro_fusion_$accountId")] = cursors.retroactiveFusionDone
+                prefs[intPreferencesKey("spotify_sync_matcher_version_$accountId")] = cursors.matcherVersion
+                val cpKey = stringPreferencesKey("spotify_sync_playlist_checkpoints_$accountId")
+                if (checkpointsEncoded.isBlank()) prefs.remove(cpKey) else prefs[cpKey] = checkpointsEncoded
             }
         }
 
@@ -916,6 +1037,7 @@ class SpotifySyncRepository
                 prefs.remove(longPreferencesKey("spotify_sync_likes_sweep_id_$accountId"))
                 prefs.remove(intPreferencesKey("spotify_sync_likes_pending_total_$accountId"))
                 prefs.remove(stringPreferencesKey("spotify_sync_likes_pending_head_$accountId"))
+                prefs.remove(stringPreferencesKey("spotify_sync_playlist_checkpoints_$accountId"))
             }
         }
 
@@ -925,6 +1047,11 @@ class SpotifySyncRepository
             private const val OUTBOUND_DEBOUNCE_MS = 1_500L
             private const val PLAYLIST_SNAPSHOT = "playlist_snapshot"
             private val PlaylistsOffKey = booleanPreferencesKey("vibraSpotifyPlaylistsOff")
+            private val checkpointJson =
+                Json {
+                    ignoreUnknownKeys = true
+                    encodeDefaults = true
+                }
         }
     }
 

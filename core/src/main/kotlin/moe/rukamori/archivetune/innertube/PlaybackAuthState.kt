@@ -70,6 +70,21 @@ data class PlaybackAuthState(
                 ).joinToString(separator = "\u0000"),
             )
 
+    /**
+     * Returns true when transitioning from [previous] to `this` requires invalidating audio
+     * playback caches (ResolveAudioStream, BotGuard, YTPlayerUtils, YoutubeiStreamRepository).
+     * When both states share an authenticated playback login context (`cookie` + `dataSyncId`) and
+     * ONLY `visitorData` changed (e.g. background InnerTube session healing), playback caches stay
+     * warm so active audio playback (Block 1) is never interrupted.
+     */
+    fun requiresPlaybackCacheInvalidationFrom(previous: PlaybackAuthState): Boolean {
+        if (fingerprint == previous.fingerprint) return false
+        if (hasPlaybackLoginContext && previous.hasPlaybackLoginContext) {
+            return copy(visitorData = previous.visitorData).fingerprint != previous.fingerprint
+        }
+        return true
+    }
+
     fun normalized(): PlaybackAuthState =
         copy(
             cookie = cookie.normalizeAuthValue(),

@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.ui.theme.VibraShapes
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -367,7 +367,7 @@ private fun DownloadsStorageOverviewCard(
                 Modifier
                     .fillMaxWidth()
                     .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(VibraShapes.Pill)
                     .background(colors.accent.copy(alpha = 0.10f)),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {

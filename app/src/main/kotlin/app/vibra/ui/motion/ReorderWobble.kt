@@ -39,12 +39,16 @@ fun Modifier.reorderWobble(
 ): Modifier {
     val enabled by rememberVibraSetting(ReorderWobbleKey, defaultValue = true)
     val animationsDisabled = !ambientMotionAllowed
-    val strength by animateFloatAsState(
-        targetValue = if (active && enabled && !animationsDisabled) 1f else 0f,
-        animationSpec = Liquid.effects(),
-        label = "reorderWobbleStrength",
-    )
-    if (strength == 0f) return this
+    val strengthState =
+        animateFloatAsState(
+            targetValue = if (active && enabled && !animationsDisabled) 1f else 0f,
+            animationSpec = Liquid.effects(),
+            label = "reorderWobbleStrength",
+        )
+    val isActive by androidx.compose.runtime.remember {
+        androidx.compose.runtime.derivedStateOf { strengthState.value > 0.001f }
+    }
+    if (!isActive) return this
     val cycle =
         rememberInfiniteTransition(label = "reorderWobble").animateFloat(
             initialValue = 0f,
@@ -53,6 +57,7 @@ fun Modifier.reorderWobble(
             label = "reorderWobbleCycle",
         )
     return graphicsLayer {
+        val strength = strengthState.value
         val phase = (cycle.value + seed * 0.37f) * 2f * PI.toFloat()
         rotationZ = sin(phase) * WobbleDegrees * strength
     }

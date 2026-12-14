@@ -30,11 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -83,10 +83,11 @@ import app.vibra.ui.detail.ArtistSectionHeader
 import app.vibra.ui.detail.VibraArtistDetailScaffold
 import app.vibra.ui.detail.VibraArtistFeedSkeleton
 import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
-import app.vibra.ui.detail.VibraBlurReveal
 import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.artistGlassSurface
 import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.rememberVibraRevealSession
+import app.vibra.ui.motion.vibraRevealOnEnter
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraDimens
@@ -105,6 +106,8 @@ import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.BrowseEndpoint
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
+import moe.rukamori.archivetune.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
+import moe.rukamori.archivetune.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_UGC
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.pages.ArtistSection
 import moe.rukamori.archivetune.innertube.pages.ArtistSectionLayout
@@ -145,6 +148,7 @@ fun ArtistScreen(
     val appleArt by viewModel.appleArt.collectAsStateWithLifecycle()
     val artistLogo by viewModel.artistLogo.collectAsStateWithLifecycle()
     val upcomingRelease by viewModel.upcomingRelease.collectAsStateWithLifecycle()
+    val popularTrackDurations by viewModel.popularTrackDurations.collectAsStateWithLifecycle()
     val reminderController = rememberUpcomingReleaseReminderController()
     val showLocal by viewModel.showLocal.collectAsStateWithLifecycle()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
@@ -208,16 +212,23 @@ fun ArtistScreen(
         }
     }
 
-    val isLoading = artistPage == null && !showLocal
+    val rawIsLoading = artistPage == null && !showLocal
+    val isLoading = app.vibra.ui.state.rememberSkeletonVisible(rawIsLoading)
     val resolvedName =
         artistPage?.artist?.title
             ?: libraryArtist?.artist?.name
             ?: openingPreview?.title
             ?: ""
-    val fallbackThumbnail =
+    val rawFallbackThumbnail =
         artistPage?.artist?.thumbnail
             ?: libraryArtist?.artist?.thumbnailUrl
             ?: openingPreview?.thumbnailUrl
+    val fallbackThumbnail =
+        app.vibra.ui.components.rememberEnrichedArtworkUrl(
+            entityKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(viewModel.artistId),
+            fallbackUrl = rawFallbackThumbnail,
+            lookupAlias = resolvedName.takeIf { it.isNotBlank() }?.let { app.vibra.metadata.MetadataNormalization.artistLookupAlias(it) },
+        )
     val isSubscribed = libraryArtist?.artist?.bookmarkedAt != null
     val unknownArtist = stringResource(R.string.unknown_artist)
 
@@ -304,7 +315,7 @@ fun ArtistScreen(
         }
 
     val popularEntries: List<ArtistPopularTrackEntry> =
-        remember(showLocal, librarySongs, remotePopularSongs, resolvedName, mediaMetadata?.id, isPlaying, itemActions) {
+        remember(showLocal, librarySongs, remotePopularSongs, popularTrackDurations, resolvedName, mediaMetadata?.id, isPlaying, itemActions) {
             if (showLocal) {
                 librarySongs.take(PopularTrackLimit).mapIndexed { index, song ->
                     ArtistPopularTrackEntry(
@@ -333,7 +344,7 @@ fun ArtistScreen(
                         title = song.title,
                         subtitle = song.artists.joinToString { it.name }.ifBlank { resolvedName },
                         thumbnailUrl = song.thumbnail,
-                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration),
+                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration ?: popularTrackDurations[song.id]),
                         isExplicit = song.explicit,
                         isActive = song.id == mediaMetadata?.id,
                         isPlaying = isPlaying,
@@ -536,6 +547,8 @@ fun ArtistScreen(
             }
         }
 
+    val revealSession = rememberVibraRevealSession(viewModel.artistId)
+
     VibraArtistDetailScaffold(
         artistName = resolvedName,
         monthlyListenersText = monthlyListenersHeroText,
@@ -631,23 +644,25 @@ fun ArtistScreen(
             // 3. Discography (1+2+More albums frosted glass bento)
             if (discographyTiles.isNotEmpty()) {
                 item(key = "discography_section") {
-                    VibraBlurReveal(delayMs = 70) {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 16.dp),
-                        ) {
-                            ArtistSectionHeader(
-                                title = stringResource(R.string.vibra_artist_discography),
-                                actionLabel = if (discographyMoreAction != null) stringResource(R.string.vibra_see_all) else null,
-                                onActionClick = discographyMoreAction,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                            ArtistDiscographyBento(
-                                tiles = discographyTiles,
-                            )
-                        }
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraRevealOnEnter(
+                                    itemKey = "discography_section",
+                                    session = revealSession,
+                                    delayMs = 40,
+                                ).padding(top = 16.dp),
+                    ) {
+                        ArtistSectionHeader(
+                            title = stringResource(R.string.vibra_artist_discography),
+                            actionLabel = if (discographyMoreAction != null) stringResource(R.string.vibra_see_all) else null,
+                            onActionClick = discographyMoreAction,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        ArtistDiscographyBento(
+                            tiles = discographyTiles,
+                        )
                     }
                 }
             }
@@ -655,30 +670,32 @@ fun ArtistScreen(
             // 4. Additional remote shelves (Singles & EPs, Videos, Featured on, Fans might also like…)
             if (!showLocal) {
                 remainingRemoteSections.forEachIndexed { sectionIndex, section ->
-                    item(key = "section_${sectionIndex}_${section.title}") {
+                    val sectionKey = "section_${sectionIndex}_${section.title}"
+                    item(key = sectionKey) {
                         val onSeeAll =
                             section.moreEndpoint?.let { endpoint ->
                                 { navController.navigate(buildArtistItemsRoute(viewModel.artistId, endpoint)) }
                             }
-                        VibraBlurReveal(delayMs = 100) {
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 18.dp),
-                            ) {
-                                ArtistSectionHeader(
-                                    title = section.title,
-                                    actionLabel = if (onSeeAll != null) stringResource(R.string.vibra_see_all) else null,
-                                    onActionClick = onSeeAll,
-                                    modifier = Modifier.padding(bottom = 8.dp),
-                                )
-                                ArtistShelfCarousel(
-                                    section = section,
-                                    onItemClick = { itemActions.open(it) },
-                                    onItemLongClick = { itemActions.showMenu(it) },
-                                )
-                            }
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .vibraRevealOnEnter(
+                                        itemKey = sectionKey,
+                                        session = revealSession,
+                                    ).padding(top = 18.dp),
+                        ) {
+                            ArtistSectionHeader(
+                                title = section.title,
+                                actionLabel = if (onSeeAll != null) stringResource(R.string.vibra_see_all) else null,
+                                onActionClick = onSeeAll,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                            ArtistShelfCarousel(
+                                section = section,
+                                onItemClick = { itemActions.open(it) },
+                                onItemLongClick = { itemActions.showMenu(it) },
+                            )
                         }
                     }
                 }
@@ -689,59 +706,60 @@ fun ArtistScreen(
             if (!showLocal && (description != null || audienceStatsLine.isNotBlank())) {
                 item(key = "artist_about_section") {
                     var expanded by rememberSaveable(description) { mutableStateOf(false) }
-                    val aboutShape = remember { RoundedCornerShape(VibraDimens.GlassRadius) }
-                    VibraBlurReveal(delayMs = 120) {
+                    val aboutShape = app.vibra.ui.theme.VibraShapes.Large
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraRevealOnEnter(
+                                    itemKey = "artist_about_section",
+                                    session = revealSession,
+                                ).padding(top = 18.dp),
+                    ) {
+                        ArtistSectionHeader(
+                            title = stringResource(R.string.vibra_artist_about),
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
                         Column(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 18.dp),
+                                    .animateContentSize(Liquid.spatial())
+                                    .artistGlassSurface(shape = aboutShape, blurRadius = 24.dp)
+                                    .then(
+                                        if (description != null) {
+                                            Modifier.clickable { expanded = !expanded }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            ArtistSectionHeader(
-                                title = stringResource(R.string.vibra_artist_about),
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .animateContentSize(Liquid.spatial())
-                                        .artistGlassSurface(shape = aboutShape, blurRadius = 24.dp)
-                                        .then(
-                                            if (description != null) {
-                                                Modifier.clickable { expanded = !expanded }
-                                            } else {
-                                                Modifier
-                                            },
-                                        ).padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                if (audienceStatsLine.isNotBlank()) {
-                                    Text(
-                                        text = audienceStatsLine,
-                                        style =
-                                            MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                        color = VibraNoir.Accent.copy(alpha = 0.88f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (description != null) {
-                                    Text(
-                                        text = description,
-                                        style =
-                                            MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 13.sp,
-                                                lineHeight = 18.5.sp,
-                                            ),
-                                        color = VibraNoir.Muted,
-                                        maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                            if (audienceStatsLine.isNotBlank()) {
+                                Text(
+                                    text = audienceStatsLine,
+                                    style =
+                                        MaterialTheme.typography.labelLarge.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    color = VibraNoir.Accent.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (description != null) {
+                                Text(
+                                    text = description,
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.5.sp,
+                                        ),
+                                    color = VibraNoir.Muted,
+                                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -769,6 +787,13 @@ private fun ArtistShelfCarousel(
     modifier: Modifier = Modifier,
 ) {
     val distinctItems = remember(section.items) { section.items.distinctBy { it.id } }
+    val isVideoSection =
+        remember(distinctItems) {
+            distinctItems.isNotEmpty() &&
+                distinctItems.all { item ->
+                    item is SongItem && item.isArtistVideoItem()
+                }
+        }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier.fillMaxWidth(),
@@ -788,18 +813,41 @@ private fun ArtistShelfCarousel(
                     is SongItem -> item.artists.joinToString { it.name }.takeIf { it.isNotBlank() }
                     else -> null
                 }
+            val isVideoCard = isVideoSection && item is SongItem
+            val showTypeBadge =
+                when {
+                    isVideoCard -> false
+                    item is AlbumItem -> false
+                    else -> true
+                }
             VibraAlbumCover(
                 title = item.title,
                 subtitle = subtitle,
                 artworkUrl = item.thumbnail,
                 kind = kind,
                 cornerRadius = VibraDimens.GlassRadius,
+                showTypeBadge = showTypeBadge,
+                aspectRatio = if (isVideoCard) 16f / 9f else 1f,
                 onClick = { onItemClick(item) },
                 onLongClick = { onItemLongClick(item) },
-                modifier = Modifier.size(148.dp),
+                modifier = if (isVideoCard) Modifier.width(228.dp) else Modifier.size(148.dp),
             )
         }
     }
+}
+
+private fun SongItem.isArtistVideoItem(): Boolean {
+    val musicVideoType =
+        endpoint
+            ?.watchEndpointMusicSupportedConfigs
+            ?.watchEndpointMusicConfig
+            ?.musicVideoType
+    if (musicVideoType == MUSIC_VIDEO_TYPE_OMV || musicVideoType == MUSIC_VIDEO_TYPE_UGC) {
+        return true
+    }
+    val w = thumbnailWidth
+    val h = thumbnailHeight
+    return w != null && h != null && w > h
 }
 
 @Composable

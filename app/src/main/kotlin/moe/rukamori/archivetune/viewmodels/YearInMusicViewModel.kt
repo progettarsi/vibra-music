@@ -200,13 +200,9 @@ class YearInMusicViewModel
                                     database.query {
                                         update(album.album, albumPage, album.artists)
                                     }
-                                }.onFailure {
-                                    reportException(it)
-                                    if (it.message?.contains("NOT_FOUND") == true) {
-                                        database.query {
-                                            delete(album.album)
-                                        }
-                                    }
+                                }.onFailure { error ->
+                                    // Never delete local library albums on remote NOT_FOUND / transient errors.
+                                    reportException(error)
                                 }
                         }
                 }

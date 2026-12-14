@@ -3,6 +3,7 @@
  */
 package app.vibra.ui.player
 
+import android.graphics.Path as AndroidPath
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,8 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
@@ -47,20 +50,38 @@ internal fun ArtworkFlightScene(
     frame: () -> ArtworkFlightFrame,
     container: () -> Rect,
     enabled: Boolean = true,
+    startCornerRounding: Float = PlayerTransitionMath.DEFAULT_FLIGHT_START_CORNER_ROUNDING,
+    containerCornerPxAtHalf: Float = 96f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val cropState = remember(frame) { derivedStateOf(structuralEqualityPolicy()) { frame().tail } }
-    val rectangle = remember { RoundedPolygon.rectangle(width = 1f, height = 1f, centerX = 0.5f, centerY = 0.5f) }
+    // Deeply rounded squircle matching FLIGHT_SQUIRCLE_CORNER_RATIO so the handoff from hardware
+    // Outline.Rounded (tail <= 0.42) into Morph(squircle, Cookie12Sided) has 0.00 px corner snap.
+    val squircle =
+        remember {
+            RoundedPolygon.rectangle(
+                width = 1f,
+                height = 1f,
+                centerX = 0.5f,
+                centerY = 0.5f,
+                rounding =
+                    androidx.graphics.shapes.CornerRounding(
+                        radius = PlayerTransitionMath.FLIGHT_SQUIRCLE_CORNER_RATIO,
+                        smoothing = 0.10f,
+                    ),
+            )
+        }
     val cookiePolygon = MaterialShapes.Cookie12Sided
-    val morph = remember { Morph(cookiePolygon, rectangle) }
-    val rectangleBounds = remember { rectangle.calculateBounds() }
+    val morph = remember(squircle) { Morph(squircle, cookiePolygon) }
+    val squircleBounds = remember(squircle) { squircle.calculateBounds() }
     val cookieBounds = remember { cookiePolygon.calculateBounds() }
     val tailPaint = remember { Paint() }
+    val clipBuffers = remember { FlightClipBuffers() }
     Box(Modifier.fillMaxSize()
         .graphicsLayer {
             val f = frame()
             alpha = if (artworkInMiniPlayer(f.progress)) 0f else 1f
-            compositingStrategy = if (enabled && f.progress < 0.9999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            compositingStrategy = CompositingStrategy.Auto
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
             if (enabled) {
                 val pose = artworkFlightPose(slot, cookie(), Rect(Offset.Zero, size), container(), f.progress)
@@ -69,7 +90,21 @@ internal fun ArtworkFlightScene(
                 translationX = pose.translation.x
                 translationY = pose.translation.y
                 clip = f.tail > 0f
-                if (clip) shape = FlightClip(pose.cropInSource, morph, rectangleBounds, cookieBounds, f.tail, f.angle)
+                if (clip) {
+                    val startCornerInSource =
+                        if (pose.scale > 0.01f) containerCornerPxAtHalf / pose.scale else containerCornerPxAtHalf
+                    shape =
+                        FlightClip(
+                            bounds = pose.cropInSource,
+                            morph = morph,
+                            squircleBounds = squircleBounds,
+                            cookieBounds = cookieBounds,
+                            tail = f.tail,
+                            angle = PlayerTransitionMath.effectiveFlightAngle(f.angle, f.tail),
+                            startCornerPx = startCornerInSource,
+                            buffers = clipBuffers,
+                        )
+                }
             } else {
                 scaleX = 1f; scaleY = 1f
                 translationX = 0f; translationY = 0f
@@ -79,40 +114,83 @@ internal fun ArtworkFlightScene(
         .drawWithContent {
             drawContent()
             if (enabled) {
-                val tail = cropState.value
-                if (tail > 0f) {
-                    // Il video è già invisibile da c=0,50: la sorgente contiene la copertina.
-                    tailPaint.alpha = tail
+                // Fade the solid square cover overlay in only after the clip has folded near `slot`
+                // (polyT > 0) so no horizontal seam at slot.bottom ever appears across a tall container.
+                val polyT = PlayerTransitionMath.flightPolygonFraction(cropState.value)
+                if (polyT >= 0.999f) {
+                    drawCoverContent(source, slot, Rect(0f, 0f, 1f, 1f), IntSize(slot.width.roundToInt(), slot.height.roundToInt()))
+                    drawRect(Color.Black.copy(alpha = 0.32f), slot.topLeft, slot.size)
+                } else if (polyT > 0.001f) {
+                    tailPaint.alpha = polyT
                     drawContext.canvas.saveLayer(slot, tailPaint)
                     drawCoverContent(source, slot, Rect(0f, 0f, 1f, 1f), IntSize(slot.width.roundToInt(), slot.height.roundToInt()))
-                    drawRect(Color.Black.copy(alpha = 0.32f * tail), slot.topLeft, slot.size)
+                    drawRect(Color.Black.copy(alpha = 0.32f * polyT), slot.topLeft, slot.size)
                     drawContext.canvas.restore()
                 }
             }
         }, content = content)
 }
 
-/** Normalizzazione continua fra rettangolo e sagoma effettiva del mini-player. */
+private class FlightClipBuffers {
+    val androidPath = AndroidPath()
+    val composePath = androidPath.asComposePath()
+    val bounds = FloatArray(4)
+    val matrix = Matrix()
+}
+
+/**
+ * 2-stage continuous clip from container-matched hardware `Outline.Rounded` (all 4 corners equally
+ * rounded, zero rotation overhang) into the rotating MD3 `Cookie12Sided` of the Miniplayer.
+ */
 private class FlightClip(
     val bounds: Rect,
     val morph: Morph,
-    val rectangleBounds: FloatArray,
+    val squircleBounds: FloatArray,
     val cookieBounds: FloatArray,
     val tail: Float,
     val angle: Float,
+    val startCornerPx: Float,
+    val buffers: FlightClipBuffers,
 ) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         if (tail <= 0f) return Outline.Rectangle(bounds)
-        val path = morph.toPath(1f - tail).asComposePath()
-        val b = FloatArray(4) { rectangleBounds[it] + (cookieBounds[it] - rectangleBounds[it]) * tail }
-        val matrix = Matrix().apply {
+        val polyT = PlayerTransitionMath.flightPolygonFraction(tail)
+        if (polyT <= 0.001f) {
+            val (rx, ry) =
+                PlayerTransitionMath.flightRoundedCornerRadiiPx(
+                    tail = tail,
+                    boundsWidth = bounds.width,
+                    boundsHeight = bounds.height,
+                    startCornerPx = startCornerPx,
+                )
+            return Outline.Rounded(
+                RoundRect(
+                    left = bounds.left,
+                    top = bounds.top,
+                    right = bounds.right,
+                    bottom = bounds.bottom,
+                    cornerRadius = CornerRadius(rx, ry),
+                ),
+            )
+        }
+        buffers.androidPath.rewind()
+        morph.toPath(progress = polyT, path = buffers.androidPath)
+        val path = buffers.composePath
+        val b = buffers.bounds
+        for (i in 0..3) {
+            b[i] = squircleBounds[i] + (cookieBounds[i] - squircleBounds[i]) * polyT
+        }
+        val bw = (b[2] - b[0]).coerceAtLeast(1e-3f)
+        val bh = (b[3] - b[1]).coerceAtLeast(1e-3f)
+        buffers.matrix.apply {
+            reset()
             translate(bounds.center.x, bounds.center.y)
             rotateZ(angle)
             translate(-bounds.width / 2f, -bounds.height / 2f)
-            scale(bounds.width / (b[2]-b[0]), bounds.height / (b[3]-b[1]))
+            scale(bounds.width / bw, bounds.height / bh)
             translate(-b[0], -b[1])
         }
-        path.transform(matrix)
+        path.transform(buffers.matrix)
         return Outline.Generic(path)
     }
 }

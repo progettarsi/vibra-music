@@ -15,6 +15,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -37,16 +38,26 @@ import moe.rukamori.archivetune.models.MediaMetadata
 interface LibraryFacade {
     fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>>
     fun likedSongsPreview(): Flow<List<Song>>
+    fun allLikedSongs(): Flow<List<Song>> = likedSongsPreview()
     fun likedSongsCount(): Flow<Int>
     fun mostPlayedSongs(fromTimeStamp: Long, limit: Int): Flow<List<Song>>
     fun mostPlayedSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>>
     fun mostPlayedArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>>
     fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>>
+    fun mostPlayedMusicSongs(fromTimeStamp: Long, limit: Int): Flow<List<Song>> = mostPlayedSongs(fromTimeStamp, limit)
+    fun mostPlayedMusicSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>> = mostPlayedSongsStats(fromTimeStamp, limit)
+    fun mostPlayedMusicArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>> = mostPlayedArtists(fromTimeStamp, limit)
+    fun mostPlayedMusicAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> = mostPlayedAlbums(fromTimeStamp, limit)
     fun albumsPreview(): Flow<List<Album>>
+    fun allAlbums(): Flow<List<Album>> = albumsPreview()
     fun artistsPreview(): Flow<List<Artist>>
+    fun allArtists(): Flow<List<Artist>> = artistsPreview()
     fun distinctListeningEpochDays(): Flow<List<Long>>
     fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>>
     fun songFirstSeenMap(): Flow<Map<String, Long>>
+    fun distinctMusicListeningEpochDays(): Flow<List<Long>> = distinctListeningEpochDays()
+    fun musicListeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>> = listeningEventsSince(fromTimeStamp)
+    fun musicSongFirstSeenMap(): Flow<Map<String, Long>> = songFirstSeenMap()
 
     suspend fun getAlbumWithSongs(albumId: String): AlbumWithSongs?
     suspend fun getPlaylistSongs(playlistId: String): List<Song>
@@ -75,6 +86,9 @@ class RoomLibraryFacade
         override fun likedSongsPreview(): Flow<List<Song>> =
             database.likedSongsPreview()
 
+        override fun allLikedSongs(): Flow<List<Song>> =
+            database.likedSongsByCreateDateAsc().map { it.asReversed() }
+
         override fun likedSongsCount(): Flow<Int> =
             database.likedSongsCount()
 
@@ -90,11 +104,41 @@ class RoomLibraryFacade
         override fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> =
             database.mostPlayedAlbums(fromTimeStamp, limit = limit)
 
+        override fun mostPlayedMusicSongs(fromTimeStamp: Long, limit: Int): Flow<List<Song>> =
+            database.mostPlayedMusicSongs(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedMusicSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>> =
+            database.mostPlayedMusicSongsStats(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedMusicArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>> =
+            database.mostPlayedMusicArtists(fromTimeStamp, limit = limit)
+
+        override fun mostPlayedMusicAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> =
+            database.mostPlayedMusicAlbums(fromTimeStamp, limit = limit)
+
         override fun albumsPreview(): Flow<List<Album>> =
             database.albumsPreview()
 
+        override fun allAlbums(): Flow<List<Album>> =
+            combine(
+                database.albumsLikedByCreateDateAsc(),
+                database.albumsByPlayTimeAsc(),
+            ) { liked, played ->
+                (liked.asReversed() + played.asReversed()).distinctBy { it.id }
+            }
+
         override fun artistsPreview(): Flow<List<Artist>> =
             database.artistsPreview()
+
+        override fun allArtists(): Flow<List<Artist>> =
+            combine(
+                database.artistsBookmarkedByCreateDateAsc(),
+                database.artistsByPlayTimeAsc(),
+            ) { bookmarked, played ->
+                (bookmarked.asReversed() + played.asReversed())
+                    .distinctBy { it.id }
+                    .filter { it.artist.blockedAt == null }
+            }
 
         override fun distinctListeningEpochDays(): Flow<List<Long>> =
             database.distinctListeningEpochDays()
@@ -104,6 +148,17 @@ class RoomLibraryFacade
 
         override fun songFirstSeenMap(): Flow<Map<String, Long>> =
             database.songFirstSeenTimestamps().map { rows ->
+                rows.associate { it.songId to it.firstTimestampUtcMillis }
+            }
+
+        override fun distinctMusicListeningEpochDays(): Flow<List<Long>> =
+            database.distinctMusicListeningEpochDays()
+
+        override fun musicListeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>> =
+            database.musicListeningEventsSince(fromTimeStamp)
+
+        override fun musicSongFirstSeenMap(): Flow<Map<String, Long>> =
+            database.musicSongFirstSeenTimestamps().map { rows ->
                 rows.associate { it.songId to it.firstTimestampUtcMillis }
             }
 

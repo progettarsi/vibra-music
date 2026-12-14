@@ -190,7 +190,7 @@ object VibraTextStyles {
         TextStyle(
             fontFamily = VibraDisplay,
             fontWeight = FontWeight.Bold,
-            fontStyle = FontStyle.Italic,
+            fontStyle = FontStyle.Normal,
             fontSize = 36.sp,
             lineHeight = 40.sp,
             fontFeatureSettings = "tnum",

@@ -50,8 +50,12 @@ class SpotifySyncWorker(
                 .spotifySyncRepository()
         val forceFull = inputData.getBoolean(KEY_FORCE_FULL, false)
         // Repository handles cooldown & continuation scheduling in one single place to avoid double enqueues.
-        repo.runSyncFromWorker(forceFull = forceFull)
-        return Result.success()
+        val status = repo.runSyncFromWorker(forceFull = forceFull)
+        return if (status == SpotifySyncRepository.WorkerRunStatus.RETRY && runAttemptCount < 4) {
+            Result.retry()
+        } else {
+            Result.success()
+        }
     }
 }
 

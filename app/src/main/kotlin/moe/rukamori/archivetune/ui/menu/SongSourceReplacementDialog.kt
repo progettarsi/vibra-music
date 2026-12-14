@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -157,7 +156,7 @@ fun SongSourceReplacementDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    val coverShape = RoundedCornerShape(10.dp)
+                    val coverShape = app.vibra.ui.theme.VibraShapes.Small
                     VibraArtwork(
                         url = currentSong.song.thumbnailUrl,
                         contentDescription = null,

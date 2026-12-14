@@ -104,12 +104,13 @@ fun VibraSettingsScreen(
     val haptics = rememberVibraHaptics()
     val profileStyle = rememberProfileStyle()
 
-    val (accountName) = rememberPreference(AccountNameKey, "")
+    val (ytAccountName) = rememberPreference(AccountNameKey, "")
     val (innerTubeCookie) = rememberPreference(InnerTubeCookieKey, "")
     val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
     val isYouTubeConnected = remember(innerTubeCookie) { hasYouTubeLoginCookie(innerTubeCookie) }
 
     val spotifyState by spotifyViewModel.uiState.collectAsStateWithLifecycle()
+    val accountName = ytAccountName.ifBlank { spotifyState.accountName }
     val installedModules by modulesViewModel.entries.collectAsStateWithLifecycle()
     val connectedSourcesCount =
         (if (isYouTubeConnected) 1 else 0) +
@@ -200,10 +201,15 @@ fun VibraSettingsScreen(
         }
     val avatarModel = profileStyle.customAvatarUri.ifBlank { accountImageUrl.orEmpty() }.ifBlank { null }
     val accountStatus =
-        if (isYouTubeConnected) {
-            stringResource(R.string.vibra_settings_ytm_connected)
-        } else {
-            stringResource(R.string.vibra_settings_not_connected)
+        when {
+            isYouTubeConnected && spotifyState.isAuthenticated ->
+                stringResource(R.string.vibra_settings_accounts_connected)
+            isYouTubeConnected ->
+                stringResource(R.string.vibra_settings_ytm_connected)
+            spotifyState.isAuthenticated ->
+                stringResource(R.string.vibra_settings_spotify_connected)
+            else ->
+                stringResource(R.string.vibra_settings_not_connected)
         }
 
     val qualityValue =
@@ -399,7 +405,7 @@ fun VibraSettingsScreen(
                     VibraSettingsRow(
                         title = stringResource(R.string.settings_advanced),
                         subtitle = stringResource(R.string.vibra_settings_advanced_subtitle),
-                        iconRes = VibraIcons.Tuning,
+                        iconRes = VibraIcons.Speedometer,
                         onClick = { navController.navigate("settings/advanced") },
                     )
                 }

@@ -75,21 +75,12 @@ fun LibraryMediaListCard(
             fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
         )
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by
-        animateFloatAsState(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-            label = "LibraryMediaListCardScale",
-        )
 
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
                     alpha = contentAlpha
                 }.clip(adaptiveRoundedCornerShape(32.dp))
                 .background(if (selected == true) MaterialTheme.colorScheme.primaryContainer else cardBackgroundColor)

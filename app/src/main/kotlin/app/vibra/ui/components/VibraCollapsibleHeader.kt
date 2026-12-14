@@ -6,7 +6,8 @@
 package app.vibra.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -59,8 +60,8 @@ class VibraCollapsibleHeaderState internal constructor(
     private val morphDistancePx: Float,
     private val scope: CoroutineScope,
     internal val isScrollInProgress: () -> Boolean = { false },
-    val dragResistance: Float = 0.86f,
-    val snapThreshold: Float = 0.30f,
+    val dragResistance: Float = 0.72f,
+    val snapThreshold: Float = 0.34f,
     val flickVelocityThreshold: Float = 360f,
     val contentFlingVelocityThreshold: Float = 1400f,
     val extendedSwipeProgressThreshold: Float = 0.55f,
@@ -70,6 +71,9 @@ class VibraCollapsibleHeaderState internal constructor(
         internal set
 
     var enabled: Boolean by mutableStateOf(true)
+        internal set
+
+    var reducedMotion: Boolean by mutableStateOf(false)
         internal set
 
     internal var gestureStartTarget: Float = if (initialProgress >= 0.5f) 1f else 0f
@@ -93,11 +97,7 @@ class VibraCollapsibleHeaderState internal constructor(
                     val anim = Animatable(startVal)
                     anim.animateTo(
                         targetValue = clampedTarget,
-                        animationSpec =
-                            spring(
-                                dampingRatio = 0.92f,
-                                stiffness = 360f,
-                            ),
+                        animationSpec = VibraMotion.collapsibleSnapSpec(reducedMotion),
                         initialVelocity = velocityPerSec.coerceIn(-4f, 4f),
                     ) {
                         progress = value
@@ -270,6 +270,7 @@ fun rememberVibraCollapsibleHeaderState(
             )
         }
     state.enabled = enabled
+    state.reducedMotion = rememberReducedMotion()
 
     LaunchedEffect(state) {
         snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
@@ -285,7 +286,14 @@ fun rememberVibraCollapsibleHeaderState(
             }
     }
 
-    LaunchedEffect(listState) {
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose {
+            state.settleJob?.cancel()
+            state.resetGesture()
+        }
+    }
+
+    LaunchedEffect(listState, state) {
         snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
                 val pendingTarget = state.flingTarget
@@ -329,6 +337,7 @@ fun rememberVibraCollapsibleHeaderState(
             )
         }
     state.enabled = enabled
+    state.reducedMotion = rememberReducedMotion()
 
     LaunchedEffect(state) {
         snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
@@ -344,7 +353,14 @@ fun rememberVibraCollapsibleHeaderState(
             }
     }
 
-    LaunchedEffect(gridState) {
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose {
+            state.settleJob?.cancel()
+            state.resetGesture()
+        }
+    }
+
+    LaunchedEffect(gridState, state) {
         snapshotFlow { gridState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
                 val pendingTarget = state.flingTarget
@@ -386,6 +402,7 @@ fun rememberVibraCollapsibleHeaderState(
             )
         }
     state.enabled = enabled
+    state.reducedMotion = rememberReducedMotion()
 
     LaunchedEffect(state) {
         snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
@@ -401,7 +418,14 @@ fun rememberVibraCollapsibleHeaderState(
             }
     }
 
-    LaunchedEffect(scrollState) {
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose {
+            state.settleJob?.cancel()
+            state.resetGesture()
+        }
+    }
+
+    LaunchedEffect(scrollState, state) {
         snapshotFlow { scrollState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress && state.enabled && state.progress in 0.001f..0.999f && state.settleJob?.isActive != true) {
                 val pendingTarget = state.flingTarget

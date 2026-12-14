@@ -147,41 +147,22 @@ private fun SpotifyLikedSongsContent(
             }
 
             is SpotifyLikedSongsScreenState.Success -> {
-                if (songs.size <= UnifiedGlassTracklistThreshold) {
-                    item(key = "spotify_liked_card") {
-                        VibraTracklistGlassCard {
-                            songs.forEachIndexed { index, song ->
-                                VibraDetailTrackRowContent(
-                                    title = song.title,
-                                    subtitle = song.artistNames.joinToString(),
-                                    leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
-                                    songId = song.id,
-                                    durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
-                                    isExplicit = song.isExplicit,
-                                    isLiked = true,
-                                    onClick = { onPlaySong(index) },
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    vibraGlassItems(
-                        items = songs,
-                        key = { index, song -> "${song.id}_$index" },
-                        contentType = { _, _ -> "spotify_liked_song" },
-                    ) { index, song, position ->
-                        VibraDetailTrackRow(
-                            title = song.title,
-                            subtitle = song.artistNames.joinToString(),
-                            leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
-                            position = position,
-                            songId = song.id,
-                            durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
-                            isExplicit = song.isExplicit,
-                            isLiked = true,
-                            onClick = { onPlaySong(index) },
-                        )
-                    }
+                vibraGlassItems(
+                    items = songs,
+                    key = { index, song -> "${song.id}_$index" },
+                    contentType = { _, _ -> "spotify_liked_song" },
+                ) { index, song, position ->
+                    VibraDetailTrackRow(
+                        title = song.title,
+                        subtitle = song.artistNames.joinToString(),
+                        leading = DetailTrackLeading.Thumbnail(song.thumbnailUrl),
+                        position = position,
+                        songId = song.id,
+                        durationText = VibraMediaDetailFormat.formatTrackDurationMs(song.durationMs.toLong()),
+                        isExplicit = song.isExplicit,
+                        isLiked = true,
+                        onClick = { onPlaySong(index) },
+                    )
                 }
 
                 if (footerSummary.isNotBlank()) {

@@ -21,6 +21,7 @@ import org.junit.Test
 class PageMotionTest {
     private val window = IntSize(1080, 2400)
     private val cardRect = Rect(48f, 400f, 520f, 872f)
+    private val dockAvatarRect = Rect(40f, 2140f, 220f, 2320f)
 
     private fun testMotion(): Pair<PageMotion, ExpansionSource> {
         val motion = PageMotion()
@@ -37,16 +38,18 @@ class PageMotionTest {
     @Test
     fun rapidBackWithSameEntry_preservesInFlightOriginAndExpansion() {
         val (motion, _) = testMotion()
-        motion.forward(fromId = "home", toId = "album", toIsSearchResults = false)
+        motion.forward(fromId = "home", toId = "album")
         val activeSession = motion.expansion
         assertNotNull(activeSession)
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
         assertEquals(true, motion.role("album")?.top)
+        assertEquals(false, motion.role("album")?.isPop)
         assertEquals(PageStyle.Origin, motion.role("home")?.style)
         assertEquals(false, motion.role("home")?.top)
+        assertEquals(false, motion.role("home")?.isPop)
 
         // NavHost SeekableTransitionState reverses back to currentState ("home") mid-flight.
-        motion.pop(fromId = "home", toId = "home", fromIsSearchResults = false, predictive = false)
+        motion.pop(fromId = "home", toId = "home", predictive = false)
 
         assertSame(activeSession, motion.expansion)
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
@@ -59,12 +62,12 @@ class PageMotionTest {
     @Test
     fun rapidBackWithInvertedForwardSegment_preservesInFlightOriginAndExpansion() {
         val (motion, _) = testMotion()
-        motion.forward(fromId = "home", toId = "album", toIsSearchResults = false)
+        motion.forward(fromId = "home", toId = "album")
         val activeSession = motion.expansion
         assertNotNull(activeSession)
 
         // NavHost flips isPop=true while segment is still (home -> album).
-        motion.pop(fromId = "home", toId = "album", fromIsSearchResults = false, predictive = false)
+        motion.pop(fromId = "home", toId = "album", predictive = false)
 
         assertSame(activeSession, motion.expansion)
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
@@ -76,22 +79,24 @@ class PageMotionTest {
     @Test
     fun normalPopWhileForwardSessionActive_preservesProgressAndWaitsForReattach() {
         val (motion, source) = testMotion()
-        motion.forward(fromId = "home", toId = "album", toIsSearchResults = false)
+        motion.forward(fromId = "home", toId = "album")
         motion.expansion!!.progress = { 0.42f }
 
         // Simulate source temporarily detached while home is recomposing.
         source.coordinates = null
         motion.unregisterExpansion(source)
 
-        motion.pop(fromId = "album", toId = "home", fromIsSearchResults = false, predictive = false)
+        motion.pop(fromId = "album", toId = "home", predictive = false)
 
         val returning = motion.expansion
         assertNotNull(returning)
         assertTrue(returning!!.returning)
         assertEquals(0.42f, returning.progress(), 0.001f)
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
+        assertEquals(true, motion.role("album")?.isPop)
+        assertEquals(true, motion.role("home")?.isPop)
 
-        // Frame 1: source not yet laid out -> must NOT switch to Push yet.
+        // Frame 1: source not yet laid out -> must NOT switch to DepthZoom yet.
         assertFalse(motion.tryResolveReturnOrigin(returning))
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
         assertSame(returning, motion.expansion)
@@ -111,14 +116,14 @@ class PageMotionTest {
     @Test
     fun spuriousForwardAfterPredictivePop_preservesReturningOriginAndExpansion() {
         val (motion, _) = testMotion()
-        motion.forward(fromId = "home", toId = "album", toIsSearchResults = false)
-        motion.pop(fromId = "album", toId = "home", fromIsSearchResults = false, predictive = true)
+        motion.forward(fromId = "home", toId = "album")
+        motion.pop(fromId = "album", toId = "home", predictive = true)
         val returningSession = motion.expansion
         assertNotNull(returningSession)
         assertTrue(returningSession!!.returning)
 
         // NavHost drops inPredictiveBack before isPop flips and invokes forward(album -> home).
-        motion.forward(fromId = "album", toId = "home", toIsSearchResults = false)
+        motion.forward(fromId = "album", toId = "home")
 
         assertSame(returningSession, motion.expansion)
         assertEquals(PageStyle.Origin, motion.role("album")?.style)
@@ -129,21 +134,92 @@ class PageMotionTest {
     }
 
     @Test
-    fun missingReturnOriginAfterWait_fallsBackToPush() {
+    fun missingReturnOriginAfterWait_fallsBackToDepthZoom() {
         val (motion, source) = testMotion()
-        motion.forward(fromId = "home", toId = "album", toIsSearchResults = false)
+        motion.forward(fromId = "home", toId = "album")
         source.coordinates = null
         motion.unregisterExpansion(source)
 
-        motion.pop(fromId = "album", toId = "home", fromIsSearchResults = false, predictive = false)
+        motion.pop(fromId = "album", toId = "home", predictive = false)
         val returning = motion.expansion!!
 
         assertFalse(motion.tryResolveReturnOrigin(returning))
         motion.fallbackMissingReturnOrigin(returning)
 
-        assertEquals(PageStyle.Push, motion.role("album")?.style)
+        assertEquals(PageStyle.DepthZoom, motion.role("album")?.style)
         assertNull(motion.role("album")?.origin)
         assertNull(motion.expansion)
+    }
+
+    @Test
+    fun dockAvatarToProfile_usesOriginWhileDockSettingsUsesDepthZoom() {
+        val motion = PageMotion()
+        motion.clock = { 1000L }
+        motion.window = window
+
+        // Dock Avatar -> Profile binds circular origin for AvatarFlightOverlay.
+        motion.prepareDockAvatarOrigin(dockAvatarRect)
+        motion.forward(fromId = "home", toId = "profile", toIsProfile = true)
+        assertEquals(PageStyle.Origin, motion.role("profile")?.style)
+        assertEquals(dockAvatarRect, motion.role("profile")?.origin?.bounds)
+        assertEquals(90f, motion.role("profile")?.origin?.cornerPx ?: 0f, 0.01f)
+
+        // Dock Settings -> Settings uses clean DepthZoom (no origin stretching).
+        motion.forward(fromId = "profile", toId = "settings", toIsProfile = false)
+        assertEquals(PageStyle.DepthZoom, motion.role("settings")?.style)
+        assertNull(motion.role("settings")?.origin)
+        assertEquals(false, motion.role("settings")?.isPop)
+        assertEquals(false, motion.role("profile")?.isPop)
+    }
+
+    @Test
+    fun statsAndMood_useSharedElementOnlyWhenFlightActiveOtherwiseDepthZoom() {
+        val motion = PageMotion()
+        motion.clock = { 1000L }
+        motion.window = window
+
+        motion.forward(fromId = "profile", toId = "stats-morph", isStatsMorph = true)
+        assertEquals(PageStyle.SharedElement, motion.role("stats-morph")?.style)
+        assertEquals(true, motion.role("stats-morph")?.isStatsMorph)
+
+        motion.forward(fromId = "home", toId = "mood-flight", isMoodFlight = true)
+        assertEquals(PageStyle.SharedElement, motion.role("mood-flight")?.style)
+        assertEquals(false, motion.role("mood-flight")?.isStatsMorph)
+
+        // Without an active flight (e.g. deep link / rotation), both fall back cleanly to DepthZoom.
+        motion.forward(fromId = "home", toId = "stats-plain", isStatsMorph = false)
+        assertEquals(PageStyle.DepthZoom, motion.role("stats-plain")?.style)
+    }
+
+    @Test
+    fun cancelledPredictiveBackOnDepthZoom_resetsOnPageSettledWithoutWipingNewForward() {
+        val motion = PageMotion()
+        motion.clock = { 1000L }
+        motion.window = window
+
+        motion.forward(fromId = "home", toId = "settings")
+        motion.pop(fromId = "settings", toId = "home", predictive = true)
+        assertEquals(true, motion.role("settings")?.predictive)
+        assertEquals(true, motion.role("settings")?.isPop)
+        assertEquals(true, motion.role("home")?.isPop)
+        assertEquals("gesture:settings>home", motion.lastTransition)
+
+        // User cancels predictive back -> settings settles back at Visible.
+        motion.onPageSettled("settings")
+        assertEquals(false, motion.role("settings")?.predictive)
+        assertNull(motion.lastTransition)
+
+        // A second predictive back can now run cleanly.
+        motion.pop(fromId = "settings", toId = "home", predictive = true)
+        assertEquals(true, motion.role("settings")?.predictive)
+        assertEquals("gesture:settings>home", motion.lastTransition)
+
+        // Delayed settle on underneath entry A must NOT wipe a newer forward A -> C transition.
+        motion.onPageSettled("home")
+        motion.forward(fromId = "home", toId = "about")
+        assertEquals("forward:home>about", motion.lastTransition)
+        motion.onPageSettled("home")
+        assertEquals("forward:home>about", motion.lastTransition)
     }
 
     private class FakeLayoutCoordinates(

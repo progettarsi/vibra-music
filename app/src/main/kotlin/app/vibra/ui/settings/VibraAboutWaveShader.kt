@@ -54,7 +54,8 @@ import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.R
 
 private val AboutWaveFrameRes: List<Int> =
@@ -90,7 +91,8 @@ internal fun VibraShaderWaveHero(
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = rememberVibraHaptics()
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
+    val tapBounceSpec = VibraMotion.press<Float>()
     val scope = rememberCoroutineScope()
     val waveCd = stringResource(R.string.app_name)
 
@@ -172,7 +174,7 @@ internal fun VibraShaderWaveHero(
                                     tapBounce.snapTo(0.89f)
                                     tapBounce.animateTo(
                                         targetValue = 1f,
-                                        animationSpec = spring(dampingRatio = 0.46f, stiffness = 360f),
+                                        animationSpec = tapBounceSpec,
                                     )
                                 }
                             }

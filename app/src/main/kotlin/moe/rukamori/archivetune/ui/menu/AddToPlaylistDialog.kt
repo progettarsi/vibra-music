@@ -46,7 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -182,12 +182,13 @@ fun AddToPlaylistDialog(
   onDismiss: () -> Unit,
   onAddComplete: ((songCount: Int, playlistNames: List<String>) -> Unit)? = null,
   context: PlaylistPickerContext? = null,
+  morphOrigin: app.vibra.ui.components.VibraModalMorphOrigin? = null,
 ) {
   if (!isVisible) return
   val downloadUtil = moe.rukamori.archivetune.LocalDownloadUtil.current
   val database = LocalDatabase.current
   val scope = rememberCoroutineScope()
-  val haptic = LocalHapticFeedback.current
+  val haptic = rememberVibraHaptics()
   val allPlaylists by
     remember(database) { database.playlistsByUpdatedDateAsc() }
       .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -247,6 +248,7 @@ fun AddToPlaylistDialog(
     onDismissRequest = onDismiss,
     groupContent = false,
     contentPadding = PaddingValues(0.dp),
+    morphOrigin = morphOrigin,
   ) {
     // Capped below the opening limit: the sheet opens whole and only the playlists scroll.
     Column(
@@ -342,7 +344,7 @@ fun AddToPlaylistDialog(
               onClick = {
                 if (ready) {
                   error = false
-                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  haptic.longPress()
                   requested = requested + (playlist.id to !checked)
                   app.vibra.library.PlaylistSync.toggle(
                     context = appContext,

@@ -61,6 +61,7 @@ import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
 import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.mediaDetailDownloadHeroAction
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraIcons
@@ -310,6 +311,29 @@ fun SpotifyPlaylistScreen(
         fallbackIcon = R.drawable.queue_music,
         onPlay = if (tracks.isNotEmpty()) ({ playPlaylist() }) else null,
         onShuffle = if (tracks.isNotEmpty()) ({ playPlaylist(shuffled = true) }) else null,
+        trailingHeroAction =
+            if (tracks.isNotEmpty()) {
+                mediaDetailDownloadHeroAction(
+                    downloadState =
+                        if (state.isResolvingDownloads) {
+                            HeaderDownloadState.Partial(progress = 0f, paused = false)
+                        } else {
+                            downloadState
+                        },
+                    enabled = !state.isLoading && !state.isResolvingDownloads,
+                    onClick = {
+                        if (!state.isLoading && !state.isResolvingDownloads) {
+                            if (state.downloadItems.isEmpty()) {
+                                viewModel.resolveDownloads()
+                            } else {
+                                handleDownloadAction(state.downloadItems)
+                            }
+                        }
+                    },
+                )
+            } else {
+                null
+            },
         onMoreClick = { showOptionsDialog = true },
         topBarMode = topBarMode,
         isLoading = state.isLoading && tracks.isEmpty(),
@@ -352,81 +376,42 @@ fun SpotifyPlaylistScreen(
             }
         }
 
-        if (filteredTracks.isNotEmpty() && filteredTracks.size <= UnifiedGlassTracklistThreshold) {
-            item(key = "spotify_playlist_card") {
-                VibraTracklistGlassCard {
-                    filteredTracks.forEachIndexed { index, track ->
-                        val trackIsActive = remember(track, mediaMetadata) { track.isResolvedAs(mediaMetadata) }
-                        val trackIsResolving = resolvingTrackId == track.id
-                        val thumb = remember(track) { SpotifyMapper.getTrackThumbnail(track) }
+        vibraGlassItems(
+            items = filteredTracks,
+            key = { index, track -> "spotify_track_${track.id}_$index" },
+            contentType = { _, _ -> "spotify_track" },
+        ) { index, track, position ->
+            val trackIsActive = remember(track, mediaMetadata) { track.isResolvedAs(mediaMetadata) }
+            val trackIsResolving = resolvingTrackId == track.id
+            val thumb = remember(track) { SpotifyMapper.getTrackThumbnail(track) }
 
-                        VibraDetailTrackRowContent(
-                            title = track.name,
-                            subtitle = track.artists.joinToString { it.name },
-                            leading = DetailTrackLeading.Thumbnail(thumb),
-                            songId = track.id,
-                            durationText = VibraMediaDetailFormat.formatTrackDurationMs(track.durationMs.toLong()),
-                            isExplicit = track.explicit,
-                            isActive = trackIsActive || trackIsResolving,
-                            isPlaying = isPlaying && !trackIsResolving,
-                            enabled = resolvingTrackId == null || trackIsActive,
-                            trailingContent =
-                                if (trackIsResolving) {
-                                    { VibraLoadingIndicator(modifier = Modifier.size(20.dp), color = VibraNoir.Accent) }
-                                } else {
-                                    null
-                                },
-                            onClick = {
-                                if (trackIsActive) {
-                                    playerConnection?.player?.togglePlayPause()
-                                } else {
-                                    val startIndex =
-                                        tracks.indexOfFirst { item -> item.id == track.id }.takeIf { it >= 0 } ?: index
-                                    playPlaylist(startIndex = startIndex)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        } else {
-            vibraGlassItems(
-                items = filteredTracks,
-                key = { index, track -> "spotify_track_${track.id}_$index" },
-                contentType = { _, _ -> "spotify_track" },
-            ) { index, track, position ->
-                val trackIsActive = remember(track, mediaMetadata) { track.isResolvedAs(mediaMetadata) }
-                val trackIsResolving = resolvingTrackId == track.id
-                val thumb = remember(track) { SpotifyMapper.getTrackThumbnail(track) }
-
-                VibraDetailTrackRow(
-                    title = track.name,
-                    subtitle = track.artists.joinToString { it.name },
-                    leading = DetailTrackLeading.Thumbnail(thumb),
-                    position = position,
-                    songId = track.id,
-                    durationText = VibraMediaDetailFormat.formatTrackDurationMs(track.durationMs.toLong()),
-                    isExplicit = track.explicit,
-                    isActive = trackIsActive || trackIsResolving,
-                    isPlaying = isPlaying && !trackIsResolving,
-                    enabled = resolvingTrackId == null || trackIsActive,
-                    trailingContent =
-                        if (trackIsResolving) {
-                            { VibraLoadingIndicator(modifier = Modifier.size(20.dp), color = VibraNoir.Accent) }
-                        } else {
-                            null
-                        },
-                    onClick = {
-                        if (trackIsActive) {
-                            playerConnection?.player?.togglePlayPause()
-                        } else {
-                            val startIndex =
-                                tracks.indexOfFirst { item -> item.id == track.id }.takeIf { it >= 0 } ?: index
-                            playPlaylist(startIndex = startIndex)
-                        }
+            VibraDetailTrackRow(
+                title = track.name,
+                subtitle = track.artists.joinToString { it.name },
+                leading = DetailTrackLeading.Thumbnail(thumb),
+                position = position,
+                songId = track.id,
+                durationText = VibraMediaDetailFormat.formatTrackDurationMs(track.durationMs.toLong()),
+                isExplicit = track.explicit,
+                isActive = trackIsActive || trackIsResolving,
+                isPlaying = isPlaying && !trackIsResolving,
+                enabled = resolvingTrackId == null || trackIsActive,
+                trailingContent =
+                    if (trackIsResolving) {
+                        { VibraLoadingIndicator(modifier = Modifier.size(20.dp), color = VibraNoir.Accent) }
+                    } else {
+                        null
                     },
-                )
-            }
+                onClick = {
+                    if (trackIsActive) {
+                        playerConnection?.player?.togglePlayPause()
+                    } else {
+                        val startIndex =
+                            tracks.indexOfFirst { item -> item.id == track.id }.takeIf { it >= 0 } ?: index
+                        playPlaylist(startIndex = startIndex)
+                    }
+                },
+            )
         }
 
         if (!isSearching && tracks.isNotEmpty() && footerSummary.isNotBlank()) {

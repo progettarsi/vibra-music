@@ -8,7 +8,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
@@ -30,19 +29,31 @@ import app.vibra.ui.theme.WindowCornerPixels
 import app.vibra.ui.theme.extractCornerRadiiPx
 
 /** A visible instance, never an entity ID shared by several list occurrences. */
-class ExpansionSource internal constructor(internal val owner: String, internal val id: String) {
+class ExpansionSource internal constructor(
+    internal val owner: String,
+    internal val id: String,
+    private val page: app.vibra.ui.shell.PageFlight? = null,
+) {
     internal var color = Color.Transparent
     internal var cornerRadius: () -> Float? = { null }
     internal var cornerRadii: () -> WindowCornerPixels? = { null }
     internal val focus = FocusRequester()
     internal var coordinates: LayoutCoordinates? = null
-    internal val bounds: Rect? get() = coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 && it.height > 0 }
+    internal val bounds: Rect?
+        get() =
+            coordinates
+                ?.takeIf { it.isAttached }
+                ?.let { coords -> page?.restBoundsInWindow(coords) ?: coords.boundsInWindow() }
+                ?.takeIf { it.width > 0 && it.height > 0 }
 
     internal fun elementsInside(elements: Collection<ExpansionElement>, bounds: Rect): List<ExpansionElement> =
         elements.filter { element ->
-            element.owner == owner && element.coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.let {
-                it.width > 0f && it.height > 0f && bounds.contains(it.center)
-            } == true
+            element.owner == owner &&
+                element.coordinates?.takeIf { it.isAttached }?.let { coords ->
+                    element.restBounds() ?: coords.boundsInWindow()
+                }?.let {
+                    it.width > 0f && it.height > 0f && bounds.contains(it.center)
+                } == true
         }
 }
 
@@ -95,7 +106,7 @@ class ExpansionSession internal constructor(
             val sameRole = targets.filter { it.role == from.role }
             val hero = sameRole.singleOrNull { it.primary }
             val target = selectExpansionTarget(from, candidates, sameRole, hero) ?: return@forEach
-            val sourceBounds = from.coordinates?.boundsInWindow() ?: return@forEach
+            val sourceBounds = from.restBounds() ?: from.coordinates?.boundsInWindow() ?: return@forEach
             val targetBounds = target.restBounds()?.takeIf { it.width > 0f && it.height > 0f } ?: return@forEach
             if (existing == null) {
                 parts.add(ExpansionPart(from, target, sourceBounds, targetBounds))
@@ -116,14 +127,14 @@ class ExpansionSession internal constructor(
 internal fun rememberExpansionSource(): ExpansionSource? {
     val page = LocalPageFlight.current ?: return null
     val id = rememberSaveable { java.util.UUID.randomUUID().toString() }
-    return remember(page, id) { ExpansionSource(page.entryId, id) }
+    return remember(page, id) { ExpansionSource(page.entryId, id, page) }
 }
 
 /** Keeps the layout placeholder intact while its recorded drawing is owned by the overlay. */
 internal fun Modifier.expansionSource(source: ExpansionSource?): Modifier = composed {
     val motion = LocalPageMotion.current
     val context = LocalGraphicsContext.current
-    val disabled = LocalAnimationsDisabled.current
+    val disabled = rememberReducedMotion()
     if (source == null || motion == null || disabled || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
     DisposableEffect(source, motion) {
         motion.registerExpansion(source)
@@ -170,7 +181,7 @@ internal fun Modifier.expansionSource(source: ExpansionSource?): Modifier = comp
             val layer = session.layer ?: context.createGraphicsLayer().also { captured ->
                 session.release = { context.releaseGraphicsLayer(captured) }
             }
-            session.layerOrigin = coordinates.localToWindow(Offset.Zero)
+            session.layerOrigin = source.bounds?.topLeft ?: coordinates.localToWindow(Offset.Zero)
             session.recordingBody = true
             try { layer.record { this@drawWithContent.drawContent() } }
             finally { session.recordingBody = false }
@@ -397,7 +408,8 @@ fun Modifier.expansionElement(
     val page = LocalPageFlight.current
     val motion = LocalPageMotion.current
     val context = LocalGraphicsContext.current
-    if (key == null || page == null || motion == null || LocalAnimationsDisabled.current || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
+    val disabled = rememberReducedMotion()
+    if (key == null || page == null || motion == null || disabled || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
     val element = remember(page, key, role, primary) { ExpansionElement(page.entryId, key, role, primary, page) }
     element.artwork = artwork
     DisposableEffect(element, motion) {

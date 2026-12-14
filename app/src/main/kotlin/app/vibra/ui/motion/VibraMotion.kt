@@ -5,12 +5,21 @@
 
 package app.vibra.ui.motion
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,8 +28,46 @@ import app.vibra.power.PowerSaveLevel
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
- * Centralized spring tokens for the vibra Noir redesign.
- * All springs are interruptible and preserve velocity across mid-flight reversals.
+ * Standardized 3-tier press-scale tokens (DESIGN.md §5).
+ * Prefer these over ad-hoc float literals across buttons, cards, chips, pills, and rows.
+ */
+object VibraPressScale {
+    /** Circular / icon / compact play buttons. */
+    const val Icon: Float = 0.92f
+
+    /** Cards, chips, tiles, pills, and standard action buttons. */
+    const val Card: Float = 0.96f
+
+    /** Wide rows, banners, and full-width list entries. */
+    const val Row: Float = 0.98f
+}
+
+/**
+ * Layer-phase press-scale feedback using [VibraMotion.press].
+ * Reads the animated scale strictly inside `graphicsLayer {}` (zero recompositions per frame).
+ * Never combine with [nudge] / `sharedTapBounce` on the same element to avoid double-squash.
+ */
+fun Modifier.vibraPressScale(
+    pressed: Boolean,
+    scale: Float = VibraPressScale.Card,
+): Modifier =
+    composed {
+        val scaleState =
+            animateFloatAsState(
+                targetValue = if (pressed) scale else 1f,
+                animationSpec = VibraMotion.press(),
+                label = "vibraPressScale",
+            )
+        this.graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+    }
+
+/**
+ * Centralized spring and transition tokens for the vibra Noir redesign.
+ * All gesture-driven springs are interruptible and preserve velocity across mid-flight reversals.
  */
 object VibraMotion {
     @Composable
@@ -47,15 +94,77 @@ object VibraMotion {
     fun <T> screen(): FiniteAnimationSpec<T> =
         if (rememberReducedMotion()) snap() else spring(dampingRatio = 1.0f, stiffness = 420f)
 
+    /** Fast fade (150 ms) for icon swaps, small badges, and rim indicators. */
+    @Composable
+    fun <T> fadeFast(): FiniteAnimationSpec<T> = fadeFastSpec(rememberReducedMotion())
+
+    fun <T> fadeFastSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = 150, easing = FastOutSlowInEasing)
+
+    /** Default fade (220 ms) for filters, labels, banners, and secondary fades. */
+    @Composable
+    fun <T> fadeDefault(): FiniteAnimationSpec<T> = fadeDefaultSpec(rememberReducedMotion())
+
+    fun <T> fadeDefaultSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = 220, easing = FastOutSlowInEasing)
+
+    /** Cross-dissolve (300 ms) for covers and backdrops (CoverStage, LiveBackdrop, VibraPlayer). */
+    @Composable
+    fun <T> dissolve(): FiniteAnimationSpec<T> = dissolveSpec(rememberReducedMotion())
+
+    fun <T> dissolveSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = 300, easing = FastOutSlowInEasing)
+
+    /** Unified list item enter fade spec for LazyColumn / LazyGrid `animateItem(...)`. */
+    @Composable
+    fun listFadeIn(): FiniteAnimationSpec<Float> =
+        if (rememberReducedMotion()) snap() else tween(durationMillis = 260, easing = FastOutSlowInEasing)
+
+    /** Unified list item exit fade spec for LazyColumn / LazyGrid `animateItem(...)`. */
+    @Composable
+    fun listFadeOut(): FiniteAnimationSpec<Float> =
+        if (rememberReducedMotion()) snap() else tween(durationMillis = 180, easing = FastOutSlowInEasing)
+
+    /** Unified list item placement spring for LazyColumn / LazyGrid `animateItem(...)`. */
+    @Composable
+    fun <T> listPlacement(): FiniteAnimationSpec<T> =
+        if (rememberReducedMotion()) snap() else spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMediumLow)
+
+    /**
+     * Unified 120 Hz viewport-entry reveal tokens (zero blur, pure `graphicsLayer` alpha + upward
+     * drift + subtle micro-scale) shared across Artist and Home (`HomeStyle.VIBRA` & `CLASSIC`).
+     */
+    const val RevealOnEnterDurationMs: Int = 360
+    val RevealOnEnterDrift: Dp = 18.dp
+    const val RevealOnEnterMinScale: Float = 0.975f
+
+    fun revealOnEnterSpec(
+        reducedMotion: Boolean = false,
+        durationMs: Int = RevealOnEnterDurationMs,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+
+    /**
+     * Canonical collapsible header snap spring (DESIGN.md §6: damping 0.90, stiffness 380).
+     */
+    fun collapsibleSnapSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 380f)
+
     /** Non-composable helpers for Imperative Animatable launches inside coroutines. */
     fun <T> dialogSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 1500f)
 
     /** Expressive physical spring for bottom-anchored modal popups & sheets (subtle overshoot). */
+    @Composable
+    fun <T> modalSheetEnter(): FiniteAnimationSpec<T> = sheetSpec(rememberReducedMotion())
+
     fun <T> sheetSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 380f)
 
     /** Faster exit spring so closing popups feels decisive and never drags. */
+    @Composable
+    fun <T> modalSheetExit(): FiniteAnimationSpec<T> = sheetExitSpec(rememberReducedMotion())
+
     fun <T> sheetExitSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 680f)
 
@@ -67,13 +176,46 @@ object VibraMotion {
 
     fun <T> expandSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 400f)
+
+    /**
+     * Reactive, crisp container-morph opening spring (~225-250 ms perceived, zero rubbery bounce
+     * and tight overshoot bound so unionBounds never clips).
+     */
+    @Composable
+    fun morphMenuOpen(): FiniteAnimationSpec<Float> = morphMenuOpenSpec(rememberReducedMotion())
+
+    fun morphMenuOpenSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(durationMillis = 140) else spring(dampingRatio = 0.92f, stiffness = 620f)
+
+    /** Decisive critically damped closing spring (~190-215 ms) returning into the trigger button. */
+    @Composable
+    fun morphMenuClose(): FiniteAnimationSpec<Float> = morphMenuCloseSpec(rememberReducedMotion())
+
+    fun morphMenuCloseSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(durationMillis = 120) else spring(dampingRatio = 1.0f, stiffness = 780f)
+
+    /**
+     * Critically damped, zero-overshoot spring for Dock ↔ Search choreography (~260-290 ms perceived).
+     * Interruptible with velocity preservation and zero rubbery bounce.
+     */
+    @Composable
+    fun <T> dockSearch(): FiniteAnimationSpec<T> = dockSearchSpec(rememberReducedMotion())
+
+    fun <T> dockSearchSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)
 }
 
 @Composable
 fun rememberReducedMotion(): Boolean {
     val animationsDisabled = LocalAnimationsDisabled.current
     val powerSave by PowerSave.level.collectAsStateWithLifecycle()
-    return animationsDisabled || powerSave == PowerSaveLevel.MAX
+    val animatorDurationScale =
+        rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    return VibraNavTransitions.isReducedMotion(
+        animationsDisabled = animationsDisabled,
+        powerSaveMax = powerSave == PowerSaveLevel.MAX,
+        animatorDurationScale = animatorDurationScale,
+    )
 }
 
 /**

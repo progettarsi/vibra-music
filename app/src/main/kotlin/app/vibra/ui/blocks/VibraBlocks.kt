@@ -161,7 +161,11 @@ fun LazyListScope.blockGrid(
             Row(
                 modifier =
                     Modifier
-                        .animateItem()
+                        .animateItem(
+                                    fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                    fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                    placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                                )
                         // For lists without their own content padding / item spacing.
                         .padding(start = edgePadding, end = edgePadding, bottom = rowGap)
                         .fillMaxWidth()

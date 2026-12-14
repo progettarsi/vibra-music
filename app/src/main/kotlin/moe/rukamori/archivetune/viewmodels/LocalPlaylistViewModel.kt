@@ -80,13 +80,18 @@ class LocalPlaylistViewModel
         private val syncUtils: SyncUtils,
         private val updatePlaylistCover: UpdatePlaylistCoverUseCase,
         private val removePlaylistCover: RemovePlaylistCoverUseCase,
+        private val detailPageCache: app.vibra.cache.DetailPageCache,
         savedStateHandle: SavedStateHandle,
     ) : ViewModel() {
         val playlistId = savedStateHandle.get<String>("playlistId")!!
+
+        // Synchronous frame-0 snapshot peek so reopening a local playlist never flashes a skeleton.
+        private val initialCached = detailPageCache.peekLocalPlaylist(playlistId).valueOrNull()
+
         val playlist =
             database
                 .playlist(playlistId)
-                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, initialCached?.playlist)
 
         val sortType: StateFlow<PlaylistSongSortType> =
             playlist
@@ -140,7 +145,24 @@ class LocalPlaylistViewModel
                         visibleSongs.sortedBy { it.song.song.totalPlayTime }
                     }
                 }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
-            }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, initialCached?.songs.orEmpty())
+
+        init {
+            viewModelScope.launch {
+                combine(playlist, playlistSongs) { pl, songs -> pl to songs }
+                    .collect { (pl, songs) ->
+                        if (pl != null) {
+                            detailPageCache.putLocalPlaylist(
+                                app.vibra.cache.CachedLocalPlaylistDetail(
+                                    playlistId = playlistId,
+                                    playlist = pl,
+                                    songs = songs,
+                                ),
+                            )
+                        }
+                    }
+            }
+        }
 
         fun updateSortPreference(
             newSortType: PlaylistSongSortType,
@@ -198,6 +220,7 @@ class LocalPlaylistViewModel
         val coverEvents = coverEventChannel.receiveAsFlow()
 
         private var coverMutationJob: Job? = null
+        private val onDemandPopulateAttempted = java.util.concurrent.atomic.AtomicBoolean(false)
 
         init {
             viewModelScope.launch(Dispatchers.IO) {
@@ -224,6 +247,26 @@ class LocalPlaylistViewModel
                             .map { it.song.id }
                             .toList(),
                     )
+                }
+            }
+
+            // Offline-first on-demand track fetch: when a persisted remote playlist header is opened
+            // before its tracks have been cached locally, keep the header visible and fetch ONLY its tracks once.
+            viewModelScope.launch(Dispatchers.IO) {
+                val persisted = database.playlist(playlistId).first() ?: return@launch
+                val browseId = persisted.playlist.browseId?.takeIf { it.isNotBlank() } ?: return@launch
+                val cachedSongs = database.playlistSongs(playlistId).first()
+                if (cachedSongs.isEmpty() && onDemandPopulateAttempted.compareAndSet(false, true)) {
+                    _isRefreshing.value = true
+                    try {
+                        syncUtils.syncPlaylistNow(browseId = browseId, playlistId = playlistId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        reportException(e)
+                    } finally {
+                        _isRefreshing.value = false
+                    }
                 }
             }
 

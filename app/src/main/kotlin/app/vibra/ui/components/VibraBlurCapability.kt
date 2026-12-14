@@ -22,26 +22,82 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
+import app.vibra.power.PowerSaveLevel
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Hardware-adaptive blur quality tier for Vibra's shared RenderNode blur engine.
+ * Unified binary graphics rendering mode for VIBRA (Step 4A).
  *
- * - [OFF]: Fallback translucent surfaces only (API < 31, reducedMotion, low-RAM, PowerSave).
- * - [LOW]: Single-pass downscaled `1/4` shared blur + lightweight masked `VibraEdgeFade`
- *   (mid-range devices or sessions downgraded by [FrameProbeRecorder]).
- * - [HIGH]: Flagship devices (`MEDIA_PERFORMANCE_CLASS >= 31` or flagship SoC) with verified
- *   frame timings — enables 128x128 anti-banding micro-grain and 2-band AGSL graduated edge blur
- *   on API 33+.
+ * All screens share ONE single UI layout, spacing, proportions, and `hairlineDivider` borders;
+ * performance adaptation is confined strictly inside shared rendering/blur/shader primitives:
+ * - [FULL]: Live single-pass `VibraSharedBlur`, AGSL shaders (API 33+), atmospheric glows,
+ *   pre-baked blur textures, and anti-banding micro-grain.
+ * - [LITE]: Zero live blur, zero `RenderEffect`, zero AGSL shaders — replaced by clean
+ *   dark-glass translucent/opaque surfaces from `VibraTheme.colors` / `compositeOverlayTint`.
+ */
+enum class VibraRenderMode {
+    FULL,
+    LITE,
+}
+
+/**
+ * User/storage preference adapter mapping any legacy multi-tier preference string
+ * (`ULTRA`, `HIGH`, `MEDIUM`, `NORMAL`, `LOW`, `OFF`, `MAX`, `LITE`, `FULL`, `AUTO`, unknown)
+ * cleanly onto the binary [VibraRenderMode] boundary without ever crashing on persisted enums.
+ */
+enum class VibraRenderModePreference {
+    AUTO,
+    FULL,
+    LITE,
+    ;
+
+    companion object {
+        fun fromStoredValue(raw: String?): VibraRenderModePreference {
+            if (raw.isNullOrBlank()) return AUTO
+            return when (raw.trim().uppercase(Locale.US)) {
+                "AUTO", "AUTOMATIC", "SYSTEM", "DEFAULT" -> AUTO
+                "FULL", "HIGH", "ULTRA", "MEDIUM", "STANDARD", "NORMAL" -> FULL
+                "LITE", "LOW", "OFF", "MINIMAL", "MAX", "BATTERY", "POWER_SAVE", "POWERSAVE" -> LITE
+                else -> AUTO
+            }
+        }
+    }
+}
+
+/** Root-provided binary render mode (hoisted in [moe.rukamori.archivetune.MainActivity]). */
+val LocalVibraRenderMode = compositionLocalOf<VibraRenderMode?> { null }
+
+/**
+ * Legacy blur quality tier kept as a compatibility adapter over [VibraRenderMode].
+ * Runtime resolution collapses strictly to [HIGH] (`FULL`) or [OFF] (`LITE`); [LOW] is retained
+ * only for binary/source compatibility and maps cleanly to [VibraRenderMode.FULL].
  */
 enum class VibraBlurTier {
     OFF,
     LOW,
     HIGH,
 }
+
+fun VibraBlurTier.toRenderMode(): VibraRenderMode =
+    when (this) {
+        VibraBlurTier.OFF -> VibraRenderMode.LITE
+        VibraBlurTier.LOW, VibraBlurTier.HIGH -> VibraRenderMode.FULL
+    }
+
+fun VibraRenderMode.toLegacyBlurTier(): VibraBlurTier =
+    when (this) {
+        VibraRenderMode.FULL -> VibraBlurTier.HIGH
+        VibraRenderMode.LITE -> VibraBlurTier.OFF
+    }
+
+fun PowerSaveLevel.toRenderMode(): VibraRenderMode =
+    when (this) {
+        PowerSaveLevel.OFF -> VibraRenderMode.FULL
+        PowerSaveLevel.NORMAL, PowerSaveLevel.MAX -> VibraRenderMode.LITE
+    }
 
 /** Root-provided blur quality tier (hoisted in [moe.rukamori.archivetune.MainActivity]). */
 val LocalVibraBlurTier = compositionLocalOf<VibraBlurTier?> { null }

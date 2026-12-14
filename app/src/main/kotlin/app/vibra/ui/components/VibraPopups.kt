@@ -154,6 +154,7 @@ fun VibraBottomSheet(
   openExpanded: Boolean = false,
   sheetShape: androidx.compose.ui.graphics.Shape = VibraShapes.SheetTop,
   handleWidth: Dp = 32.dp,
+  morphOrigin: VibraModalMorphOrigin? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val modalHost = LocalVibraModalHost.current
@@ -173,6 +174,7 @@ fun VibraBottomSheet(
           dismissOnBack = properties.shouldDismissOnBackPress,
           alignment = Alignment.BottomCenter,
           swipeToDismiss = sheetGesturesEnabled,
+          morphOrigin = morphOrigin,
           onDismiss = { latestDismiss() },
           content = { _ ->
             VibraDialogSheet(
@@ -191,6 +193,7 @@ fun VibraBottomSheet(
           dismissOnOutsideTap = latestProps.shouldDismissOnClickOutside,
           dismissOnBack = latestProps.shouldDismissOnBackPress,
           swipeToDismiss = latestGestures,
+          morphOrigin = morphOrigin,
         )
       )
     }
@@ -501,6 +504,7 @@ fun VibraDialog(
   contentPadding: PaddingValues = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
   groupContent: Boolean = true,
   openExpanded: Boolean = false,
+  morphOrigin: VibraModalMorphOrigin? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val modalHost = LocalVibraModalHost.current
@@ -520,6 +524,7 @@ fun VibraDialog(
         dismissOnBack = properties.dismissOnBackPress,
         alignment = Alignment.BottomCenter,
         swipeToDismiss = properties.dismissOnClickOutside,
+        morphOrigin = morphOrigin,
         onDismiss = { latestDismiss() },
         content = { _ ->
           VibraDialogSheet(
@@ -548,6 +553,7 @@ fun VibraDialog(
           dismissOnOutsideTap = latestProps.dismissOnClickOutside,
           dismissOnBack = latestProps.dismissOnBackPress,
           swipeToDismiss = latestProps.dismissOnClickOutside,
+          morphOrigin = morphOrigin,
         )
       )
     }

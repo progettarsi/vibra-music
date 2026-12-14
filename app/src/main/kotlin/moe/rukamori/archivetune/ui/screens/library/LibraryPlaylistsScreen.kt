@@ -71,7 +71,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
+import app.vibra.ui.motion.VibraMotion
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -134,7 +135,7 @@ fun LibraryPlaylistsScreen(
     val librarySync by remember(libraryActions) { libraryActions.observeLibrarySync() }
         .collectAsStateWithLifecycle(initialValue = null)
     val playerConnection = LocalPlayerConnection.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberVibraHaptics()
 
     val (sortType, onSortTypeChange) =
         rememberEnumPreference(
@@ -323,7 +324,7 @@ fun LibraryPlaylistsScreen(
                 val showSortDirection = sortType != PlaylistSortType.CUSTOM
                 val sortDirectionRotation by animateFloatAsState(
                     targetValue = if (sortDescending) 0f else 180f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    animationSpec = VibraMotion.screen(),
                     label = "PlaylistSortDirectionRotation",
                 )
 
@@ -555,7 +556,7 @@ fun LibraryPlaylistsScreen(
                                 }
                             },
                             onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.longPress()
                                 menuState.show {
                                     triggerPlaylistMenu(playlist, coroutineScope, menuState)
                                 }
@@ -600,7 +601,7 @@ fun LibraryPlaylistsScreen(
                             var lifted by remember { mutableStateOf(false) }
                             val startSelection = {
                                 if (selection == null) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    haptics.longPress()
                                     selection = setOf(playlist.id)
                                 }
                             }
@@ -617,7 +618,7 @@ fun LibraryPlaylistsScreen(
                                         Modifier.longPressDraggableHandle(
                                             enabled = selection == null,
                                             onDragStarted = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                haptics.longPress()
                                                 pendingPlaylistOrderUpdate = false
                                                 lifted = true
                                             },
@@ -732,24 +733,42 @@ fun rememberArtworkGradient(
     fallbackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
 ): List<Color> {
     val context = LocalContext.current
-    var colors by remember(thumbnailUrl, fallbackColor) { mutableStateOf(listOf(fallbackColor, fallbackColor.copy(alpha = 0.5f))) }
+    val fallbackList = remember(fallbackColor) { listOf(fallbackColor, fallbackColor.copy(alpha = 0.5f)) }
+    val initialColors =
+        remember(thumbnailUrl, fallbackColor) {
+            if (thumbnailUrl.isNullOrBlank()) {
+                fallbackList
+            } else {
+                val derivedKey =
+                    "grad|${app.vibra.performance.ArtworkPalettes.normalizeUrlForCache(thumbnailUrl)}|${fallbackColor.toArgb()}"
+                app.vibra.performance.ArtworkPalettes.peekDerived<List<Color>>(derivedKey) ?: fallbackList
+            }
+        }
+    var colors by remember(thumbnailUrl, fallbackColor) { mutableStateOf(initialColors) }
 
     LaunchedEffect(thumbnailUrl, fallbackColor) {
-        if (thumbnailUrl == null) return@LaunchedEffect
+        if (thumbnailUrl.isNullOrBlank()) return@LaunchedEffect
+        val derivedKey =
+            "grad|${app.vibra.performance.ArtworkPalettes.normalizeUrlForCache(thumbnailUrl)}|${fallbackColor.toArgb()}"
+        app.vibra.performance.ArtworkPalettes.peekDerived<List<Color>>(derivedKey)?.let { cached ->
+            colors = cached
+            return@LaunchedEffect
+        }
         val palette = app.vibra.performance.ArtworkPalettes.load(context, thumbnailUrl)
         if (palette != null) {
-            run {
-                val extractedColors =
-                    PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = fallbackColor.toArgb(),
-                    )
-                if (extractedColors.size >= 2) {
-                    colors = extractedColors
-                } else if (extractedColors.isNotEmpty()) {
-                    colors = listOf(extractedColors[0], extractedColors[0].copy(alpha = 0.5f))
+            val extractedColors =
+                PlayerColorExtractor.extractGradientColors(
+                    palette = palette,
+                    fallbackColor = fallbackColor.toArgb(),
+                )
+            val resolved =
+                when {
+                    extractedColors.size >= 2 -> extractedColors
+                    extractedColors.isNotEmpty() -> listOf(extractedColors[0], extractedColors[0].copy(alpha = 0.5f))
+                    else -> fallbackList
                 }
-            }
+            app.vibra.performance.ArtworkPalettes.putDerived(derivedKey, resolved)
+            colors = resolved
         }
     }
     return colors
@@ -930,12 +949,6 @@ fun PlaylistGridCard(
         )
 
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "PlaylistGridCardScale",
-    )
 
     val hiddenAlpha = 1f
 
@@ -944,8 +957,6 @@ fun PlaylistGridCard(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
                     alpha = hiddenAlpha
                 }.clip(adaptiveRoundedCornerShape(32.dp))
                 .background(if (selected == true) MaterialTheme.colorScheme.primaryContainer else cardBgColor)

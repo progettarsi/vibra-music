@@ -697,14 +697,24 @@ class BackupRestoreViewModel
                                 database.awaitIdle()
                                 database.checkpoint()
                                 databaseClosed = true
+                                // Signal UI roots before closing Room so Compose unmounts DB observers
+                                // and cannot enter the main shell when restored settings update DataStore
+                                // (e.g., completing onboarding) prior to process restart.
+                                database.markClosingForRestart()
+                                withContext(Dispatchers.Main) {}
                                 database.close()
                                 transaction.commit()
                                 completedUnits++
                             }
 
-                            restoredSettings?.let { settings ->
+                            if (restoredSettings != null || includeDownloads) {
                                 emit(context.getString(R.string.restore_step_restoring_settings), indeterminate = true)
-                                context.dataStore.edit { prefs -> prefs += settings }
+                                context.dataStore.edit { prefs ->
+                                    restoredSettings?.let { prefs += it }
+                                    if (includeDownloads) {
+                                        prefs[RedownloadOnRestoreKey] = true
+                                    }
+                                }
                             }
                             transaction.discardStaging()
 
@@ -724,14 +734,14 @@ class BackupRestoreViewModel
                             } catch (_: Exception) {
                             }
 
-                            if (includeDownloads) {
-                                context.dataStore.edit { prefs ->
-                                    prefs[RedownloadOnRestoreKey] = true
-                                }
+                            if (!databaseClosed) {
+                                _backupRestoreProgress.value = null
                             }
-
-                            _backupRestoreProgress.value = null
-                            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            val appContext = context.applicationContext
+                            appContext.startActivity(
+                                Intent(appContext, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                            )
                             exitProcess(0)
                         }
                     } catch (cancellation: CancellationException) {
@@ -747,13 +757,18 @@ class BackupRestoreViewModel
                                 Toast.makeText(context, context.getString(R.string.restore_failed), Toast.LENGTH_LONG).show()
                             }
                             if (databaseClosed) {
-                                _backupRestoreProgress.value = null
-                                context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                                val appContext = context.applicationContext
+                                appContext.startActivity(
+                                    Intent(appContext, MainActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                                )
                                 exitProcess(0)
                             }
                         }
                     } finally {
-                        _backupRestoreProgress.value = null
+                        if (!databaseClosed) {
+                            _backupRestoreProgress.value = null
+                        }
                         runCatching { transaction.discardStaging() }
                     }
                 }

@@ -5,6 +5,7 @@
 
 package app.vibra.ui.library
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,7 +16,12 @@ import app.vibra.algo.net.parseMusicBrainzArtist
 import app.vibra.canvas.AppleArtistArtParser
 import app.vibra.canvas.AppleArtistArtRepository
 import app.vibra.domain.library.LibraryFacade
+import app.vibra.spotify.SpotifyFolderRepository
+import app.vibra.spotify.SpotifyResolvedFolder
+import app.vibra.spotify.SpotifySyncRepository
+import app.vibra.spotify.SpotifySyncState
 import app.vibra.ui.profile.PeriodCounters
+import app.vibra.ui.profile.PeriodRhythm
 import app.vibra.ui.profile.StatsPeriod
 import app.vibra.ui.profile.VibraStatsAnalytics
 import app.vibra.ui.profile.WeeklyRhythm
@@ -26,23 +32,37 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.rukamori.archivetune.db.entities.Album
+import moe.rukamori.archivetune.db.entities.Artist
+import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.SongItem
@@ -66,34 +86,154 @@ import moe.rukamori.archivetune.ui.utils.resize
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
+/**
+ * Tracks initial Room stream readiness across the 4 primary library collections so the UI never
+ * flashes an empty state just because one collection (e.g. albums) emitted `emptyList()` while
+ * playlists or liked songs are still querying SQLite.
+ */
+internal class LibraryReadinessTracker {
+    private val settledMask = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    fun onEmission(sourceBit: Int, isNonEmpty: Boolean) {
+        if (isNonEmpty) {
+            _loaded.value = true
+            return
+        }
+        val mask = settledMask.updateAndGet { it or sourceBit }
+        if ((mask and ALL_PRIMARY_MASK) == ALL_PRIMARY_MASK) {
+            _loaded.value = true
+        }
+    }
+
+    companion object {
+        const val BIT_PLAYLISTS = 1 shl 0
+        const val BIT_LIKED = 1 shl 1
+        const val BIT_ALBUMS = 1 shl 2
+        const val BIT_ARTISTS = 1 shl 3
+        const val ALL_PRIMARY_MASK = BIT_PLAYLISTS or BIT_LIKED or BIT_ALBUMS or BIT_ARTISTS
+    }
+}
+
 /** Library and this-week listening for the profile and library pages. */
 @HiltViewModel
 class VibraLibraryViewModel
     internal constructor(
         library: LibraryFacade,
         scope: CoroutineScope?,
+        spotifySync: SpotifySyncRepository? = null,
+        private val spotifyFolderRepository: SpotifyFolderRepository? = null,
     ) : ViewModel() {
         @Inject
-        constructor(library: LibraryFacade) : this(library, null)
+        constructor(
+            library: LibraryFacade,
+            spotifySync: SpotifySyncRepository,
+            spotifyFolderRepository: SpotifyFolderRepository,
+        ) : this(library, null, spotifySync, spotifyFolderRepository)
 
         private val weekAgo = daysAgoMillis(7)
-        private val _loaded = MutableStateFlow(false)
-        val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+        private val readiness = LibraryReadinessTracker()
+        val loaded: StateFlow<Boolean> = readiness.loaded
 
-        val playlists = library.playlistsByUpdatedDateAsc().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
-        val likedSongs = library.likedSongsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
-        val likedCount = library.likedSongsCount().retainIn(this, scope, 0)
-        val onRepeat = library.mostPlayedSongs(weekAgo, limit = 8).retainIn(this, scope, emptyList())
-        val albums = library.albumsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
-        val artists = library.artistsPreview().onEach { _loaded.value = true }.retainIn(this, scope, emptyList())
+        val spotifySyncState: StateFlow<SpotifySyncState> =
+            spotifySync?.state ?: MutableStateFlow(SpotifySyncState())
+        val spotifyFolders: StateFlow<List<SpotifyResolvedFolder>> =
+            spotifyFolderRepository?.folders ?: MutableStateFlow(emptyList())
 
-        /** The week's most played artist (a list of at most one). */
-        val weekTopArtist = library.mostPlayedArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())
-        val weekSongs = library.mostPlayedSongsStats(weekAgo, limit = 500).retainIn(this, scope, emptyList())
-        val streakDays = library.distinctListeningEpochDays().map { VibraStatsAnalytics.computeStreakDays(it) }.retainIn(this, scope, 0)
+        fun refreshSpotifyFolders() {
+            spotifyFolderRepository?.refresh(force = true)
+        }
+
+        val playlists =
+            library.playlistsByUpdatedDateAsc()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_PLAYLISTS, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val likedSongs =
+            library.likedSongsPreview()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_LIKED, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val allLikedSongs =
+            library.allLikedSongs()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_LIKED, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val likedCount = library.likedSongsCount().retainEagerIn(this, scope, 0)
+        val onRepeat = library.mostPlayedMusicSongs(weekAgo, limit = 8).retainIn(this, scope, emptyList())
+        val albums =
+            library.albumsPreview()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ALBUMS, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val allAlbums =
+            library.allAlbums()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ALBUMS, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val artists =
+            library.artistsPreview()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ARTISTS, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+        val allArtists =
+            library.allArtists()
+                .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ARTISTS, it.isNotEmpty()) }
+                .retainEagerIn(this, scope, emptyList())
+
+        /** The week's most played music artist (podcast-filtered, 1:1 with Your Stats v2). */
+        val weekTopArtist = library.mostPlayedMusicArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())
+        val weekSongs = library.mostPlayedMusicSongsStats(weekAgo, limit = 500).retainIn(this, scope, emptyList())
+        val weekMinutes =
+            library.musicListeningEventsSince(weekAgo)
+                .map { events -> VibraStatsAnalytics.msToMinutes(events.sumOf { it.playTimeMs.coerceAtLeast(0L) }) }
+                .retainIn(this, scope, 0)
+        val streakDays =
+            library.distinctMusicListeningEpochDays()
+                .map { VibraStatsAnalytics.computeStreakDays(it) }
+                .retainIn(this, scope, 0)
     }
 
-/** Listening stats for the selected [StatsPeriod]. */
+/**
+ * Immutable `#1` artist snapshot paired atomically with a specific [StatsPeriod].
+ * [imageUrl] is guaranteed to belong strictly to [artistId] (never carried over from another artist).
+ */
+@Immutable
+data class StatsTopArtistSnapshot(
+    val artistId: String?,
+    val name: String,
+    val imageUrl: String?,
+    val minutes: Int,
+)
+
+/** Immutable consolidated UI snapshot for Your Stats v2 (guarantees Compose skippability). */
+@Immutable
+data class StatsUiState(
+    val period: StatsPeriod = StatsPeriod.Week,
+    val isLoading: Boolean = true,
+    val songs: List<Song> = emptyList(),
+    val playCounts: Map<String, Int> = emptyMap(),
+    val artists: List<Artist> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val totalMinutes: Int = 0,
+    val streakDays: Int = 0,
+    val rhythm: PeriodRhythm = PeriodRhythm(emptyList(), -1, 0),
+    val periodCounters: PeriodCounters = PeriodCounters(0, 0, 0),
+    val topGenre: String? = null,
+    val topArtist: StatsTopArtistSnapshot? = null,
+) {
+    val isEmpty: Boolean
+        get() = !isLoading && songs.isEmpty() && artists.isEmpty() && totalMinutes == 0
+}
+
+private data class PeriodSnapshot(
+    val period: StatsPeriod,
+    val songs: List<Song>,
+    val playCounts: Map<String, Int>,
+    val artists: List<Artist>,
+    val albums: List<Album>,
+    val totalMinutes: Int,
+    val rhythm: PeriodRhythm,
+    val periodCounters: PeriodCounters,
+    val topGenre: String?,
+)
+
+/** Listening stats for the selected [StatsPeriod], strictly filtered to music (podcasts excluded). */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class VibraStatsViewModel
@@ -101,12 +241,17 @@ class VibraStatsViewModel
         private val library: LibraryFacade,
         private val savedState: SavedStateHandle,
         scope: CoroutineScope?,
+        private val metadataEnrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry? = null,
+        private val artistPortraitResolver: (suspend (artist: Artist, songs: List<Song>, albums: List<Album>) -> String?)? = null,
     ) : ViewModel() {
         @Inject
         constructor(
             library: LibraryFacade,
             savedState: SavedStateHandle,
-        ) : this(library, savedState, null)
+            metadataEnrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry,
+        ) : this(library, savedState, null, metadataEnrichmentRegistry, null)
+
+        private val effectiveScope: CoroutineScope = scope ?: viewModelScope
 
         val period: StateFlow<StatsPeriod> = savedState.getStateFlow(PeriodKey, StatsPeriod.Week)
 
@@ -115,25 +260,25 @@ class VibraStatsViewModel
             LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
                 .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
 
-        val artists = from.flatMapLatest { library.mostPlayedArtists(it, limit = 8) }.retainIn(this, scope, emptyList())
-        val songs = from.flatMapLatest { library.mostPlayedSongs(it, limit = 10) }.retainIn(this, scope, emptyList())
-        val songStats = from.flatMapLatest { library.mostPlayedSongsStats(it, limit = 1000) }.retainIn(this, scope, emptyList())
-        val albums = from.flatMapLatest { library.mostPlayedAlbums(it, limit = 6) }.retainIn(this, scope, emptyList())
+        val artists = from.flatMapLatest { library.mostPlayedMusicArtists(it, limit = 10) }.retainIn(this, scope, emptyList())
+        val songs = from.flatMapLatest { library.mostPlayedMusicSongs(it, limit = 20) }.retainIn(this, scope, emptyList())
+        val songStats = from.flatMapLatest { library.mostPlayedMusicSongsStats(it, limit = 1000) }.retainIn(this, scope, emptyList())
+        val albums = from.flatMapLatest { library.mostPlayedMusicAlbums(it, limit = 6) }.retainIn(this, scope, emptyList())
 
         val streakDays =
-            library.distinctListeningEpochDays()
+            library.distinctMusicListeningEpochDays()
                 .map { VibraStatsAnalytics.computeStreakDays(it) }
                 .retainIn(this, scope, 0)
 
         val weeklyRhythm =
-            library.listeningEventsSince(weekStartUtcMillis)
+            library.musicListeningEventsSince(weekStartUtcMillis)
                 .map { VibraStatsAnalytics.computeWeeklyRhythm(it) }
                 .retainIn(this, scope, WeeklyRhythm(List(7) { 0 }, -1, 0))
 
         val periodCounters =
             combine(
-                from.flatMapLatest { start -> library.listeningEventsSince(start).map { start to it } },
-                library.songFirstSeenMap(),
+                from.flatMapLatest { start -> library.musicListeningEventsSince(start).map { start to it } },
+                library.musicSongFirstSeenMap(),
             ) { (start, events), firstSeen ->
                 VibraStatsAnalytics.computePeriodCounters(events, firstSeen, start)
             }.retainIn(this, scope, PeriodCounters(0, 0, 0))
@@ -141,49 +286,285 @@ class VibraStatsViewModel
         /** Local persisted top genre for the active period, derived from `algo_song_tag`. */
         val topGenre: StateFlow<String?> =
             combine(songStats, artists) { statsRows, topArtists ->
-                if (statsRows.isEmpty() && topArtists.isEmpty()) return@combine null
-                val songPlayTime = statsRows.associate { it.id to (it.timeListened ?: 0L) }
-                val artistIds = topArtists.map { it.id }
-                val tags =
-                    runCatching {
-                        library.getTagsForSongsAndArtists(
-                            songIds = statsRows.take(60).map { it.id },
-                            artistIds = artistIds,
-                        )
-                    }.getOrDefault(emptyList())
-                VibraStatsAnalytics.resolveTopGenre(
-                    songPlayTimeMs = songPlayTime,
-                    artistIdsRanked = artistIds,
-                    tags = tags,
-                )
+                computeTopGenre(statsRows, topArtists)
             }.retainIn(this, scope, null)
+
+        /** Per-period in-memory snapshot cache enabling 0 ms period switching with zero stale tearing. */
+        private val periodSnapshotsCache = MutableStateFlow<Map<StatsPeriod, PeriodSnapshot>>(emptyMap())
+        private val prewarmStarted = AtomicBoolean(false)
+
+        /**
+         * Strictly entity-keyed (`artistId -> portraitUrl`) map.
+         * Out-of-order async portrait resolutions only ever write to their own `artistId` key and
+         * can NEVER overwrite or leak into a different period's `#1` artist.
+         */
+        private val resolvedPortraitsByArtistId = MutableStateFlow<Map<String, String>>(emptyMap())
+        private val portraitRequestsInFlight = ConcurrentHashMap.newKeySet<String>()
+
+        private val enrichmentEntriesFlow: Flow<Map<String, app.vibra.metadata.EnrichedMetadata>> =
+            metadataEnrichmentRegistry?.entries ?: MutableStateFlow(emptyMap())
+
+        private suspend fun computeTopGenre(
+            statsRows: List<moe.rukamori.archivetune.db.entities.SongWithStats>,
+            topArtists: List<Artist>,
+        ): String? {
+            if (statsRows.isEmpty() && topArtists.isEmpty()) return null
+            val songPlayTime = statsRows.associate { it.id to (it.timeListened ?: 0L) }
+            val artistIds = topArtists.map { it.id }
+            val tags =
+                runCatching {
+                    library.getTagsForSongsAndArtists(
+                        songIds = statsRows.take(60).map { it.id },
+                        artistIds = artistIds,
+                    )
+                }.getOrDefault(emptyList())
+            return VibraStatsAnalytics.resolveTopGenre(
+                songPlayTimeMs = songPlayTime,
+                artistIdsRanked = artistIds,
+                tags = tags,
+            )
+        }
+
+        private fun observePeriodSnapshot(targetPeriod: StatsPeriod): Flow<PeriodSnapshot> {
+            val start = targetPeriod.days?.let(::daysAgoMillis) ?: 0L
+            val coreFlow =
+                combine(
+                    library.mostPlayedMusicSongs(start, limit = 20),
+                    library.mostPlayedMusicSongsStats(start, limit = 100),
+                    library.mostPlayedMusicArtists(start, limit = 10),
+                    library.mostPlayedMusicAlbums(start, limit = 6),
+                ) { topSongs, topStats, topArtists, topAlbums ->
+                    CorePeriodBundle(
+                        songs = topSongs,
+                        songStats = topStats,
+                        artists = topArtists,
+                        albums = topAlbums,
+                    )
+                }
+            val eventsFlow =
+                combine(
+                    library.musicListeningEventsSince(start),
+                    library.musicSongFirstSeenMap(),
+                ) { events, firstSeen ->
+                    val counters = VibraStatsAnalytics.computePeriodCounters(events, firstSeen, start)
+                    val rhythm = VibraStatsAnalytics.computePeriodRhythm(events, targetPeriod)
+                    val exactMinutes = VibraStatsAnalytics.msToMinutes(events.sumOf { it.playTimeMs.coerceAtLeast(0L) })
+                    Triple(exactMinutes, rhythm, counters)
+                }
+            return combine(coreFlow, eventsFlow) { core, (exactMinutes, rhythm, counters) ->
+                val genre = computeTopGenre(core.songStats, core.artists)
+                PeriodSnapshot(
+                    period = targetPeriod,
+                    songs = core.songs,
+                    playCounts = core.songStats.associate { it.id to it.songCountListened },
+                    artists = core.artists,
+                    albums = core.albums,
+                    totalMinutes = exactMinutes,
+                    rhythm = rhythm,
+                    periodCounters = counters,
+                    topGenre = genre,
+                )
+            }
+        }
+
+        private fun startPrewarmIfNeeded() {
+            if (!prewarmStarted.compareAndSet(false, true)) return
+            effectiveScope.launch {
+                for (target in StatsPeriod.entries) {
+                    if (target == period.value || target in periodSnapshotsCache.value) continue
+                    try {
+                        val snap = observePeriodSnapshot(target).first()
+                        periodSnapshotsCache.update { cache ->
+                            if (target in cache) cache else cache + (target to snap)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Best-effort prewarm; active period flow handles retries via resilientLibraryFlow.
+                    }
+                }
+            }
+        }
+
+        private fun maybeResolveTopArtistPortraitAsync(snap: PeriodSnapshot) {
+            val topArtist = snap.artists.firstOrNull() ?: return
+            val artistId = topArtist.id
+            if (artistId.isBlank()) return
+            if (artistId in resolvedPortraitsByArtistId.value) return
+            val artistKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(artistId)
+            val artistAlias = app.vibra.metadata.MetadataNormalization.artistLookupAlias(topArtist.artist.name)
+            if (metadataEnrichmentRegistry?.peekImageUrl(artistKey, artistAlias) != null) return
+            // Only trigger background portrait resolution when a custom resolver is supplied (tests)
+            // or when the production enrichment registry is wired.
+            if (artistPortraitResolver == null && metadataEnrichmentRegistry == null) return
+            if (!portraitRequestsInFlight.add(artistId)) return
+
+            effectiveScope.launch {
+                try {
+                    val resolved =
+                        if (artistPortraitResolver != null) {
+                            artistPortraitResolver.invoke(topArtist, snap.songs, snap.albums)
+                        } else {
+                            resolvePortraitForArtistInternal(topArtist, snap.songs, snap.albums)
+                        }
+                    if (!resolved.isNullOrBlank()) {
+                        recordResolvedArtistPortrait(artistId, resolved)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Fallback thumbnail remains active for this artist.
+                } finally {
+                    portraitRequestsInFlight.remove(artistId)
+                }
+            }
+        }
+
+        internal fun recordResolvedArtistPortrait(
+            artistId: String,
+            portraitUrl: String,
+        ) {
+            if (artistId.isBlank() || portraitUrl.isBlank()) return
+            resolvedPortraitsByArtistId.update { current ->
+                if (current[artistId] == portraitUrl) current else current + (artistId to portraitUrl)
+            }
+        }
+
+        private fun buildTopArtistSnapshot(
+            snap: PeriodSnapshot,
+            portraitsByArtistId: Map<String, String>,
+        ): StatsTopArtistSnapshot? {
+            val topArtist = snap.artists.firstOrNull()
+            val topSong = snap.songs.firstOrNull()
+            if (topArtist == null && topSong == null) return null
+
+            val artistId = topArtist?.id
+            val artistName =
+                topArtist?.artist?.name
+                    ?: topSong?.artists?.firstOrNull()?.name
+                    ?: return null
+            val fallbackSongThumb = topSong?.song?.thumbnailUrl?.takeIf { it.isNotBlank() }
+
+            val imageUrl =
+                if (artistId != null) {
+                    portraitsByArtistId[artistId]?.takeIf { it.isNotBlank() }
+                        ?: metadataEnrichmentRegistry?.peekImageUrl(
+                            entityKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(artistId),
+                            lookupAlias = app.vibra.metadata.MetadataNormalization.artistLookupAlias(artistName),
+                        )?.takeIf { it.isNotBlank() }
+                        ?: topArtist.thumbnailUrl?.takeIf { it.isNotBlank() }
+                        ?: fallbackSongThumb
+                } else {
+                    fallbackSongThumb
+                }
+
+            return StatsTopArtistSnapshot(
+                artistId = artistId,
+                name = artistName,
+                imageUrl = imageUrl,
+                minutes = VibraStatsAnalytics.msToMinutes(topArtist?.timeListened?.toLong() ?: 0L),
+            )
+        }
+
+        private val periodSnapshot: Flow<PeriodSnapshot> =
+            period
+                .onStart { startPrewarmIfNeeded() }
+                .flatMapLatest { activePeriod ->
+                    flow {
+                        periodSnapshotsCache.value[activePeriod]?.let { cached ->
+                            maybeResolveTopArtistPortraitAsync(cached)
+                            emit(cached)
+                        }
+                        observePeriodSnapshot(activePeriod).collect { fresh ->
+                            periodSnapshotsCache.update { cache ->
+                                if (cache[activePeriod] == fresh) cache else cache + (activePeriod to fresh)
+                            }
+                            maybeResolveTopArtistPortraitAsync(fresh)
+                            emit(fresh)
+                        }
+                    }
+                }
+
+        /** Single reactive atomic UI state cancelling stale period queries immediately via `flatMapLatest`. */
+        val uiState: StateFlow<StatsUiState> =
+            combine(
+                periodSnapshot,
+                streakDays,
+                resolvedPortraitsByArtistId,
+                enrichmentEntriesFlow,
+            ) { snap, streak, portraitsByArtistId, _ ->
+                StatsUiState(
+                    period = snap.period,
+                    isLoading = false,
+                    songs = snap.songs,
+                    playCounts = snap.playCounts,
+                    artists = snap.artists,
+                    albums = snap.albums,
+                    totalMinutes = snap.totalMinutes,
+                    streakDays = streak,
+                    rhythm = snap.rhythm,
+                    periodCounters = snap.periodCounters,
+                    topGenre = snap.topGenre,
+                    topArtist = buildTopArtistSnapshot(snap, portraitsByArtistId),
+                )
+            }.distinctUntilChanged().retainIn(this, scope, StatsUiState())
 
         private val onDemandGenreCache = LinkedHashMap<String, String?>()
 
         /**
-         * Resolves the #1 artist portrait URL following the exact Artist-screen chain:
-         * 1. Apple Music high-res artist portrait ([AppleArtistArtRepository], verified via catalogue titles)
-         * 2. Spotify artist portrait fallback ([Spotify.search], when authenticated)
-         * 3. YouTube Music artist thumbnail fallback (upgraded to 1000×1000, or top song cover)
+         * Resolves the #1 artist portrait URL for the currently displayed period snapshot following
+         * the exact Artist-screen chain, and caches the result strictly under that `artistId`.
          */
-        suspend fun resolveTopArtistPortraitUrl(): String? =
-            withContext(Dispatchers.IO) {
-                val topArtist = artists.value.firstOrNull()
-                val topSongCover = songs.value.firstOrNull()?.song?.thumbnailUrl?.resize(1000, 1000)
-                if (topArtist == null) return@withContext topSongCover
+        suspend fun resolveTopArtistPortraitUrl(): String? {
+            val state = uiState.value
+            val topArtist = state.artists.firstOrNull() ?: artists.value.firstOrNull()
+            val currentSongs = state.songs.ifEmpty { songs.value }
+            val currentAlbums = state.albums.ifEmpty { albums.value }
+            val topSongCover = currentSongs.firstOrNull()?.song?.thumbnailUrl?.resize(1000, 1000)
+            if (topArtist == null) return topSongCover
 
+            resolvedPortraitsByArtistId.value[topArtist.id]?.takeIf { it.isNotBlank() }?.let { return it }
+
+            val resolved =
+                if (artistPortraitResolver != null) {
+                    artistPortraitResolver.invoke(topArtist, currentSongs, currentAlbums)
+                } else {
+                    resolvePortraitForArtistInternal(topArtist, currentSongs, currentAlbums)
+                }
+            if (!resolved.isNullOrBlank()) {
+                recordResolvedArtistPortrait(topArtist.id, resolved)
+                return resolved
+            }
+            return topArtist.thumbnailUrl?.takeIf { it.isNotBlank() }?.resize(1000, 1000) ?: topSongCover
+        }
+
+        private suspend fun resolvePortraitForArtistInternal(
+            topArtist: Artist,
+            periodSongs: List<Song>,
+            periodAlbums: List<Album>,
+        ): String? =
+            withContext(Dispatchers.IO) {
+                val topSongCover = periodSongs.firstOrNull()?.song?.thumbnailUrl?.resize(1000, 1000)
                 val artistId = topArtist.id
                 val artistName = topArtist.artist.name
 
+                // 0. Global persistent enrichment registry (instant O(1), survives restarts)
+                val artistKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(artistId)
+                val artistAlias = app.vibra.metadata.MetadataNormalization.artistLookupAlias(artistName)
+                metadataEnrichmentRegistry?.peekImageUrl(artistKey, artistAlias)?.let { return@withContext it }
+
                 // 1. Apple Music (instant memory cache first, then verified lookup)
-                AppleArtistArtRepository.shared.cached(artistId)?.heroUrl?.let { return@withContext it }
+                AppleArtistArtRepository.shared.cached(artistId)?.let { cachedArt ->
+                    metadataEnrichmentRegistry?.recordAppleArtistArt(artistId, artistName, cachedArt)
+                    return@withContext cachedArt.heroUrl
+                }
 
                 val catalogueTitles =
                     buildList {
-                        songs.value
+                        periodSongs
                             .filter { s -> s.artists.any { it.id == artistId || it.name.equals(artistName, ignoreCase = true) } }
                             .forEach { add(it.song.title) }
-                        albums.value
+                        periodAlbums
                             .filter { a -> a.artists.any { it.id == artistId || it.name.equals(artistName, ignoreCase = true) } }
                             .forEach { add(it.album.title) }
                         runCatching { library.getArtistSongs(artistId) }
@@ -216,15 +597,18 @@ class VibraStatsViewModel
                 }
 
                 if (catalogueTitles.isNotEmpty() && !AppleArtistArtRepository.shared.hasSettled(artistId)) {
-                    val appleUrl =
+                    val appleArt =
                         withTimeoutOrNull(4_000L) {
                             AppleArtistArtRepository.shared.artFor(
                                 browseId = artistId,
                                 artistName = artistName,
                                 catalogueTitles = catalogueTitles,
-                            )?.heroUrl
+                            )
                         }
-                    if (!appleUrl.isNullOrBlank()) return@withContext appleUrl
+                    if (appleArt != null && appleArt.heroUrl.isNotBlank()) {
+                        metadataEnrichmentRegistry?.recordAppleArtistArt(artistId, artistName, appleArt)
+                        return@withContext appleArt.heroUrl
+                    }
                 }
 
                 // 2. Spotify artist image fallback (when authenticated)
@@ -251,11 +635,30 @@ class VibraStatsViewModel
                     } else {
                         null
                     }
-                if (!spotifyUrl.isNullOrBlank()) return@withContext spotifyUrl
+                if (!spotifyUrl.isNullOrBlank()) {
+                    metadataEnrichmentRegistry?.record(
+                        app.vibra.metadata.EnrichedMetadata(
+                            entityKey = artistKey,
+                            entityType = app.vibra.metadata.EnrichmentEntityType.ARTIST,
+                            lookupAlias = artistAlias,
+                            source = app.vibra.metadata.EnrichmentSource.SPOTIFY,
+                            imageUrl = spotifyUrl,
+                        ),
+                        immediateFlush = true,
+                    )
+                    return@withContext spotifyUrl
+                }
 
                 // 3. YouTube Music artist thumbnail fallback (high-res square), then top song cover
                 ytFallbackThumb?.resize(1000, 1000) ?: topSongCover
             }
+
+        private data class CorePeriodBundle(
+            val songs: List<Song>,
+            val songStats: List<moe.rukamori.archivetune.db.entities.SongWithStats>,
+            val artists: List<Artist>,
+            val albums: List<Album>,
+        )
 
         /**
          * Returns the top genre for the active period, falling back to a quick MusicBrainz / Spotify
@@ -331,6 +734,50 @@ class VibraStatsViewModel
 private fun daysAgoMillis(days: Long): Long = LocalDateTime.now().minusDays(days).toInstant(ZoneOffset.UTC).toEpochMilli()
 
 /**
+ * Resiliently retains a Room library [Flow] inside a [StateFlow]:
+ * - Retries transient SQLite busy/I/O failures with bounded backoff before terminating upstream.
+ * - Never emits an empty fallback on failure — always preserves the last good StateFlow value.
+ * - Always rethrows [CancellationException].
+ */
+internal fun <T> Flow<T>.resilientLibraryFlow(
+    maxRetries: Long = 5L,
+    retryDelayBaseMs: Long = 250L,
+): Flow<T> =
+    retryWhen { cause, attempt ->
+        if (cause is CancellationException || attempt >= maxRetries) {
+            false
+        } else {
+            app.vibra.diagnostics.VibraHealthLogger.warn(
+                "LIBRARY_FLOW",
+                "Room library flow transient error (attempt ${attempt + 1}/$maxRetries): ${cause.javaClass.simpleName}",
+                cause,
+            )
+            delay(retryDelayBaseMs * (attempt + 1))
+            true
+        }
+    }.catch { cause ->
+        if (cause is CancellationException) throw cause
+        app.vibra.diagnostics.VibraHealthLogger.error(
+            "LIBRARY_FLOW",
+            "Room library flow exhausted retries; preserving last emitted snapshot: ${cause.javaClass.simpleName}",
+            cause,
+        )
+    }
+
+/**
+ * Keeps the Room library flow eagerly warm for the entire ViewModel lifetime so tab/back-stack
+ * transitions never trigger a WhileSubscribed unsubscribe/resubscribe empty window, while
+ * [resilientLibraryFlow] preserves the last good snapshot on any transient SQLite error.
+ */
+private fun <T> Flow<T>.retainEagerIn(
+    owner: ViewModel,
+    scope: CoroutineScope?,
+    initial: T,
+): StateFlow<T> =
+    resilientLibraryFlow()
+        .stateIn(scope ?: owner.viewModelScope, SharingStarted.Eagerly, initial)
+
+/**
  * Keeps the flow's latest value for as long as [owner] lives; the database is only
  * queried while someone collects (plus a grace period across quick round trips).
  */
@@ -338,6 +785,8 @@ private fun <T> Flow<T>.retainIn(
     owner: ViewModel,
     scope: CoroutineScope?,
     initial: T,
-): StateFlow<T> = stateIn(scope ?: owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
+): StateFlow<T> =
+    resilientLibraryFlow()
+        .stateIn(scope ?: owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
 
 private const val StopTimeoutMillis = 5_000L

@@ -177,7 +177,9 @@ fun SleepTimerOverlay(
   // Critically damped like the player's own container, in both directions: no overshoot.
   val spec = Liquid.container<Float>()
   LaunchedEffect(state.isOpen) { state.progress.animateTo(if (state.isOpen) 1f else 0f, spec) }
-  val visible by remember(state) { derivedStateOf { state.isOpen || state.progress.value > 0f } }
+  val visible by remember(state) {
+    derivedStateOf { shouldMountSleepTimerOverlay(state.isOpen, state.progress.value) }
+  }
   if (!visible) return
   val scope = rememberCoroutineScope()
   PredictiveBackHandler(enabled = state.isOpen) { events ->
@@ -185,7 +187,7 @@ fun SleepTimerOverlay(
       events.collect { state.progress.snapTo(1f - it.progress * BackPreviewTravel) }
       state.close()
     } catch (cancelled: CancellationException) {
-      scope.launch { state.progress.animateTo(1f, spec) }
+      if (state.isOpen) scope.launch { state.progress.animateTo(1f, spec) }
       throw cancelled
     }
   }
@@ -231,16 +233,22 @@ private fun TimerSurface(
   Box(
     modifier
       .fillMaxSize()
-      .pointerInput(Unit) {
-        // Outside the panel: a tap closes it; on the button it toggles, as the button itself does.
-        detectTapGestures { point ->
-          val button = state.buttonRect()
-          when {
-            button != null && button.contains(point) -> state.toggle()
-            state.isOpen && !geometry.target.contains(point) -> state.close()
+      .then(
+        if (shouldInterceptSleepTimerInput(open)) {
+          Modifier.pointerInput(Unit) {
+            // Outside the panel: a tap closes it; on the button it toggles, as the button itself does.
+            detectTapGestures { point ->
+              val button = state.buttonRect()
+              when {
+                button != null && button.contains(point) -> state.toggle()
+                state.isOpen && !geometry.target.contains(point) -> state.close()
+              }
+            }
           }
+        } else {
+          Modifier
         }
-      }
+      )
       .drawWithContent {
         val p = progress()
         val from = from()
@@ -326,22 +334,12 @@ private fun TimerSurface(
             true
           }
         }
-        .then(
-          // While it closes, the panel no longer takes touches (a tap reaches the overlay instead).
-          if (open) Modifier
-          else
-            Modifier.pointerInput(Unit) {
-              awaitEachGesture {
-                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-              }
-            }
-        )
-        .verticalScroll(rememberScrollState())
+        .verticalScroll(rememberScrollState(), enabled = open)
     ) {
       CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         SleepTimerPanel(
-          onConfirm = onConfirm,
-          onEndOfSong = onEndOfSong,
+          onConfirm = { minutes -> if (state.isOpen) onConfirm(minutes) },
+          onEndOfSong = { if (state.isOpen) onEndOfSong() },
           block = { block ->
             val order = SleepTimerBlock.entries.size - 1 - block.ordinal
             Modifier.graphicsLayer {
@@ -404,3 +402,12 @@ private const val GreySeedSaturation = 0.15f
 
 /** How far a predictive back swipe previews the close (as the player's sheets do). */
 private const val BackPreviewTravel = 0.18f
+
+private const val SleepTimerVisibleThreshold = 0.01f
+
+internal fun shouldMountSleepTimerOverlay(
+  isOpen: Boolean,
+  progress: Float,
+): Boolean = isOpen || progress > SleepTimerVisibleThreshold
+
+internal fun shouldInterceptSleepTimerInput(isOpen: Boolean): Boolean = isOpen

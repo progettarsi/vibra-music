@@ -113,9 +113,9 @@ import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraMarquee
-import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.rememberVibraElasticOverscrollState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
@@ -131,11 +131,11 @@ import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 
-/** Right-side contextual pill in the hero action row (`Edit` on own playlists, `Save`/`Saved` on albums & online playlists). */
+/** Right-side contextual pill in the hero action row (`Save` on unsaved albums/playlists, `Download`/`Downloading`/`Downloaded` once saved or on own playlists). */
 @Immutable
 data class MediaDetailHeroAction(
     val label: String,
@@ -143,6 +143,43 @@ data class MediaDetailHeroAction(
     val onClick: () -> Unit,
     val enabled: Boolean = true,
 )
+
+/**
+ * Builds the contextual right-side hero pill action for Download / Downloading / Downloaded
+ * from an existing [HeaderDownloadState], keeping visual style and copy consistent across
+ * Album and Playlist detail screens.
+ */
+@Composable
+fun mediaDetailDownloadHeroAction(
+    downloadState: HeaderDownloadState,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+): MediaDetailHeroAction =
+    when (downloadState) {
+        HeaderDownloadState.Completed ->
+            MediaDetailHeroAction(
+                label = stringResource(R.string.filter_downloaded),
+                icon = VibraIcons.Offline,
+                onClick = onClick,
+                enabled = enabled,
+            )
+
+        is HeaderDownloadState.Partial ->
+            MediaDetailHeroAction(
+                label = stringResource(R.string.downloading),
+                icon = VibraIcons.Download,
+                onClick = onClick,
+                enabled = enabled,
+            )
+
+        HeaderDownloadState.None ->
+            MediaDetailHeroAction(
+                label = stringResource(R.string.download),
+                icon = VibraIcons.Download,
+                onClick = onClick,
+                enabled = enabled,
+            )
+    }
 
 /** Active chrome mode of the floating TopBar. */
 sealed interface MediaDetailTopBarMode {
@@ -194,6 +231,7 @@ fun VibraMediaDetailScaffold(
     annotatedSubtitle: AnnotatedString? = null,
     @DrawableRes fallbackIcon: Int = R.drawable.music_note,
     onPlay: (() -> Unit)? = null,
+    playLabel: String? = null,
     onShuffle: (() -> Unit)? = null,
     trailingHeroAction: MediaDetailHeroAction? = null,
     onMoreClick: (() -> Unit)? = null,
@@ -248,7 +286,7 @@ fun VibraMediaDetailScaffold(
         // When a title logo is present, the whole hero text stack (logo, subtitle, actions) sits slightly
         // lower so the logo lands mid-way through the cover fade, where it reads best. The feed spacer
         // grows by the same amount, so the gap above the tracklist is unchanged.
-        val animationsDisabledForLogo = LocalAnimationsDisabled.current
+        val animationsDisabledForLogo = rememberReducedMotion()
         val logoHeroDropState =
             animateFloatAsState(
                 targetValue = if (titleLogo?.bitmap != null) 26f else 0f,
@@ -268,19 +306,12 @@ fun VibraMediaDetailScaffold(
             rememberVibraElasticOverscrollState(
                 listState = listState,
                 isHeroExpanded = { inNormalHeroMode && headerState.progress <= 0.001f },
-                enabled = onRefresh == null && inNormalHeroMode && !isLoading,
+                enabled = inNormalHeroMode && !isLoading,
                 reducedMotion = reducedMotion,
             )
-        val refreshPullHolder = remember { mutableStateOf<(() -> Float)?>(null) }
         val heroPullProgress: () -> Float =
-            remember(onRefresh, elasticOverscroll) {
-                {
-                    if (onRefresh != null) {
-                        refreshPullHolder.value?.invoke() ?: 0f
-                    } else {
-                        elasticOverscroll.pull
-                    }
-                }
+            remember(elasticOverscroll) {
+                { elasticOverscroll.pull }
             }
 
         val heroAboveFeed by remember(headerState, inNormalHeroMode) {
@@ -351,6 +382,7 @@ fun VibraMediaDetailScaffold(
                             isLoading = isLoading,
                             showActionRow = showHero && !isLoading,
                             onPlay = onPlay,
+                            playLabel = playLabel,
                             onShuffle = onShuffle,
                             trailingHeroAction = trailingHeroAction,
                             modifier = Modifier.align(Alignment.TopCenter),
@@ -373,48 +405,40 @@ fun VibraMediaDetailScaffold(
                                     durationMs = VibraRevealTokens.CrossfadeDurationMs,
                                 ),
                     ) {
-                        VibraVirtualizedGlassGroupBackdrop(
-                            listState = listState,
-                            horizontalPadding = VibraDimens.Gutter,
-                            topContentPadding = topPadding,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides true) {
-                            LazyColumn(
-                                state = listState,
-                                contentPadding =
-                                    PaddingValues(
-                                        start = VibraDimens.Gutter,
-                                        end = VibraDimens.Gutter,
-                                        top = topPadding,
-                                        bottom = bottomPadding + 24.dp,
-                                    ),
-                                modifier =
-                                    Modifier
-                                        .fillMaxSize()
-                                        .nestedScroll(headerState.nestedScrollConnection),
-                            ) {
-                                item(key = "detail_header_spacer") {
-                                    if (inNormalHeroMode) {
-                                        Spacer(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .layout { measurable, constraints ->
-                                                    val totalMorphPx = morphDistance.toPx() + logoHeroDropDp().dp.toPx()
-                                                    val h =
-                                                        (compactHeight.toPx() + (1f - headerState.progress) * totalMorphPx)
-                                                            .roundToInt()
-                                                            .coerceAtLeast(0)
-                                                    val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                                                    layout(placeable.width, h) { placeable.place(0, 0) }
-                                                },
-                                        )
-                                    } else {
-                                        Spacer(Modifier.fillMaxWidth().height(compactHeight))
-                                    }
+                        LazyColumn(
+                            state = listState,
+                            contentPadding =
+                                PaddingValues(
+                                    start = VibraDimens.Gutter,
+                                    end = VibraDimens.Gutter,
+                                    top = topPadding,
+                                    bottom = bottomPadding + 24.dp,
+                                ),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(headerState.nestedScrollConnection),
+                        ) {
+                            item(key = "detail_header_spacer") {
+                                if (inNormalHeroMode) {
+                                    Spacer(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .layout { measurable, constraints ->
+                                                val totalMorphPx = morphDistance.toPx() + logoHeroDropDp().dp.toPx()
+                                                val h =
+                                                    (compactHeight.toPx() + (1f - headerState.progress) * totalMorphPx)
+                                                        .roundToInt()
+                                                        .coerceAtLeast(0)
+                                                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                                                layout(placeable.width, h) { placeable.place(0, 0) }
+                                            },
+                                    )
+                                } else {
+                                    Spacer(Modifier.fillMaxWidth().height(compactHeight))
                                 }
-                                content()
                             }
+                            content()
                         }
                     }
                 }
@@ -426,30 +450,17 @@ fun VibraMediaDetailScaffold(
                             .fillMaxSize()
                             .zIndex(1f),
                 ) {
-                    if (onRefresh != null) {
-                        VibraPullToRefresh(
-                            isRefreshing = isRefreshing && inNormalHeroMode,
-                            onRefresh = onRefresh,
-                        ) { travel, logoState ->
-                            SideEffect {
-                                if (refreshPullHolder.value !== logoState.pull) {
-                                    refreshPullHolder.value = logoState.pull
+                    // Pull-to-refresh is exclusive to Home; detail screens use elastic overscroll only.
+                    val elasticTravel =
+                        Modifier
+                            .nestedScroll(elasticOverscroll.nestedScrollConnection)
+                            .graphicsLayer {
+                                val pull = elasticOverscroll.pull
+                                if (pull > 0f) {
+                                    translationY = pull * VibraHeroZoom.ElasticOverscrollTravel.toPx()
                                 }
                             }
-                            feedList(travel)
-                        }
-                    } else {
-                        val elasticTravel =
-                            Modifier
-                                .nestedScroll(elasticOverscroll.nestedScrollConnection)
-                                .graphicsLayer {
-                                    val pull = elasticOverscroll.pull
-                                    if (pull > 0f) {
-                                        translationY = pull * VibraHeroZoom.ElasticOverscrollTravel.toPx()
-                                    }
-                                }
-                        feedList(elasticTravel)
-                    }
+                    feedList(elasticTravel)
                 }
                 }
                 }
@@ -527,6 +538,7 @@ private fun MediaDetailBehindHeroContent(
     isLoading: Boolean,
     showActionRow: Boolean,
     onPlay: (() -> Unit)?,
+    playLabel: String?,
     onShuffle: (() -> Unit)?,
     trailingHeroAction: MediaDetailHeroAction?,
     modifier: Modifier = Modifier,
@@ -658,7 +670,7 @@ private fun MediaDetailBehindHeroContent(
                     ) {
                         if (onPlay != null) {
                             VibraGlassPillButton(
-                                text = stringResource(R.string.play),
+                                text = playLabel ?: stringResource(R.string.play),
                                 icon = VibraIcons.Play,
                                 height = actionButtonHeight,
                                 iconSize = 18.dp,
@@ -735,7 +747,7 @@ private fun MorphingMediaDetailHeader(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
     val viewportWidthPx = with(density) { viewportWidth.toPx() }
     val statusTopPx = with(density) { topPadding.toPx() }
@@ -880,11 +892,16 @@ private fun MorphingMediaDetailHeader(
                             alpha = if (scaledTitleW > 0f) reveal else 0f
                         }.clip(coverShape)
                         .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            enabled = topBarInteractive,
-                            onClick = onExpandToHero,
+                        .then(
+                            if (topBarInteractive) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onExpandToHero,
+                                )
+                            } else {
+                                Modifier
+                            },
                         ),
             ) {
                 VibraArtwork(
@@ -896,6 +913,9 @@ private fun MorphingMediaDetailHeader(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+
+            val realBlur = rememberRealBlurEnabled()
+            val titleBlurBleed = if (realBlur) blurBleedFor(10.dp) else 0.dp
 
             // Hero Album Logo — centered above subtitle/actions, enters with Auto DJ blur-dissolve
             if (logoBitmap != null && showLogoLayer) {
@@ -917,7 +937,7 @@ private fun MorphingMediaDetailHeader(
                             .layout { measurable, _ ->
                                 val placeable = measurable.measure(Constraints.fixed(logoW, logoH))
                                 layout(logoW, logoH) { placeable.place(0, 0) }
-                            }.graphicsLayer {
+                            }.vibraUnboundedBlurLayer(bleed = titleBlurBleed) {
                                 val t = scrollProgress()
                                 val scrollFade = (1f - t * 3.4f).coerceIn(0f, 1f)
                                 val enter = logoRevealState.value
@@ -930,7 +950,7 @@ private fun MorphingMediaDetailHeader(
                                 scaleY = s
                                 alpha = enter * scrollFade
                                 renderEffect =
-                                    if (enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
+                                    if (realBlur && enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
                             },
                 )
             }
@@ -946,6 +966,7 @@ private fun MorphingMediaDetailHeader(
                             .onSizeChanged {
                                 if (titleWidthPx != it.width) titleWidthPx = it.width
                             }.graphicsLayer {
+                                clip = false
                                 val t = scrollProgress()
                                 val outFactor = logoRevealState.value * (1f - t)
                                 val dropPx = logoHeroDropDp().dp.toPx()
@@ -966,15 +987,26 @@ private fun MorphingMediaDetailHeader(
                                 scaleX = s
                                 scaleY = s
                                 alpha = (1f - outFactor).coerceIn(0f, 1f)
-                                renderEffect =
-                                    if (outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
-                            }.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = topBarInteractive,
-                                onClick = onExpandToHero,
+                            }.then(
+                                if (topBarInteractive && !hasLogo) {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onExpandToHero,
+                                    )
+                                } else {
+                                    Modifier
+                                },
                             ).semantics { heading() },
                 ) {
+                    Box(
+                        modifier =
+                            Modifier.vibraUnboundedBlurLayer(bleed = titleBlurBleed) {
+                                val outFactor = logoRevealState.value * (1f - scrollProgress())
+                                renderEffect =
+                                    if (realBlur && outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
+                            },
+                    ) {
                     VibraAutoDjBlurCrossfade(
                         targetState = title,
                         maxBlur = VibraRevealTokens.SubtleBlur,
@@ -992,6 +1024,7 @@ private fun MorphingMediaDetailHeader(
                                 ),
                             color = VibraNoir.Accent,
                         )
+                    }
                     }
                 }
             }
@@ -1023,11 +1056,16 @@ private fun MorphingMediaDetailHeader(
                                 translationX = liveCoverEndX + coverSizePx + coverGapPx
                                 translationY = (railCenterY - size.height * 0.5f) + (1f - reveal) * 10.dp.toPx()
                                 alpha = reveal * logoRevealState.value
-                            }.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = topBarInteractive,
-                                onClick = onExpandToHero,
+                            }.then(
+                                if (topBarInteractive && hasLogo) {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onExpandToHero,
+                                    )
+                                } else {
+                                    Modifier
+                                },
                             ).semantics { heading() },
                 )
             }

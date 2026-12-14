@@ -18,6 +18,7 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_UGC
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.resolvedArtistLine
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.queues.VIBRA_USER_QUEUED
 import moe.rukamori.archivetune.ui.utils.YTThumbQuality
@@ -48,19 +49,21 @@ private fun MediaItem.Builder.setCacheKeyIfRemote(mediaId: String): MediaItem.Bu
     return this
 }
 
-fun Song.toMediaItem() =
-    MediaItem
+fun Song.toMediaItem(): MediaItem {
+    val meta = toMediaMetadata()
+    val artistDisplay = meta.resolvedArtistLine()
+    return MediaItem
         .Builder()
         .setMediaId(song.id)
         .setUri(song.id)
         .setCacheKeyIfRemote(song.id)
-        .setTag(toMediaMetadata())
+        .setTag(meta)
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata
                 .Builder()
                 .setTitle(song.title)
-                .setSubtitle(artists.joinToString { it.name })
-                .setArtist(artists.joinToString { it.name })
+                .setSubtitle(artistDisplay)
+                .setArtist(artistDisplay)
                 .setArtworkUri(
                     if (song.isMusicVideo) {
                         buildYTThumbnailUrl(song.id, YTThumbQuality.HQ).toUri()
@@ -69,7 +72,7 @@ fun Song.toMediaItem() =
                     },
                 )
                 .setAlbumTitle(song.albumName)
-                .setAlbumArtist(song.albumArtist)
+                .setAlbumArtist(meta.albumArtist)
                 .setTrackNumber(song.trackNumber)
                 .setDiscNumber(song.discNumber)
                 .setReleaseYear(song.year)
@@ -83,6 +86,7 @@ fun Song.toMediaItem() =
                 )
                 .build(),
         ).build()
+}
 
 fun SongItem.toMediaItem() =
     MediaItem
@@ -117,8 +121,9 @@ fun SongItem.toMediaItem() =
 
 fun EpisodeItem.toMediaItem() = toMediaMetadata().toMediaItem()
 
-fun MediaMetadata.toMediaItem() =
-    MediaItem
+fun MediaMetadata.toMediaItem(): MediaItem {
+    val artistDisplay = resolvedArtistLine()
+    return MediaItem
         .Builder()
         .setMediaId(id)
         .setUri(id)
@@ -128,8 +133,8 @@ fun MediaMetadata.toMediaItem() =
             androidx.media3.common.MediaMetadata
                 .Builder()
                 .setTitle(title)
-                .setSubtitle(artists.joinToString { it.name })
-                .setArtist(artists.joinToString { it.name })
+                .setSubtitle(artistDisplay)
+                .setArtist(artistDisplay)
                 .setArtworkUri(
                     if (isMusicVideo) {
                         buildYTThumbnailUrl(id, YTThumbQuality.HQ).toUri()
@@ -152,6 +157,7 @@ fun MediaMetadata.toMediaItem() =
                 )
                 .build(),
         ).build()
+}
 
 private fun SongItem.isMusicVideo(): Boolean {
     val musicVideoType = endpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType

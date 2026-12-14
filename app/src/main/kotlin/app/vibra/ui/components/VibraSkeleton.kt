@@ -143,51 +143,64 @@ fun VibraHomeVibraSkeleton(modifier: Modifier = Modifier) {
     val alphaProvider: () -> Float = { alphaState.value }
     val radii = LocalVibraRadii.current
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = VibraDimens.Gutter),
-        verticalArrangement = Arrangement.spacedBy(VibraDimens.CardGap),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Spacer(Modifier.height(92.dp))
+        // Slot 0 — 3-column Quick-Access skeleton (compact 1.16:1 covers, 10 dp gap)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                VibraSkeletonBox(alphaProvider, Modifier.width(140.dp).height(34.dp), CircleShape)
-                VibraSkeletonBox(alphaProvider, Modifier.width(180.dp).height(14.dp), CircleShape)
-            }
-            VibraSkeletonBox(alphaProvider, Modifier.width(104.dp).height(56.dp), CircleShape)
-        }
-        // Bento Large Grid skeleton
-        VibraGlassCard(modifier = Modifier.fillMaxWidth().padding(0.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(11.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                VibraSkeletonBox(
-                    alphaProvider = alphaProvider,
-                    modifier = Modifier.weight(1f).aspectRatio(1f),
-                    shape = radii.glassTileShape,
-                )
+            repeat(3) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        VibraSkeletonBox(alphaProvider, Modifier.weight(1f).aspectRatio(1f), radii.glassTileShape)
-                        VibraSkeletonBox(alphaProvider, Modifier.weight(1f).aspectRatio(1f), radii.glassTileShape)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        VibraSkeletonBox(alphaProvider, Modifier.weight(1f).aspectRatio(1f), radii.glassTileShape)
-                        VibraSkeletonBox(alphaProvider, Modifier.weight(1f).aspectRatio(1f), radii.glassTileShape)
-                    }
+                    VibraSkeletonBox(
+                        alphaProvider = alphaProvider,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1.16f),
+                        shape = radii.homeSmallCardShape,
+                    )
+                    VibraSkeletonBox(
+                        alphaProvider = alphaProvider,
+                        modifier = Modifier.fillMaxWidth(0.84f).height(11.dp),
+                        shape = CircleShape,
+                    )
+                    VibraSkeletonBox(
+                        alphaProvider = alphaProvider,
+                        modifier = Modifier.fillMaxWidth(0.52f).height(9.dp),
+                        shape = CircleShape,
+                    )
                 }
             }
         }
-        // Grouped +songs skeleton
-        VibraGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(7.dp)) {
-                repeat(4) { VibraSongRowSkeleton(alphaProvider) }
+        Spacer(Modifier.height(24.dp))
+        // Wide Cover Card skeleton (22 dp radius)
+        VibraSkeletonBox(
+            alphaProvider = alphaProvider,
+            modifier = Modifier.fillMaxWidth().height(196.dp),
+            shape = radii.glassCardShape,
+        )
+        Spacer(Modifier.height(12.dp))
+        // Open tracklist skeleton directly on canvas (3 rows, no outer card box)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            repeat(3) { VibraSongRowSkeleton(alphaProvider) }
+        }
+        Spacer(Modifier.height(24.dp))
+        // 3-column Artists / Mixes skeleton
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(VibraDimens.HomeIntraSectionGap),
+        ) {
+            repeat(3) {
+                VibraSkeletonBox(
+                    alphaProvider = alphaProvider,
+                    modifier = Modifier.weight(1f).aspectRatio(1f),
+                    shape = CircleShape,
+                )
             }
         }
     }
@@ -197,27 +210,42 @@ fun VibraHomeVibraSkeleton(modifier: Modifier = Modifier) {
 fun VibraHomeClassicSkeleton(modifier: Modifier = Modifier) {
     val alphaState = rememberSkeletonAlphaState()
     val alphaProvider: () -> Float = { alphaState.value }
-    val radii = LocalVibraRadii.current
+    val tileShape = app.vibra.ui.theme.VibraShapes.HomeSmallCard
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = VibraDimens.Gutter),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Spacer(Modifier.height(52.dp))
-        VibraSkeletonBox(alphaProvider, Modifier.width(220.dp).height(36.dp), CircleShape)
+        // Compact 34 dp filter chip placeholders
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            repeat(4) { VibraSkeletonBox(alphaProvider, Modifier.width(72.dp).height(40.dp), CircleShape) }
+            VibraSkeletonBox(alphaProvider, Modifier.width(56.dp).height(34.dp), CircleShape)
+            VibraSkeletonBox(alphaProvider, Modifier.width(84.dp).height(34.dp), CircleShape)
+            VibraSkeletonBox(alphaProvider, Modifier.width(78.dp).height(34.dp), CircleShape)
+            VibraSkeletonBox(alphaProvider, Modifier.width(82.dp).height(34.dp), CircleShape)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 2×3 compact dark-glass Quick Picks pills (54 dp height, 8 dp gaps)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             repeat(3) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    VibraSkeletonBox(alphaProvider, Modifier.weight(1f).height(58.dp), radii.glassRowShape)
-                    VibraSkeletonBox(alphaProvider, Modifier.weight(1f).height(58.dp), radii.glassRowShape)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VibraSkeletonBox(alphaProvider, Modifier.weight(1f).height(54.dp), tileShape)
+                    VibraSkeletonBox(alphaProvider, Modifier.weight(1f).height(54.dp), tileShape)
                 }
             }
         }
-        VibraSkeletonBox(alphaProvider, Modifier.width(160.dp).height(24.dp), CircleShape)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            repeat(2) { VibraSkeletonBox(alphaProvider, Modifier.weight(1f).aspectRatio(1f), radii.glassCardShape) }
+        // Clean carousel section with text lines strictly BELOW covers
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            VibraSkeletonBox(alphaProvider, Modifier.width(156.dp).height(22.dp), CircleShape)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                repeat(2) {
+                    Column(
+                        modifier = Modifier.width(140.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VibraSkeletonBox(alphaProvider, Modifier.size(140.dp), tileShape)
+                        VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.82f).height(13.dp), CircleShape)
+                        VibraSkeletonBox(alphaProvider, Modifier.fillMaxWidth(0.56f).height(11.dp), CircleShape)
+                    }
+                }
+            }
         }
     }
 }

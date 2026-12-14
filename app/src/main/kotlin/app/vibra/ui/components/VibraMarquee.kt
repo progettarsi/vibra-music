@@ -20,14 +20,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,7 +45,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /**
  * Single-line text that scrolls only when it does not fit (mini-player and player titles).
@@ -83,7 +86,7 @@ fun VibraMarquee(
     home: () -> Float = { 0f },
 ) {
     val density = LocalDensity.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     var textWidth by remember { mutableIntStateOf(0) }
     var containerWidth by remember { mutableIntStateOf(0) }
     val ownOffset = remember(text) { Animatable(0f) }
@@ -136,18 +139,41 @@ fun VibraMarquee(
 
     Layout(
         content = {
-            Text(text = text, style = style, color = color, fontWeight = fontWeight, maxLines = 1, softWrap = false)
-            Text(text = text, style = style, color = color, fontWeight = fontWeight, maxLines = 1, softWrap = false)
+            Text(
+                text = text,
+                style = style,
+                color = color,
+                fontWeight = fontWeight,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = text,
+                style = style,
+                color = color,
+                fontWeight = fontWeight,
+                maxLines = 1,
+                softWrap = false,
+                // Always measured and placed (see the layout block); simply skipped in draw while
+                // the text fits, so the node tree is identical in every layout pass without
+                // allocating extra child RenderNodes.
+                modifier =
+                    Modifier.drawWithContent {
+                        if (textWidth > containerWidth && containerWidth > 0) {
+                            drawContent()
+                        }
+                    },
+            )
         },
         modifier =
             modifier
                 // Keep a single static semantics node so scrolling marquee text never triggers
                 // per-frame accessibility boundUpdates / getAllUncoveredSemanticsNodes on Main Thread.
                 .clearAndSetSemantics { contentDescription = text }
-                .graphicsLayer {
-                    clip = true
-                    compositingStrategy = if (overflow) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                }
+                // Clip via canvas clipRect (no extra hardware graphicsLayer/RenderNode), avoiding
+                // Compose 1.13 / Android 36+ stale hardware clip bounds when mounted inside
+                // AnimatedContent, VibraAutoDjBlurCrossfade, or LookaheadScope transitions.
+                .clipToBounds()
                 .drawWithCache {
                     val fadePx =
                         if (size.width > 0f && size.height > 0f) {
@@ -179,52 +205,72 @@ fun VibraMarquee(
                         }
                     val trailingTopLeft = Offset(size.width - fadePx, 0f)
                     val fadeSize = Size(fadePx, size.height)
+                    val layerBounds = Rect(Offset.Zero, size)
+                    val layerPaint = Paint()
                     onDrawWithContent {
-                        drawContent()
-                        if (leadingBrush == null || trailingBrush == null) return@onDrawWithContent
                         // Read in draw: follows the scroll without recomposing, and uses this
                         // frame's measured widths (a copy that has just appeared is right at once).
                         val overflowing = textWidth > containerWidth && containerWidth > 0
-                        if (!overflowing) return@onDrawWithContent
-                        val travelled = -shownOffset()
-                        val remaining = textWidth + gapPx - travelled
-                        val leadingFade = (minOf(travelled, remaining) / fadePx).coerceIn(0f, 1f)
-                        if (leadingFade > 0f) {
-                            drawRect(
-                                brush = leadingBrush,
-                                size = fadeSize,
-                                alpha = leadingFade,
-                                blendMode = BlendMode.DstOut,
-                            )
+                        if (!overflowing) {
+                            drawContent()
+                            return@onDrawWithContent
                         }
-                        drawRect(
-                            brush = trailingBrush,
-                            topLeft = trailingTopLeft,
-                            size = fadeSize,
-                            blendMode = BlendMode.DstOut,
-                        )
+                        val dx = shownOffset()
+                        val canvas = drawContext.canvas
+                        canvas.saveLayer(layerBounds, layerPaint)
+                        try {
+                            if (dx != 0f) {
+                                translate(left = dx) {
+                                    this@onDrawWithContent.drawContent()
+                                }
+                            } else {
+                                drawContent()
+                            }
+                            if (leadingBrush != null && trailingBrush != null) {
+                                val travelled = -dx
+                                val remaining = textWidth + gapPx - travelled
+                                val leadingFade = (minOf(travelled, remaining) / fadePx).coerceIn(0f, 1f)
+                                if (leadingFade > 0f) {
+                                    drawRect(
+                                        brush = leadingBrush,
+                                        size = fadeSize,
+                                        alpha = leadingFade,
+                                        blendMode = BlendMode.DstOut,
+                                    )
+                                }
+                                drawRect(
+                                    brush = trailingBrush,
+                                    topLeft = trailingTopLeft,
+                                    size = fadeSize,
+                                    blendMode = BlendMode.DstOut,
+                                )
+                            }
+                        } finally {
+                            canvas.restore()
+                        }
                     }
                 },
     ) { measurables, constraints ->
         val free = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)
         val first = measurables[0].measure(free)
         val boundedContainerWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else first.width
-        val isOverflowing = first.width > boundedContainerWidth && boundedContainerWidth > 0
-        val second = if (isOverflowing) measurables[1].measure(free) else null
-        textWidth = first.width
-        containerWidth = boundedContainerWidth
+        // Both copies are measured and placed unconditionally. Measuring the second one only on
+        // overflow crashed inside a LookaheadScope (the Dock's LiquidScope): the lookahead pass
+        // (final bounds) and the approach pass (animated bounds) disagree on "overflowing" while
+        // the width animates, so a child got placed in one pass without having been measured in
+        // the other ("LookaheadDelegate has not been measured yet").
+        val second = measurables[1].measure(free)
+        // Only the real (non-lookahead) pass publishes the widths: they describe what is drawn.
+        if (!isLookingAhead) {
+            textWidth = first.width
+            containerWidth = boundedContainerWidth
+        }
         val width = constraints.constrainWidth(first.width)
         val gapInt = gapPx.roundToInt()
         layout(width, first.height) {
-            // Translate purely in the graphicsLayer draw phase (0 per-frame relayouts, 0 semantics diffs!).
-            first.placeWithLayer(0, 0) {
-                translationX = shownOffset()
-            }
-            if (second != null) {
-                second.placeWithLayer(first.width + gapInt, 0) {
-                    translationX = shownOffset()
-                }
-            }
+            // Translation lives in drawWithCache (draw phase, no relayout, no nested child layers).
+            first.place(0, 0)
+            second.place(first.width + gapInt, 0)
         }
     }
 }

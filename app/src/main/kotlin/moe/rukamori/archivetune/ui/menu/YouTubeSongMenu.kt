@@ -122,6 +122,10 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
       }
     }
 
+  val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
+  val haptics = app.vibra.ui.haptics.rememberVibraHaptics()
+  val playNextToastMsg = stringResource(R.string.vibra_toast_play_next)
+
   var showChoosePlaylistDialog by rememberSaveable { mutableStateOf(false) }
 
   AddToPlaylistDialog(
@@ -140,7 +144,12 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
             context.getString(R.string.added_to_playlist, playlistNames.first())
           else -> context.getString(R.string.added_to_n_playlists, playlistNames.size)
         }
-      Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+      if (toastHost != null) {
+        haptics.confirm()
+        toastHost.show(text = message, iconRes = app.vibra.ui.theme.VibraIcons.AddCircle)
+      } else {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+      }
     },
   )
 
@@ -237,7 +246,9 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           text = playNextText,
           onClick = {
             onDismiss()
+            haptics.confirm()
             playerConnection.playNext(song.toMediaItem())
+            toastHost?.show(text = playNextToastMsg, iconRes = app.vibra.ui.theme.VibraIcons.PlayNext)
           },
         ),
         NewAction(
@@ -255,13 +266,24 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
             playerConnection.addToQueue(
               listOf(song.toMediaItem()),
               onInserted = { uids ->
-                queueFlight?.launch(song.thumbnail, artworkBounds, reducedMotion) {
-                  dockState?.triggerLandingImpact()
-                  dockState?.showUndoConfirmation(
-                    message = addedToQueueMsg,
-                    undoLabel = undoLabel,
-                    announcement = addedToQueueMsg,
-                    onUndo = {
+                if (dockState != null) {
+                  queueFlight?.launch(song.thumbnail, artworkBounds, reducedMotion) {
+                    dockState.triggerLandingImpact()
+                    dockState.showUndoConfirmation(
+                      message = addedToQueueMsg,
+                      undoLabel = undoLabel,
+                      announcement = addedToQueueMsg,
+                      onUndo = {
+                        if (uids.isNotEmpty()) playbackFacade?.undoQueueInsertion(uids)
+                      },
+                    )
+                  }
+                } else {
+                  haptics.confirm()
+                  toastHost?.show(
+                    text = addedToQueueMsg,
+                    actionLabel = undoLabel,
+                    onAction = {
                       if (uids.isNotEmpty()) playbackFacade?.undoQueueInsertion(uids)
                     },
                   )

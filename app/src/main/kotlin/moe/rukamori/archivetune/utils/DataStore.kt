@@ -16,17 +16,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
+import app.vibra.diagnostics.VibraHealthLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -41,6 +48,11 @@ import kotlin.properties.ReadOnlyProperty
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     name = "settings",
+    corruptionHandler =
+        ReplaceFileCorruptionHandler { ex ->
+            VibraHealthLogger.error("DATASTORE", "Preferences DataStore corrupted; recovering with emptyPreferences", ex)
+            emptyPreferences()
+        },
     produceMigrations = { _ ->
         listOf(
             object : DataMigration<Preferences> {
@@ -81,7 +93,10 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 )
 
 object PreferenceStore {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope =
+        CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + VibraHealthLogger.exceptionHandler("PreferenceStore"),
+        )
     private val _prefs = MutableStateFlow<Preferences?>(null)
 
     @Volatile private var started = false
@@ -92,9 +107,25 @@ object PreferenceStore {
             if (started) return
             started = true
             scope.launch {
-                context.dataStore.data.collect { preferences ->
-                    _prefs.value = preferences
-                }
+                context.dataStore.data
+                    .retryWhen { cause, attempt ->
+                        if (cause is CancellationException) {
+                            false
+                        } else {
+                            VibraHealthLogger.warn(
+                                "DATASTORE",
+                                "PreferenceStore collector error (attempt ${attempt + 1}): ${cause.javaClass.simpleName}",
+                                cause,
+                            )
+                            delay((attempt + 1).coerceAtMost(10L) * 500L)
+                            true
+                        }
+                    }.catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        VibraHealthLogger.error("DATASTORE", "PreferenceStore collector terminated", cause)
+                    }.collect { preferences ->
+                        _prefs.value = preferences
+                    }
             }
         }
     }

@@ -44,7 +44,7 @@ object YTPlayerUtils {
     private const val DEFAULT_STREAM_EXPIRE_SECONDS = 300
     private const val MAX_PLAYBACK_DATA_CACHE_ENTRIES = 128
     private const val PLAYBACK_DATA_RESOLUTION_MUTEX_COUNT = 32
-    const val STREAM_URL_EXPIRY_SAFETY_MS = 60_000L
+    const val STREAM_URL_EXPIRY_SAFETY_MS = app.vibra.playback.StreamUrlExpiryGuard.DEFAULT_SAFETY_MARGIN_MS
     private val RETRYABLE_STREAM_RESPONSE_CODES = setOf(403, 404, 410, 416)
 
     private fun extractExpireTimestampMsFromUrl(url: String): Long? {
@@ -325,7 +325,12 @@ object YTPlayerUtils {
         authState: PlaybackAuthState,
     ): PlaybackAuthState {
         val sessionId = authState.sessionId ?: return authState
-        val tokenResult = BotGuardTokenGenerator.mintToken(videoId, sessionId) ?: return authState
+        val tokenResult =
+            BotGuardTokenGenerator.mintToken(
+                videoId = videoId,
+                sessionId = sessionId,
+                maximumWaitMillis = BotGuardTokenGenerator.COLD_START_TIMEOUT_MS,
+            ) ?: return authState
         return authState.withGeneratedPoTokens(videoId, tokenResult)
     }
 
@@ -512,6 +517,12 @@ object YTPlayerUtils {
         val marker = ":$videoId:"
         streamUrlCache.keys.removeIf { it.contains(marker) }
         playbackDataCache.keys.removeIf { it.videoId == videoId }
+    }
+
+    /** Clears all cached remote stream URLs (e.g. after a Wi-Fi <-> cellular IP switch). */
+    fun invalidateAllCachedStreamUrls() {
+        streamUrlCache.clear()
+        playbackDataCache.clear()
     }
 
     fun markStreamUrlSuccessful(url: String) {

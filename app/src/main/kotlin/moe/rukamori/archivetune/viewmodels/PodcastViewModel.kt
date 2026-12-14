@@ -25,8 +25,11 @@ import moe.rukamori.archivetune.podcast.LoadPodcastContinuationUseCase
 import moe.rukamori.archivetune.podcast.LoadPodcastUseCase
 import moe.rukamori.archivetune.podcast.ObservePodcastLibraryMembershipUseCase
 import moe.rukamori.archivetune.podcast.PodcastAction
+import moe.rukamori.archivetune.podcast.PodcastEpisodeProgress
+import moe.rukamori.archivetune.podcast.PodcastEpisodeUiModel
 import moe.rukamori.archivetune.podcast.PodcastEvent
 import moe.rukamori.archivetune.podcast.PodcastPlaybackRequest
+import moe.rukamori.archivetune.podcast.PodcastProgressStore
 import moe.rukamori.archivetune.podcast.PodcastScreenState
 import moe.rukamori.archivetune.podcast.SearchPodcastEpisodesUseCase
 import moe.rukamori.archivetune.podcast.ToggleEpisodeLibraryUseCase
@@ -47,6 +50,7 @@ class PodcastViewModel
         private val observeLibraryMembership: ObservePodcastLibraryMembershipUseCase,
         private val setPodcastSaved: TogglePodcastSaveUseCase,
         private val setEpisodeLibrary: ToggleEpisodeLibraryUseCase,
+        private val progressStore: PodcastProgressStore,
     ) : ViewModel() {
         private val browseId = Uri.decode(savedStateHandle.get<String>("browseId").orEmpty()).trim()
         private val _screenState = MutableStateFlow<PodcastScreenState>(PodcastScreenState.Loading)
@@ -65,6 +69,51 @@ class PodcastViewModel
 
         init {
             load()
+            observeProgress()
+        }
+
+        private fun observeProgress() {
+            viewModelScope.launch {
+                progressStore.ensureLoaded()
+                progressStore.progressByEpisode.collect { progressMap ->
+                    applyProgress(progressMap)
+                }
+            }
+        }
+
+        private fun applyProgress(progressMap: Map<String, PodcastEpisodeProgress>) {
+            var changed = false
+            _screenState.update { state ->
+                val success = state as? PodcastScreenState.Success ?: return@update state
+                val updatedEpisodes =
+                    success.uiState.episodes.map { episode ->
+                        val next = episode.withProgress(progressMap[episode.id])
+                        if (next != episode) changed = true
+                        next
+                    }
+                if (!changed) return@update state
+                success.copy(
+                    uiState = success.uiState.copy(episodes = ImmutableList.copyOf(updatedEpisodes)),
+                )
+            }
+            if (changed) refreshVisibleEpisodes()
+        }
+
+        private fun PodcastEpisodeUiModel.withProgress(progress: PodcastEpisodeProgress?): PodcastEpisodeUiModel {
+            if (progress == null) {
+                return if (savedPositionMs == 0L && !isCompleted && progressUpdatedAtMs == 0L) {
+                    this
+                } else {
+                    copy(savedPositionMs = 0L, isCompleted = false, progressUpdatedAtMs = 0L)
+                }
+            }
+            val effectiveDuration = maxOf(durationMs, progress.durationMs)
+            return copy(
+                savedPositionMs = progress.positionMs,
+                durationMs = effectiveDuration,
+                isCompleted = progress.completed,
+                progressUpdatedAtMs = progress.updatedAtMs,
+            )
         }
 
         fun onAction(action: PodcastAction) {
@@ -93,13 +142,25 @@ class PodcastViewModel
                     loadPodcast(browseId)
                         .onSuccess { result ->
                             continuation = result.continuation
+                            val progressMap = progressStore.progressByEpisode.value
+                            val enrichedEpisodes =
+                                ImmutableList.copyOf(
+                                    result.uiState.episodes.map { episode ->
+                                        episode.withProgress(progressMap[episode.id])
+                                    },
+                                )
+                            val enrichedState =
+                                result.uiState.copy(
+                                    episodes = enrichedEpisodes,
+                                    visibleEpisodes = enrichedEpisodes,
+                                )
                             _screenState.value =
-                                if (result.uiState.episodes.isEmpty()) {
+                                if (enrichedEpisodes.isEmpty()) {
                                     PodcastScreenState.Empty
                                 } else {
-                                    PodcastScreenState.Success(result.uiState)
+                                    PodcastScreenState.Success(enrichedState)
                                 }
-                            observeMembership(result.uiState.episodes.map { episode -> episode.id })
+                            observeMembership(enrichedEpisodes.map { episode -> episode.id })
                         }.onFailure { throwable ->
                             continuation = null
                             reportException(throwable)
@@ -199,7 +260,11 @@ class PodcastViewModel
                             }
                             val latest = _screenState.value as? PodcastScreenState.Success ?: return@launch
                             val existingIds = latest.uiState.episodes.mapTo(HashSet()) { it.id }
-                            val appended = page.episodes.filterNot { it.id in existingIds }
+                            val progressMap = progressStore.progressByEpisode.value
+                            val appended =
+                                page.episodes
+                                    .filterNot { it.id in existingIds }
+                                    .map { episode -> episode.withProgress(progressMap[episode.id]) }
                             val episodes = ImmutableList.copyOf(latest.uiState.episodes + appended)
                             _screenState.value = latest.copy(
                                 uiState = latest.uiState.copy(
@@ -227,12 +292,17 @@ class PodcastViewModel
             val current = (screenState.value as? PodcastScreenState.Success)?.uiState ?: return
             val startIndex = current.visibleEpisodes.indexOfFirst { it.id == episodeId }
             if (startIndex < 0) return
+            val target = current.visibleEpisodes[startIndex]
+            val startPositionMs =
+                progressStore.getResumablePositionMs(target.id).takeIf { it > 0L }
+                    ?: target.resumablePositionMs
             eventChannel.trySend(
                 PodcastEvent.Play(
                     PodcastPlaybackRequest(
                         title = current.title,
                         items = ImmutableList.copyOf(current.visibleEpisodes.map { it.playbackMetadata }),
                         startIndex = startIndex,
+                        startPositionMs = startPositionMs,
                     ),
                 ),
             )
@@ -241,12 +311,23 @@ class PodcastViewModel
         private fun playAll() {
             val current = (screenState.value as? PodcastScreenState.Success)?.uiState ?: return
             if (current.visibleEpisodes.isEmpty()) return
+            val resumeTarget = current.resumeTarget
+            val resumeIndex =
+                resumeTarget?.let { target ->
+                    current.visibleEpisodes.indexOfFirst { it.id == target.id }.takeIf { it >= 0 }
+                }
+            val startIndex = resumeIndex ?: 0
+            val chosen = current.visibleEpisodes[startIndex]
+            val startPositionMs =
+                progressStore.getResumablePositionMs(chosen.id).takeIf { it > 0L }
+                    ?: chosen.resumablePositionMs
             eventChannel.trySend(
                 PodcastEvent.Play(
                     PodcastPlaybackRequest(
                         title = current.title,
                         items = ImmutableList.copyOf(current.visibleEpisodes.map { it.playbackMetadata }),
-                        startIndex = 0,
+                        startIndex = startIndex,
+                        startPositionMs = startPositionMs,
                     ),
                 ),
             )

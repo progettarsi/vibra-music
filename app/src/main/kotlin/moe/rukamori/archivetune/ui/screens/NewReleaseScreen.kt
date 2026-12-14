@@ -70,7 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,7 +105,7 @@ fun NewReleaseScreen(
     viewModel: NewReleaseViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
@@ -164,7 +164,7 @@ fun NewReleaseScreen(
                         coroutineScope = coroutineScope,
                         onReleaseClick = { album -> navController.navigateToAlbum(album.id) },
                         onReleaseLongClick = { album ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptic.longPress()
                             menuState.show {
                                 YouTubeAlbumMenu(
                                     albumItem = album,
@@ -367,7 +367,11 @@ private fun NewReleaseGridContent(
                     coroutineScope = coroutineScope,
                     modifier =
                         Modifier
-                            .animateItem()
+                            .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            )
                             .combinedClickable(
                                 onClick = { onReleaseClick(album) },
                                 onLongClick = { onReleaseLongClick(album) },
@@ -436,7 +440,11 @@ private fun NewReleaseHorizontalSection(
                 coroutineScope = coroutineScope,
                 modifier =
                     Modifier
-                        .animateItem()
+                        .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            )
                         .combinedClickable(
                             onClick = { onReleaseClick(album) },
                             onLongClick = { onReleaseLongClick(album) },

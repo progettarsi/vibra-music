@@ -129,7 +129,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 
@@ -262,7 +263,7 @@ fun VibraArtistListSubScreenScaffold(
                 }
             }
 
-            // Layer 1 (zIndex = 1f): Scrolling list + O(1) virtualized blurred tracklist backing
+            // Layer 1 (zIndex = 1f): Container-free scrolling tracklist
             CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
             Box(
                 modifier =
@@ -270,40 +271,32 @@ fun VibraArtistListSubScreenScaffold(
                         .fillMaxSize()
                         .zIndex(1f),
             ) {
-                VibraVirtualizedGlassGroupBackdrop(
-                    listState = listState,
-                    horizontalPadding = VibraDimens.Gutter,
-                    topContentPadding = topPadding,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides true) {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding =
-                            PaddingValues(
-                                start = VibraDimens.Gutter,
-                                end = VibraDimens.Gutter,
-                                top = topPadding,
-                                bottom = bottomPadding + 24.dp,
-                            ),
-                        modifier =
+                LazyColumn(
+                    state = listState,
+                    contentPadding =
+                        PaddingValues(
+                            start = VibraDimens.Gutter,
+                            end = VibraDimens.Gutter,
+                            top = topPadding,
+                            bottom = bottomPadding + 24.dp,
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .nestedScroll(headerState.nestedScrollConnection),
+                ) {
+                    item(key = "subscreen_header_spacer") {
+                        Spacer(
                             Modifier
-                                .fillMaxSize()
-                                .nestedScroll(headerState.nestedScrollConnection),
-                    ) {
-                        item(key = "subscreen_header_spacer") {
-                            Spacer(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .vibraCollapsibleHeaderSpacer(
-                                        state = headerState,
-                                        compactHeight = compactHeight,
-                                        morphDistance = morphDistance,
-                                    ),
-                            )
-                        }
-                        content()
+                                .fillMaxWidth()
+                                .vibraCollapsibleHeaderSpacer(
+                                    state = headerState,
+                                    compactHeight = compactHeight,
+                                    morphDistance = morphDistance,
+                                ),
+                        )
                     }
+                    content()
                 }
             }
             }
@@ -538,7 +531,7 @@ private fun ArtistScatteredCoverBackdrop(
     scrollProgress: () -> Float,
 ) {
     val context = LocalContext.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
 
     // Sample up to 6 DISTINCT random covers from the track list (stable while pool is unchanged)
     val poolKey = remember(artworkUrls) { artworkUrls.joinToString("|") }
@@ -602,7 +595,7 @@ private fun ArtistScatteredCoverBackdrop(
                 reveal.snapTo(1f)
             } else {
                 reveal.snapTo(0f)
-                reveal.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                reveal.animateTo(1f, tween(durationMillis = VibraRevealTokens.CrossfadeDurationMs, easing = FastOutSlowInEasing))
             }
         }
     }
@@ -965,9 +958,9 @@ private fun SubScreenBehindHeroContent(
             ) {
                 VibraAutoDjBlurCrossfade(
                     targetState = subtitle,
-                    maxBlur = 6.dp,
-                    drift = 6.dp,
-                    durationMs = 340,
+                    maxBlur = VibraRevealTokens.SubtleBlur,
+                    drift = VibraRevealTokens.SubtleDrift,
+                    durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
                 ) { text ->
                     Text(
                         text = text,
@@ -1037,7 +1030,7 @@ private fun MorphingSubScreenHeader(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
     val viewportWidthPx = with(density) { viewportWidth.toPx() }
     val statusTopPx = with(density) { topPadding.toPx() }
@@ -1109,7 +1102,7 @@ private fun MorphingSubScreenHeader(
         if (onTopBarShuffle != null) {
             val shuffleAlpha by animateFloatAsState(
                 targetValue = if (isLoading) 0.55f else 1f,
-                animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 260),
+                animationSpec = VibraMotion.fadeDefault(),
                 label = "topBarShuffleAlpha",
             )
             val startX =
@@ -1178,9 +1171,9 @@ private fun MorphingSubScreenHeader(
             VibraAutoDjBlurCrossfade(
                 targetState = title.ifBlank { null },
                 contentAlignment = Alignment.CenterStart,
-                maxBlur = 7.dp,
-                drift = 6.dp,
-                durationMs = 360,
+                maxBlur = VibraRevealTokens.RevealBlur,
+                drift = VibraRevealTokens.SubtleDrift,
+                durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
             ) { resolvedTitle ->
                 if (resolvedTitle == null) {
                     val skeletonAlpha = rememberSkeletonAlphaState()
@@ -1208,7 +1201,7 @@ private fun MorphingSubScreenHeader(
     }
 }
 
-/** Coherent Noir frosted glass list skeleton for Artist sub-screens. */
+/** Coherent Noir container-free list skeleton for Artist sub-screens. */
 @Composable
 fun VibraArtistSubListSkeleton(
     rows: Int = 8,
@@ -1217,17 +1210,12 @@ fun VibraArtistSubListSkeleton(
     val alphaState = rememberSkeletonAlphaState()
     val alphaProvider: () -> Float = { alphaState.value * 0.44f }
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
-    val cardShape = radii.glassCardShape
     Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .artistGlassSurface(shape = cardShape, blurRadius = 24.dp)
-                .padding(6.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
         repeat(rows) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(VibraDimens.RowHeight).padding(horizontal = 10.dp),
+                modifier = Modifier.fillMaxWidth().height(VibraDimens.RowHeight),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {

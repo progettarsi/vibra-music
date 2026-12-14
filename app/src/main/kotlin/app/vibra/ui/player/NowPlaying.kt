@@ -46,6 +46,8 @@ data class NowPlaying(
     val canSkipPrevious: Boolean,
     val canSkipNext: Boolean,
     val queueTitle: String?,
+    val playWhenReady: Boolean = isPlaying,
+    val isResolvingOrBuffering: Boolean = isBuffering,
 ) {
     val hasMedia: Boolean get() = metadata != null
 }
@@ -58,6 +60,10 @@ data class MiniNowPlaying(
     val isBuffering: Boolean,
     val hasError: Boolean = false,
     val isOfflineUnavailable: Boolean = false,
+    val playWhenReady: Boolean = isPlaying,
+    val isResolvingOrBuffering: Boolean = isBuffering,
+    val canSkipPrevious: Boolean = true,
+    val canSkipNext: Boolean = true,
 ) {
     val hasMedia: Boolean get() = metadata != null
 
@@ -72,18 +78,26 @@ internal fun computeIsBuffering(
     playWhenReady: Boolean,
 ): Boolean = (playbackState == Player.STATE_BUFFERING || attemptIsLoading) && playWhenReady
 
-internal fun PlaybackFacade.snapshotMiniNowPlaying(): MiniNowPlaying =
-    MiniNowPlaying(
-        metadata = resolvedMediaMetadata.value,
-        isPlaying = isPlaying.value,
-        isBuffering =
+internal fun PlaybackFacade.snapshotMiniNowPlaying(): MiniNowPlaying {
+    val wantPlay = playWhenReady.value
+    val resolvingOrBuffering =
+        isResolvingOrBuffering.value ||
             computeIsBuffering(
                 playbackState = playbackState.value,
                 attemptIsLoading = playbackAttempt.value.isLoading,
-                playWhenReady = playWhenReady.value,
-            ),
+                playWhenReady = wantPlay,
+            )
+    return MiniNowPlaying(
+        metadata = resolvedMediaMetadata.value,
+        isPlaying = isPlaying.value,
+        isBuffering = resolvingOrBuffering,
         hasError = error.value != null,
+        playWhenReady = wantPlay,
+        isResolvingOrBuffering = resolvingOrBuffering,
+        canSkipPrevious = canSkipPrevious.value,
+        canSkipNext = canSkipNext.value,
     )
+}
 
 /** Collects only the flows the dock mini-player needs (lifecycle-aware). */
 @Composable
@@ -93,12 +107,20 @@ fun PlaybackFacade.collectMiniNowPlaying(): MiniNowPlaying {
     val state by playbackState.collectAsStateWithLifecycle()
     val attempt by playbackAttempt.collectAsStateWithLifecycle()
     val wantPlay by playWhenReady.collectAsStateWithLifecycle()
+    val resolving by isResolvingOrBuffering.collectAsStateWithLifecycle()
     val err by error.collectAsStateWithLifecycle()
+    val canPrevious by canSkipPrevious.collectAsStateWithLifecycle()
+    val canNext by canSkipNext.collectAsStateWithLifecycle()
+    val buffering = resolving || computeIsBuffering(state, attempt.isLoading, wantPlay)
     return MiniNowPlaying(
         metadata = metadata,
         isPlaying = playing,
-        isBuffering = computeIsBuffering(state, attempt.isLoading, wantPlay),
+        isBuffering = buffering,
         hasError = err != null,
+        playWhenReady = wantPlay,
+        isResolvingOrBuffering = buffering,
+        canSkipPrevious = canPrevious,
+        canSkipNext = canNext,
     )
 }
 
@@ -110,21 +132,25 @@ fun PlaybackFacade.collectNowPlaying(): NowPlaying {
     val state by playbackState.collectAsStateWithLifecycle()
     val attempt by playbackAttempt.collectAsStateWithLifecycle()
     val wantPlay by playWhenReady.collectAsStateWithLifecycle()
+    val resolving by isResolvingOrBuffering.collectAsStateWithLifecycle()
     val repeat by repeatMode.collectAsStateWithLifecycle()
     val shuffle by shuffleModeEnabled.collectAsStateWithLifecycle()
     val canPrevious by canSkipPrevious.collectAsStateWithLifecycle()
     val canNext by canSkipNext.collectAsStateWithLifecycle()
     val title by queueTitle.collectAsStateWithLifecycle()
+    val buffering = resolving || computeIsBuffering(state, attempt.isLoading, wantPlay)
     return NowPlaying(
         metadata = metadata,
         isPlaying = playing,
         // Buffering only matters to the user when they asked to play.
-        isBuffering = computeIsBuffering(state, attempt.isLoading, wantPlay),
+        isBuffering = buffering,
         repeatMode = repeat,
         shuffleEnabled = shuffle,
         canSkipPrevious = canPrevious,
         canSkipNext = canNext,
         queueTitle = title,
+        playWhenReady = wantPlay,
+        isResolvingOrBuffering = buffering,
     )
 }
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +65,7 @@ fun VibraFloatingTopBar(
     title: String = "",
     artworkUrl: String? = null,
     @DrawableRes leadingGlyphRes: Int? = null,
+    leadingDotColor: (() -> Color)? = null,
     artworkShape: Shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
     showBackLabel: Boolean = true,
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium,
@@ -149,6 +152,18 @@ fun VibraFloatingTopBar(
                                         contentDescription = null,
                                         tint = VibraNoir.Accent,
                                         modifier = Modifier.size(20.dp),
+                                    )
+                                }
+
+                                leadingDotColor != null -> {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .size(8.dp)
+                                                .clearAndSetSemantics {}
+                                                .drawBehind {
+                                                    drawCircle(color = leadingDotColor())
+                                                },
                                     )
                                 }
                             }

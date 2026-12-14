@@ -11,6 +11,7 @@ package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
 import app.vibra.performance.completedMembership
+import app.vibra.ui.library.resilientLibraryFlow
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,10 +38,12 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Collections
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AiApiKeyKey
 import moe.rukamori.archivetune.constants.AiApiValidationStatus
@@ -217,7 +222,9 @@ class LibrarySongsViewModel
                             }
                         }
                     }
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }.resilientLibraryFlow()
+                .flowOn(Dispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
         fun refresh(filter: SongFilter) {
             when (filter) {
@@ -237,6 +244,9 @@ class LibraryArtistsViewModel
         refreshLibrary: RefreshLibraryUseCase,
     ) : LibraryRefreshViewModel(refreshLibrary) {
 
+        private val enrichmentTrigger = Channel<List<moe.rukamori.archivetune.db.entities.Artist>>(Channel.CONFLATED)
+        private val attemptedArtistIds = Collections.synchronizedSet(HashSet<String>())
+
         val allArtists =
             context.dataStore.data
                 .map {
@@ -251,25 +261,38 @@ class LibraryArtistsViewModel
                         ArtistFilter.LIBRARY -> database.artists(sortType, descending)
                         ArtistFilter.LIKED -> database.artistsBookmarked(sortType, descending)
                     }
-                }.transformLatest { artists ->
-                    emit(artists)
-                    withContext(Dispatchers.IO) {
+                }.onEach { artists ->
+                    // Non-blocking enqueue: keeps Room Flow 100% decoupled from network & preserves Eagerly snapshot.
+                    enrichmentTrigger.trySend(artists)
+                }.resilientLibraryFlow()
+                .flowOn(Dispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+        init {
+            viewModelScope.launch(Dispatchers.IO) {
+                for (artists in enrichmentTrigger) {
                     artists
                         .map { it.artist }
                         .filter {
-                            it.thumbnailUrl == null || Duration.between(
-                                it.lastUpdateTime,
-                                LocalDateTime.now(),
-                            ) > Duration.ofDays(10)
+                            (it.thumbnailUrl == null ||
+                                Duration.between(it.lastUpdateTime, LocalDateTime.now()) > Duration.ofDays(10)) &&
+                                attemptedArtistIds.add(it.id)
                         }.forEach { artist ->
-                            YouTube.artist(artist.id).onSuccess { artistPage ->
-                                database.query {
-                                    update(artist, artistPage)
+                            try {
+                                YouTube.artist(artist.id).onSuccess { artistPage ->
+                                    database.query {
+                                        update(artist, artistPage)
+                                    }
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                reportException(e)
                             }
                         }
-                    }
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }
+            }
+        }
 
         fun refresh(filter: ArtistFilter) {
             refreshLibrary(
@@ -289,6 +312,9 @@ class LibraryAlbumsViewModel
         downloadUtil: DownloadUtil,
         refreshLibrary: RefreshLibraryUseCase,
     ) : LibraryRefreshViewModel(refreshLibrary) {
+
+        private val enrichmentTrigger = Channel<List<moe.rukamori.archivetune.db.entities.Album>>(Channel.CONFLATED)
+        private val attemptedAlbumIds = Collections.synchronizedSet(HashSet<String>())
 
         val allAlbums =
             context.dataStore.data
@@ -326,35 +352,40 @@ class LibraryAlbumsViewModel
                             database.albumsLiked(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
                         }
                     }
-                }.transformLatest { albums ->
-                    emit(albums)
-                    withContext(Dispatchers.IO) {
+                }.onEach { albums ->
+                    // Non-blocking enqueue: keeps Room Flow 100% decoupled from network & preserves Eagerly snapshot.
+                    enrichmentTrigger.trySend(albums)
+                }.resilientLibraryFlow()
+                .flowOn(Dispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+        init {
+            viewModelScope.launch(Dispatchers.IO) {
+                for (albums in enrichmentTrigger) {
                     albums
                         .filter {
-                            it.album.songCount == 0 && it.album.id.startsWith("MPRE")
+                            it.album.songCount == 0 && it.album.id.startsWith("MPRE") && attemptedAlbumIds.add(it.album.id)
                         }.forEach { album ->
-                            YouTube
-                                .album(album.id)
-                                .onSuccess { albumPage ->
-                                    database.query {
-                                        update(album.album, albumPage, album.artists)
-                                    }
-                                }.onFailure {
-                                    reportException(it)
-                                    if (it.message?.contains("NOT_FOUND") == true &&
-                                        !database.spotifySync.hasAnyRemoteStateForLocal(
-                                            app.vibra.spotify.db.SpotifyRemoteState.KIND_ALBUM,
-                                            album.id,
-                                        )
-                                    ) {
+                            try {
+                                YouTube
+                                    .album(album.id)
+                                    .onSuccess { albumPage ->
                                         database.query {
-                                            delete(album.album)
+                                            update(album.album, albumPage, album.artists)
                                         }
+                                    }.onFailure { error ->
+                                        // Never delete local library albums on remote NOT_FOUND / transient errors.
+                                        reportException(error)
                                     }
-                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                reportException(e)
+                            }
                         }
-                    }
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }
+            }
+        }
 
         fun refresh(filter: AlbumFilter) {
             when (filter) {
@@ -388,7 +419,9 @@ class LibraryPlaylistsViewModel
                 }.distinctUntilChanged()
                 .flatMapLatest { (sortType, descending) ->
                     database.playlists(sortType, descending)
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }.resilientLibraryFlow()
+                .flowOn(Dispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
         val downloadedPlaylistIds =
             combine(
@@ -496,14 +529,27 @@ class LibraryMixViewModel
                 }.distinctUntilChanged()
                 .stateIn(viewModelScope, SharingStarted.Lazily, false)
 
+        private var hasObservedValidTopMixes = false
+
         private val observedTopMixes =
             observeLibraryTopMixes()
-                .map<List<LibraryTopMix>, List<LibraryTopMix>?> { it }
-                .catch { throwable ->
+                .map<List<LibraryTopMix>, List<LibraryTopMix>?> { mixes ->
+                    if (mixes.isNotEmpty()) hasObservedValidTopMixes = true
+                    mixes
+                }.retryWhen { cause, attempt ->
+                    if (cause is CancellationException || attempt >= 3L) {
+                        false
+                    } else {
+                        delay(250L * (attempt + 1))
+                        true
+                    }
+                }.catch { throwable ->
                     if (throwable is CancellationException) throw throwable
                     reportException(throwable)
                     _topMixInitialError.value = context.getString(R.string.library_top_mixes_failed)
-                    emit(emptyList())
+                    if (!hasObservedValidTopMixes) {
+                        emit(emptyList())
+                    }
                 }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
         val topMixesUiState =
@@ -683,21 +729,25 @@ class LibraryMixViewModel
                 .artistsBookmarked(
                     ArtistSortType.CREATE_DATE,
                     true,
-                ).stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+                ).resilientLibraryFlow()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
         var albums =
             context.dataStore.data
                 .map { it[HideExplicitKey] ?: false }
                 .distinctUntilChanged()
                 .flatMapLatest { hideExplicit ->
                     database.albumsLiked(AlbumSortType.CREATE_DATE, true).map { it.filterExplicitAlbums(hideExplicit) }
-                }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+                }.resilientLibraryFlow()
+                .flowOn(Dispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
         var playlists =
             context.dataStore.data
                 .map {
                     it[PlaylistSortTypeKey].toEnum(PlaylistSortType.CUSTOM) to (it[PlaylistSortDescendingKey] ?: true)
                 }.distinctUntilChanged()
                 .flatMapLatest { (sortType, descending) -> database.playlists(sortType, descending) }
-                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+                .resilientLibraryFlow()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
         init {
             viewModelScope.launch(Dispatchers.IO) {
@@ -712,18 +762,9 @@ class LibraryMixViewModel
                                     database.query {
                                         update(album.album, albumPage, album.artists)
                                     }
-                                }.onFailure {
-                                    reportException(it)
-                                    if (it.message?.contains("NOT_FOUND") == true &&
-                                        !database.spotifySync.hasAnyRemoteStateForLocal(
-                                            app.vibra.spotify.db.SpotifyRemoteState.KIND_ALBUM,
-                                            album.id,
-                                        )
-                                    ) {
-                                        database.query {
-                                            delete(album.album)
-                                        }
-                                    }
+                                }.onFailure { error ->
+                                    // Never delete local library albums on remote NOT_FOUND / transient errors.
+                                    reportException(error)
                                 }
                         }
                 }

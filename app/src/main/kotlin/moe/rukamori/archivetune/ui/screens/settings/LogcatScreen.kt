@@ -40,7 +40,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -438,7 +437,7 @@ private fun LogcatEntryRow(
 ) {
     val colors = VibraTheme.colors
     val levelColor = entry.level.noirColor()
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = app.vibra.ui.theme.VibraShapes.Medium
 
     Column(
         modifier =
@@ -462,7 +461,7 @@ private fun LogcatEntryRow(
                 modifier =
                     Modifier
                         .size(20.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(app.vibra.ui.theme.VibraShapes.ExtraSmall)
                         .background(levelColor.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
             ) {

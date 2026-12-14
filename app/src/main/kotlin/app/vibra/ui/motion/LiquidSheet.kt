@@ -12,11 +12,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -39,9 +41,10 @@ class LiquidSheetState internal constructor(
     private val scope: CoroutineScope,
 ) {
     private val animatable = Animatable(initialProgress)
+    private var progressState by mutableFloatStateOf(initialProgress)
 
     /** Current progress, 0 (collapsed) … 1 (expanded). Read in layout/draw for best perf. */
-    val progress: Float get() = animatable.value
+    val progress: Float get() = progressState
 
     /** Distance in px that corresponds to a full 0→1 drag. Set by the layout. */
     var dragRangePx by mutableFloatStateOf(1f)
@@ -52,8 +55,19 @@ class LiquidSheetState internal constructor(
 
     val isExpanded by derivedStateOf { target == 1f }
 
-    /** True while visibly open or opening — use to gate back handling and system bars. */
-    val isOpenOrOpening by derivedStateOf { target == 1f || animatable.value > 0.001f }
+    /** True while a finger is actively dragging the sheet. */
+    var isDragging by mutableStateOf(false)
+        private set
+
+    /** True while visibly open, dragging, or settling above the handoff epsilon. */
+    val isOpenOrOpening by derivedStateOf { target == 1f || progressState > 0.001f || isDragging }
+
+    /**
+     * True while the sheet should accept hit-testing and drag gestures.
+     * Decoupled from [isOpenOrOpening] so a closing sheet releases touches immediately while
+     * keeping visual handoff intact down to 0.001f.
+     */
+    val isInteractive by derivedStateOf { target == 1f || isDragging }
 
     /** Spring used by expand/collapse/settle; injected by the composable that owns it. */
     internal var spec: AnimationSpec<Float>? = null
@@ -65,15 +79,20 @@ class LiquidSheetState internal constructor(
      */
     private var dragValue = Float.NaN
 
+    /** Serializes snapTo / animateTo coroutines so a cancelled drag never races a settle. */
+    private var activeJob: Job? = null
+
     /** Moves progress by a raw drag delta (positive = finger moving down = collapsing). */
     fun dragBy(deltaPx: Float) {
         // First event of a drag: grab the sheet where it currently is (also halts a
         // running spring, because snapTo cancels any ongoing animation).
-        val start = if (dragValue.isNaN()) animatable.value else dragValue
+        val start = if (dragValue.isNaN()) progressState else dragValue
         val next = (start - deltaPx / dragRangePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         dragValue = next
-        target = if (next > 0.5f) 1f else 0f
-        scope.launch { animatable.snapTo(next) }
+        isDragging = true
+        progressState = next
+        activeJob?.cancel()
+        activeJob = null
     }
 
     /**
@@ -83,15 +102,31 @@ class LiquidSheetState internal constructor(
      * @param velocityPx finger velocity in px/s (positive = downwards).
      */
     fun settle(velocityPx: Float) {
-        val position = if (dragValue.isNaN()) animatable.value else dragValue
+        val position = if (dragValue.isNaN()) progressState else dragValue
         dragValue = Float.NaN
+        isDragging = false
         val toExpanded =
             when {
                 velocityPx < -FlingVelocityPx -> true
                 velocityPx > FlingVelocityPx -> false
                 else -> position > 0.5f
             }
-        animateTo(if (toExpanded) 1f else 0f, initialVelocity = -velocityPx / dragRangePx.coerceAtLeast(1f))
+        animateTo(
+            value = if (toExpanded) 1f else 0f,
+            initialVelocity = -velocityPx / dragRangePx.coerceAtLeast(1f),
+            snapStart = position,
+        )
+    }
+
+    /**
+     * Safely settles any active or interrupted drag without disturbing an unrelated expand/collapse.
+     */
+    fun settleIfDragged(velocityPx: Float = 0f) {
+        if (isDragging || !dragValue.isNaN()) {
+            settle(velocityPx)
+        } else if (target == 0f && progressState > 0.001f && activeJob?.isActive != true) {
+            collapse()
+        }
     }
 
     fun expand() = animateTo(1f)
@@ -100,29 +135,47 @@ class LiquidSheetState internal constructor(
 
     /** Instantly jumps to [value] (state restoration, reduced motion). */
     fun snapTo(value: Float) {
+        dragValue = Float.NaN
+        isDragging = false
         target = value
-        scope.launch { animatable.snapTo(value) }
+        progressState = value
+        activeJob?.cancel()
+        activeJob = scope.launch { animatable.snapTo(value) }
     }
 
     /** Lets a predictive-back gesture scrub the sheet: [backProgress] 0 → 1 while swiping. */
     fun previewBack(backProgress: Float) {
-        scope.launch { animatable.snapTo(1f - backProgress * BackPreviewTravel) }
+        dragValue = Float.NaN
+        isDragging = false
+        val preview = (1f - backProgress * BackPreviewTravel).coerceIn(0f, 1f)
+        progressState = preview
+        activeJob?.cancel()
+        activeJob = null
     }
 
     private fun animateTo(
         value: Float,
         initialVelocity: Float = 0f,
+        snapStart: Float = Float.NaN,
     ) {
         dragValue = Float.NaN
+        isDragging = false
         target = value
-        scope.launch {
-            val animationSpec = spec
-            if (animationSpec == null) {
-                animatable.snapTo(value)
-            } else {
-                animatable.animateTo(value, animationSpec, initialVelocity)
+        activeJob?.cancel()
+        activeJob =
+            scope.launch {
+                val animationSpec = spec
+                if (animationSpec == null) {
+                    animatable.snapTo(value)
+                    progressState = value
+                } else {
+                    val start = if (snapStart.isNaN()) progressState else snapStart
+                    animatable.snapTo(start)
+                    animatable.animateTo(value, animationSpec, initialVelocity) {
+                        progressState = this.value
+                    }
+                }
             }
-        }
     }
 
     internal companion object {

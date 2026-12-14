@@ -1,0 +1,259 @@
+/*
+ * Vibra (2026) — deterministic unit tests for BotGuard PO Token hardening:
+ * 1. Infinite WebView hang times out strictly, destroys dirty engine, releases Mutex, enters cooldown,
+ *    and routes concurrent callers immediately to fallback with zero deadlock.
+ * 2. onRenderProcessGone closes dead engine safely, activates cooldown, and recreates cleanly after cooldown.
+ * 3. Caller cancellation mid-bootstrap destroys engine under NonCancellable and leaves Mutex unlocked.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+package app.vibra.playback
+
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import moe.rukamori.archivetune.utils.potoken.BotGuardCooldownException
+import moe.rukamori.archivetune.utils.potoken.BotGuardEngineHandle
+import moe.rukamori.archivetune.utils.potoken.BotGuardMintCoordinator
+import moe.rukamori.archivetune.utils.potoken.BotGuardRenderProcessGoneException
+import moe.rukamori.archivetune.utils.potoken.BotGuardSessionContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class BotGuardHardeningTest {
+    private class FakeEngine(
+        private val onMint: suspend (String) -> String,
+    ) : BotGuardEngineHandle {
+        val closed = AtomicBoolean(false)
+        val closeCount = AtomicInteger(0)
+
+        override val isExpired: Boolean
+            get() = closed.get()
+
+        override suspend fun mint(identifier: String): String = onMint(identifier)
+
+        override suspend fun close() {
+            closeCount.incrementAndGet()
+            closed.set(true)
+        }
+    }
+
+    @Test
+    fun infiniteHangTimesOutReleasesMutexActivatesCooldownAndTriggersFallbackForConcurrentCallers() =
+        runTest {
+            val clock = AtomicLong(1_000L)
+            val createdEngines = mutableListOf<FakeEngine>()
+            val shouldHang = AtomicBoolean(true)
+            val fallbackReasons = mutableListOf<String>()
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 5_000L,
+                    warmTimeoutMs = 4_500L,
+                    lockWaitTimeoutMs = 6_000L,
+                    failureCooldownMs = 45_000L,
+                    nowMs = { clock.get() + testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext("wifi", "cookie") },
+                    createEngine = {
+                        val engine =
+                            FakeEngine { id ->
+                                if (shouldHang.get()) {
+                                    CompletableDeferred<String>().await() // Simulates hung WebView JS callback
+                                } else {
+                                    "tok-$id"
+                                }
+                            }
+                        createdEngines += engine
+                        engine
+                    },
+                )
+
+            // Launch 3 concurrent playback callers while BotGuard is hung.
+            val jobs =
+                listOf("vid-1", "vid-2", "vid-3").map { mediaId ->
+                    async {
+                        BotGuardFallbackPolicy.resolveWithFallback(
+                            mediaId = mediaId,
+                            primary = {
+                                val res = coordinator.mintRequired(mediaId, "session-1")
+                                "primary:${res.playerToken}"
+                            },
+                            fallback = { reason ->
+                                synchronized(fallbackReasons) { fallbackReasons += reason }
+                                "fallback:$mediaId:$reason"
+                            },
+                            logFallback = {},
+                        )
+                    }
+                }
+
+            val results = jobs.awaitAll()
+            assertEquals(3, results.size)
+            assertTrue("All concurrent callers must reach fallback without hanging", results.all { it.startsWith("fallback:") })
+            assertTrue("First caller must hit timeout", fallbackReasons.contains("timeout"))
+            assertTrue("Subsequent callers must fast-fail via cooldown", fallbackReasons.contains("cooldown"))
+            assertTrue("Coordinator must be in cooldown after timeout", coordinator.isInCooldown())
+            assertEquals("Only 1 engine should have been spawned before cooldown", 1, createdEngines.size)
+            assertTrue("Hung engine must have been closed on timeout", createdEngines.first().closed.get())
+
+            // While still in cooldown, another skip immediately uses fallback in 0 ms (no new engine).
+            val duringCooldown =
+                BotGuardFallbackPolicy.resolveWithFallback(
+                    mediaId = "vid-4",
+                    primary = {
+                        val res = coordinator.mintRequired("vid-4", "session-1")
+                        "primary:${res.playerToken}"
+                    },
+                    fallback = { reason -> "fallback:vid-4:$reason" },
+                    logFallback = {},
+                )
+            assertEquals("fallback:vid-4:cooldown", duringCooldown)
+            assertEquals(1, createdEngines.size)
+
+            // Once cooldown expires and WebView recovers, next caller succeeds cleanly (no deadlock!).
+            shouldHang.set(false)
+            clock.addAndGet(46_000L)
+            assertFalse(coordinator.isInCooldown())
+
+            val recovered = coordinator.mintRequired("vid-5", "session-1")
+            assertEquals("tok-vid-5", recovered.playerToken)
+            assertEquals("tok-session-1", recovered.sessionToken)
+            assertEquals(2, createdEngines.size)
+        }
+
+    @Test
+    fun renderProcessGoneCleansUpDirtyEngineEntersCooldownAndRecreatesCleanlyAfterCooldown() =
+        runTest {
+            val clock = AtomicLong(10_000L)
+            val createdEngines = mutableListOf<FakeEngine>()
+            val failFirstMintWithRendererGone = AtomicBoolean(false)
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 5_000L,
+                    warmTimeoutMs = 4_500L,
+                    lockWaitTimeoutMs = 6_000L,
+                    failureCooldownMs = 30_000L,
+                    nowMs = { clock.get() + testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext("lte", "cookie") },
+                    createEngine = {
+                        val engine =
+                            FakeEngine { id ->
+                                if (failFirstMintWithRendererGone.getAndSet(false)) {
+                                    throw BotGuardRenderProcessGoneException(didCrash = true)
+                                }
+                                "tok-$id"
+                            }
+                        createdEngines += engine
+                        engine
+                    },
+                )
+
+            // 1. Warm up a healthy engine.
+            val first = coordinator.mintRequired("vid-a", "sess-1")
+            assertEquals("tok-vid-a", first.playerToken)
+            assertEquals(1, createdEngines.size)
+
+            // 2. Simulate OS killing WebView renderer after prolonged backgrounding.
+            val deadEngine = createdEngines.first()
+            coordinator.onRenderProcessGone(deadEngine, didCrash = true)
+            assertTrue("Dead engine must be closed", deadEngine.closed.get())
+            assertTrue("Coordinator must enter cooldown on renderProcessGone", coordinator.isInCooldown())
+
+            // 3. Immediate request during cooldown must fast-fail with BotGuardCooldownException -> fallback.
+            val fallbackResult =
+                BotGuardFallbackPolicy.resolveWithFallback(
+                    mediaId = "vid-b",
+                    primary = { coordinator.mintRequired("vid-b", "sess-1").playerToken },
+                    fallback = { reason -> "fallback:$reason" },
+                    logFallback = {},
+                )
+            assertEquals("fallback:cooldown", fallbackResult)
+            assertEquals("No new WebView created during cooldown", 1, createdEngines.size)
+
+            // 4. Advance past cooldown -> fresh engine is recreated and mints cleanly.
+            clock.addAndGet(31_000L)
+            val recreated = coordinator.mintRequired("vid-c", "sess-1")
+            assertEquals("tok-vid-c", recreated.playerToken)
+            assertEquals("Fresh engine must be created after cooldown", 2, createdEngines.size)
+
+            // 5. Simulate mid-mint renderProcessGone exception -> fallback classifies it as renderProcessGone.
+            coordinator.invalidateAll()
+            failFirstMintWithRendererGone.set(true)
+            val midMintFallback =
+                BotGuardFallbackPolicy.resolveWithFallback(
+                    mediaId = "vid-d",
+                    primary = { coordinator.mintRequired("vid-d", "sess-1").playerToken },
+                    fallback = { reason -> "fallback:$reason" },
+                    logFallback = {},
+                )
+            assertEquals("fallback:renderProcessGone", midMintFallback)
+            assertTrue(coordinator.isInCooldown())
+        }
+
+    @Test
+    fun callerCancellationDuringBootstrapReleasesLockAndCleansUpEngine() =
+        runTest {
+            val gate = CompletableDeferred<Unit>()
+            val createdEngines = mutableListOf<FakeEngine>()
+            val shouldBlock = AtomicBoolean(true)
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 5_000L,
+                    warmTimeoutMs = 4_500L,
+                    lockWaitTimeoutMs = 6_000L,
+                    failureCooldownMs = 30_000L,
+                    nowMs = { testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext("wifi", null) },
+                    createEngine = {
+                        val engine =
+                            FakeEngine { id ->
+                                if (shouldBlock.get()) {
+                                    gate.complete(Unit)
+                                    CompletableDeferred<String>().await()
+                                } else {
+                                    "fresh-$id"
+                                }
+                            }
+                        createdEngines += engine
+                        engine
+                    },
+                )
+
+            val firstCaller =
+                launch {
+                    coordinator.mintRequired("vid-cancel", "sess-c")
+                }
+            gate.await()
+            runCurrent()
+
+            // Cancel first caller while holding lock inside hanging mint.
+            firstCaller.cancelAndJoin()
+            assertEquals(1, createdEngines.size)
+            assertTrue("Cancelled bootstrap engine must be closed", createdEngines.first().closed.get())
+
+            // Next caller must NOT deadlock and must succeed immediately.
+            shouldBlock.set(false)
+            val next = coordinator.mintRequired("vid-ok", "sess-c")
+            assertEquals("fresh-vid-ok", next.playerToken)
+            assertEquals(2, createdEngines.size)
+            advanceTimeBy(1L)
+        }
+
+    @Test
+    fun botGuardCooldownExceptionIsClassifiedAsCooldownReason() {
+        val reason = BotGuardFallbackPolicy.classifyFailureReason(BotGuardCooldownException(12_000L))
+        assertEquals("cooldown", reason)
+    }
+}

@@ -7,16 +7,22 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Equivalent requests share work; a new account/context cancels the previous request. */
+/** Equivalent requests share work; a new account/context (or explicit forceRestart) cancels the previous request. */
 internal class HomeLoadCoordinator(private val scope: CoroutineScope) {
     private val lock = Mutex()
     private var key: String? = null
     private var request: Deferred<Unit>? = null
 
-    suspend fun run(context: String, block: suspend () -> Unit) {
+    suspend fun run(
+        context: String,
+        forceRestart: Boolean = false,
+        block: suspend () -> Unit,
+    ) {
         val shared = lock.withLock {
             val active = request
-            if (key == context && active != null && !active.isCompleted) active else {
+            if (!forceRestart && key == context && active != null && !active.isCompleted) {
+                active
+            } else {
                 active?.cancel()
                 key = context
                 scope.async { block() }.also { request = it }

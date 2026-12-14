@@ -16,8 +16,42 @@ import moe.rukamori.archivetune.ui.utils.resize
 
 /** Stores swatches, never bitmaps, fallbacks, theme colours, or Activity contexts. */
 object ArtworkPalettes {
+    private const val MAX_PALETTE_ENTRIES = 128
+    private const val MAX_DERIVED_ENTRIES = 160
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val cache = SharedResultCache<String, Palette>(64, 2, scope)
+    private val cache = SharedResultCache<String, Palette>(MAX_PALETTE_ENTRIES, 2, scope)
+    private val derivedLock = Any()
+    private val derivedCache =
+        object : LinkedHashMap<String, Any>(MAX_DERIVED_ENTRIES + 2, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean =
+                size > MAX_DERIVED_ENTRIES
+        }
+
+    fun normalizeUrlForCache(url: String): String = url.resize(SmallArtworkPx, SmallArtworkPx)
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> peekDerived(key: String): T? =
+        synchronized(derivedLock) {
+            derivedCache[key] as? T
+        }
+
+    fun putDerived(key: String, value: Any) {
+        synchronized(derivedLock) {
+            derivedCache[key] = value
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> getOrPutDerived(key: String, compute: () -> T): T {
+        synchronized(derivedLock) {
+            (derivedCache[key] as? T)?.let { return it }
+        }
+        val computed = compute()
+        synchronized(derivedLock) {
+            derivedCache[key] = computed
+        }
+        return computed
+    }
 
     private fun cacheKey(fetchUrl: String, revision: String): String =
         "$fetchUrl|$revision|${PlayerColorExtractor.Config.IMAGE_SIZE}|${PlayerColorExtractor.Config.MAX_COLOR_COUNT}|${PlayerColorExtractor.Config.BITMAP_AREA}"
@@ -90,5 +124,8 @@ object ArtworkPalettes {
 
     fun trim() {
         cache.clear()
+        synchronized(derivedLock) {
+            derivedCache.clear()
+        }
     }
 }

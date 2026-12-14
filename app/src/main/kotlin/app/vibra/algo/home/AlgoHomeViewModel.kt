@@ -4,9 +4,11 @@
  */
 package app.vibra.algo.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
+import dagger.hilt.android.qualifiers.ApplicationContext
 import app.vibra.algo.AlgoEngine
 import app.vibra.algo.features.SongFeatures
 import app.vibra.algo.profile.bucketOf
@@ -20,31 +22,61 @@ import app.vibra.canvas.FollowedArtistUpcoming
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.home.HomeFeedBlender
 import app.vibra.home.HomeShelf
+import app.vibra.home.HomeShelfImpressionTracker
+import app.vibra.home.HomeShelfItem
 import app.vibra.home.HomeShelfSource
 import app.vibra.home.SpotifyArtistLookup
 import app.vibra.home.SpotifyHomeActionResolver
 import app.vibra.home.SpotifyHomeRepository
 import app.vibra.spotify.db.SpotifyMatchCache
+import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.home.ForYouExposureTracker
+import app.vibra.ui.home.HomeBlock
+import app.vibra.ui.home.HomeComposedFeed
+import app.vibra.ui.home.HomeComposerLabels
+import app.vibra.ui.home.HomeCompositionInput
+import app.vibra.ui.home.HomeFavoritePlaylistBundle
+import app.vibra.ui.home.HomeFeedSessionLedger
+import app.vibra.ui.home.HomeItemTarget
+import app.vibra.ui.home.HomeLayoutComposer
+import app.vibra.ui.theme.VibraEmotionalShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.ArtistSortType
+import moe.rukamori.archivetune.constants.HomeStyle
+import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.LocalItem
+import moe.rukamori.archivetune.home.HomeUiState
 import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.innertube.pages.HomePage
+import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.SimilarRecommendation
 import moe.rukamori.archivetune.spotify.SpotifyMapper
+import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
+import moe.rukamori.archivetune.utils.dataStore
+import timber.log.Timber
 import javax.inject.Inject
 
 /**
@@ -59,6 +91,7 @@ import javax.inject.Inject
 class AlgoHomeViewModel
     @Inject
     constructor(
+        @ApplicationContext private val context: Context,
         private val algo: AlgoEngine,
         private val database: MusicDatabase,
         private val spotifyHome: SpotifyHomeRepository,
@@ -70,19 +103,57 @@ class AlgoHomeViewModel
         /** Personalized Spotify Home feed (null when Spotify is disconnected or unavailable). */
         val spotifyFeed: StateFlow<SpotifyHomeFeed?> = spotifyHome.feed
 
+        /** Recent releases from artists followed on Spotify (What's New feed). */
+        val spotifyNewReleases: StateFlow<List<SpotifyAlbum>> = spotifyHome.newReleases
+
         private val _upcomingReleases = MutableStateFlow<List<FollowedArtistUpcoming>>(emptyList())
 
         /** Announced upcoming releases from the listener's followed (bookmarked) artists. */
         val upcomingReleases: StateFlow<List<FollowedArtistUpcoming>> = _upcomingReleases.asStateFlow()
 
-        private val upcomingRefreshNonce = MutableStateFlow(0)
+        private val _composedFeed = MutableStateFlow<HomeComposedFeed?>(null)
 
-        private var initialized = false
-        private var feedId: String? = null
-        private var rankedFirstPageKeys = emptySet<String>()
-        private var rankedSimilarKeys = emptySet<String>()
-        private var appliedSpotifySignature: String? = null
+        /**
+         * Off-main-thread composed Mobile Homepage feed with strict Append-Only Session Lock.
+         * Never reorders or shifts committed blocks when async sources (Spotify, similar shelves,
+         * LoadMore, upcoming releases) arrive later in the same session.
+         */
+        val composedFeed: StateFlow<HomeComposedFeed?> = _composedFeed.asStateFlow()
+
+        private val upcomingRefreshNonce = MutableStateFlow(0)
+        private val sessionLedger = HomeFeedSessionLedger()
+        private val forYouExposure = ForYouExposureTracker()
+        private val shelfImpressions = HomeShelfImpressionTracker()
+        private val composeMutex = Mutex()
+        private val planMutex = Mutex()
+        private val planGeneration = AtomicLong(0L)
+        private val composedSessionNonce = AtomicInteger(0)
+        private val _composedSessionNonceState = MutableStateFlow(0L)
+        val composedSessionNonceState: StateFlow<Long> = _composedSessionNonceState.asStateFlow()
+        private var cachedLocalExtrasSession: String? = null
+        private var cachedFavoriteBundle: HomeFavoritePlaylistBundle? = null
+        private var cachedLocalQuickAccess: List<LocalItem> = emptyList()
+        private var lastRecordedSlot0Session: String? = null
+        private var lastSessionRotateAtMs: Long = System.currentTimeMillis()
+        private var lastSessionBucket: Int = bucketOf(System.currentTimeMillis())
+        @Volatile private var committedHadSpotify: Boolean = false
+        @Volatile private var committedWasCached: Boolean = false
+        @Volatile private var sessionAwaitingFreshCommit: Boolean = false
+        private var lastComposeRequestKey: Int = 0
+        private var composeJob: Job? = null
+
+        @Volatile private var initialized = false
+        @Volatile private var feedId: String? = null
+        @Volatile private var rankedFirstPageKeys = emptySet<String>()
+        @Volatile private var rankedSimilarKeys = emptySet<String>()
+        @Volatile private var appliedSpotifySignature: String? = null
         private var job: Job? = null
+
+        private val _pipelineInput = MutableStateFlow<HomePipelineInput?>(null)
+        private var pipelineWasRefreshing: Boolean = false
+        private var pendingVibraRefreshReset: Boolean = false
+        @Volatile private var visibleShelfPrefixReader: () -> Int = { 0 }
+        @Volatile private var isAtTopReader: () -> Boolean = { true }
 
         init {
             viewModelScope.launch {
@@ -118,6 +189,173 @@ class AlgoHomeViewModel
                         _upcomingReleases.value = resolved
                     }
             }
+
+            // Reactive Algo v2 + Spotify Home plan blending (runs in viewModelScope without Compose round-trips)
+            viewModelScope.launch {
+                val planTrigger =
+                    _pipelineInput
+                        .map { input ->
+                            input?.let {
+                                PlanTriggerSnapshot(
+                                    homeStyle = it.homeStyle,
+                                    feedId = it.feedId,
+                                    isRefreshing = it.homeUi?.isRefreshing == true,
+                                    selectedChip = it.homeUi?.selectedChip,
+                                    similarSize = it.homeUi?.similarRecommendations?.size ?: 0,
+                                    forgottenEmpty = it.homeUi?.forgottenFavorites?.isEmpty(),
+                                )
+                            }
+                        }.distinctUntilChanged()
+
+                combine(
+                    planTrigger,
+                    _composedSessionNonceState,
+                    spotifyFeed,
+                    spotifyNewReleases,
+                ) { trigger, _, spFeed, spNewReleases ->
+                    Triple(trigger, spFeed, spNewReleases)
+                }.collect { (trigger, spFeed, spNewReleases) ->
+                    if (trigger == null) return@collect
+                    val ui = _pipelineInput.value?.homeUi ?: return@collect
+                    if (ui.isRefreshing) return@collect
+                    if (ui.selectedChip != null &&
+                        (trigger.homeStyle == HomeStyle.CLASSIC || HomeLayoutComposer.isPodcastKeyword(ui.selectedChip.title))
+                    ) {
+                        return@collect
+                    }
+                    updateFromHomeUi(
+                        homeUi = ui,
+                        feedId = trigger.feedId,
+                        spotifyFeed = spFeed,
+                        visibleShelfPrefix = visibleShelfPrefixReader(),
+                        spotifyNewReleases = spNewReleases,
+                    )
+                }
+            }
+
+            // Auto-rotate top shelves across the day (>2h or time-of-day shift) when user is at top.
+            viewModelScope.launch {
+                _pipelineInput
+                    .map { input ->
+                        if (input != null &&
+                            input.homeStyle == HomeStyle.VIBRA &&
+                            input.homeUi != null &&
+                            !input.homeUi.isRefreshing &&
+                            !input.showingCachedHome
+                        ) {
+                            input.homeUi
+                        } else {
+                            null
+                        }
+                    }.distinctUntilChanged()
+                    .collect { readyUi ->
+                        if (readyUi != null) {
+                            maybeRotateForFreshness(isAtTop = isAtTopReader())
+                        }
+                    }
+            }
+
+            // Reactive off-main-thread Append-Only Mobile Homepage composition (no Compose LaunchedEffect ping-pong)
+            viewModelScope.launch {
+                val sourcesFlow =
+                    combine(
+                        _composedSessionNonceState,
+                        _plan,
+                        spotifyFeed,
+                        spotifyNewReleases,
+                        _upcomingReleases,
+                    ) { nonce, plan, spFeed, spNewReleases, upcoming ->
+                        ComposeSourcesSnapshot(
+                            nonce = nonce,
+                            plan = plan,
+                            spotifyFeed = spFeed,
+                            spotifyNewReleases = spNewReleases,
+                            upcomingReleases = upcoming,
+                        )
+                    }
+
+                combine(_pipelineInput, sourcesFlow) { input, sources ->
+                    input to sources
+                }.collect { (input, sources) ->
+                    if (input == null || input.homeStyle != HomeStyle.VIBRA) return@collect
+                    val ui = input.homeUi
+                    if (ui?.isRefreshing == true) return@collect
+                    if (!(input.separatePodcasts && input.isPodcastMode) && ui?.selectedChip != null) {
+                        return@collect
+                    }
+                    updateComposedFeed(
+                        homeUi = ui,
+                        feedId = input.feedId,
+                        plan = sources.plan,
+                        spotifyFeed = sources.spotifyFeed,
+                        upcomingReleases = sources.upcomingReleases,
+                        separatePodcasts = input.separatePodcasts,
+                        isPodcastMode = input.isPodcastMode,
+                        labels = input.labels,
+                        isAtTop = isAtTopReader(),
+                        showingCachedHome = input.showingCachedHome,
+                    )
+                }
+            }
+        }
+
+        /**
+         * Registers lightweight scroll-position readers from the UI without retaining a
+         * [androidx.compose.foundation.lazy.LazyListState] past composition disposal.
+         */
+        fun attachScrollStateReaders(
+            visibleShelfPrefix: () -> Int,
+            isAtTop: () -> Boolean,
+        ) {
+            visibleShelfPrefixReader = visibleShelfPrefix
+            isAtTopReader = isAtTop
+        }
+
+        fun clearScrollStateReaders() {
+            visibleShelfPrefixReader = { 0 }
+            isAtTopReader = { true }
+        }
+
+        /**
+         * Pushes external Home UI inputs into the internal reactive pipeline, eliminating the need
+         * for Compose screens to collect [plan], [spotifyFeed], [spotifyNewReleases],
+         * [upcomingReleases], or [composedSessionNonceState] just to drive side effects.
+         */
+        fun syncHomePipeline(
+            homeStyle: HomeStyle,
+            homeUi: HomeUiState?,
+            feedId: String?,
+            showingCachedHome: Boolean,
+            separatePodcasts: Boolean,
+            isPodcastMode: Boolean,
+            labels: HomeComposerLabels,
+        ) {
+            val vmIsRefreshing = homeUi?.isRefreshing == true
+            if (vmIsRefreshing) {
+                pipelineWasRefreshing = true
+            } else if (pipelineWasRefreshing) {
+                pipelineWasRefreshing = false
+                if (homeStyle == HomeStyle.VIBRA) {
+                    pendingVibraRefreshReset = false
+                    resetComposedSession(recordExposure = true)
+                } else {
+                    pendingVibraRefreshReset = true
+                }
+            } else if (homeStyle == HomeStyle.VIBRA && pendingVibraRefreshReset) {
+                pendingVibraRefreshReset = false
+                resetComposedSession(recordExposure = true)
+            }
+
+            _pipelineInput.value =
+                HomePipelineInput(
+                    homeStyle = homeStyle,
+                    homeUi = homeUi,
+                    feedId = feedId,
+                    showingCachedHome = showingCachedHome,
+                    separatePodcasts = separatePodcasts,
+                    isPodcastMode = isPodcastMode,
+                    labels = labels,
+                )
         }
 
         /** Triggers a non-blocking Spotify Home refresh alongside YouTube Home refresh. */
@@ -163,6 +401,354 @@ class AlgoHomeViewModel
             }
         }
 
+        /** Resolves a long-pressed Spotify Home item to a native context menu or fallback sheet. */
+        suspend fun resolveSpotifyContextMenu(item: SpotifyHomeFeedItem): SpotifyHomeActionResolver.ContextMenuTarget =
+            spotifyActions.resolveContextMenuTarget(item)
+
+        /**
+         * Resets the Append-Only Mobile Homepage session ledger (called on explicit pull-to-refresh
+         * or freshness window expiry). Records previously top-exposed shelves into [shelfImpressions]
+         * so fresh/rotated content rises to the top on the next composition while keeping the
+         * currently rendered [_composedFeed] crisp and interactive until fresh data replaces it.
+         */
+        fun resetComposedSession(recordExposure: Boolean = true) {
+            val now = System.currentTimeMillis()
+            if (recordExposure) {
+                val previousShelves = _plan.value.blendedShelves
+                if (previousShelves.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.Default) {
+                        shelfImpressions.recordTopShelves(previousShelves, nowMs = now)
+                    }
+                }
+            }
+            val nextNonce = composedSessionNonce.incrementAndGet()
+            _composedSessionNonceState.value = nextNonce.toLong()
+            lastSessionRotateAtMs = now
+            lastSessionBucket = bucketOf(now)
+            composeJob?.cancel()
+            composeJob = null
+            planGeneration.incrementAndGet()
+            job?.cancel()
+            job = null
+            initialized = false
+            appliedSpotifySignature = null
+            committedHadSpotify = false
+            committedWasCached = false
+            sessionAwaitingFreshCommit = true
+            lastComposeRequestKey = 0
+            cachedLocalExtrasSession = null
+            cachedFavoriteBundle = null
+            cachedLocalQuickAccess = emptyList()
+            lastRecordedSlot0Session = null
+            // Note: never call @Synchronized sessionLedger.reset() on the Main Thread!
+            // Incrementing composedSessionNonce changes sessionId, so HomeFeedSessionLedger
+            // resets cleanly off-main-thread inside composeMutex.withLock on the next compose.
+        }
+
+        /**
+         * Auto-rotates the Home session when freshness expires (> 2 hours or time-of-day bucket
+         * changed) while the user is at the top of the feed, so Home naturally refreshes during the day.
+         */
+        fun maybeRotateForFreshness(isAtTop: Boolean) {
+            if (!isAtTop) return
+            val now = System.currentTimeMillis()
+            val currentBucket = bucketOf(now)
+            val expired = (now - lastSessionRotateAtMs) >= FRESHNESS_ROTATION_MS
+            val bucketChanged = currentBucket != lastSessionBucket
+            if (expired || bucketChanged) {
+                resetComposedSession(recordExposure = true)
+            }
+        }
+
+        /**
+         * Composes or appends blocks into [composedFeed] strictly on [Dispatchers.Default],
+         * serialized by [composeMutex] so overlapping updates or rapid consecutive pull-to-refresh
+         * cycles can never concurrently mutate [sessionLedger] or emit duplicate keys.
+         * Supports partial-failure rendering (e.g. Spotify-only when YouTube fails or is empty).
+         */
+        fun updateComposedFeed(
+            homeUi: HomeUiState?,
+            feedId: String?,
+            plan: AlgoHomePlan,
+            spotifyFeed: SpotifyHomeFeed?,
+            upcomingReleases: List<FollowedArtistUpcoming>,
+            separatePodcasts: Boolean,
+            isPodcastMode: Boolean,
+            labels: HomeComposerLabels,
+            isAtTop: Boolean = true,
+            showingCachedHome: Boolean = false,
+        ) {
+            val hasYt = homeUi != null
+            val hasSpotify =
+                (spotifyFeed != null && spotifyFeed.sections.isNotEmpty()) ||
+                    spotifyHome.newReleases.value.isNotEmpty()
+            if (!hasYt && !hasSpotify && upcomingReleases.isEmpty()) return
+
+            // If we initially composed from disk cache or before Spotify arrived, and the user is
+            // still at the top of the Home, allow ONE clean atomic re-compose so Spotify & fresh
+            // top shelves surface right below For You instead of being trapped at the bottom.
+            // Skip when a fresh session reset is already pending (e.g. Refresh in Classic -> VIBRA)
+            // so we never double-reset _plan / nonce in a cascading effect storm.
+            val shouldPromoteFreshTop =
+                isAtTop &&
+                    !sessionAwaitingFreshCommit &&
+                    _composedFeed.value != null &&
+                    ((committedWasCached && !showingCachedHome) || (!committedHadSpotify && hasSpotify))
+            val effectivePlan =
+                if (shouldPromoteFreshTop) {
+                    // Synchronously reset flags & stale plan BEFORE notifying nonce so LaunchedEffect
+                    // re-runs cleanly without self-cancelling in a loop and forces algoHome.update() to recompute.
+                    planGeneration.incrementAndGet()
+                    job?.cancel()
+                    job = null
+                    initialized = false
+                    _plan.value = AlgoHomePlan.EMPTY
+                    committedWasCached = showingCachedHome
+                    committedHadSpotify = hasSpotify
+                    sessionAwaitingFreshCommit = true
+                    val nextNonce = composedSessionNonce.incrementAndGet()
+                    cachedLocalExtrasSession = null
+                    lastRecordedSlot0Session = null
+                    lastComposeRequestKey = 0
+                    _composedSessionNonceState.value = nextNonce.toLong()
+                    AlgoHomePlan.EMPTY
+                } else {
+                    plan
+                }
+
+            val targetNonce = composedSessionNonce.get()
+            val baseId = feedId ?: if (hasSpotify) "spotify_only" else "local_only"
+            val sessionId = "${baseId}_r${targetNonce}_${if (separatePodcasts && isPodcastMode) "pod" else "mus"}"
+
+            val requestKey =
+                computeComposeRequestKey(
+                    sessionId = sessionId,
+                    homeUi = homeUi,
+                    plan = effectivePlan,
+                    spotifyFeed = spotifyFeed,
+                    upcomingCount = upcomingReleases.size,
+                    separatePodcasts = separatePodcasts,
+                    isPodcastMode = isPodcastMode,
+                    showingCachedHome = showingCachedHome,
+                )
+            if (requestKey == lastComposeRequestKey && (_composedFeed.value?.sessionId == sessionId || composeJob?.isActive == true)) {
+                return
+            }
+            lastComposeRequestKey = requestKey
+
+            composeJob?.cancel()
+            composeJob =
+                viewModelScope.launch(Dispatchers.Default) {
+                    composeMutex.withLock {
+                        ensureActive()
+                        if (composedSessionNonce.get() != targetNonce) return@withLock
+
+                        val (favoriteBundle, localQuickExtras) =
+                            if (cachedLocalExtrasSession == sessionId) {
+                                cachedFavoriteBundle to cachedLocalQuickAccess
+                            } else {
+                                loadLocalHomeExtras(labels.likedTitle, targetNonce).also { (fav, extras) ->
+                                    cachedLocalExtrasSession = sessionId
+                                    cachedFavoriteBundle = fav
+                                    cachedLocalQuickAccess = extras
+                                }
+                            }
+                        ensureActive()
+                        if (composedSessionNonce.get() != targetNonce) return@withLock
+
+                        val ytSimilarShelves = mapYouTubeSimilarShelves(homeUi?.similarRecommendations.orEmpty())
+                        val ytFeedShelves = mapYouTubeFeedShelves(homeUi?.homePage?.sections.orEmpty())
+                        val currentNewReleases = spotifyHome.newReleases.value
+                        val ytmSignedIn =
+                            hasYouTubeLoginCookie(
+                                context.dataStore.data.first()[InnerTubeCookieKey].orEmpty(),
+                            )
+                        val newReleasesTitle = context.getString(R.string.new_releases)
+                        val now = System.currentTimeMillis()
+                        val freshnessCtx = shelfImpressions.snapshot(nowMs = now, refreshSeed = targetNonce.toLong())
+                        val allYtShelves = ytSimilarShelves + ytFeedShelves
+                        val spShelvesCount = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it).size } ?: 0
+                        val resolvedShelves =
+                            when {
+                                hasYt && effectivePlan.feedId == feedId && effectivePlan.blendedShelves.isNotEmpty() -> {
+                                    val handledKeys = effectivePlan.plannedKeys + effectivePlan.blendedShelves.map { it.key }
+                                    val paginatedTail = allYtShelves.filter { it.key !in handledKeys }
+                                    effectivePlan.blendedShelves + paginatedTail
+                                }
+                                hasYt && allYtShelves.isNotEmpty() -> {
+                                    val spShelves =
+                                        spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it) }.orEmpty()
+                                    if (spShelves.isNotEmpty() || currentNewReleases.isNotEmpty()) {
+                                        HomeFeedBlender.blendHomeShelves(
+                                            youtubeShelves = allYtShelves,
+                                            spotifyShelves = spShelves,
+                                            profile = null,
+                                            bucket = bucketOf(now),
+                                            now = now,
+                                            ytmSignedIn = ytmSignedIn,
+                                            spotifyNewReleases = currentNewReleases,
+                                            newReleasesTitle = newReleasesTitle,
+                                            freshness = freshnessCtx,
+                                        )
+                                    } else {
+                                        effectivePlan.order(allYtShelves) { it.key }
+                                    }
+                                }
+                                hasSpotify || currentNewReleases.isNotEmpty() ->
+                                    HomeFeedBlender.blendHomeShelves(
+                                        youtubeShelves = emptyList(),
+                                        spotifyShelves = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it) }.orEmpty(),
+                                        profile = null,
+                                        bucket = bucketOf(now),
+                                        now = now,
+                                        ytmSignedIn = false,
+                                        spotifyNewReleases = currentNewReleases,
+                                        newReleasesTitle = newReleasesTitle,
+                                        freshness = freshnessCtx,
+                                    )
+                                else -> emptyList()
+                            }
+
+                        val podcastChipSelected =
+                            HomeLayoutComposer.isPodcastKeyword(homeUi?.selectedChip?.title)
+                        val rawPodcastShelves =
+                            HomeLayoutComposer.extractPodcastShelves(
+                                sections = homeUi?.homePage?.sections.orEmpty(),
+                                spotifyFeed = spotifyFeed,
+                                podcastChipSelected = podcastChipSelected || (separatePodcasts && isPodcastMode),
+                                podcastsLabel = labels.podcastsLabel,
+                            )
+
+                        ensureActive()
+                        if (composedSessionNonce.get() != targetNonce) return@withLock
+
+                        val exposureSnap = forYouExposure.snapshot(now)
+                        val seed =
+                            (targetNonce.toLong() * 31L) xor
+                                (bucketOf(now).toLong() shl 16) xor
+                                (now / (30L * 60L * 1_000L))
+                        val input =
+                            HomeCompositionInput(
+                                sessionId = sessionId,
+                                speedDialItems = homeUi?.speedDialItems.orEmpty(),
+                                keepListening = homeUi?.keepListening.orEmpty(),
+                                localQuickAccessExtras = localQuickExtras,
+                                quickPicks = homeUi?.quickPicks.orEmpty(),
+                                forgottenFavorites = homeUi?.forgottenFavorites.orEmpty(),
+                                favoritePlaylist = favoriteBundle,
+                                algoSections = effectivePlan.sections,
+                                blendedShelves = resolvedShelves,
+                                shelfScores = effectivePlan.shelfScores,
+                                communitySection = homeUi?.communitySection,
+                                rawPodcastShelves = rawPodcastShelves,
+                                upcomingReleases = upcomingReleases,
+                                separatePodcasts = separatePodcasts,
+                                isPodcastMode = isPodcastMode,
+                                labels = labels,
+                                forYouExposure = exposureSnap,
+                                nowMs = now,
+                                sessionSeed = seed,
+                            )
+                        val composed = sessionLedger.composeOrAppend(input)
+                        ensureActive()
+                        if (composedSessionNonce.get() != targetNonce) return@withLock
+                        val existing = _composedFeed.value
+                        if (
+                            existing != null &&
+                            existing.blocks.isNotEmpty() &&
+                            existing.isPodcastOnlyMode == composed.isPodcastOnlyMode &&
+                            composed.blocks.isEmpty()
+                        ) {
+                            app.vibra.diagnostics.VibraHealthLogger.warn(
+                                "HOME",
+                                "AlgoHomeViewModel anti-wipe preserved ${existing.blocks.size} composed blocks over empty result",
+                            )
+                            return@withLock
+                        }
+                        if (lastRecordedSlot0Session != sessionId) {
+                            val slot0 = composed.blocks.firstOrNull() as? HomeBlock.QuickAccessRow
+                            if (slot0 != null && slot0.items.isNotEmpty()) {
+                                forYouExposure.recordSelection(slot0.items, now)
+                                lastRecordedSlot0Session = sessionId
+                            }
+                        }
+                        committedHadSpotify = hasSpotify
+                        committedWasCached = showingCachedHome
+                        sessionAwaitingFreshCommit = false
+                        Timber.tag("VibraHomePipeline").d(
+                            "compose ytRaw=%d ytShelves=%d spShelves=%d algoSections=%d resolvedShelves=%d uiBlocks=%d deferred=%d cached=%b",
+                            homeUi?.homePage?.sections?.size ?: 0,
+                            allYtShelves.size,
+                            spShelvesCount,
+                            effectivePlan.sections.size,
+                            resolvedShelves.size,
+                            composed.blocks.size,
+                            sessionLedger.deferredCount(),
+                            showingCachedHome,
+                        )
+                        _composedFeed.value = composed
+                    }
+                }
+        }
+
+        private suspend fun loadLocalHomeExtras(
+            likedTitle: String,
+            sessionNonce: Int = 0,
+        ): Pair<HomeFavoritePlaylistBundle?, List<LocalItem>> =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val playlists = database.playlistsBySongCountAsc().first().asReversed()
+                    val topAlbums = database.albumsByPlayTimeAsc().first().asReversed().take(8)
+                    val extras = ArrayList<LocalItem>(16)
+                    topAlbums.forEach { extras += it }
+                    playlists.take(8).forEach { extras += it }
+
+                    val eligiblePlaylists = playlists.filter { it.songCount >= 3 }
+                    val candidate =
+                        if (eligiblePlaylists.isNotEmpty()) {
+                            eligiblePlaylists[sessionNonce.coerceAtLeast(0) % eligiblePlaylists.size.coerceAtMost(4)]
+                        } else {
+                            null
+                        }
+                    if (candidate != null) {
+                        val tracks =
+                            database.playlistSongs(candidate.id).first()
+                                .map { it.song }
+                                .filterNot { it.song.isPodcast }
+                                .take(3)
+                        if (tracks.size >= 3) {
+                            val bundle =
+                                HomeFavoritePlaylistBundle(
+                                    id = candidate.id,
+                                    title = candidate.title,
+                                    artworkUrl = candidate.thumbnails.firstOrNull() ?: tracks.firstOrNull()?.thumbnailUrl,
+                                    target = HomeItemTarget.Local(candidate),
+                                    tracks = tracks,
+                                    canonicalKey = HomeLayoutComposer.canonicalLocalKey(candidate),
+                                )
+                            return@withContext bundle to extras
+                        }
+                    }
+                    val liked =
+                        database.likedSongsPreview(limit = 6).first()
+                            .filterNot { it.song.isPodcast }
+                            .take(3)
+                    if (liked.size >= 3) {
+                        val bundle =
+                            HomeFavoritePlaylistBundle(
+                                id = "liked",
+                                title = likedTitle,
+                                artworkUrl = VibraLikedSongsCoverUri,
+                                target = HomeItemTarget.LocalRoute("auto_playlist/liked"),
+                                tracks = liked,
+                                canonicalKey = "playlist:liked",
+                            )
+                        return@withContext bundle to extras
+                    }
+                    null to extras
+                }.getOrElse { null to emptyList<LocalItem>() }
+            }
+
         /**
          * Updates the Home plan for the current feed load.
          *
@@ -174,6 +760,76 @@ class AlgoHomeViewModel
          * @param showRotation whether to compute the ROTATION block when forgottenFavorites is empty.
          * @param visibleShelfPrefix count of shelves already visible/scrolled past (0 at top of Home).
          */
+        /**
+         * Off-main-thread entry point for [VibraHomeScreen] that maps [HomeUiState] sections
+         * into [HomeShelf] lists on [Dispatchers.Default] before running [update], eliminating
+         * synchronous feed filtering/mapping on the Main Thread during style/mode switches.
+         */
+        fun updateFromHomeUi(
+            homeUi: HomeUiState,
+            feedId: String?,
+            spotifyFeed: SpotifyHomeFeed?,
+            visibleShelfPrefix: Int = 0,
+            spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
+        ) {
+            if (homeUi.isRefreshing) return
+            if (HomeLayoutComposer.isPodcastKeyword(homeUi.selectedChip?.title)) return
+            val sectionsSnapshot = homeUi.homePage?.sections.orEmpty()
+            val similarSnapshot = homeUi.similarRecommendations
+            val keepListeningSnapshot = homeUi.keepListening
+            val showRotation = homeUi.forgottenFavorites.isEmpty()
+
+            val targetPlanGen = planGeneration.incrementAndGet()
+            job?.cancel()
+            job =
+                viewModelScope.launch(Dispatchers.Default) {
+                    val ytSections = mapYouTubeFeedShelves(sectionsSnapshot)
+                    val ytSimilar = mapYouTubeSimilarShelves(similarSnapshot)
+                    ensureActive()
+                    updateInternal(
+                        targetPlanGen = targetPlanGen,
+                        feedId = feedId,
+                        firstPage = ytSections,
+                        similar = ytSimilar,
+                        spotifyFeed = spotifyFeed,
+                        keepListening = keepListeningSnapshot,
+                        showRotation = showRotation,
+                        visibleShelfPrefix = visibleShelfPrefix,
+                        spotifyNewReleases = spotifyNewReleases,
+                    )
+                }
+        }
+
+        private fun computeComposeRequestKey(
+            sessionId: String,
+            homeUi: HomeUiState?,
+            plan: AlgoHomePlan,
+            spotifyFeed: SpotifyHomeFeed?,
+            upcomingCount: Int,
+            separatePodcasts: Boolean,
+            isPodcastMode: Boolean,
+            showingCachedHome: Boolean,
+        ): Int {
+            var h = sessionId.hashCode()
+            h = 31 * h + (homeUi?.homePage?.sections?.size ?: 0)
+            h = 31 * h + (homeUi?.homePage?.sections?.lastOrNull()?.items?.firstOrNull()?.id?.hashCode() ?: 0)
+            h = 31 * h + (homeUi?.selectedChip?.title?.hashCode() ?: 0)
+            h = 31 * h + (homeUi?.similarRecommendations?.size ?: 0)
+            h = 31 * h + (homeUi?.keepListening?.size ?: 0)
+            h = 31 * h + (homeUi?.speedDialItems?.size ?: 0)
+            h = 31 * h + (homeUi?.communitySection?.featuredCards?.size ?: 0)
+            h = 31 * h + plan.blendedShelves.size
+            h = 31 * h + plan.sections.size
+            h = 31 * h + (plan.feedId?.hashCode() ?: 0)
+            h = 31 * h + (spotifyFeed?.sections?.size ?: 0)
+            h = 31 * h + spotifyHome.newReleases.value.size
+            h = 31 * h + upcomingCount
+            h = 31 * h + (if (separatePodcasts) 1 else 0)
+            h = 31 * h + (if (isPodcastMode) 1 else 0)
+            h = 31 * h + (if (showingCachedHome) 1 else 0)
+            return h
+        }
+
         fun update(
             feedId: String?,
             firstPage: List<HomeShelf>,
@@ -182,120 +838,185 @@ class AlgoHomeViewModel
             keepListening: List<LocalItem>,
             showRotation: Boolean,
             visibleShelfPrefix: Int = 0,
+            spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
         ) {
-            val spSig = spotifySignature(spotifyFeed)
-            val fresh = !initialized || feedId != this.feedId
-            val spotifyChanged = spSig != appliedSpotifySignature
-            val newSimilar = similar.filter { it.key !in rankedSimilarKeys }
-
-            if (!fresh && !spotifyChanged && newSimilar.isEmpty()) return
-
-            initialized = true
-            if (fresh) {
-                this.feedId = feedId
-                rankedFirstPageKeys = firstPage.mapTo(HashSet()) { it.key }
-                rankedSimilarKeys = similar.mapTo(HashSet()) { it.key }
-            } else if (newSimilar.isNotEmpty()) {
-                rankedSimilarKeys = rankedSimilarKeys + newSimilar.map { it.key }
-            }
-            appliedSpotifySignature = spSig
-
-            val firstPageYt =
-                (similar + firstPage.filter { it.key in rankedFirstPageKeys })
-                    .distinctBy { it.key }
-
+            val targetPlanGen = planGeneration.incrementAndGet()
             job?.cancel()
             job =
                 viewModelScope.launch(Dispatchers.Default) {
-                    val active = algo.active
-                    if (active) algo.awaitReady()
-                    val now = System.currentTimeMillis()
-                    val bucket = bucketOf(now)
-                    val previous = if (fresh) AlgoHomePlan.EMPTY else _plan.value
-                    val profile = if (active) algo.profile else null
-
-                    val (artistLookup, blockedNames) =
-                        if (spotifyFeed != null) {
-                            loadSpotifyScoringContext()
-                        } else {
-                            SpotifyArtistLookup.EMPTY to emptySet()
-                        }
-                    val spotifyShelves =
-                        spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it, blockedNames) }.orEmpty()
-                    val initialSeen = HomeFeedBlender.canonicalKeysForLocalItems(keepListening)
-
-                    val blended =
-                        when {
-                            fresh || visibleShelfPrefix <= 0 || previous.blendedShelves.isEmpty() ->
-                                HomeFeedBlender.blendHomeShelves(
-                                    youtubeShelves = firstPageYt,
-                                    spotifyShelves = spotifyShelves,
-                                    profile = profile,
-                                    bucket = bucket,
-                                    now = now,
-                                    artistLookup = artistLookup,
-                                    initialSeenKeys = initialSeen,
-                                )
-
-                            spotifyChanged && spotifyShelves.isEmpty() ->
-                                // Spotify disconnected while viewing Home: remove Spotify shelves cleanly.
-                                previous.blendedShelves.filter { it.source != HomeShelfSource.SPOTIFY }
-
-                            spotifyChanged ->
-                                // Spotify arrived after scrolling: merge strictly below the fold.
-                                HomeFeedBlender.mergeLateSpotifyBelowFold(
-                                    currentShelves = previous.blendedShelves,
-                                    spotifyShelves = spotifyShelves,
-                                    lockedPrefixCount = visibleShelfPrefix,
-                                    profile = profile,
-                                    bucket = bucket,
-                                    now = now,
-                                    artistLookup = artistLookup,
-                                    initialSeenKeys = initialSeen,
-                                )
-
-                            newSimilar.isNotEmpty() -> {
-                                val existingKeys = previous.blendedShelves.mapTo(HashSet()) { it.key }
-                                val toAppend = newSimilar.filter { it.key !in existingKeys }
-                                HomeFeedBlender.deduplicateShelves(
-                                    previous.blendedShelves + toAppend,
-                                    initialSeenKeys = initialSeen,
-                                )
-                            }
-
-                            else -> previous.blendedShelves
-                        }
-
-                    val ytScorePairs: List<Pair<String, List<YTItem>>> =
-                        firstPageYt.map { shelf ->
-                            shelf.key to shelf.items.mapNotNull { (it as? app.vibra.home.HomeShelfItem.YouTube)?.item }
-                        }
-                    val scores =
-                        if (active) {
-                            val computed = scoreShelves(ytScorePairs, algo.profile, bucket, now)
-                            if (computed.values.any { it != 0.0 }) computed else emptyMap()
-                        } else {
-                            emptyMap()
-                        }
-                    val sections =
-                        when {
-                            !active -> emptyList()
-                            fresh -> sections(bucket, now, showRotation)
-                            else -> previous.sections
-                        }
-
-                    val evaluatedKeys =
-                        (firstPageYt.map { it.key } + spotifyShelves.map { it.key }).toSet()
-
-                    _plan.value =
-                        AlgoHomePlan(
-                            feedId = feedId,
-                            shelfScores = scores,
-                            sections = sections,
-                            blendedShelves = blended,
-                            plannedKeys = evaluatedKeys,
-                        )
+                    updateInternal(
+                        targetPlanGen = targetPlanGen,
+                        feedId = feedId,
+                        firstPage = firstPage,
+                        similar = similar,
+                        spotifyFeed = spotifyFeed,
+                        keepListening = keepListening,
+                        showRotation = showRotation,
+                        visibleShelfPrefix = visibleShelfPrefix,
+                        spotifyNewReleases = spotifyNewReleases,
+                    )
                 }
+        }
+
+        private suspend fun updateInternal(
+            targetPlanGen: Long,
+            feedId: String?,
+            firstPage: List<HomeShelf>,
+            similar: List<HomeShelf>,
+            spotifyFeed: SpotifyHomeFeed?,
+            keepListening: List<LocalItem>,
+            showRotation: Boolean,
+            visibleShelfPrefix: Int = 0,
+            spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
+        ) {
+            planMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (planGeneration.get() != targetPlanGen) return@withLock
+                val spSig = spotifySignature(spotifyFeed, spotifyNewReleases)
+                val fresh = !initialized || feedId != this.feedId
+                val spotifyChanged = spSig != appliedSpotifySignature
+                val newSimilar = similar.filter { it.key !in rankedSimilarKeys }
+
+                if (!fresh && !spotifyChanged && newSimilar.isEmpty()) return@withLock
+
+                initialized = true
+                if (fresh) {
+                    this.feedId = feedId
+                    rankedFirstPageKeys = firstPage.mapTo(HashSet()) { it.key }
+                    rankedSimilarKeys = similar.mapTo(HashSet()) { it.key }
+                } else if (newSimilar.isNotEmpty()) {
+                    rankedSimilarKeys = rankedSimilarKeys + newSimilar.map { it.key }
+                }
+                appliedSpotifySignature = spSig
+
+                val firstPageYt =
+                    (similar + firstPage.filter { it.key in rankedFirstPageKeys })
+                        .distinctBy { it.key }
+
+                val active = algo.active
+                if (active) algo.awaitReady()
+                currentCoroutineContext().ensureActive()
+                if (planGeneration.get() != targetPlanGen) return@withLock
+
+                val now = System.currentTimeMillis()
+                val bucket = bucketOf(now)
+                val previous = if (fresh) AlgoHomePlan.EMPTY else _plan.value
+                val profile = if (active) algo.profile else null
+                val ytmSignedIn =
+                    hasYouTubeLoginCookie(
+                        context.dataStore.data.first()[InnerTubeCookieKey].orEmpty(),
+                    )
+                val newReleasesTitle = context.getString(R.string.new_releases)
+
+                val (artistLookup, blockedNames) =
+                    if (spotifyFeed != null || spotifyNewReleases.isNotEmpty()) {
+                        loadSpotifyScoringContext()
+                    } else {
+                        SpotifyArtistLookup.EMPTY to emptySet()
+                    }
+                currentCoroutineContext().ensureActive()
+                if (planGeneration.get() != targetPlanGen) return@withLock
+
+                val spotifyShelves =
+                    spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it, blockedNames) }.orEmpty()
+                val initialSeen = HomeFeedBlender.canonicalKeysForLocalItems(keepListening)
+
+                val freshnessCtx =
+                    shelfImpressions.snapshot(
+                        nowMs = now,
+                        refreshSeed = composedSessionNonce.get().toLong(),
+                    )
+                val relevanceThreshold =
+                    if (profile != null && algo.profile.size > 0) {
+                        HomeFeedBlender.DEFAULT_RELEVANCE_THRESHOLD
+                    } else {
+                        0.0
+                    }
+
+                val blended =
+                    when {
+                        fresh || visibleShelfPrefix <= 0 || previous.blendedShelves.isEmpty() ->
+                            HomeFeedBlender.blendHomeShelves(
+                                youtubeShelves = firstPageYt,
+                                spotifyShelves = spotifyShelves,
+                                profile = profile,
+                                bucket = bucket,
+                                now = now,
+                                artistLookup = artistLookup,
+                                initialSeenKeys = initialSeen,
+                                ytmSignedIn = ytmSignedIn,
+                                spotifyNewReleases = spotifyNewReleases,
+                                newReleasesTitle = newReleasesTitle,
+                                blockedArtistNames = blockedNames,
+                                freshness = freshnessCtx,
+                                minRelevanceThreshold = relevanceThreshold,
+                            )
+
+                        spotifyChanged && spotifyShelves.isEmpty() && spotifyNewReleases.isEmpty() ->
+                            // Spotify disconnected while viewing Home: remove Spotify shelves cleanly.
+                            previous.blendedShelves.filter { it.source != HomeShelfSource.SPOTIFY }
+
+                        spotifyChanged ->
+                            // Spotify arrived after scrolling: merge strictly below the fold.
+                            HomeFeedBlender.mergeLateSpotifyBelowFold(
+                                currentShelves = previous.blendedShelves,
+                                spotifyShelves = spotifyShelves,
+                                lockedPrefixCount = visibleShelfPrefix,
+                                profile = profile,
+                                bucket = bucket,
+                                now = now,
+                                artistLookup = artistLookup,
+                                initialSeenKeys = initialSeen,
+                                ytmSignedIn = ytmSignedIn,
+                                spotifyNewReleases = spotifyNewReleases,
+                                newReleasesTitle = newReleasesTitle,
+                                blockedArtistNames = blockedNames,
+                            )
+
+                        newSimilar.isNotEmpty() -> {
+                            val existingKeys = previous.blendedShelves.mapTo(HashSet()) { it.key }
+                            val toAppend = newSimilar.filter { it.key !in existingKeys }
+                            HomeFeedBlender.deduplicateShelves(
+                                previous.blendedShelves + toAppend,
+                                initialSeenKeys = initialSeen,
+                            )
+                        }
+
+                        else -> previous.blendedShelves
+                    }
+
+                val ytScorePairs: List<Pair<String, List<YTItem>>> =
+                    firstPageYt.map { shelf ->
+                        shelf.key to shelf.items.mapNotNull { (it as? app.vibra.home.HomeShelfItem.YouTube)?.item }
+                    }
+                val scores =
+                    if (active) {
+                        val computed = scoreShelves(ytScorePairs, algo.profile, bucket, now)
+                        if (computed.values.any { it != 0.0 }) computed else emptyMap()
+                    } else {
+                        emptyMap()
+                    }
+                val sections =
+                    when {
+                        !active -> emptyList()
+                        fresh -> sections(bucket, now, showRotation)
+                        else -> previous.sections
+                    }
+
+                val evaluatedKeys =
+                    (firstPageYt.map { it.key } + spotifyShelves.map { it.key }).toSet()
+
+                currentCoroutineContext().ensureActive()
+                if (planGeneration.get() != targetPlanGen) return@withLock
+                _plan.value =
+                    AlgoHomePlan(
+                        feedId = feedId,
+                        shelfScores = scores,
+                        sections = sections,
+                        blendedShelves = blended,
+                        plannedKeys = evaluatedKeys,
+                    )
+            }
         }
 
         private suspend fun loadSpotifyScoringContext(): Pair<SpotifyArtistLookup, Set<String>> =
@@ -378,18 +1099,85 @@ class AlgoHomeViewModel
             )
         }
 
-        private fun spotifySignature(feed: SpotifyHomeFeed?): String? {
-            if (feed == null) return null
-            val first = feed.sections.firstOrNull()?.sectionUri.orEmpty()
-            val last = feed.sections.lastOrNull()?.sectionUri.orEmpty()
-            val itemCount = feed.sections.sumOf { it.items.size }
-            return "${feed.sections.size}:$itemCount:$first:$last"
+        private fun spotifySignature(
+            feed: SpotifyHomeFeed?,
+            newReleases: List<SpotifyAlbum> = emptyList(),
+        ): String? {
+            if (feed == null && newReleases.isEmpty()) return null
+            val first = feed?.sections?.firstOrNull()?.sectionUri.orEmpty()
+            val last = feed?.sections?.lastOrNull()?.sectionUri.orEmpty()
+            val itemCount = feed?.sections?.sumOf { it.items.size } ?: 0
+            val releaseHead = newReleases.firstOrNull()?.id.orEmpty()
+            return "${feed?.sections?.size ?: 0}:$itemCount:$first:$last|nr:${newReleases.size}:$releaseHead"
         }
+
+        private fun mapYouTubeFeedShelves(sections: List<HomePage.Section>): List<HomeShelf> =
+            sections
+                .filter {
+                    !VibraEmotionalShapes.isExcludedCategory(it.title) &&
+                        !HomeLayoutComposer.isPodcastKeyword(it.title)
+                }.mapIndexedNotNull { idx, section ->
+                    val musicItems =
+                        section.items.filterNot { item ->
+                            with(HomeLayoutComposer) { item.isPodcastContent() }
+                        }
+                    if (musicItems.isEmpty()) return@mapIndexedNotNull null
+                    HomeShelf(
+                        key = "section_${section.title}_${section.items.firstOrNull()?.id.orEmpty()}",
+                        title = section.title.takeIf { section.label.isNullOrBlank() && section.thumbnail == null },
+                        source = HomeShelfSource.YOUTUBE,
+                        items = musicItems.map { HomeShelfItem.YouTube(it) },
+                        browseId = section.endpoint?.browseId,
+                        isPersonalMixShelf = HomeLayoutComposer.isStrictPersonalMixShelfTitle(section.title),
+                        originalIndex = idx,
+                    )
+                }
+
+        private fun mapYouTubeSimilarShelves(recommendations: List<SimilarRecommendation>): List<HomeShelf> =
+            recommendations.mapIndexed { idx, recommendation ->
+                HomeShelf(
+                    key = "similar_${recommendation.title.id}",
+                    title = null,
+                    source = HomeShelfSource.YOUTUBE,
+                    items = recommendation.items.map { HomeShelfItem.YouTube(it) },
+                    browseId = null,
+                    isPersonalMixShelf = false,
+                    originalIndex = idx,
+                )
+            }
+
+        private data class HomePipelineInput(
+            val homeStyle: HomeStyle,
+            val homeUi: HomeUiState?,
+            val feedId: String?,
+            val showingCachedHome: Boolean,
+            val separatePodcasts: Boolean,
+            val isPodcastMode: Boolean,
+            val labels: HomeComposerLabels,
+        )
+
+        private data class PlanTriggerSnapshot(
+            val homeStyle: HomeStyle,
+            val feedId: String?,
+            val isRefreshing: Boolean,
+            val selectedChip: HomePage.Chip?,
+            val similarSize: Int,
+            val forgottenEmpty: Boolean?,
+        )
+
+        private data class ComposeSourcesSnapshot(
+            val nonce: Long,
+            val plan: AlgoHomePlan,
+            val spotifyFeed: SpotifyHomeFeed?,
+            val spotifyNewReleases: List<SpotifyAlbum>,
+            val upcomingReleases: List<FollowedArtistUpcoming>,
+        )
 
         private companion object {
             const val MIN_SONGS = 4
             const val MAX_SONGS = 12
             const val MAX_FOLLOWED_ARTISTS_FOR_UPCOMING = 12
             const val MAX_HOME_UPCOMING_RELEASES = 4
+            const val FRESHNESS_ROTATION_MS = 2L * 60L * 60L * 1_000L
         }
     }

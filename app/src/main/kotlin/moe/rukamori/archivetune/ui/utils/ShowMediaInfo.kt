@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -221,9 +220,11 @@ private fun TrackCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val artworkRadius = concentric(MenuTokens.CardRadius, inset)
+                val artworkShape = remember(artworkRadius) { app.vibra.ui.theme.SmoothCornerShape(artworkRadius) }
                 VibraArtwork(
                     url = artwork,
-                    shape = RoundedCornerShape(concentric(MenuTokens.CardRadius, inset)),
+                    shape = artworkShape,
                     modifier = Modifier.size(88.dp),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -413,7 +414,7 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
             val label = stringResource(R.string.codecs)
             Column(
                 Modifier.weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(app.vibra.ui.theme.VibraShapes.Medium)
                     .copyValue(label, codec, onCopy)
                     .padding(6.dp),
             ) {

@@ -26,7 +26,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.spotify.SpotifyLibraryViewModel
-import moe.rukamori.archivetune.ui.component.ExpressivePullToRefreshBox
 import moe.rukamori.archivetune.ui.component.SpotifyLikedSongsListItem
 import moe.rukamori.archivetune.ui.component.SpotifyLibraryPlaylistListItem
 
@@ -43,38 +42,32 @@ fun LibrarySpotifyPlaylistsScreen(
             .asPaddingValues()
             .calculateBottomPadding() + 12.dp
 
-    ExpressivePullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = viewModel::refreshPlaylists,
+    // Pull-to-refresh is exclusive to Home.
+    LazyColumn(
+        state = rememberLazyListState(),
+        contentPadding =
+            PaddingValues(
+                start = 24.dp,
+                top = LibraryHeaderContentPadding,
+                end = 24.dp,
+                bottom = playerAwareBottomPadding,
+            ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
-        indicatorOffset = LibraryPullToRefreshIndicatorOffset,
     ) {
-        LazyColumn(
-            state = rememberLazyListState(),
-            contentPadding =
-                PaddingValues(
-                    start = 24.dp,
-                    top = LibraryHeaderContentPadding,
-                    end = 24.dp,
-                    bottom = playerAwareBottomPadding,
-                ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item(key = "spotify_liked_songs", contentType = "spotify_liked_songs") {
-                SpotifyLikedSongsListItem(navController = navController)
-            }
+        item(key = "spotify_liked_songs", contentType = "spotify_liked_songs") {
+            SpotifyLikedSongsListItem(navController = navController)
+        }
 
-            items(
-                items = playlists,
-                key = { playlist -> playlist.id },
-                contentType = { "spotify_playlist" },
-            ) { playlist ->
-                SpotifyLibraryPlaylistListItem(
-                    playlist = playlist,
-                    navController = navController,
-                )
-            }
+        items(
+            items = playlists,
+            key = { playlist -> playlist.id },
+            contentType = { "spotify_playlist" },
+        ) { playlist ->
+            SpotifyLibraryPlaylistListItem(
+                playlist = playlist,
+                navController = navController,
+            )
         }
     }
 }

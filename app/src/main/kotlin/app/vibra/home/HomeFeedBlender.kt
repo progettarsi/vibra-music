@@ -18,6 +18,7 @@ import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.spotify.SpotifyMapper
+import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedSection
@@ -90,6 +91,78 @@ data class SpotifyArtistLookup(
 }
 
 /**
+ * Snapshot of recently exposed Home shelves and item keys used to apply impression decay
+ * and surface fresh / rotated shelves near the top on manual refresh or time-of-day shifts.
+ */
+data class HomeFeedFreshnessContext(
+    val shownShelvesAtMs: Map<String, Long> = emptyMap(),
+    val shownItemKeys: Set<String> = emptySet(),
+    val refreshSeed: Long = 0L,
+    val cooldownMs: Long = DEFAULT_SHELF_COOLDOWN_MS,
+) {
+    val isActive: Boolean
+        get() = shownShelvesAtMs.isNotEmpty() || shownItemKeys.isNotEmpty() || refreshSeed != 0L
+
+    companion object {
+        const val DEFAULT_SHELF_COOLDOWN_MS: Long = 3L * 60L * 60L * 1_000L
+        val NONE = HomeFeedFreshnessContext()
+    }
+}
+
+/**
+ * Thread-safe in-memory tracker for top Home shelves & items exposed during recent sessions.
+ * Drives freshness rotation so manual refresh and day-part shifts bring new content to the top.
+ */
+class HomeShelfImpressionTracker(
+    private val cooldownMs: Long = HomeFeedFreshnessContext.DEFAULT_SHELF_COOLDOWN_MS,
+) {
+    private val shelfShownAtMs = HashMap<String, Long>()
+    private val itemShownAtMs = HashMap<String, Long>()
+
+    @Synchronized
+    fun snapshot(
+        nowMs: Long,
+        refreshSeed: Long,
+    ): HomeFeedFreshnessContext {
+        prune(nowMs)
+        return HomeFeedFreshnessContext(
+            shownShelvesAtMs = HashMap(shelfShownAtMs),
+            shownItemKeys = HashSet(itemShownAtMs.keys),
+            refreshSeed = refreshSeed,
+            cooldownMs = cooldownMs,
+        )
+    }
+
+    @Synchronized
+    fun recordTopShelves(
+        shelves: List<HomeShelf>,
+        nowMs: Long,
+        maxShelves: Int = 6,
+    ) {
+        prune(nowMs)
+        shelves.take(maxShelves).forEach { shelf ->
+            shelfShownAtMs[shelf.key] = nowMs
+            shelf.items.take(4).forEach { item ->
+                HomeFeedBlender.canonicalIdentityKey(item)?.let { key ->
+                    itemShownAtMs[key] = nowMs
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        shelfShownAtMs.clear()
+        itemShownAtMs.clear()
+    }
+
+    private fun prune(nowMs: Long) {
+        shelfShownAtMs.entries.removeIf { (_, at) -> nowMs - at !in 0L until cooldownMs }
+        itemShownAtMs.entries.removeIf { (_, at) -> nowMs - at !in 0L until cooldownMs }
+    }
+}
+
+/**
  * Pure, deterministic blender that merges YouTube Music and Spotify Home feeds into one cohesive,
  * deduplicated, taste-ranked stream of shelves without visual separation or source clumping.
  */
@@ -102,6 +175,40 @@ object HomeFeedBlender {
     private const val MADE_FOR_SPOTIFY_PRIOR = 0.26
     private const val EDITORIAL_SPOTIFY_PRIOR = 0.06
     private const val TOP_SPOTIFY_MIN_SLOT = 2
+    private const val FRESH_UNSEEN_SHELF_BONUS = 0.28
+    private const val MAX_SHELF_IMPRESSION_PENALTY = 0.46
+    private const val REFRESH_SEED_JITTER_AMPLITUDE = 0.08
+    private const val NEGATIVE_ITEM_TASTE_CUTOFF = -0.15
+    private const val OUT_OF_CONTEXT_DEMOTION = 0.24
+    const val DEFAULT_RELEVANCE_THRESHOLD = 0.06
+
+    private val GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS =
+        listOf(
+            "charts",
+            "classific",
+            "trending",
+            "tendenze",
+            "top 50",
+            "top 100",
+            "top 20",
+            "viral 50",
+            "hits of ",
+            "today's top hits",
+            "hot hits",
+            "happy hits",
+            "moods & genres",
+            "mood e generi",
+            "global top",
+        )
+
+    /** True when a shelf is a generic global chart / trending / editorial hits bucket. */
+    fun isGenericChartOrTrendingShelf(shelf: HomeShelf): Boolean {
+        val browse = shelf.browseId?.lowercase(Locale.ROOT).orEmpty()
+        if ("charts" in browse || "trending" in browse || "moods_and_genres" in browse) return true
+        val title = shelf.title?.lowercase(Locale.ROOT).orEmpty()
+        if (title.isEmpty()) return false
+        return GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS.any { it in title }
+    }
 
     private val EXCLUDED_SPOTIFY_TYPENAMES =
         setOf(
@@ -153,6 +260,114 @@ object HomeFeedBlender {
         )
 
     private val DESCRIPTION_ARTIST_SPLIT = Regex("\\s*(?:,|&|\\band\\b|\\be\\b|\\bcon\\b|\\bwith\\b|\\be altro\\b|\\band more\\b)\\s*", RegexOption.IGNORE_CASE)
+
+    private val NEW_RELEASES_TITLE_KEYWORDS =
+        listOf(
+            "new release",
+            "nuove uscite",
+            "nuovi album",
+            "new albums",
+            "nouvelles sorties",
+            "neuerscheinungen",
+            "nuevos lanzamientos",
+            "novos lançamentos",
+            "novos lancamentos",
+        )
+
+    /** True when a shelf represents a New Releases section (for cross-source Spotify+YTM fusion). */
+    fun isNewReleasesShelf(shelf: HomeShelf): Boolean {
+        val browse = shelf.browseId?.lowercase(Locale.ROOT).orEmpty()
+        if (browse.contains("new_releases")) return true
+        val lower = shelf.title?.lowercase(Locale.ROOT).orEmpty()
+        return lower.isNotEmpty() && NEW_RELEASES_TITLE_KEYWORDS.any { it in lower }
+    }
+
+    /**
+     * Converts Spotify What's New albums into a dynamic-priority [HomeShelf] and, when a YouTube
+     * Music "New releases" shelf is also present, fuses both into a single deduplicated shelf with
+     * Spotify items leading (higher reliability) and YTM extras trailing.
+     */
+    fun fuseNewReleasesShelves(
+        youtubeShelves: List<HomeShelf>,
+        spotifyShelves: List<HomeShelf>,
+        spotifyNewReleases: List<SpotifyAlbum>,
+        newReleasesTitle: String,
+        blockedArtistNames: Set<String> = emptySet(),
+    ): Pair<List<HomeShelf>, List<HomeShelf>> {
+        if (spotifyNewReleases.isEmpty()) return youtubeShelves to spotifyShelves
+
+        val normalizedBlocked =
+            blockedArtistNames
+                .map { SpotifyMapper.normalizeArtist(it) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+        val spItems =
+            spotifyNewReleases
+                .mapNotNull { album ->
+                    if (album.id.isBlank() || album.name.isBlank()) return@mapNotNull null
+                    val item =
+                        SpotifyHomeFeedItem.Album(
+                            uri = album.uri ?: "spotify:album:${album.id}",
+                            id = album.id,
+                            name = album.name,
+                            albumType = album.albumType,
+                            artists = album.artists,
+                            imageUrl = album.images.firstOrNull()?.url,
+                        )
+                    if (isBlockedSpotifyItem(item, normalizedBlocked)) null else HomeShelfItem.Spotify(item)
+                }
+        if (spItems.isEmpty()) return youtubeShelves to spotifyShelves
+
+        val ytNewReleases = youtubeShelves.filter(::isNewReleasesShelf)
+        val remainingYt = youtubeShelves.filterNot(::isNewReleasesShelf)
+        val spExistingNewReleases = spotifyShelves.filter(::isNewReleasesShelf)
+        val remainingSp = spotifyShelves.filterNot(::isNewReleasesShelf)
+
+        val seenKeys = HashSet<String>()
+        val fusedItems = ArrayList<HomeShelfItem>(spItems.size + ytNewReleases.sumOf { it.items.size })
+        fun addUnique(items: List<HomeShelfItem>) {
+            for (item in items) {
+                val key = canonicalIdentityKey(item)
+                if (key == null || seenKeys.add(key)) {
+                    fusedItems += item
+                }
+            }
+        }
+
+        // Priority order: Spotify What's New -> any existing Spotify new-release shelf -> YTM new releases.
+        addUnique(spItems)
+        spExistingNewReleases.forEach { addUnique(it.items) }
+        ytNewReleases.forEach { addUnique(it.items) }
+
+        val resolvedTitle =
+            ytNewReleases.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+                ?: spExistingNewReleases.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+                ?: newReleasesTitle.ifBlank { "New releases" }
+
+        // Medium dynamic position (not pinned to top): sits naturally in the middle band and moves
+        // up or down with ProfileView interaction.
+        val mediumIndex = (remainingSp.size / 2).coerceIn(2, 5)
+        val fusedShelf =
+            HomeShelf(
+                key = if (ytNewReleases.isNotEmpty()) "fused_new_releases" else "sp_new_releases",
+                title = resolvedTitle,
+                source = HomeShelfSource.SPOTIFY,
+                items = fusedItems,
+                browseId = ytNewReleases.firstOrNull()?.browseId,
+                isPersonalMixShelf = false,
+                originalIndex = mediumIndex,
+            )
+
+        val updatedSp =
+            ArrayList<HomeShelf>(remainingSp.size + 1).apply {
+                val insertAt = mediumIndex.coerceAtMost(remainingSp.size)
+                addAll(remainingSp.subList(0, insertAt))
+                add(fusedShelf)
+                addAll(remainingSp.subList(insertAt, remainingSp.size))
+            }
+        return remainingYt to updatedSp
+    }
 
     /** True when a Spotify home section should not appear in Vibra's music-only Home. */
     fun isExcludedSpotifySection(section: SpotifyHomeFeedSection): Boolean {
@@ -262,34 +477,86 @@ object HomeFeedBlender {
         now: Long,
         artistLookup: SpotifyArtistLookup = SpotifyArtistLookup.EMPTY,
         initialSeenKeys: Set<String> = emptySet(),
+        ytmSignedIn: Boolean = true,
+        spotifyNewReleases: List<SpotifyAlbum> = emptyList(),
+        newReleasesTitle: String = "New releases",
+        blockedArtistNames: Set<String> = emptySet(),
+        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
+        minRelevanceThreshold: Double = 0.0,
     ): List<HomeShelf> {
-        if (spotifyShelves.isEmpty()) {
+        val (fusedYt, fusedSp) =
+            fuseNewReleasesShelves(
+                youtubeShelves = youtubeShelves,
+                spotifyShelves = spotifyShelves,
+                spotifyNewReleases = spotifyNewReleases,
+                newReleasesTitle = newReleasesTitle,
+                blockedArtistNames = blockedArtistNames,
+            )
+
+        // Filter out-of-context generic shelves & negative-affinity items when relevance floor is enabled,
+        // and rotate unseen items ahead of recently shown items inside each shelf.
+        val effectiveYt =
+            prepareShelvesForFeed(
+                shelves = fusedYt,
+                profile = profile,
+                bucket = bucket,
+                now = now,
+                artistLookup = artistLookup,
+                freshness = freshness,
+                minRelevanceThreshold = minRelevanceThreshold,
+            )
+        val effectiveSp =
+            prepareShelvesForFeed(
+                shelves = fusedSp,
+                profile = profile,
+                bucket = bucket,
+                now = now,
+                artistLookup = artistLookup,
+                freshness = freshness,
+                minRelevanceThreshold = minRelevanceThreshold,
+            )
+
+        if (effectiveSp.isEmpty()) {
             val rankedYt =
-                if (profile != null) {
-                    scoreAndOrderSingleSource(youtubeShelves, profile, bucket, now, artistLookup)
+                if (profile != null || freshness.isActive) {
+                    scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
                 } else {
-                    youtubeShelves
+                    effectiveYt
                 }
             return deduplicateShelves(rankedYt, initialSeenKeys)
         }
-        if (youtubeShelves.isEmpty()) {
+        if (effectiveYt.isEmpty()) {
             val rankedSp =
-                if (profile != null) {
-                    scoreAndOrderSingleSource(spotifyShelves, profile, bucket, now, artistLookup)
-                } else {
-                    spotifyShelves.sortedByDescending { if (it.isPersonalMixShelf) 1 else 0 }
-                }
+                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
+                    .sortedByDescending { it.score }
+                    .map { it.shelf }
             return deduplicateShelves(rankedSp, initialSeenKeys)
+        }
+
+        // Spotify-only user (YouTube Music logged out): lead with personalized Spotify shelves and
+        // keep generic logged-out YouTube Music charts as a deduplicated discovery tail below.
+        if (!ytmSignedIn) {
+            val rankedSp =
+                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
+                    .sortedByDescending { it.score }
+                    .map { it.shelf }
+            val rankedYt =
+                if (profile != null || freshness.isActive) {
+                    scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
+                } else {
+                    effectiveYt
+                }
+            return deduplicateShelves(rankedSp + rankedYt, initialSeenKeys)
         }
 
         val ytQueue =
             ArrayDeque(
-                scoreShelvesForBlend(youtubeShelves, profile, bucket, now, artistLookup)
+                scoreShelvesForBlend(effectiveYt, profile, bucket, now, artistLookup, freshness)
                     .sortedByDescending { it.score },
             )
         val spQueue =
             ArrayDeque(
-                scoreShelvesForBlend(spotifyShelves, profile, bucket, now, artistLookup)
+                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
                     .sortedByDescending { it.score },
             )
 
@@ -356,8 +623,12 @@ object HomeFeedBlender {
         now: Long,
         artistLookup: SpotifyArtistLookup = SpotifyArtistLookup.EMPTY,
         initialSeenKeys: Set<String> = emptySet(),
+        ytmSignedIn: Boolean = true,
+        spotifyNewReleases: List<SpotifyAlbum> = emptyList(),
+        newReleasesTitle: String = "New releases",
+        blockedArtistNames: Set<String> = emptySet(),
     ): List<HomeShelf> {
-        if (spotifyShelves.isEmpty()) return currentShelves
+        if (spotifyShelves.isEmpty() && spotifyNewReleases.isEmpty()) return currentShelves
         val safePrefix = lockedPrefixCount.coerceIn(0, currentShelves.size)
         val lockedHead = currentShelves.take(safePrefix)
         val tailYoutube = currentShelves.drop(safePrefix).filter { it.source == HomeShelfSource.YOUTUBE }
@@ -377,6 +648,10 @@ object HomeFeedBlender {
                 now = now,
                 artistLookup = artistLookup,
                 initialSeenKeys = seenInHead,
+                ytmSignedIn = ytmSignedIn,
+                spotifyNewReleases = spotifyNewReleases,
+                newReleasesTitle = newReleasesTitle,
+                blockedArtistNames = blockedArtistNames,
             )
         return lockedHead + blendedTail
     }
@@ -521,21 +796,154 @@ object HomeFeedBlender {
         val score: Double,
     )
 
-    private fun scoreAndOrderSingleSource(
+    private fun prepareShelvesForFeed(
         shelves: List<HomeShelf>,
-        profile: ProfileView,
+        profile: ProfileView?,
         bucket: Int,
         now: Long,
         artistLookup: SpotifyArtistLookup,
+        freshness: HomeFeedFreshnessContext,
+        minRelevanceThreshold: Double,
     ): List<HomeShelf> {
-        val rawTaste =
-            shelves.map { shelf ->
-                val best = shelf.items.map { shelfItemTaste(it, profile, bucket, now, artistLookup) }.sortedDescending().take(4)
-                shelf to if (best.isEmpty()) 0.0 else best.average()
+        if (shelves.isEmpty()) return emptyList()
+
+        // Step 1: Rotate unseen items ahead of recently shown items inside each shelf,
+        // and prune clearly disliked/negative-affinity items when a taste profile is active.
+        val refined =
+            shelves.mapNotNull { shelf ->
+                val filteredItems =
+                    if (profile != null && minRelevanceThreshold > 0.0) {
+                        shelf.items.filter { item ->
+                            shelfItemTaste(item, profile, bucket, now, artistLookup) >= NEGATIVE_ITEM_TASTE_CUTOFF
+                        }
+                    } else {
+                        shelf.items
+                    }
+                if (filteredItems.isEmpty()) return@mapNotNull null
+
+                val orderedItems =
+                    if (freshness.shownItemKeys.isNotEmpty() && filteredItems.size > 1) {
+                        val (unseen, seen) =
+                            filteredItems.partition { item ->
+                                val key = canonicalIdentityKey(item)
+                                key == null || key !in freshness.shownItemKeys
+                            }
+                        if (unseen.isNotEmpty()) unseen + seen else filteredItems
+                    } else {
+                        filteredItems
+                    }
+                if (orderedItems === shelf.items) shelf else shelf.copy(items = orderedItems)
             }
-        // Preserve original feed order if the profile has no signal for any shelf.
-        if (rawTaste.none { it.second != 0.0 }) return shelves
-        return rawTaste.sortedByDescending { it.second }.map { it.first }
+
+        if (profile == null || minRelevanceThreshold <= 0.0) return refined
+
+        // Step 2: Filter out generic chart / trending / out-of-context shelves whose items fall below
+        // the user's relevance threshold whenever the user already has personalized shelves.
+        val evaluated =
+            refined.map { shelf ->
+                val bestTaste =
+                    shelf.items
+                        .map { shelfItemTaste(it, profile, bucket, now, artistLookup) }
+                        .sortedDescending()
+                        .take(4)
+                        .let { if (it.isEmpty()) 0.0 else it.average() }
+                val isPersonalized =
+                    shelf.isPersonalMixShelf ||
+                        isNewReleasesShelf(shelf) ||
+                        bestTaste >= minRelevanceThreshold
+                Triple(shelf, bestTaste, isPersonalized)
+            }
+
+        val personalizedCount = evaluated.count { it.third }
+        if (personalizedCount == 0) {
+            // Cold-start safety: never wipe the entire feed when the local profile has no signal yet.
+            return refined
+        }
+
+        val kept =
+            evaluated.mapNotNull { (shelf, bestTaste, isPersonalized) ->
+                val isGeneric = isGenericChartOrTrendingShelf(shelf)
+                when {
+                    isPersonalized -> shelf
+                    isGeneric && bestTaste < minRelevanceThreshold -> null
+                    bestTaste < 0.0 -> null
+                    // Preserve healthy neutral/discovery/community YTM musical shelves (bestTaste == 0.0):
+                    // affinity scoring promotes higher-taste shelves to the top instead of emptying the feed.
+                    else -> shelf
+                }
+            }
+        return kept.ifEmpty { refined }
+    }
+
+    private fun shelfFreshnessDelta(
+        shelf: HomeShelf,
+        now: Long,
+        freshness: HomeFeedFreshnessContext,
+    ): Double {
+        if (!freshness.isActive) return 0.0
+        val shownAt = freshness.shownShelvesAtMs[shelf.key]
+        val exposureDelta =
+            if (shownAt != null && freshness.cooldownMs > 0L) {
+                val age = (now - shownAt).coerceAtLeast(0L)
+                if (age < freshness.cooldownMs) {
+                    val recency = 1.0 - (age.toDouble() / freshness.cooldownMs.toDouble())
+                    -MAX_SHELF_IMPRESSION_PENALTY * recency
+                } else {
+                    FRESH_UNSEEN_SHELF_BONUS * 0.5
+                }
+            } else {
+                FRESH_UNSEEN_SHELF_BONUS
+            }
+        val jitter =
+            if (freshness.refreshSeed != 0L) {
+                deterministicSeedJitter(freshness.refreshSeed, shelf.key) * REFRESH_SEED_JITTER_AMPLITUDE
+            } else {
+                0.0
+            }
+        return exposureDelta + jitter
+    }
+
+    private fun deterministicSeedJitter(
+        seed: Long,
+        key: String,
+    ): Double {
+        var h = seed * 0x9E3779B97F4A7C15UL.toLong()
+        for (ch in key) {
+            h = (h * 31L) xor ch.code.toLong()
+        }
+        h = (h xor (h ushr 30)) * -0x40A7B892E31B1A47L
+        h = (h xor (h ushr 27)) * -0x6B2FB644EC1CE159L
+        h = h xor (h ushr 31)
+        val unit = (kotlin.math.abs(h % 10_000L)).toDouble() / 10_000.0
+        return unit * 2.0 - 1.0
+    }
+
+    private fun scoreAndOrderSingleSource(
+        shelves: List<HomeShelf>,
+        profile: ProfileView?,
+        bucket: Int,
+        now: Long,
+        artistLookup: SpotifyArtistLookup,
+        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
+    ): List<HomeShelf> {
+        val count = shelves.size.coerceAtLeast(1)
+        val rawTaste =
+            shelves.mapIndexed { idx, shelf ->
+                val best =
+                    if (profile != null) {
+                        shelf.items.map { shelfItemTaste(it, profile, bucket, now, artistLookup) }.sortedDescending().take(4)
+                    } else {
+                        emptyList()
+                    }
+                val taste = if (best.isEmpty()) 0.0 else best.average()
+                val posPrior = if (freshness.isActive) NATIVE_POSITION_WEIGHT * (1.0 - idx.toDouble() / count.toDouble()) else 0.0
+                val freshDelta = shelfFreshnessDelta(shelf, now, freshness)
+                val genericPenalty = if (profile != null && isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
+                Triple(shelf, taste, taste + posPrior + freshDelta - genericPenalty)
+            }
+        // Preserve original feed order if neither profile nor freshness has any signal.
+        if (!freshness.isActive && rawTaste.none { it.second != 0.0 }) return shelves
+        return rawTaste.sortedByDescending { it.third }.map { it.first }
     }
 
     private fun scoreShelvesForBlend(
@@ -544,21 +952,24 @@ object HomeFeedBlender {
         bucket: Int,
         now: Long,
         artistLookup: SpotifyArtistLookup,
+        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
     ): List<ScoredHomeShelf> {
         val count = shelves.size.coerceAtLeast(1)
         return shelves.mapIndexed { idx, shelf ->
             val rankFraction = idx.toDouble() / count.toDouble()
+            val freshDelta = shelfFreshnessDelta(shelf, now, freshness)
             val score =
                 if (profile != null) {
                     val best = shelf.items.map { shelfItemTaste(it, profile, bucket, now, artistLookup) }.sortedDescending().take(4)
                     val taste = if (best.isEmpty()) 0.0 else best.average()
                     val posPrior = NATIVE_POSITION_WEIGHT * (1.0 - rankFraction)
                     val mixBonus = if (shelf.isPersonalMixShelf) PERSONAL_MIX_SHELF_BONUS else 0.0
-                    taste + posPrior + mixBonus
+                    val genericPenalty = if (isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
+                    taste + posPrior + mixBonus + freshDelta - genericPenalty
                 } else {
                     val posScore = 1.0 - rankFraction
                     val mixBonus = if (shelf.isPersonalMixShelf) 0.15 else 0.0
-                    posScore + mixBonus
+                    posScore + mixBonus + freshDelta
                 }
             ScoredHomeShelf(shelf = shelf, score = score)
         }

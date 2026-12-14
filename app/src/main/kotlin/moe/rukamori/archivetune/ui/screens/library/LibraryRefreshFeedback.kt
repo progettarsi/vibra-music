@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.Dp
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.library.LibrarySyncFailure
-import moe.rukamori.archivetune.ui.component.ExpressivePullToRefreshBox
 import moe.rukamori.archivetune.viewmodels.LibraryRefreshState
 
 @Composable
@@ -52,11 +51,9 @@ internal fun LibraryRefreshContainer(
     )
 
     Box(modifier = modifier) {
-        ExpressivePullToRefreshBox(
-            isRefreshing = state is LibraryRefreshState.Loading,
-            onRefresh = onRefresh,
+        // Pull-to-refresh is exclusive to Home.
+        Box(
             modifier = Modifier.fillMaxSize(),
-            indicatorOffset = indicatorOffset,
             content = content,
         )
         SnackbarHost(

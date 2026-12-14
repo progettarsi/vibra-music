@@ -25,7 +25,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import okhttp3.ConnectionPool
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -77,7 +80,35 @@ object Spotify {
 
     private const val GQL_URL = "https://api-partner.spotify.com/pathfinder/v2/query"
     private const val MAX_IN_FLIGHT_RETRY_AFTER_SEC = 15L
+    private const val MAX_COOLDOWN_RETRY_AFTER_SEC = 600L
     private const val LIBRARY_BATCH_LIMIT = 40
+
+    fun parseRetryAfterSeconds(
+        rawHeader: String?,
+        attempt: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val fallback = (1L shl attempt.coerceIn(0, 3)).coerceAtLeast(2L)
+        if (rawHeader.isNullOrBlank()) return fallback
+        val trimmed = rawHeader.trim()
+        trimmed.toLongOrNull()?.let { sec ->
+            return sec.coerceIn(1L, MAX_COOLDOWN_RETRY_AFTER_SEC)
+        }
+        val parsedMs =
+            runCatching {
+                java.time.ZonedDateTime.parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        if (parsedMs != null) {
+            val deltaSec = ((parsedMs - nowMs) / 1_000L).coerceAtLeast(1L)
+            return deltaSec.coerceIn(1L, MAX_COOLDOWN_RETRY_AFTER_SEC)
+        }
+        return fallback
+    }
+
+    private fun transientBackoffMs(attempt: Int): Long =
+        ((600L shl attempt.coerceIn(0, 3)).coerceAtMost(5_000L)) + (100L..400L).random()
 
     private fun randomUserAgent(): String {
         val osOptions =
@@ -101,10 +132,49 @@ object Spotify {
             coerceInputValues = true
         }
 
+    // Allocate ConnectionPools OUTSIDE Ktor OkHttp engine config {} so evictConnections() actually evicts them.
+    private val restConnectionPool = ConnectionPool(5, 2, TimeUnit.MINUTES)
+    private val gqlConnectionPool = ConnectionPool(5, 2, TimeUnit.MINUTES)
+
+    @Volatile
+    var healthLogger: ((category: String, message: String) -> Unit)? = null
+
+    @Volatile
+    var onRealTrafficSuccess: (() -> Unit)? = null
+
+    fun evictConnections(reason: String) {
+        runCatchingCancellable { restConnectionPool.evictAll() }
+        runCatchingCancellable { gqlConnectionPool.evictAll() }
+        healthLogger?.invoke("SPOTIFY", "evictConnections reason=$reason")
+    }
+
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            Result.failure(failure)
+        }
+
     private val restClient by lazy {
         HttpClient(OkHttp) {
             install(ContentNegotiation) {
                 json(json)
+            }
+            engine {
+                config {
+                    connectionPool(restConnectionPool)
+                    connectTimeout(10, TimeUnit.SECONDS)
+                    readTimeout(20, TimeUnit.SECONDS)
+                    writeTimeout(15, TimeUnit.SECONDS)
+                    callTimeout(25, TimeUnit.SECONDS)
+                    addInterceptor { chain ->
+                        val response = chain.proceed(chain.request())
+                        onRealTrafficSuccess?.invoke()
+                        response
+                    }
+                }
             }
             defaultRequest {
                 url("https://api.spotify.com/v1/")
@@ -121,9 +191,16 @@ object Spotify {
         HttpClient(OkHttp) {
             engine {
                 config {
-                    connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                    readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    connectionPool(gqlConnectionPool)
+                    connectTimeout(10, TimeUnit.SECONDS)
+                    readTimeout(25, TimeUnit.SECONDS)
+                    writeTimeout(15, TimeUnit.SECONDS)
+                    callTimeout(30, TimeUnit.SECONDS)
+                    addInterceptor { chain ->
+                        val response = chain.proceed(chain.request())
+                        onRealTrafficSuccess?.invoke()
+                        response
+                    }
                 }
             }
             defaultRequest {
@@ -273,15 +350,24 @@ object Spotify {
             )
 
             val response =
-                gqlClient.post(GQL_URL) {
-                    header("Authorization", "Bearer $token")
-                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
-                    setBody(
-                        TextContent(
-                            body.toString(),
-                            ContentType.Application.Json.withParameter("charset", "UTF-8"),
-                        ),
-                    )
+                try {
+                    gqlClient.post(GQL_URL) {
+                        header("Authorization", "Bearer $token")
+                        clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                        setBody(
+                            TextContent(
+                                body.toString(),
+                                ContentType.Application.Json.withParameter("charset", "UTF-8"),
+                            ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: java.io.IOException) {
+                    if (attempt >= maxRetries - 1) throw e
+                    log("W", "GQL $operationName IO error (${e.javaClass.simpleName}), retrying (${attempt + 1}/$maxRetries)")
+                    delay(transientBackoffMs(attempt))
+                    continue
                 }
 
             log("D", "GQL POST $operationName -> ${response.status.value}")
@@ -290,7 +376,7 @@ object Spotify {
                 throw SpotifyException(401, "Token expired or invalid")
             }
             if (response.status == HttpStatusCode.TooManyRequests) {
-                val retryAfter = (response.headers["Retry-After"]?.toLongOrNull() ?: (2L * (attempt + 1))).coerceAtLeast(1L)
+                val retryAfter = parseRetryAfterSeconds(response.headers["Retry-After"], attempt)
                 // Vibra: never block coroutines for long Retry-After windows; defer via WorkManager cooldown.
                 if (retryAfter > MAX_IN_FLIGHT_RETRY_AFTER_SEC || attempt >= maxRetries - 1) {
                     log("W", "GQL $operationName -> 429, deferring cooldown (${retryAfter}s)")
@@ -302,6 +388,15 @@ object Spotify {
             }
             if (response.status == HttpStatusCode.PreconditionFailed) {
                 return GqlResult(json = null, isPersistedQueryNotFound = true)
+            }
+            if (response.status.value == 408 || response.status.value in 500..599) {
+                if (attempt < maxRetries - 1) {
+                    log("W", "GQL $operationName -> ${response.status.value}, retrying (${attempt + 1}/$maxRetries)")
+                    delay(transientBackoffMs(attempt))
+                    continue
+                }
+                log("E", "GQL $operationName FAILED: ${response.status.value}")
+                throw SpotifyException(response.status.value, "GraphQL error ${response.status.value}")
             }
             if (response.status.value !in 200..299) {
                 // Vibra: responses and token prefixes must never reach the import logs.
@@ -324,7 +419,7 @@ object Spotify {
             return GqlResult(json = responseJson, isPersistedQueryNotFound = false)
         }
 
-        throw SpotifyException(429, "Rate limited after $maxRetries retries")
+        throw SpotifyRateLimitedException(MAX_IN_FLIGHT_RETRY_AFTER_SEC)
     }
 
     // ── REST core (fallback for endpoints without GQL equivalent) ────────
@@ -347,10 +442,19 @@ object Spotify {
                     if (attempt > 0) " [retry $attempt]" else "",
             )
             val response =
-                restClient.get(endpoint) {
-                    header("Authorization", "Bearer $token")
-                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
-                    block()
+                try {
+                    restClient.get(endpoint) {
+                        header("Authorization", "Bearer $token")
+                        clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                        block()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: java.io.IOException) {
+                    if (attempt >= maxRetries - 1) throw e
+                    log("W", "REST GET $endpoint IO error (${e.javaClass.simpleName}), retrying (${attempt + 1}/$maxRetries)")
+                    delay(transientBackoffMs(attempt))
+                    continue
                 }
             log("D", "REST GET $endpoint -> ${response.status.value}")
 
@@ -358,7 +462,7 @@ object Spotify {
                 throw SpotifyException(401, "Token expired or invalid")
             }
             if (response.status == HttpStatusCode.TooManyRequests) {
-                val retryAfter = (response.headers["Retry-After"]?.toLongOrNull() ?: (2L * (attempt + 1))).coerceAtLeast(1L)
+                val retryAfter = parseRetryAfterSeconds(response.headers["Retry-After"], attempt)
                 if (failFastOn429 || retryAfter > MAX_IN_FLIGHT_RETRY_AFTER_SEC || attempt >= maxRetries - 1) {
                     log("W", "REST $endpoint -> 429, deferring cooldown (${retryAfter}s)")
                     throw SpotifyRateLimitedException(retryAfter)
@@ -366,6 +470,15 @@ object Spotify {
                 log("W", "REST $endpoint -> 429, waiting ${retryAfter}s (attempt ${attempt + 1}/$maxRetries)")
                 delay(retryAfter * 1000L + (150L..450L).random())
                 continue
+            }
+            if (response.status.value == 408 || response.status.value in 500..599) {
+                if (attempt < maxRetries - 1) {
+                    log("W", "REST GET $endpoint -> ${response.status.value}, retrying (${attempt + 1}/$maxRetries)")
+                    delay(transientBackoffMs(attempt))
+                    continue
+                }
+                log("E", "REST $endpoint FAILED: ${response.status.value}")
+                throw SpotifyException(response.status.value, "Spotify API error ${response.status.value}")
             }
             if (response.status.value !in 200..299) {
                 // Vibra: keep only the HTTP status, never the body of an authenticated response.
@@ -378,11 +491,12 @@ object Spotify {
         throw SpotifyRateLimitedException(MAX_IN_FLIGHT_RETRY_AFTER_SEC)
     }
 
-    // Vibra: shared REST write helper with unified 401/429 handling and zero sensitive body logging.
+    // Vibra: shared REST write helper with unified 401/429/5xx handling and zero sensitive body logging.
     private suspend fun authenticatedMutate(
         method: String,
         endpoint: String,
         jsonBody: JsonObject? = null,
+        queryParams: Map<String, String> = emptyMap(),
     ): HttpResponse {
         val token =
             accessToken ?: throw SpotifyException(401, "Not authenticated").also {
@@ -391,41 +505,63 @@ object Spotify {
         val maxRetries = 3
         for (attempt in 0 until maxRetries) {
             val response =
-                when (method) {
-                    "PUT" ->
-                        restClient.put(endpoint) {
-                            header("Authorization", "Bearer $token")
-                            if (jsonBody != null) {
-                                setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                try {
+                    when (method) {
+                        "PUT" ->
+                            restClient.put(endpoint) {
+                                header("Authorization", "Bearer $token")
+                                clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                                queryParams.forEach { (k, v) -> parameter(k, v) }
+                                if (jsonBody != null) {
+                                    setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                                }
                             }
-                        }
-                    "POST" ->
-                        restClient.post(endpoint) {
-                            header("Authorization", "Bearer $token")
-                            if (jsonBody != null) {
-                                setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                        "POST" ->
+                            restClient.post(endpoint) {
+                                header("Authorization", "Bearer $token")
+                                clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                                queryParams.forEach { (k, v) -> parameter(k, v) }
+                                if (jsonBody != null) {
+                                    setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                                }
                             }
-                        }
-                    "DELETE" ->
-                        restClient.delete(endpoint) {
-                            header("Authorization", "Bearer $token")
-                            if (jsonBody != null) {
-                                setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                        "DELETE" ->
+                            restClient.delete(endpoint) {
+                                header("Authorization", "Bearer $token")
+                                clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                                queryParams.forEach { (k, v) -> parameter(k, v) }
+                                if (jsonBody != null) {
+                                    setBody(TextContent(jsonBody.toString(), ContentType.Application.Json.withParameter("charset", "UTF-8")))
+                                }
                             }
-                        }
-                    else -> error("Unsupported HTTP method: $method")
+                        else -> error("Unsupported HTTP method: $method")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: java.io.IOException) {
+                    // Only auto-retry idempotent methods (PUT/DELETE) on transport IO errors; let outbox retry POST cleanly.
+                    if (method == "POST" || attempt >= maxRetries - 1) throw e
+                    log("W", "REST $method $endpoint IO error (${e.javaClass.simpleName}), retrying (${attempt + 1}/$maxRetries)")
+                    delay(transientBackoffMs(attempt))
+                    continue
                 }
             log("D", "REST $method $endpoint -> ${response.status.value}")
             if (response.status == HttpStatusCode.Unauthorized) {
                 throw SpotifyException(401, "Token expired or invalid")
             }
             if (response.status == HttpStatusCode.TooManyRequests) {
-                val retryAfter = (response.headers["Retry-After"]?.toLongOrNull() ?: (2L * (attempt + 1))).coerceAtLeast(1L)
+                val retryAfter = parseRetryAfterSeconds(response.headers["Retry-After"], attempt)
                 if (retryAfter > MAX_IN_FLIGHT_RETRY_AFTER_SEC || attempt >= maxRetries - 1) {
                     throw SpotifyRateLimitedException(retryAfter)
                 }
                 delay(retryAfter * 1000L + (150L..450L).random())
                 continue
+            }
+            if ((response.status.value == 408 || response.status.value in 500..599) && method != "POST") {
+                if (attempt < maxRetries - 1) {
+                    delay(transientBackoffMs(attempt))
+                    continue
+                }
             }
             if (response.status.value !in 200..299) {
                 log("E", "REST $method $endpoint FAILED: ${response.status.value}")
@@ -495,6 +631,11 @@ object Spotify {
                 )
             }
 
+        val isrc =
+            trackData.obj("externalIds")?.str("isrc")
+                ?: trackData.obj("external_ids")?.str("isrc")
+                ?: trackData.str("isrc")
+
         return SpotifyTrack(
             id = trackId,
             name = trackData.str("name") ?: "",
@@ -502,6 +643,7 @@ object Spotify {
             album = album,
             durationMs = parseGqlTrackDurationMs(trackData),
             uri = uri.ifEmpty { null },
+            externalIds = isrc?.takeIf { it.isNotBlank() }?.let { moe.rukamori.archivetune.spotify.models.SpotifyExternalIds(isrc = it) },
         )
     }
 
@@ -531,7 +673,7 @@ object Spotify {
     // ── User Profile (GQL with REST fallback) ──────────────────────────
 
     suspend fun me(): Result<SpotifyUser> =
-        runCatching {
+        runCatchingCancellable {
             try {
                 val response =
                     graphqlPost(
@@ -548,6 +690,8 @@ object Spotify {
                     email = null,
                     images = parseGqlImages(profile.obj("avatar")?.arr("sources")),
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log("W", "GQL me() failed, falling back to REST: ${e.message}")
                 authenticatedGet<SpotifyUser>("me")
@@ -560,7 +704,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifyPlaylist>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     putJsonArray("filters") { add("Playlists") }
@@ -632,7 +776,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<moe.rukamori.archivetune.spotify.models.SpotifyLibraryItem>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     putJsonArray("filters") { add("Playlists") }
@@ -797,7 +941,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifyArtist>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     putJsonArray("filters") { add("Artists") }
@@ -877,7 +1021,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifySavedAlbum>> =
-        runCatching {
+        runCatchingCancellable {
             try {
                 val vars =
                     buildJsonObject {
@@ -965,7 +1109,7 @@ object Spotify {
     // ── Playlist detail (GQL: fetchPlaylist) ────────────────────────────
 
     suspend fun playlist(playlistId: String): Result<SpotifyPlaylist> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:playlist:$playlistId")
@@ -1014,7 +1158,7 @@ object Spotify {
         limit: Int = 100,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifyPlaylistTrack>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:playlist:$playlistId")
@@ -1071,7 +1215,7 @@ object Spotify {
         playlistId: String,
         trackUris: List<String>,
     ): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("playlistUri", "spotify:playlist:$playlistId")
@@ -1102,7 +1246,7 @@ object Spotify {
         playlistId: String,
         items: List<PlaylistItemRef>,
     ): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("playlistUri", "spotify:playlist:$playlistId")
@@ -1128,7 +1272,7 @@ object Spotify {
         uids: List<String>,
         beforeUid: String?,
     ): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("playlistUri", "spotify:playlist:$playlistId")
@@ -1160,7 +1304,7 @@ object Spotify {
         newName: String? = null,
         newDescription: String? = null,
     ): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("playlistUri", "spotify:playlist:$playlistId")
@@ -1188,7 +1332,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifySavedTrack>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("offset", offset)
@@ -1240,7 +1384,7 @@ object Spotify {
      * @param uris Full Spotify URIs, e.g. `["spotify:track:abc123"]`.
      */
     suspend fun addToLibrary(uris: List<String>): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     putJsonArray("libraryItemUris") {
@@ -1259,7 +1403,7 @@ object Spotify {
      * @param uris Full Spotify URIs, e.g. `["spotify:track:abc123"]`.
      */
     suspend fun removeFromLibrary(uris: List<String>): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     putJsonArray("libraryItemUris") {
@@ -1273,11 +1417,50 @@ object Spotify {
             log("D", "removeFromLibrary: removed ${uris.size} items")
         }
 
-    // ── Adaptive Bilateral Write Transport (Feb 2026 REST + Verified Pathfinder GQL) ─
+    // ── Adaptive Bilateral Write Transport (Feb 2026 REST + Classic REST + Verified Pathfinder GQL) ─
+
+    private fun isEndpointShapeMismatch(statusCode: Int): Boolean =
+        statusCode == 400 || statusCode == 404 || statusCode == 405
+
+    private suspend fun mutateClassicLibraryRest(
+        method: String,
+        uris: List<String>,
+    ) {
+        val tracks = mutableListOf<String>()
+        val albums = mutableListOf<String>()
+        val artists = mutableListOf<String>()
+        val playlists = mutableListOf<String>()
+        for (uri in uris) {
+            val parts = uri.split(':')
+            if (parts.size < 3 || parts[0] != "spotify") continue
+            when (parts[1]) {
+                "track" -> tracks += parts[2]
+                "album" -> albums += parts[2]
+                "artist" -> artists += parts[2]
+                "playlist" -> playlists += parts[2]
+            }
+        }
+        if (tracks.isNotEmpty()) {
+            authenticatedMutate(method, "me/tracks", queryParams = mapOf("ids" to tracks.joinToString(",")))
+        }
+        if (albums.isNotEmpty()) {
+            authenticatedMutate(method, "me/albums", queryParams = mapOf("ids" to albums.joinToString(",")))
+        }
+        if (artists.isNotEmpty()) {
+            authenticatedMutate(
+                method,
+                "me/following",
+                queryParams = mapOf("type" to "artist", "ids" to artists.joinToString(",")),
+            )
+        }
+        for (plId in playlists) {
+            authenticatedMutate(method, "playlists/$plId/followers")
+        }
+    }
 
     suspend fun saveToLibraryAdaptive(uris: List<String>): Result<Unit> =
-        runCatching {
-            if (uris.isEmpty()) return@runCatching
+        runCatchingCancellable {
+            if (uris.isEmpty()) return@runCatchingCancellable
             for (batch in uris.distinct().chunked(LIBRARY_BATCH_LIMIT)) {
                 val body = buildJsonObject { putJsonArray("uris") { batch.forEach { add(it) } } }
                 try {
@@ -1285,15 +1468,30 @@ object Spotify {
                 } catch (e: SpotifyRateLimitedException) {
                     throw e
                 } catch (e: SpotifyException) {
-                    if (e.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("addToLibrary")) throw e
+                    if (e.statusCode == 401) throw e
+                    if (isEndpointShapeMismatch(e.statusCode)) {
+                        try {
+                            mutateClassicLibraryRest("PUT", batch)
+                            continue
+                        } catch (fallbackErr: SpotifyRateLimitedException) {
+                            throw fallbackErr
+                        } catch (fallbackErr: SpotifyException) {
+                            if (fallbackErr.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("addToLibrary")) {
+                                throw fallbackErr
+                            }
+                            addToLibrary(batch).getOrThrow()
+                            continue
+                        }
+                    }
+                    if (!SpotifyHashProvider.hasVerifiedHash("addToLibrary")) throw e
                     addToLibrary(batch).getOrThrow()
                 }
             }
         }
 
     suspend fun removeFromLibraryAdaptive(uris: List<String>): Result<Unit> =
-        runCatching {
-            if (uris.isEmpty()) return@runCatching
+        runCatchingCancellable {
+            if (uris.isEmpty()) return@runCatchingCancellable
             for (batch in uris.distinct().chunked(LIBRARY_BATCH_LIMIT)) {
                 val body = buildJsonObject { putJsonArray("uris") { batch.forEach { add(it) } } }
                 try {
@@ -1301,7 +1499,22 @@ object Spotify {
                 } catch (e: SpotifyRateLimitedException) {
                     throw e
                 } catch (e: SpotifyException) {
-                    if (e.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("removeFromLibrary")) throw e
+                    if (e.statusCode == 401) throw e
+                    if (isEndpointShapeMismatch(e.statusCode)) {
+                        try {
+                            mutateClassicLibraryRest("DELETE", batch)
+                            continue
+                        } catch (fallbackErr: SpotifyRateLimitedException) {
+                            throw fallbackErr
+                        } catch (fallbackErr: SpotifyException) {
+                            if (fallbackErr.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("removeFromLibrary")) {
+                                throw fallbackErr
+                            }
+                            removeFromLibrary(batch).getOrThrow()
+                            continue
+                        }
+                    }
+                    if (!SpotifyHashProvider.hasVerifiedHash("removeFromLibrary")) throw e
                     removeFromLibrary(batch).getOrThrow()
                 }
             }
@@ -1312,14 +1525,24 @@ object Spotify {
         description: String = "",
         isPublic: Boolean = false,
     ): Result<SpotifyPlaylist> =
-        runCatching {
+        runCatchingCancellable {
             val body =
                 buildJsonObject {
                     put("name", name)
                     put("description", description)
                     put("public", isPublic)
                 }
-            val response = authenticatedMutate("POST", "me/playlists", body)
+            val response =
+                try {
+                    authenticatedMutate("POST", "me/playlists", body)
+                } catch (e: SpotifyRateLimitedException) {
+                    throw e
+                } catch (e: SpotifyException) {
+                    if (e.statusCode == 401 || !isEndpointShapeMismatch(e.statusCode)) throw e
+                    val userId = me().getOrNull()?.id?.takeIf { it.isNotBlank() } ?: throw e
+                    val encodedUser = java.net.URLEncoder.encode(userId, "UTF-8")
+                    authenticatedMutate("POST", "users/$encodedUser/playlists", body)
+                }
             val parsed = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val id = parsed.str("id") ?: throw SpotifyException(500, "Missing id in createPlaylist response")
             SpotifyPlaylist(
@@ -1337,7 +1560,7 @@ object Spotify {
         playlistId: String,
         newName: String,
     ): Result<Unit> =
-        runCatching {
+        runCatchingCancellable {
             val body = buildJsonObject { put("name", newName) }
             try {
                 authenticatedMutate("PUT", "playlists/$playlistId", body)
@@ -1350,7 +1573,7 @@ object Spotify {
         }
 
     private suspend fun extractSnapshotId(response: HttpResponse): String? =
-        runCatching {
+        runCatchingCancellable {
             val text = response.bodyAsText()
             if (text.isBlank()) null else json.parseToJsonElement(text).jsonObject.str("snapshot_id")
         }.getOrNull()
@@ -1359,8 +1582,8 @@ object Spotify {
         playlistId: String,
         trackUris: List<String>,
     ): Result<String?> =
-        runCatching {
-            if (trackUris.isEmpty()) return@runCatching null
+        runCatchingCancellable {
+            if (trackUris.isEmpty()) return@runCatchingCancellable null
             var latestSnapshot: String? = null
             for (batch in trackUris.chunked(100)) {
                 val body = buildJsonObject { putJsonArray("uris") { batch.forEach { add(it) } } }
@@ -1370,7 +1593,23 @@ object Spotify {
                 } catch (e: SpotifyRateLimitedException) {
                     throw e
                 } catch (e: SpotifyException) {
-                    if (e.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("addToPlaylist")) throw e
+                    if (e.statusCode == 401) throw e
+                    if (isEndpointShapeMismatch(e.statusCode)) {
+                        try {
+                            val fallbackResp = authenticatedMutate("POST", "playlists/$playlistId/tracks", body)
+                            latestSnapshot = extractSnapshotId(fallbackResp) ?: latestSnapshot
+                            continue
+                        } catch (fallbackErr: SpotifyRateLimitedException) {
+                            throw fallbackErr
+                        } catch (fallbackErr: SpotifyException) {
+                            if (fallbackErr.statusCode == 401 || !SpotifyHashProvider.hasVerifiedHash("addToPlaylist")) {
+                                throw fallbackErr
+                            }
+                            addTracksToPlaylist(playlistId, batch).getOrThrow()
+                            continue
+                        }
+                    }
+                    if (!SpotifyHashProvider.hasVerifiedHash("addToPlaylist")) throw e
                     addTracksToPlaylist(playlistId, batch).getOrThrow()
                 }
             }
@@ -1382,17 +1621,17 @@ object Spotify {
         items: List<PlaylistItemRef>,
         snapshotId: String? = null,
     ): Result<String?> =
-        runCatching {
-            if (items.isEmpty()) return@runCatching snapshotId
+        runCatchingCancellable {
+            if (items.isEmpty()) return@runCatchingCancellable snapshotId
             if (SpotifyHashProvider.hasVerifiedHash("removeFromPlaylist") && items.all { it.uid.isNotBlank() }) {
                 val gqlResult = removeTracksFromPlaylist(playlistId, items)
-                if (gqlResult.isSuccess) return@runCatching null
+                if (gqlResult.isSuccess) return@runCatchingCancellable null
                 val err = gqlResult.exceptionOrNull()
                 if (err is SpotifyRateLimitedException || (err as? SpotifyException)?.statusCode == 401) throw err
             }
             var latestSnapshot = snapshotId
             for (batch in items.chunked(100)) {
-                val body =
+                val itemsBody =
                     buildJsonObject {
                         putJsonArray("items") {
                             batch.forEach { ref ->
@@ -1401,7 +1640,24 @@ object Spotify {
                         }
                         if (!latestSnapshot.isNullOrBlank()) put("snapshot_id", latestSnapshot)
                     }
-                val response = authenticatedMutate("DELETE", "playlists/$playlistId/items", body)
+                val response =
+                    try {
+                        authenticatedMutate("DELETE", "playlists/$playlistId/items", itemsBody)
+                    } catch (e: SpotifyRateLimitedException) {
+                        throw e
+                    } catch (e: SpotifyException) {
+                        if (e.statusCode == 401 || !isEndpointShapeMismatch(e.statusCode)) throw e
+                        val legacyBody =
+                            buildJsonObject {
+                                putJsonArray("tracks") {
+                                    batch.forEach { ref ->
+                                        add(buildJsonObject { put("uri", ref.uri) })
+                                    }
+                                }
+                                if (!latestSnapshot.isNullOrBlank()) put("snapshot_id", latestSnapshot)
+                            }
+                        authenticatedMutate("DELETE", "playlists/$playlistId/tracks", legacyBody)
+                    }
                 latestSnapshot = extractSnapshotId(response) ?: latestSnapshot
             }
             latestSnapshot
@@ -1415,10 +1671,10 @@ object Spotify {
         insertBefore: Int? = null,
         snapshotId: String? = null,
     ): Result<String?> =
-        runCatching {
+        runCatchingCancellable {
             if (SpotifyHashProvider.hasVerifiedHash("moveItemsInPlaylist") && uids.isNotEmpty() && uids.all { it.isNotBlank() }) {
                 val gqlResult = moveItemsInPlaylist(playlistId, uids, beforeUid)
-                if (gqlResult.isSuccess) return@runCatching null
+                if (gqlResult.isSuccess) return@runCatchingCancellable null
                 val err = gqlResult.exceptionOrNull()
                 if (err is SpotifyRateLimitedException || (err as? SpotifyException)?.statusCode == 401) throw err
             }
@@ -1430,7 +1686,15 @@ object Spotify {
                         put("range_length", uids.size.coerceAtLeast(1))
                         if (!snapshotId.isNullOrBlank()) put("snapshot_id", snapshotId)
                     }
-                val response = authenticatedMutate("PUT", "playlists/$playlistId/items", body)
+                val response =
+                    try {
+                        authenticatedMutate("PUT", "playlists/$playlistId/items", body)
+                    } catch (e: SpotifyRateLimitedException) {
+                        throw e
+                    } catch (e: SpotifyException) {
+                        if (e.statusCode == 401 || !isEndpointShapeMismatch(e.statusCode)) throw e
+                        authenticatedMutate("PUT", "playlists/$playlistId/tracks", body)
+                    }
                 extractSnapshotId(response)
             } else {
                 throw SpotifyException(412, "No verified moveItemsInPlaylist hash or range indices available")
@@ -1443,7 +1707,7 @@ object Spotify {
         limit: Int = 50,
         beforeMs: Long? = null,
     ): Result<moe.rukamori.archivetune.spotify.models.SpotifyRecentlyPlayedResponse> =
-        runCatching {
+        runCatchingCancellable {
             authenticatedGet("me/player/recently-played", failFastOn429 = true) {
                 parameter("limit", limit.coerceIn(1, 50))
                 beforeMs?.let { parameter("before", it) }
@@ -1451,9 +1715,9 @@ object Spotify {
         }
 
     suspend fun tracksByIds(ids: List<String>): Result<List<SpotifyTrack>> =
-        runCatching {
+        runCatchingCancellable {
             val clean = ids.filter { it.isNotBlank() }.distinct().take(50)
-            if (clean.isEmpty()) return@runCatching emptyList()
+            if (clean.isEmpty()) return@runCatchingCancellable emptyList()
             authenticatedGet<moe.rukamori.archivetune.spotify.models.SpotifyTracksBatchResponse>(
                 endpoint = "tracks",
                 failFastOn429 = true,
@@ -1470,7 +1734,7 @@ object Spotify {
         userId: String,
         limit: Int = 50,
     ): Result<List<SpotifyArtist>> =
-        runCatching {
+        runCatchingCancellable {
             val token =
                 accessToken ?: throw SpotifyException(401, "Not authenticated")
             val encodedUser = java.net.URLEncoder.encode(userId.trim(), "UTF-8")
@@ -1518,7 +1782,7 @@ object Spotify {
         userId: String,
         limit: Int = 50,
     ): Result<List<moe.rukamori.archivetune.spotify.models.SpotifySpclientRecentItem>> =
-        runCatching {
+        runCatchingCancellable {
             val token =
                 accessToken ?: throw SpotifyException(401, "Not authenticated")
             val encodedUser = java.net.URLEncoder.encode(userId.trim(), "UTF-8")
@@ -1557,6 +1821,100 @@ object Spotify {
             }
         }
 
+    // ── Radio / Autoplay Queue (spclient inspiredby-mix + radio-apollo fallback) ──
+
+    /**
+     * Fetches Spotify's algorithmic Song Radio / Autoplay queue for [seedTrackUri]
+     * (e.g. `"spotify:track:..."`).
+     *
+     * Primary route: `inspiredby-mix/v2/seed_to_playlist` -> fetches the generated radio playlist
+     * via Pathfinder GQL `fetchPlaylist`.
+     * Fallback route: `radio-apollo/v3/stations` -> resolves track IDs via batch `tracksByIds`.
+     */
+    suspend fun spclientRadioTracks(
+        seedTrackUri: String,
+        limit: Int = 25,
+    ): Result<List<SpotifyTrack>> =
+        runCatchingCancellable {
+            val token = accessToken ?: throw SpotifyException(401, "Not authenticated")
+            val normalizedUri =
+                if (seedTrackUri.startsWith("spotify:")) seedTrackUri else "spotify:track:$seedTrackUri"
+            val encodedUri = java.net.URLEncoder.encode(normalizedUri, "UTF-8")
+
+            // Route 1: inspiredby-mix seed_to_playlist -> GQL playlistTracks
+            val mixUrl =
+                "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/$encodedUri?response-format=json"
+            val mixResp =
+                gqlClient.get(mixUrl) {
+                    header("Authorization", "Bearer $token")
+                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                }
+            if (mixResp.status == HttpStatusCode.Unauthorized) {
+                throw SpotifyException(401, "Token expired or invalid")
+            }
+            if (mixResp.status == HttpStatusCode.TooManyRequests) {
+                val retryAfter = (mixResp.headers["Retry-After"]?.toLongOrNull() ?: 5L).coerceAtLeast(1L)
+                throw SpotifyRateLimitedException(retryAfter)
+            }
+            if (mixResp.status.value in 200..299) {
+                val radioPlaylistId = parseRadioPlaylistId(mixResp.bodyAsText())
+                if (!radioPlaylistId.isNullOrBlank()) {
+                    val tracks =
+                        playlistTracks(playlistId = radioPlaylistId, limit = limit.coerceIn(1, 50), offset = 0)
+                            .getOrNull()
+                            ?.items
+                            ?.mapNotNull { it.track?.takeUnless(SpotifyTrack::isLocal) }
+                            .orEmpty()
+                    if (tracks.isNotEmpty()) return@runCatchingCancellable tracks
+                }
+            }
+
+            // Route 2: radio-apollo station tracks -> batch tracksByIds
+            val apolloUrl =
+                "https://spclient.wg.spotify.com/radio-apollo/v3/stations/$encodedUri?count=${limit.coerceIn(1, 50)}&autoplay=true"
+            val apolloResp =
+                gqlClient.get(apolloUrl) {
+                    header("Authorization", "Bearer $token")
+                    clientToken?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
+                }
+            if (apolloResp.status == HttpStatusCode.Unauthorized) {
+                throw SpotifyException(401, "Token expired or invalid")
+            }
+            if (apolloResp.status == HttpStatusCode.TooManyRequests) {
+                val retryAfter = (apolloResp.headers["Retry-After"]?.toLongOrNull() ?: 5L).coerceAtLeast(1L)
+                throw SpotifyRateLimitedException(retryAfter)
+            }
+            if (apolloResp.status.value !in 200..299) {
+                throw SpotifyException(apolloResp.status.value, "spclient radio error ${apolloResp.status.value}")
+            }
+            val trackIds = parseRadioApolloTrackIds(apolloResp.bodyAsText()).take(limit.coerceIn(1, 50))
+            if (trackIds.isEmpty()) return@runCatchingCancellable emptyList()
+            tracksByIds(trackIds).getOrThrow()
+        }
+
+    fun parseRadioPlaylistId(jsonText: String): String? =
+        runCatchingCancellable {
+            val root = json.parseToJsonElement(jsonText).jsonObject
+            val mediaItems = root.arr("mediaItems")
+            mediaItems
+                ?.asSequence()
+                ?.mapNotNull { it.jsonObject.str("uri") }
+                ?.firstOrNull { it.startsWith("spotify:playlist:") }
+                ?.substringAfterLast(":")
+                ?: root.str("uri")?.takeIf { it.startsWith("spotify:playlist:") }?.substringAfterLast(":")
+        }.getOrNull()
+
+    fun parseRadioApolloTrackIds(jsonText: String): List<String> =
+        runCatchingCancellable {
+            val root = json.parseToJsonElement(jsonText).jsonObject
+            val tracks = root.arr("tracks") ?: JsonArray(emptyList())
+            tracks
+                .mapNotNull { elem ->
+                    val uri = elem.jsonObject.str("uri") ?: return@mapNotNull null
+                    if (uri.startsWith("spotify:track:")) uri.substringAfterLast(":").takeIf { it.isNotBlank() } else null
+                }.distinct()
+        }.getOrDefault(emptyList())
+
     // ── Top Tracks (REST fallback — no GQL equivalent) ──────────────────
 
     suspend fun topTracks(
@@ -1564,7 +1922,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifyTrack>> =
-        runCatching {
+        runCatchingCancellable {
             authenticatedGet("me/top/tracks", failFastOn429 = true) {
                 parameter("time_range", timeRange)
                 parameter("limit", limit)
@@ -1579,7 +1937,7 @@ object Spotify {
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifyArtist>> =
-        runCatching {
+        runCatchingCancellable {
             authenticatedGet("me/top/artists", failFastOn429 = true) {
                 parameter("time_range", timeRange)
                 parameter("limit", limit)
@@ -1595,7 +1953,7 @@ object Spotify {
         seedGenres: List<String> = emptyList(),
         limit: Int = 50,
     ): Result<SpotifyRecommendations> =
-        runCatching {
+        runCatchingCancellable {
             authenticatedGet("recommendations") {
                 if (seedTrackIds.isNotEmpty()) parameter("seed_tracks", seedTrackIds.joinToString(","))
                 if (seedArtistIds.isNotEmpty()) parameter("seed_artists", seedArtistIds.joinToString(","))
@@ -1612,7 +1970,7 @@ object Spotify {
         limit: Int = 20,
         offset: Int = 0,
     ): Result<SpotifySearchResult> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("searchTerm", query)
@@ -1763,7 +2121,7 @@ object Spotify {
         limit: Int = 20,
         offset: Int = 0,
     ): Result<NewReleasesResponse> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("offset", offset)
@@ -1830,7 +2188,7 @@ object Spotify {
                 .getDefault()
                 .id,
     ): Result<moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed> =
-        runCatching {
+        runCatchingCancellable {
             log("D", "spotifyHome: GQL home() request — timeZone=$timeZone limit=$sectionItemsLimit")
             val vars =
                 buildJsonObject {
@@ -1879,7 +2237,7 @@ object Spotify {
         log("D", "spotifyHome: parsing ${sectionElements.size} raw sections")
         val sections =
             sectionElements.mapNotNull { elem ->
-                runCatching { parseHomeSection(elem.jsonObject) }.getOrNull()
+                runCatchingCancellable { parseHomeSection(elem.jsonObject) }.getOrNull()
             }
         log("D", "spotifyHome: parsed ${sections.size}/${sectionElements.size} sections successfully")
 
@@ -1904,7 +2262,7 @@ object Spotify {
 
         val items =
             itemElements.mapNotNull { itemElem ->
-                runCatching { parseHomeItem(itemElem.jsonObject) }.getOrNull()
+                runCatchingCancellable { parseHomeItem(itemElem.jsonObject) }.getOrNull()
             }
 
         if (items.isEmpty()) return null
@@ -1938,7 +2296,7 @@ object Spotify {
         if (sources == null || sources.isEmpty()) return null
         val parsed =
             sources.mapNotNull { elem ->
-                val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val obj = runCatchingCancellable { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
                 val url = obj.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 url to (obj.int("width") ?: 0)
             }
@@ -2030,7 +2388,7 @@ object Spotify {
     // ── Albums (GQL: getAlbum) ──────────────────────────────────────────
 
     suspend fun album(albumId: String): Result<SpotifyAlbum> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:album:$albumId")
@@ -2090,7 +2448,7 @@ object Spotify {
     // ── Artists (GQL: queryArtistOverview) ───────────────────────────────
 
     suspend fun artist(artistId: String): Result<SpotifyArtist> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:artist:$artistId")
@@ -2119,7 +2477,7 @@ object Spotify {
         artistId: String,
         market: String = "US",
     ): Result<ArtistTopTracksResponse> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:artist:$artistId")
@@ -2152,11 +2510,90 @@ object Spotify {
         }
 
     /**
+     * Extracts artist albums & singles from the existing GQL `queryArtistOverview` endpoint
+     * (reuses the same persisted-query hash without requiring an additional GQL operation).
+     */
+    suspend fun artistDiscography(artistId: String): Result<List<SpotifySimpleAlbum>> =
+        runCatchingCancellable {
+            val vars =
+                buildJsonObject {
+                    put("uri", "spotify:artist:$artistId")
+                    put("locale", "")
+                }
+
+            val response =
+                graphqlPost(
+                    operationName = "queryArtistOverview",
+                    variables = vars,
+                )
+
+            val artistData =
+                response.obj("data")?.obj("artistUnion")
+                    ?: throw SpotifyException(500, "Invalid queryArtistOverview response")
+
+            val artistName = artistData.obj("profile")?.str("name").orEmpty()
+            val primaryArtist =
+                SpotifySimpleArtist(
+                    id = artistId,
+                    name = artistName,
+                    uri = "spotify:artist:$artistId",
+                )
+            val discography = artistData.obj("discography") ?: return@runCatchingCancellable emptyList()
+
+            val results = LinkedHashMap<String, SpotifySimpleAlbum>()
+            fun collectBucket(bucketKey: String, defaultType: String) {
+                val items = discography.obj(bucketKey)?.arr("items") ?: return
+                for (entry in items) {
+                    val entryObj = entry.jsonObject
+                    val releases = entryObj.obj("releases")?.arr("items")
+                    val candidateObjects =
+                        if (releases != null) {
+                            releases.map { it.jsonObject }
+                        } else {
+                            listOf(entryObj)
+                        }
+                    for (rel in candidateObjects) {
+                        val id =
+                            rel.str("id")
+                                ?: rel.str("uri")?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+                                ?: continue
+                        val name = rel.str("name")?.takeIf { it.isNotBlank() } ?: continue
+                        val images = parseGqlImages(rel.obj("coverArt")?.arr("sources"))
+                        val dateObj = rel.obj("date")
+                        val releaseDate =
+                            dateObj?.str("isoString")
+                                ?: dateObj?.int("year")?.toString()
+                        val rawType = rel.str("type")?.lowercase() ?: defaultType
+                        if (!results.containsKey(id)) {
+                            results[id] =
+                                SpotifySimpleAlbum(
+                                    id = id,
+                                    name = name,
+                                    images = images,
+                                    releaseDate = releaseDate,
+                                    albumType = rawType,
+                                    artists = listOf(primaryArtist),
+                                    uri = "spotify:album:$id",
+                                )
+                        }
+                    }
+                }
+            }
+
+            collectBucket("albums", "album")
+            collectBucket("popularReleasesAlbums", "album")
+            collectBucket("singles", "single")
+            collectBucket("compilations", "compilation")
+
+            results.values.toList()
+        }
+
+    /**
      * Extracts related artists from the GQL queryArtistOverview endpoint.
      * This avoids the rate-limited REST /related-artists endpoint entirely.
      */
     suspend fun artistRelatedArtists(artistId: String): Result<List<SpotifyArtist>> =
-        runCatching {
+        runCatchingCancellable {
             val vars =
                 buildJsonObject {
                     put("uri", "spotify:artist:$artistId")
@@ -2198,7 +2635,7 @@ object Spotify {
     // ── Related Artists (REST fallback) ─────────────────────────────────
 
     suspend fun relatedArtists(artistId: String): Result<RelatedArtistsResponse> =
-        runCatching {
+        runCatchingCancellable {
             authenticatedGet("artists/$artistId/related-artists")
         }
 

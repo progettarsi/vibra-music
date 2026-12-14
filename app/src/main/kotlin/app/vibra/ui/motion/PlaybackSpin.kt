@@ -16,7 +16,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
  * The slow "record" rotation of the cookie play buttons, shared app-wide.

@@ -13,6 +13,11 @@ import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.playback.ExoDownloadService
 import moe.rukamori.archivetune.utils.isLocalMediaId
 
@@ -102,28 +107,48 @@ fun headerDownloadState(
     }
 }
 
+private val bulkDownloadEnqueueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 fun sendAddMissingDownloads(
     context: Context,
     songs: List<HeaderDownloadItem>,
     downloads: Map<String, Download>,
 ) {
-    songs
-        .distinctBy { it.id }
-        .filter { item -> !item.id.isLocalMediaId() && downloads[item.id]?.state.shouldRequestDownload() }
-        .forEach { item ->
-            val downloadRequest =
-                DownloadRequest
-                    .Builder(item.id, item.id.toUri())
-                    .setCustomCacheKey(item.id)
-                    .setData(item.title.toByteArray())
-                    .build()
-            DownloadService.sendAddDownload(
-                context,
-                ExoDownloadService::class.java,
-                downloadRequest,
-                false,
-            )
+    val missing =
+        songs
+            .distinctBy { it.id }
+            .filter { item -> !item.id.isLocalMediaId() && downloads[item.id]?.state.shouldRequestDownload() }
+    if (missing.isEmpty()) return
+    val appContext = context.applicationContext
+    if (missing.size <= BULK_SYNC_DISPATCH_LIMIT) {
+        missing.forEach { item -> dispatchAddDownload(appContext, item) }
+        return
+    }
+    // Dispatch large playlist downloads off the Main Thread in paced chunks to avoid IPC/ANR spikes.
+    bulkDownloadEnqueueScope.launch {
+        missing.chunked(BULK_ENQUEUE_CHUNK_SIZE).forEachIndexed { chunkIndex, chunk ->
+            chunk.forEach { item -> dispatchAddDownload(appContext, item) }
+            if (chunkIndex > 0) delay(BULK_ENQUEUE_CHUNK_DELAY_MS)
         }
+    }
+}
+
+private fun dispatchAddDownload(
+    context: Context,
+    item: HeaderDownloadItem,
+) {
+    val downloadRequest =
+        DownloadRequest
+            .Builder(item.id, item.id.toUri())
+            .setCustomCacheKey(item.id)
+            .setData(item.title.toByteArray())
+            .build()
+    DownloadService.sendAddDownload(
+        context,
+        ExoDownloadService::class.java,
+        downloadRequest,
+        false,
+    )
 }
 
 fun sendRemoveDownloads(
@@ -162,3 +187,6 @@ private fun Int?.shouldRequestDownload(): Boolean =
 
 private const val DOWNLOAD_STOP_REASON_NONE = 0
 private const val COLLECTION_PAUSE_STOP_REASON = 1
+private const val BULK_SYNC_DISPATCH_LIMIT = 10
+private const val BULK_ENQUEUE_CHUNK_SIZE = 20
+private const val BULK_ENQUEUE_CHUNK_DELAY_MS = 40L

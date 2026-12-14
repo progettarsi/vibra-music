@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import app.vibra.ui.components.VibraBasicAlertDialog as BasicAlertDialog
@@ -840,7 +839,7 @@ private fun NoirStorageOverviewCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .vibraGlassCard(shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius))
+            .vibraGlassCard(shape = app.vibra.ui.theme.VibraShapes.Large)
             .padding(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -848,7 +847,7 @@ private fun NoirStorageOverviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(10.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(app.vibra.ui.theme.VibraShapes.Pill)
                     .background(app.vibra.ui.theme.VibraNoir.SurfaceFallback),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {

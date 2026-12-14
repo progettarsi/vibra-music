@@ -91,33 +91,41 @@ data class MediaMetadata(
         )
 }
 
-fun Song.toMediaMetadata() =
-    MediaMetadata(
+fun Song.toMediaMetadata(): MediaMetadata {
+    val resolvedAlbum =
+        album?.let {
+            MediaMetadata.Album(
+                id = it.id,
+                title = it.title,
+            )
+        } ?: song.albumId?.let { albumId ->
+            MediaMetadata.Album(
+                id = albumId,
+                title = song.albumName.orEmpty(),
+            )
+        }
+    val mappedArtists =
+        artists.map {
+            MediaMetadata.Artist(
+                id = it.id,
+                name = it.name,
+                thumbnailUrl = it.thumbnailUrl,
+            )
+        }
+    return MediaMetadata(
         id = song.id,
         title = song.title,
         artists =
-            artists.map {
-                MediaMetadata.Artist(
-                    id = it.id,
-                    name = it.name,
-                    thumbnailUrl = it.thumbnailUrl,
-                )
-            },
+            resolvePodcastArtists(
+                isPodcast = song.isPodcast,
+                artists = mappedArtists,
+                fallbackShowName = resolvedAlbum?.title ?: song.albumName ?: song.albumArtist,
+                fallbackShowId = resolvedAlbum?.id ?: song.albumId,
+            ),
         duration = song.duration,
         thumbnailUrl = song.thumbnailUrl,
-        album =
-            album?.let {
-                MediaMetadata.Album(
-                    id = it.id,
-                    title = it.title,
-                )
-            } ?: song.albumId?.let { albumId ->
-                MediaMetadata.Album(
-                    id = albumId,
-                    title = song.albumName.orEmpty(),
-                )
-            },
-        albumArtist = song.albumArtist,
+        album = resolvedAlbum,
+        albumArtist = song.albumArtist ?: if (song.isPodcast) resolvedAlbum?.title ?: song.albumName else null,
         trackNumber = song.trackNumber,
         discNumber = song.discNumber,
         year = song.year,
@@ -125,21 +133,28 @@ fun Song.toMediaMetadata() =
         isMusicVideo = song.isMusicVideo,
         isPodcast = song.isPodcast,
     )
+}
 
-fun EpisodeItem.toMediaMetadata() =
-    MediaMetadata(
+fun EpisodeItem.toMediaMetadata(
+    fallbackPodcastTitle: String? = null,
+    fallbackPodcastId: String? = null,
+): MediaMetadata {
+    val showName = podcast?.name?.takeIf { it.isNotBlank() } ?: fallbackPodcastTitle?.takeIf { it.isNotBlank() }
+    val showId = podcast?.id?.takeIf { it.isNotBlank() } ?: fallbackPodcastId?.takeIf { it.isNotBlank() }
+    val resolvedArtists =
+        resolvePodcastArtists(
+            isPodcast = true,
+            artists =
+                podcast?.takeIf { it.name.isNotBlank() }?.let {
+                    listOf(MediaMetadata.Artist(id = it.id ?: showId, name = it.name, thumbnailUrl = null))
+                }.orEmpty(),
+            fallbackShowName = showName,
+            fallbackShowId = showId,
+        )
+    return MediaMetadata(
         id = id,
         title = title,
-        artists =
-            podcast?.let {
-                listOf(
-                    MediaMetadata.Artist(
-                        id = it.id,
-                        name = it.name,
-                        thumbnailUrl = null,
-                    ),
-                )
-            }.orEmpty(),
+        artists = resolvedArtists,
         duration = duration ?: -1,
         thumbnailUrl =
             thumbnail.resize(
@@ -148,30 +163,36 @@ fun EpisodeItem.toMediaMetadata() =
                 ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
             ),
         album =
-            podcast?.let { podcast ->
-                podcast.id?.let { podcastId ->
-                    MediaMetadata.Album(
-                        id = podcastId,
-                        title = podcast.name,
-                    )
-                }
+            if (showId != null && showName != null) {
+                MediaMetadata.Album(id = showId, title = showName)
+            } else {
+                null
             },
+        albumArtist = showName,
         setVideoId = endpoint.playlistSetVideoId,
         isPodcast = true,
     )
+}
 
-fun SongItem.toMediaMetadata() =
-    MediaMetadata(
+fun SongItem.toMediaMetadata(): MediaMetadata {
+    val mappedArtists =
+        artists.map {
+            MediaMetadata.Artist(
+                id = it.id,
+                name = it.name,
+                thumbnailUrl = null,
+            )
+        }
+    return MediaMetadata(
         id = id,
         title = title,
         artists =
-            artists.map {
-                MediaMetadata.Artist(
-                    id = it.id,
-                    name = it.name,
-                    thumbnailUrl = null,
-                )
-            },
+            resolvePodcastArtists(
+                isPodcast = isPodcast,
+                artists = mappedArtists,
+                fallbackShowName = album?.name,
+                fallbackShowId = album?.id,
+            ),
         duration = duration ?: -1,
         thumbnailUrl =
             thumbnail.resize(
@@ -186,6 +207,7 @@ fun SongItem.toMediaMetadata() =
                     title = it.name,
                 )
             },
+        albumArtist = if (isPodcast) album?.name else null,
         explicit = explicit,
         setVideoId = setVideoId,
         isMusicVideo =
@@ -193,3 +215,33 @@ fun SongItem.toMediaMetadata() =
                 listOf(MUSIC_VIDEO_TYPE_OMV, MUSIC_VIDEO_TYPE_UGC),
         isPodcast = isPodcast,
     )
+}
+
+/**
+ * Guarantees podcast episodes always carry their Show/Channel name in [MediaMetadata.artists]
+ * whenever artists are missing or blank, preventing `"Unknown artist"` across Player, Dock,
+ * Queue, Notifications, and lists.
+ */
+fun resolvePodcastArtists(
+    isPodcast: Boolean,
+    artists: List<MediaMetadata.Artist>,
+    fallbackShowName: String?,
+    fallbackShowId: String? = null,
+): List<MediaMetadata.Artist> {
+    val nonBlank = artists.filter { it.name.isNotBlank() }
+    if (!isPodcast || nonBlank.isNotEmpty()) return nonBlank
+    val showName = fallbackShowName?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList()
+    return listOf(MediaMetadata.Artist(id = fallbackShowId?.takeIf { it.isNotBlank() }, name = showName))
+}
+
+/** Returns the display artist string, falling back to Podcast show name when applicable. */
+fun MediaMetadata.resolvedArtistLine(): String {
+    val joined = artists.asSequence().map { it.name.trim() }.filter { it.isNotBlank() }.joinToString()
+    if (joined.isNotBlank()) return joined
+    if (isPodcast) {
+        return album?.title?.takeIf { it.isNotBlank() }
+            ?: albumArtist?.takeIf { it.isNotBlank() }
+            ?: ""
+    }
+    return ""
+}

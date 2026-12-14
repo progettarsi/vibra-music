@@ -73,6 +73,7 @@ fun VibraRow(
     subtitle: (@Composable RowScope.() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
     isActive: Boolean = false,
+    isPlaying: Boolean = false,
     background: RowBackground = RowBackground.Card,
     bounceOnTap: Boolean = false,
     containerInset: androidx.compose.ui.unit.Dp? = null,
@@ -94,7 +95,14 @@ fun VibraRow(
         animationSpec = Liquid.effects(),
         label = "rowContainer",
     )
-    val titleColor = app.vibra.ui.theme.VibraNoir.Accent
+    val activeAccentColor = if (isActive) vibraNowPlayingAccentColor() else app.vibra.ui.theme.VibraNoir.Accent
+    val effectiveIsPlaying =
+        if (isActive) {
+            isPlaying || LocalNowPlayingTrack.current.isPlaying
+        } else {
+            false
+        }
+    val titleColor = activeAccentColor
     val secondaryColor = app.vibra.ui.theme.VibraNoir.Secondary
 
     // The row owns the bounce and return-landing transform of the caller's click modifier:
@@ -131,6 +139,21 @@ fun VibraRow(
                     ) {
                         if (nested == null) thumbnail()
                         else CompositionLocalProvider(LocalVibraRowShapes provides nested, content = thumbnail)
+                        if (isActive) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(VibraDimens.RowThumbnail)
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VibraNowPlayingEqualizer(
+                                    isPlaying = effectiveIsPlaying,
+                                    color = activeAccentColor,
+                                    size = 16.dp,
+                                )
+                            }
+                        }
                     }
 
                     Column(

@@ -47,7 +47,7 @@
       // Wait for vmFunctions to be populated (async callback)
       return new Promise(function (resolve, reject) {
         var attempts = 0;
-        var maxAttempts = 10000; // 10 seconds at 1ms intervals
+        var maxAttempts = 4500; // 4.5 seconds at 1ms intervals
         var checkInterval = setInterval(function () {
           if (bgVmFunctions && bgVmFunctions.asyncSnapshotFunction) {
             clearInterval(checkInterval);
@@ -74,9 +74,23 @@
           return reject(new Error('[BotGuardClient]: Async snapshot function not found'));
         }
 
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (!settled) {
+            settled = true;
+            reject(new Error('[BotGuardClient]: Snapshot timed out'));
+          }
+        }, 4500);
+
         try {
           botguard.vmFunctions.asyncSnapshotFunction(
-            function (response) { resolve(response); },
+            function (response) {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve(response);
+              }
+            },
             [
               args.contentBinding,
               args.signedTimestamp,
@@ -85,7 +99,11 @@
             ]
           );
         } catch (e) {
-          reject(new Error('[BotGuardClient]: Snapshot failed: ' + e.message));
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error('[BotGuardClient]: Snapshot failed: ' + e.message));
+          }
         }
       });
     }

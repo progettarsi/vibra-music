@@ -22,6 +22,7 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.models.getItems
 import moe.rukamori.archivetune.innertube.models.oddElements
+import moe.rukamori.archivetune.innertube.utils.parseTime
 
 enum class ArtistSectionLayout {
     LIST,
@@ -153,7 +154,7 @@ data class ArtistPage(
                                 id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return@let null,
                             )
                         },
-                duration = null,
+                duration = findDuration(renderer),
                 thumbnail = thumbnail.normalizedUrl,
                 thumbnailWidth = thumbnail.width,
                 thumbnailHeight = thumbnail.height,
@@ -163,6 +164,20 @@ data class ArtistPage(
                     } != null,
                 endpoint = watchEndpoint,
             )
+        }
+
+        private fun findDuration(renderer: MusicResponsiveListItemRenderer): Int? {
+            renderer.fixedColumns?.forEach { column ->
+                column.musicResponsiveListItemFlexColumnRenderer.text?.runs?.forEach { run ->
+                    run.text.parseTime()?.let { return it }
+                }
+            }
+            renderer.flexColumns.forEach { column ->
+                column.musicResponsiveListItemFlexColumnRenderer.text?.runs?.forEach { run ->
+                    run.text.parseTime()?.let { return it }
+                }
+            }
+            return null
         }
 
         private fun fromMusicTwoRowItemRenderer(renderer: MusicTwoRowItemRenderer): YTItem? {

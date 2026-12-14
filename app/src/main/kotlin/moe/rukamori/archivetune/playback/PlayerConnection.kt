@@ -181,6 +181,19 @@ class PlayerConnection(
     val playbackAttempt = service.playbackAttempts.state
     val waitingForNetworkConnection = service.waitingForNetworkConnection
     val queueRestoreCompleted = service.queueRestoreCompleted
+    val activePlaybackQuality = service.activePlaybackQuality
+
+    private val _isResolvingOrBuffering =
+        MutableStateFlow(
+            computeResolvingOrBuffering(
+                playbackState = player.playbackState,
+                attemptIsLoading = service.playbackAttempts.state.value.isLoading,
+                waitingForNetwork = service.waitingForNetworkConnection.value,
+                playWhenReady = player.playWhenReady,
+            ),
+        )
+    /** Explicit UI state active during InnerTube stream resolution, recovery or initial buffering, separate from [playWhenReady]. */
+    val isResolvingOrBuffering = _isResolvingOrBuffering.asStateFlow()
 
     init {
         // Vibra: attach listener only after all StateFlow properties above are initialized.
@@ -191,6 +204,23 @@ class PlayerConnection(
                 playbackAttempt.collectLatest { attempt ->
                     error.value = attempt.error?.let { it.exception ?: PlaybackException(it.message, null, it.code) }
                 }
+            },
+        )
+        session.track(
+            scope.launch {
+                kotlinx.coroutines.flow.combine(
+                    playbackState,
+                    playbackAttempt,
+                    waitingForNetworkConnection,
+                    playWhenReady,
+                ) { state, attempt, waitingNet, wantPlay ->
+                    computeResolvingOrBuffering(
+                        playbackState = state,
+                        attemptIsLoading = attempt.isLoading,
+                        waitingForNetwork = waitingNet,
+                        playWhenReady = wantPlay,
+                    )
+                }.collect { _isResolvingOrBuffering.value = it }
             },
         )
 
@@ -218,6 +248,29 @@ class PlayerConnection(
                         val cover = app.vibra.player.SongCovers.coverFor(current)
                         if (cover != null && mediaMetadata.value?.id == current.id) {
                             _resolvedMediaMetadata.value = current.copy(thumbnailUrl = cover)
+                        }
+                    }
+                    // Also reactively observe album cover upgrades in MetadataEnrichmentRegistry (O(1)).
+                    if (current != null) {
+                        val albumKey = current.album?.id?.takeIf { it.isNotBlank() }?.let { app.vibra.metadata.MetadataNormalization.albumEntityKey(it) }
+                        val albumAlias =
+                            current.album?.title?.takeIf { it.isNotBlank() }?.let { albumTitle ->
+                                app.vibra.metadata.MetadataNormalization.albumLookupAlias(
+                                    current.artists.firstOrNull()?.name.orEmpty(),
+                                    albumTitle,
+                                )
+                            }
+                        if (albumKey != null || albumAlias != null) {
+                            service.metadataEnrichmentRegistry
+                                .observeImageUrl(albumKey, albumAlias)
+                                .collect { enrichedUrl ->
+                                    if (!enrichedUrl.isNullOrBlank() && mediaMetadata.value?.id == current.id) {
+                                        val latest = _resolvedMediaMetadata.value ?: current
+                                        if (latest.thumbnailUrl != enrichedUrl) {
+                                            _resolvedMediaMetadata.value = latest.copy(thumbnailUrl = enrichedUrl)
+                                        }
+                                    }
+                                }
                         }
                     }
                 }
@@ -252,7 +305,25 @@ class PlayerConnection(
     }
 
     private fun applyCachedSongCover(metadata: MediaMetadata?): MediaMetadata? {
-        if (metadata == null || !metadata.isMusicVideo) return metadata
+        if (metadata == null) return null
+        val albumKey = metadata.album?.id?.takeIf { it.isNotBlank() }?.let { app.vibra.metadata.MetadataNormalization.albumEntityKey(it) }
+        val albumAlias =
+            metadata.album?.title?.takeIf { it.isNotBlank() }?.let { albumTitle ->
+                app.vibra.metadata.MetadataNormalization.albumLookupAlias(
+                    metadata.artists.firstOrNull()?.name.orEmpty(),
+                    albumTitle,
+                )
+            }
+        val enrichedAlbumCover =
+            if (albumKey != null || albumAlias != null) {
+                service.metadataEnrichmentRegistry.peekImageUrl(albumKey, albumAlias)
+            } else {
+                null
+            }
+        if (!enrichedAlbumCover.isNullOrBlank()) {
+            return metadata.copy(thumbnailUrl = enrichedAlbumCover)
+        }
+        if (!metadata.isMusicVideo) return metadata
         val cached = app.vibra.player.SongCovers.cached(metadata.id) ?: return metadata
         return metadata.copy(thumbnailUrl = cached)
     }
@@ -367,16 +438,18 @@ class PlayerConnection(
     fun toggleLike() = session.runIfActive { service.toggleLike() }
 
     // Vibra: guarded helpers so UI actions during brief background→foreground rebind never touch a released player.
-    fun togglePlayPause() = session.runIfActive { player.togglePlayPause() }
+    fun togglePlayPause() = session.runIfActive { service.togglePlayPauseWithMicroFade() }
 
     fun seekTo(positionMs: Long) = session.runIfActive { player.seekTo(positionMs) }
 
     fun skipBySwipe(forward: Boolean) =
         session.runIfActive {
-            player.run {
-                if (forward) seekToNextMediaItem() else seekToPreviousMediaItem()
-                prepare()
-                playWhenReady = true
+            service.skipTrackWithMicroFade {
+                player.run {
+                    if (forward) seekToNextMediaItem() else seekToPreviousMediaItem()
+                    prepare()
+                    playWhenReady = true
+                }
             }
         }
 
@@ -402,17 +475,28 @@ class PlayerConnection(
 
     fun seekToNext() =
         session.runIfActive {
-            player.seekToNext()
-            player.prepare()
-            player.playWhenReady = true
+            service.skipTrackWithMicroFade {
+                player.seekToNext()
+                player.prepare()
+                player.playWhenReady = true
+            }
         }
 
     fun seekToPrevious() =
         session.runIfActive {
-            player.seekToPrevious()
-            player.prepare()
-            player.playWhenReady = true
+            service.skipTrackWithMicroFade {
+                player.seekToPrevious()
+                player.prepare()
+                player.playWhenReady = true
+            }
         }
+
+    private fun computeResolvingOrBuffering(
+        playbackState: Int,
+        attemptIsLoading: Boolean,
+        waitingForNetwork: Boolean,
+        playWhenReady: Boolean,
+    ): Boolean = (playbackState == Player.STATE_BUFFERING || attemptIsLoading || waitingForNetwork) && playWhenReady
 
     override fun onPlaybackStateChanged(state: Int) {
         playbackState.value = state

@@ -5,6 +5,7 @@
 package app.vibra.spotify
 
 import moe.rukamori.archivetune.spotify.SpotifyMapper
+import moe.rukamori.archivetune.spotify.SpotifyTrackScorer
 import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
 import moe.rukamori.archivetune.spotify.models.SpotifyArtist
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
@@ -18,8 +19,8 @@ import kotlin.math.min
  * [SpotifyOutboxDrainer]. Kept free of Android/Room framework types for deterministic unit tests.
  */
 object SpotifyLibraryFusion {
-    const val INBOUND_TRACK_THRESHOLD = 0.60
-    const val OUTBOUND_TRACK_THRESHOLD = 0.65
+    const val INBOUND_TRACK_THRESHOLD = SpotifyTrackScorer.SONG_MIN_THRESHOLD
+    const val OUTBOUND_TRACK_THRESHOLD = SpotifyTrackScorer.OUTBOUND_MIN_THRESHOLD
     const val ALBUM_FUSION_THRESHOLD = 0.78
     const val ARTIST_FUSION_THRESHOLD = 0.90
 
@@ -112,6 +113,23 @@ object SpotifyLibraryFusion {
         freshCount: Int,
     ): Boolean = previousCount >= NON_EMPTY_GUARD_MIN_PREV && freshCount == 0
 
+    /**
+     * Dedicated circuit breaker for Spotify's playlist list (`syncPlaylists`), where users
+     * frequently own fewer than 10–25 playlists so the Liked Songs thresholds are too loose:
+     * - Always blocks wiping ALL active playlists on a sudden empty remote response (`prevActiveCount > 0 && freshCount == 0`).
+     * - Blocks suspicious >50% truncation sweeps once the user has at least 5 active Spotify playlists.
+     */
+    fun isSuspiciousPlaylistListRemoval(
+        prevActiveCount: Int,
+        freshCount: Int,
+        removableCount: Int,
+    ): Boolean {
+        if (prevActiveCount <= 0) return false
+        if (freshCount <= 0) return true
+        if (removableCount <= 0) return false
+        return prevActiveCount >= 5 && removableCount >= 3 && removableCount * 2 > prevActiveCount
+    }
+
     /** Matches an incoming Spotify track against already-stored Room songs before hitting YouTube search. */
     fun findLocalSongMatch(
         track: SpotifyTrack,
@@ -119,24 +137,30 @@ object SpotifyLibraryFusion {
         minScore: Double = INBOUND_TRACK_THRESHOLD,
     ): MatchResult? {
         if (candidates.isEmpty() || track.name.isBlank()) return null
-        val precomputed =
-            SpotifyMapper.precompute(
+        val expected =
+            SpotifyTrackScorer.TrackSpec(
                 title = track.name,
-                artist = track.artists.joinToString(" ") { it.name },
+                artists = track.artists.map { it.name }.filter { it.isNotBlank() },
+                album = track.album?.name?.takeIf { it.isNotBlank() },
                 durationMs = track.durationMs,
+                isrc = track.isrc,
             )
         var bestId: String? = null
         var bestScore = -1.0
         for (candidate in candidates) {
-            val score =
-                SpotifyMapper.matchScorePrecomputed(
-                    precomputed = precomputed,
-                    candidateTitle = candidate.title,
-                    candidateArtist = candidate.artist,
-                    candidateDurationSec = candidate.durationSec,
+            val eval =
+                SpotifyTrackScorer.evaluate(
+                    expected = expected,
+                    candidate =
+                        SpotifyTrackScorer.CandidateSpec(
+                            title = candidate.title,
+                            artists = listOf(candidate.artist).filter { it.isNotBlank() },
+                            durationSec = candidate.durationSec,
+                        ),
+                    minThreshold = minScore,
                 )
-            if (score > bestScore) {
-                bestScore = score
+            if (eval.accepted && eval.score > bestScore) {
+                bestScore = eval.score
                 bestId = candidate.id
                 if (bestScore >= SpotifyMapper.earlyExitThreshold()) break
             }
@@ -144,31 +168,44 @@ object SpotifyLibraryFusion {
         return if (bestId != null && bestScore >= minScore) MatchResult(bestId, bestScore) else null
     }
 
-    /** Matches a Vibra/YouTube track against Spotify search candidates for outbound pushback. */
+    /** Matches a Vibra/YouTube track against Spotify search candidates for outbound pushback (anti-cover gated). */
     fun findSpotifyTrackMatch(
         localTitle: String,
         localArtist: String,
         localDurationSec: Int?,
         candidates: List<SpotifyTrack>,
         minScore: Double = OUTBOUND_TRACK_THRESHOLD,
+        localArtists: List<String> = listOf(localArtist).filter { it.isNotBlank() },
+        localAlbum: String? = null,
     ): MatchResult? {
         if (candidates.isEmpty() || localTitle.isBlank()) return null
         val durationMs = (localDurationSec ?: 0).coerceAtLeast(0) * 1000
-        val precomputed = SpotifyMapper.precompute(localTitle, localArtist, durationMs)
+        val expected =
+            SpotifyTrackScorer.TrackSpec(
+                title = localTitle,
+                artists = localArtists,
+                album = localAlbum?.takeIf { it.isNotBlank() },
+                durationMs = durationMs,
+            )
         var bestId: String? = null
         var bestScore = -1.0
         for (candidate in candidates) {
             if (candidate.id.isBlank() || candidate.isLocal) continue
             val candidateDurationSec = if (candidate.durationMs > 0) candidate.durationMs / 1000 else null
-            val score =
-                SpotifyMapper.matchScorePrecomputed(
-                    precomputed = precomputed,
-                    candidateTitle = candidate.name,
-                    candidateArtist = candidate.artists.joinToString(" ") { it.name },
-                    candidateDurationSec = candidateDurationSec,
+            val eval =
+                SpotifyTrackScorer.evaluate(
+                    expected = expected,
+                    candidate =
+                        SpotifyTrackScorer.CandidateSpec(
+                            title = candidate.name,
+                            artists = candidate.artists.map { it.name }.filter { it.isNotBlank() },
+                            album = candidate.album?.name,
+                            durationSec = candidateDurationSec,
+                        ),
+                    minThreshold = minScore,
                 )
-            if (score > bestScore) {
-                bestScore = score
+            if (eval.accepted && eval.score > bestScore) {
+                bestScore = eval.score
                 bestId = candidate.id
                 if (bestScore >= SpotifyMapper.earlyExitThreshold()) break
             }

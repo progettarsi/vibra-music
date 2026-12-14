@@ -153,12 +153,28 @@ private fun moe.rukamori.archivetune.innertube.models.Runs.textOrNull(): String?
 private fun List<Run>.toPodcastArtist(): Artist? {
     val show = firstOrNull { it.navigationEndpoint?.browseEndpoint?.isPodcastShowEndpoint == true }
     if (show != null) return Artist(name = show.text, id = show.navigationEndpoint?.browseEndpoint?.browseId)
-    return firstNotNullOfOrNull { run ->
-        run.navigationEndpoint
-            ?.browseEndpoint
-            ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
-            ?.let { Artist(name = run.text, id = it.browseId) }
-    }
+    val linked =
+        firstNotNullOfOrNull { run ->
+            run.navigationEndpoint
+                ?.browseEndpoint
+                ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
+                ?.let { Artist(name = run.text, id = it.browseId) }
+        }
+    if (linked != null) return linked
+    // Fallback for YouTube Music episode subtitles where the show name run carries no navigationEndpoint.
+    val unlinkedCandidates =
+        mapNotNull { run ->
+            val text = run.text.trim()
+            text.takeIf {
+                it.isNotBlank() &&
+                    it.any(Char::isLetter) &&
+                    it.parseTime() == null &&
+                    !it.equals("Episode", ignoreCase = true) &&
+                    !it.equals("Podcast", ignoreCase = true) &&
+                    !it.equals("Episodio", ignoreCase = true)
+            }
+        }
+    return unlinkedCandidates.lastOrNull()?.let { Artist(name = it, id = null) }
 }
 
 private fun List<Run>.episodeDateText(podcastName: String?): String? =

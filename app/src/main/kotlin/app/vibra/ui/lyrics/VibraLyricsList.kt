@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.invisibleToUser
@@ -59,10 +61,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.LyricsMinimumDurationScale
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -74,7 +78,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.R
 
 /*
@@ -116,6 +120,11 @@ internal fun VibraLyricsList(
     modifier: Modifier = Modifier,
     entrance: LyricsEntrance? = null,
     openProgress: () -> Float = { 1f },
+    topInset: Dp = 0.dp,
+    horizontalPadding: Dp = 0.dp,
+    topEdgeHeight: Dp = 96.dp,
+    bottomEdgeHeight: Dp = 148.dp,
+    onEdgeFractionsChange: ((top: Float, bottom: Float) -> Unit)? = null,
 ) {
     val lines = lyrics.lines
     val hasDuet =
@@ -137,15 +146,60 @@ internal fun VibraLyricsList(
     val listState = remember(lines) { LazyListState() }
     val specs =
         FollowSpecs(
-            rise = Liquid.spatial(),
-            settle = Liquid.container(),
-            fade = Liquid.effects(),
-            focus = Liquid.container(),
-            cascade = !LocalAnimationsDisabled.current,
+            rise = Liquid.lyricsSpatial(),
+            settle = Liquid.container(minimumDurationScale = LyricsMinimumDurationScale),
+            fade = Liquid.lyricsEffects(),
+            focus = Liquid.container(minimumDurationScale = LyricsMinimumDurationScale),
+            cascade = !rememberReducedMotion(),
         )
+    val density = LocalDensity.current
+    val topInsetPx = with(density) { topInset.toPx() }
+    val topEdgePx = with(density) { topEdgeHeight.toPx() }
+    val bottomEdgePx = with(density) { bottomEdgeHeight.toPx() }
+    val edgeRampPx = with(density) { 28.dp.toPx() }
     val selecting = selectedIndices.isNotEmpty()
     val latestSelecting = rememberUpdatedState(selecting)
-    SideEffect { follow.specs = specs }
+    SideEffect {
+        follow.specs = specs
+        follow.centerBiasPx = topInsetPx * 0.5f
+    }
+
+    val latestOnEdgeFractionsChange = rememberUpdatedState(onEdgeFractionsChange)
+    val edgeFractionsState =
+        remember(listState, topEdgePx, bottomEdgePx, edgeRampPx) {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val items = info.visibleItemsInfo
+                if (items.isEmpty() || info.viewportSize.height <= 0) {
+                    return@derivedStateOf 0f to 0f
+                }
+                val viewportH = info.viewportSize.height.toFloat()
+                val first = items.first()
+                val topFrac =
+                    if (first.index > 0) {
+                        1f
+                    } else {
+                        val firstTop = (first.offset - info.viewportStartOffset).toFloat()
+                        val effectiveTopEnd = minOf(topEdgePx, viewportH * 0.45f)
+                        ((effectiveTopEnd - firstTop) / edgeRampPx).coerceIn(0f, 1f)
+                    }
+                val last = items.last()
+                val bottomFrac =
+                    if (last.index < info.totalItemsCount - 1) {
+                        1f
+                    } else {
+                        val lastBottom = (last.offset - info.viewportStartOffset + last.size).toFloat()
+                        val fadeZoneStart = viewportH - minOf(bottomEdgePx, viewportH * 0.48f)
+                        ((lastBottom - fadeZoneStart) / edgeRampPx).coerceIn(0f, 1f)
+                    }
+                topFrac to bottomFrac
+            }
+        }
+    LaunchedEffect(edgeFractionsState) {
+        snapshotFlow { edgeFractionsState.value }.collect { (top, bottom) ->
+            latestOnEdgeFractionsChange.value?.invoke(top, bottom)
+        }
+    }
 
     LaunchedEffect(follow, selecting) {
         if (selecting) follow.startBrowsing() else follow.stopBrowsing()
@@ -199,11 +253,20 @@ internal fun VibraLyricsList(
             }
         }
         val half = maxHeight / 2
+        val topPad = maxOf(half + topInset / 2, topInset + 32.dp)
+        val bottomPad = maxOf(half, 128.dp)
         LazyColumn(
             state = listState,
             userScrollEnabled = !waitingForRows,
-            // Half the height at both ends: the first and the last line can rest in the middle.
-            contentPadding = PaddingValues(top = half, bottom = half),
+            // Half the height at both ends: the first and the last line can rest in the readable middle
+            // and scroll completely clear of both top & bottom scroll blurs and the share overlay.
+            contentPadding =
+                PaddingValues(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = topPad,
+                    bottom = bottomPad,
+                ),
             modifier =
                 Modifier
                     .fillMaxSize()
@@ -262,12 +325,12 @@ private fun LyricLine(
         animateFloatAsState(
             targetValue = if (active) 1f else 0f,
             // Sung words fade back down more slowly than a line lights up.
-            animationSpec = if (active) Liquid.effects() else Liquid.effects(LiquidSpeed.Slow),
+            animationSpec = if (active) Liquid.lyricsEffects() else Liquid.lyricsEffects(LiquidSpeed.Slow),
             label = "lyricLit",
         )
-    val dim = animateFloatAsState(lineDim(distance), Liquid.effects(), label = "lyricDim")
-    val blur = animateFloatAsState(lineBlurDp(distance), Liquid.effects(), label = "lyricBlur")
-    val scale = animateFloatAsState(if (active) 1f else InactiveScale, Liquid.spatial(), label = "lyricScale")
+    val dim = animateFloatAsState(lineDim(distance), Liquid.lyricsEffects(), label = "lyricDim")
+    val blur = animateFloatAsState(lineBlurDp(distance), Liquid.lyricsEffects(), label = "lyricBlur")
+    val scale = animateFloatAsState(if (active) 1f else InactiveScale, Liquid.lyricsSpatial(), label = "lyricScale")
     // What is not lit: the depth dimming, evened out while the reader browses.
     val base = { if (selected) 1f else lerp(dim.value, BrowseDim, follow.focus.value) }
     val glow = { lerp(base(), 1f, lit.value) }
@@ -284,6 +347,7 @@ private fun LyricLine(
                 // Single RenderNode per row: translation applies after pivot scaling, and
                 // lyricBlurEffect returns the same cached RenderEffect instance while resting.
                 .graphicsLayer {
+                    clip = false
                     // Progressive entrance from active verse -> immediate next verse -> outward.
                     // Uses live `deltaFromActive`, so mid-animation verse transitions stay seamless.
                     val open = openProgress().coerceIn(0f, 1f)

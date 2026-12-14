@@ -40,14 +40,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.VibraPressScale
+import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 
 /**
  * 40 dp stadium filter chip (Figma Chip):
@@ -61,15 +67,13 @@ fun VibraChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     useRealBlur: Boolean = false,
+    blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
+    enabled: Boolean = true,
+    useTickHaptic: Boolean = false,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "chipScale",
-    )
     val selectedProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = VibraMotion.screen(),
@@ -80,13 +84,13 @@ fun VibraChip(
         animationSpec = VibraMotion.screen(),
         label = "chipText",
     )
-    val glassTint = if (pressed) VibraNoir.TappedSurface else VibraNoir.Surface
+    val glassTint = if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
     val strokeAlpha = (1f - selectedProgress).coerceIn(0f, 1f)
     val baseSurfaceMod =
         if (useRealBlur) {
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
+                blurRadius = blurRadius,
                 tint = glassTint,
                 strokeColor = Color.Transparent,
                 enabled = useRealBlur && selectedProgress < 0.995f,
@@ -120,17 +124,21 @@ fun VibraChip(
         modifier =
             modifier
                 .heightIn(min = VibraDimens.ChipHeight)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.then(surfaceMod)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Tab,
-                    onClick = {
-                        haptics.press()
-                        onClick()
+                .vibraPressScale(pressed && enabled, VibraPressScale.Card)
+                .then(surfaceMod)
+                .then(
+                    if (enabled) {
+                        Modifier.clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                if (useTickHaptic) haptics.tick() else haptics.press()
+                                onClick()
+                            },
+                        )
+                    } else {
+                        Modifier
                     },
                 ).padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
@@ -315,6 +323,7 @@ fun VibraSectionHeader(
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null,
 ) {
+    val colors = VibraTheme.colors
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -323,16 +332,19 @@ fun VibraSectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall,
-            color = VibraNoir.Accent,
+            color = colors.accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier =
+                Modifier
+                    .weight(1f, fill = false)
+                    .semantics { heading() },
         )
         if (actionLabel != null && onActionClick != null) {
             Text(
                 text = actionLabel,
                 style = MaterialTheme.typography.bodySmall,
-                color = VibraNoir.Muted,
+                color = colors.muted,
                 modifier =
                     Modifier
                         .clip(CircleShape)

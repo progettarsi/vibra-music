@@ -233,9 +233,12 @@ internal fun StatsWrappedExportDialog(
 
     val artwork: @Composable (Modifier) -> Unit = { modifier ->
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-            val targetWidth = minOf(maxWidth, maxHeight * WrappedCardAspectRatio, 260.dp)
+            val safeW = (maxWidth - 32.dp).coerceAtLeast(120.dp)
+            val safeH = (maxHeight - 32.dp).coerceAtLeast(120.dp)
+            val targetWidth = minOf(safeW, safeH * WrappedCardAspectRatio, 260.dp)
             val width by animateDpAsState(targetWidth, Liquid.spatial(), label = "wrapped card width")
             val height by animateDpAsState(targetWidth / WrappedCardAspectRatio, Liquid.spatial(), label = "wrapped card height")
+            val previewShape = LocalVibraRadii.current.fieldShape
             val bitmap =
                 when (cardState) {
                     is WrappedPreviewState.Ready -> cardState.bitmap
@@ -251,7 +254,8 @@ internal fun StatsWrappedExportDialog(
                         modifier =
                             Modifier
                                 .size(width, height)
-                                .shadow(14.dp, LocalVibraRadii.current.fieldShape, clip = true),
+                                .shadow(14.dp, previewShape, clip = false)
+                                .clip(previewShape),
                     )
                 cardState == WrappedPreviewState.Loading ->
                     CircularProgressIndicator(Modifier.size(28.dp))

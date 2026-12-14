@@ -87,7 +87,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -143,7 +143,7 @@ fun HistoryScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val animationsDisabled = LocalAnimationsDisabled.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
@@ -360,7 +360,7 @@ fun HistoryScreen(
                                 }
                         },
                         onStartSelection = { eventId ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptic.longPress()
                             if (eventId !in selectedEventIdSet) {
                                 selectedEventIds = selectedEventIds + eventId
                             }
@@ -707,7 +707,11 @@ private fun LocalHistoryFeed(
                         lastIndex = songsForDate.lastIndex,
                         isSelected = event.event.id in selectedEventIds,
                         isActive = isActive,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     ) { containerColor ->
                         SongListItem(
                             song = event.song,
@@ -865,7 +869,11 @@ private fun RemoteHistoryFeed(
                                 index = index,
                                 lastIndex = section.songs.lastIndex,
                                 isActive = isActive,
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                             ) { containerColor ->
                                 YouTubeListItem(
                                     item = song,
@@ -1037,18 +1045,24 @@ private fun HistorySongGroupItem(
         when {
             isActive -> MaterialTheme.colorScheme.secondaryContainer
             isSelected -> MaterialTheme.colorScheme.surfaceContainerHighest
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> Color.Transparent
+        }
+    val swipeBgColor =
+        if (containerColor == Color.Transparent) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            containerColor
         }
 
     Surface(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                .padding(horizontal = 12.dp),
         shape = shape,
         color = containerColor,
     ) {
-        content(containerColor)
+        content(swipeBgColor)
     }
 }
 

@@ -9,8 +9,7 @@ import android.content.Context
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import app.vibra.ui.motion.VibraMotion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +48,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.playback.ChunkedDataSource
@@ -89,11 +88,14 @@ fun rememberArtworkVideoStream(
     metadata: MediaMetadata,
     enabled: Boolean,
     request: (mediaId: String) -> Unit,
+    allowFallbackRequest: Boolean = true,
 ): ArtworkVideoStream? {
-    if (!metadata.isMusicVideo || !enabled) return null
+    val supportsVideo = metadata.isMusicVideo || metadata.isPodcast
+    if (!supportsVideo || !enabled) return null
     val stream by remember(metadata.id) { ArtworkVideoStreams.stream(metadata.id) }.collectAsStateWithLifecycle(null)
     val current by rememberUpdatedState(stream)
-    LaunchedEffect(metadata.id) {
+    LaunchedEffect(metadata.id, allowFallbackRequest) {
+        if (!allowFallbackRequest) return@LaunchedEffect
         delay(RequestDelayMillis)
         if (current == null) request(metadata.id)
     }
@@ -196,8 +198,11 @@ internal class ArtworkVideoPlayback(
     }
 
     fun release() {
-        player?.release()
+        val existing = player
         player = null
+        hasFrame = false
+        seeking = false
+        existing?.release()
     }
 
     /**
@@ -263,15 +268,19 @@ internal class ArtworkVideoPlayback(
                 addListener(
                     object : Player.Listener {
                         override fun onRenderedFirstFrame() {
+                            if (player !== this@apply || failed) return
                             hasFrame = true
                         }
 
                         override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (player !== this@apply) return
                             nudge.trySend(Unit)
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
+                            if (player !== this@apply) return
                             failed = true
+                            hasFrame = false
                             ArtworkVideoStreams.markFailed(stream.mediaId)
                         }
                     },
@@ -297,16 +306,38 @@ internal fun ArtworkVideoSurface(
     modifier: Modifier = Modifier,
     source: (ArtworkVideoStream) -> MediaSource = ::mediaSource,
     prepareWhen: () -> Boolean = active,
+    displayed: Boolean = true,
+    onLoading: () -> Unit = {},
+    onFirstFrame: () -> Unit = {},
+    onFailed: () -> Unit = {},
+    onParked: () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
     val playback = remember(stream) { ArtworkVideoPlayback(context, stream, source) }
-    DisposableEffect(playback) { onDispose(playback::release) }
+    val latestOnLoading by rememberUpdatedState(onLoading)
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
+    val latestOnFailed by rememberUpdatedState(onFailed)
+    val latestOnParked by rememberUpdatedState(onParked)
+    DisposableEffect(playback) {
+        onDispose {
+            playback.release()
+            latestOnParked()
+        }
+    }
     // The layer stays the same while it turns from current to fading: read the latest rule.
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
     LaunchedEffect(playback, master) { playback.follow(master, { currentActive() }, { currentPrepare() }) }
-    val shown = playback.hasFrame && !playback.failed
+    LaunchedEffect(playback, playback.player, playback.hasFrame, playback.failed) {
+        when {
+            playback.failed -> latestOnFailed()
+            playback.hasFrame -> latestOnFirstFrame()
+            playback.player != null -> latestOnLoading()
+            else -> latestOnParked()
+        }
+    }
+    val shown = displayed && playback.hasFrame && !playback.failed
     if (current != null) {
         DisposableEffect(current, playback, shown) {
             if (shown) current.playback = playback
@@ -314,14 +345,14 @@ internal fun ArtworkVideoSurface(
         }
     }
     // The cover dissolves into the video once its first frame is on the surface.
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     LaunchedEffect(playback, shown) {
         val target = if (shown) 1f else 0f
         if (animationsDisabled || (shown && currentVisibility() <= 0.001f)) {
             // Un frame pronto prima di metà apertura attende dietro la stessa curva del foglio.
             playback.reveal.snapTo(target)
         } else {
-            playback.reveal.animateTo(target, tween(RevealMillis, easing = FastOutSlowInEasing))
+            playback.reveal.animateTo(target, VibraMotion.dissolveSpec(reducedMotion = false))
         }
     }
     val video = playback.player ?: return

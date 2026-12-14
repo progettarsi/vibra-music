@@ -11,10 +11,28 @@ package moe.rukamori.archivetune.utils.potoken
  * Thrown when BotGuard PoToken generation fails in a recoverable way
  * (e.g. timeout, network error). Callers should fall back to unauthenticated playback.
  */
-class PoTokenException(
+open class PoTokenException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause)
+
+/**
+ * Thrown when the WebView renderer process hosting BotGuard crashed or was killed by the OS
+ * (typically after prolonged backgrounding).
+ */
+class BotGuardRenderProcessGoneException(
+    val didCrash: Boolean,
+    message: String = "WebView renderer process gone (didCrash=$didCrash)",
+) : PoTokenException(message)
+
+/**
+ * Thrown immediately while BotGuard is in failure cooldown so subsequent skips/retries fall back
+ * in 0 ms instead of stalling behind repeated WebView timeouts.
+ */
+class BotGuardCooldownException(
+    val remainingCooldownMs: Long,
+    message: String = "BotGuard is in failure cooldown (${remainingCooldownMs}ms remaining)",
+) : PoTokenException(message)
 
 /**
  * Thrown when the system WebView is fundamentally broken (e.g. throws JavaScript SyntaxErrors).

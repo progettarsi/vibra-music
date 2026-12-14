@@ -559,6 +559,113 @@ class DualDeckPlayer(
         handleCanonicalPlaylistMutation(wasEmpty = false)
     }
 
+    /**
+     * Re-creates only the active deck's physical MediaSource at [positionMs] while leaving
+     * canonical queue, index, shuffle, repeat, and MediaSession metadata completely intact.
+     * Used for instant rollback after a fatal active-deck error without firing spurious transitions.
+     */
+    fun hotSwapCurrentItemAt(
+        positionMs: Long,
+        playWhenReady: Boolean = true,
+    ): Boolean {
+        if (released || canonicalItems.isEmpty() || canonicalIndex !in canonicalItems.indices) return false
+        val safePosition = positionMs.coerceAtLeast(0L)
+        val physicalItems = buildPhysicalItemsFor(canonicalIndex)
+        if (physicalItems.isEmpty()) return false
+        suppressEvents(activeDeckIndex) {
+            activeDeck.setMediaItems(physicalItems, 0, safePosition)
+            activeDeck.prepare()
+            activeDeck.playWhenReady = playWhenReady
+        }
+        return true
+    }
+
+    /**
+     * Prepares the muted [standbyDeck] with the current canonical item at [cuePositionMs] while
+     * [activeDeck] continues playing uninterrupted (zero-stop pre-buffered quality hot-swap).
+     * Requires [DualDeckPhase.IDLE_SINGLE] so active crossfade/AutoDJ transitions are never disturbed.
+     */
+    fun prepareStandbyForQualityHotSwap(cuePositionMs: Long): Boolean {
+        if (released || phase != DualDeckPhase.IDLE_SINGLE) return false
+        if (canonicalItems.isEmpty() || canonicalIndex !in canonicalItems.indices) return false
+        val currentItem = canonicalItems[canonicalIndex]
+        val standbyIdx = standbyDeckIndex
+        val standby = decks[standbyIdx]
+        statsAuthorizedForDeck[standbyIdx] = false
+        deckMixGains[standbyIdx] = 0f
+        deckDjRatios[standbyIdx] = 1f
+        suppressEvents(standbyIdx) {
+            standby.playWhenReady = false
+            standby.repeatMode =
+                if (canonicalRepeatMode == REPEAT_MODE_ONE) REPEAT_MODE_ONE else REPEAT_MODE_OFF
+            standby.pauseAtEndOfMediaItems = false
+            standby.skipSilenceEnabled = effectiveSkipSilence()
+            standby.playbackParameters = userPlaybackParameters
+            standby.volume = 0f
+            standby.setMediaItem(currentItem, cuePositionMs.coerceAtLeast(0L))
+            standby.prepare()
+        }
+        return true
+    }
+
+    /** Starts playback on the muted, pre-buffered [standbyDeck] just before the equal-power crossfade. */
+    fun startStandbyQualityHotSwapPlayback(): Boolean {
+        if (released || phase != DualDeckPhase.IDLE_SINGLE) return false
+        val standbyIdx = standbyDeckIndex
+        val standby = decks[standbyIdx]
+        suppressEvents(standbyIdx) {
+            deckMixGains[standbyIdx] = 0f
+            standby.volume = 0f
+            standby.playWhenReady = desiredPlayWhenReady
+        }
+        return true
+    }
+
+    /**
+     * Atomically promotes the already-playing [standbyDeck] to [activeDeck] after a zero-stop
+     * quality hot-swap crossfade, without emitting any spurious media item transitions.
+     */
+    fun commitPreBufferedQualityHotSwap(): Boolean {
+        if (released || phase != DualDeckPhase.IDLE_SINGLE) return false
+        val oldActiveIdx = activeDeckIndex
+        val newActiveIdx = standbyDeckIndex
+        if (!stateMachine.swapActiveDeckInPlace()) return false
+        val newActive = decks[newActiveIdx]
+        statsAuthorizedForDeck[newActiveIdx] = true
+        statsAuthorizedForDeck[oldActiveIdx] = false
+        suppressEvents(newActiveIdx) {
+            newActive.playWhenReady = desiredPlayWhenReady
+            newActive.pauseAtEndOfMediaItems = false
+            newActive.repeatMode =
+                if (canonicalRepeatMode == REPEAT_MODE_ONE) REPEAT_MODE_ONE else REPEAT_MODE_OFF
+            syncActiveDeckNextItemLocked(newActiveIdx)
+        }
+        deckMixGains[newActiveIdx] = 1f
+        deckMixGains[oldActiveIdx] = 0f
+        deckDjRatios[newActiveIdx] = 1f
+        applyPhysicalPlaybackParameters(newActiveIdx)
+        applyPhysicalVolumes()
+        resetDeckToIdleStandby(oldActiveIdx)
+        val dur = newActive.duration
+        if (dur != C.TIME_UNSET && dur > 0L && dur * 1_000L != cachedActiveDurationUs) {
+            cachedActiveDurationUs = dur * 1_000L
+            rebuildCanonicalTimeline()
+        }
+        onActiveDeckChangedCallback?.invoke(newActiveIdx, newActive)
+        return true
+    }
+
+    /** Silently tears down an aborted/failed quality hot-swap on [standbyDeck] without touching [activeDeck]. */
+    fun abortPreBufferedQualityHotSwap() {
+        if (released || phase != DualDeckPhase.IDLE_SINGLE) return
+        val activeIdx = activeDeckIndex
+        val standbyIdx = standbyDeckIndex
+        resetDeckToIdleStandby(standbyIdx)
+        deckMixGains[activeIdx] = 1f
+        deckMixGains[standbyIdx] = 0f
+        applyPhysicalVolumes()
+    }
+
     override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
         if (released || canonicalItems.isEmpty()) return
         val from = fromIndex.coerceIn(0, canonicalItems.size)

@@ -168,29 +168,120 @@ internal fun computeGraduatedBandPlan(
     }
 
     return listOf(
-        // Band 0 (1/2 res): wide soft entry fade 0.00..0.22, solid to 0.44 (~29% maxRadius).
+        // Band 0 (1/2 res): zero-alpha safety margin 0.00..0.04 prevents bilinear edge bleed at u=0;
+        // extends solid to 0.48 (past Band 1's fadeInEndU=0.42) so Band 1's 1/4-res bilinear texels
+        // are 100% opaque before Band 0 clips off (zero horizontal seam line).
         makeBand(
             index = 0,
             downscale = 2,
             uStart = 0.00f,
-            uEnd = 0.44f,
-            fadeInStartU = 0.00f,
-            fadeInEndU = 0.22f,
+            uEnd = 0.48f,
+            fadeInStartU = 0.04f,
+            fadeInEndU = 0.24f,
             preBlurFraction = 0.25f,
         ),
-        // Band 1 (1/4 res, reuses shared k=4 DownscaledSourceSlot): fades 0.32..0.44 over opaque
+        // Band 1 (1/4 res, reuses shared k=4 DownscaledSourceSlot): fades 0.30..0.42 over opaque
         // Band 0, ramps smoothly to true 100% maxRadius peak at the extreme screen edge u = 1.0.
         makeBand(
             index = 1,
             downscale = 4,
-            uStart = 0.32f,
+            uStart = 0.30f,
             uEnd = 1.00f,
-            fadeInStartU = 0.32f,
-            fadeInEndU = 0.44f,
+            fadeInStartU = 0.30f,
+            fadeInEndU = 0.42f,
             preBlurFraction = 0.28f,
         ),
     )
 }
+
+/**
+ * Single-band (`1/2` res) seamless graduated blur plan for transparent floating overlays
+ * (`fadeOuterEdge = true`, e.g. Queue & Lyrics).
+ *
+ * Eliminates all inter-band `SrcOver` alpha-doubling seams on transparent-background feeds and
+ * enforces strict zero-alpha safety buffers (`u <= 0.05` inner, `u >= 0.93` outer) so bilinear
+ * upscaling reaches exact `0f` well inside the geometric bounds.
+ */
+internal fun computeSingleBandGraduatedPlan(
+    edge: EdgePosition,
+    edgeHeightPx: Int,
+    maxRadiusPx: Float,
+): List<GraduatedBlurBandSpec> {
+    if (edgeHeightPx <= 0 || maxRadiusPx <= 0.5f) return emptyList()
+    val hF = edgeHeightPx.toFloat()
+    val downscale = 2
+    val bandMaxSigmaFull = maxRadiusPx
+    val padPx = ceil(2.2f * bandMaxSigmaFull).toInt().coerceAtLeast(downscale * 2)
+    val captureStartPx: Int
+    val captureEndPx: Int
+    when (edge) {
+        EdgePosition.Top -> {
+            captureStartPx = 0
+            captureEndPx = edgeHeightPx + padPx
+        }
+        EdgePosition.Bottom -> {
+            captureStartPx = -padPx
+            captureEndPx = edgeHeightPx
+        }
+    }
+    val preSigmaScaled = (0.26f * bandMaxSigmaFull / downscale.toFloat()).coerceAtLeast(0.5f)
+    val uOffset: Float
+    val uSlope: Float
+    when (edge) {
+        EdgePosition.Top -> {
+            uOffset = 1f - (captureStartPx.toFloat() / hF)
+            uSlope = -downscale.toFloat() / hF
+        }
+        EdgePosition.Bottom -> {
+            uOffset = captureStartPx.toFloat() / hF
+            uSlope = downscale.toFloat() / hF
+        }
+    }
+    return listOf(
+        GraduatedBlurBandSpec(
+            bandIndex = 0,
+            downscale = downscale,
+            uStart = 0.00f,
+            uEnd = 1.00f,
+            fadeInStartU = 0.05f,
+            fadeInEndU = 0.36f,
+            drawStartPx = 0,
+            drawEndPx = edgeHeightPx,
+            captureStartPx = captureStartPx,
+            captureEndPx = captureEndPx,
+            maxSigmaFullPx = bandMaxSigmaFull,
+            preSigmaScaledPx = preSigmaScaled,
+            uOffset = uOffset,
+            uSlope = uSlope,
+        ),
+    )
+}
+
+/**
+ * Pure JVM-testable alpha envelope matching `GRADUATED_BLUR_V_AGSL`.
+ * Strictly `0f` at both `u = 0f` and (when [fadeOuterEdge]) `u = 1f` with safety margins.
+ */
+internal fun graduatedEdgeAlphaEnvelope(
+    u: Float,
+    fadeInStartU: Float,
+    fadeInEndU: Float,
+    fadeOuterEdge: Boolean,
+): Float {
+    val clamped = u.coerceIn(0f, 1f)
+    fun smooth(edge0: Float, edge1: Float, x: Float): Float {
+        if (edge1 <= edge0) return if (x >= edge1) 1f else 0f
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+    var alpha = smooth(fadeInStartU, fadeInEndU, clamped)
+    if (fadeOuterEdge) {
+        alpha *= (1f - smooth(GRADUATED_OUTER_FADE_START_U, GRADUATED_OUTER_FADE_END_U, clamped))
+    }
+    return if (alpha <= 0.001f) 0f else alpha
+}
+
+internal const val GRADUATED_OUTER_FADE_START_U = 0.66f
+internal const val GRADUATED_OUTER_FADE_END_U = 0.93f
 
 /**
  * 2-band graduated optical blur for [VibraEdgeFade] on API 33+ in [VibraBlurTier.HIGH].
@@ -208,6 +299,7 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
     edge: EdgePosition,
     maxBlurRadius: Dp,
     backgroundColor: Color,
+    fadeOuterEdge: Boolean = false,
 ): Modifier =
     composed {
         val coordsHolder = remember { GraduatedCoordsHolder() }
@@ -249,12 +341,19 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
                 if (w <= 0 || h <= 0) return@drawBehind
 
                 val maxRadiusPx = maxBlurRadius.toPx()
-                val plan = computeGraduatedBandPlan(edge = edge, edgeHeightPx = h, maxRadiusPx = maxRadiusPx)
+                val useSingleBand = fadeOuterEdge || backgroundColor.alpha < 0.99f
+                val plan =
+                    if (useSingleBand) {
+                        computeSingleBandGraduatedPlan(edge = edge, edgeHeightPx = h, maxRadiusPx = maxRadiusPx)
+                    } else {
+                        computeGraduatedBandPlan(edge = edge, edgeHeightPx = h, maxRadiusPx = maxRadiusPx)
+                    }
                 if (plan.isEmpty()) return@drawBehind
 
                 val rel = host.localPositionOf(self, Offset.Zero)
                 val bgArgb = backgroundColor.toArgb()
-                val downscaled4x = layer.getOrBakeDownscaledSourceTexture(downscale = 4, backgroundColor = backgroundColor)
+                val downscaled4x =
+                    if (useSingleBand) null else layer.getOrBakeDownscaledSourceTexture(downscale = 4, backgroundColor = backgroundColor)
 
                 for (i in plan.indices) {
                     val band = plan[i]
@@ -276,6 +375,7 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
                             bgArgb = bgArgb,
                             fullSourceNode = src,
                             downscaled4x = downscaled4x,
+                            fadeOuterEdge = fadeOuterEdge,
                         ) ?: continue
 
                     if (renderNodeHasDisplayList(bandNode)) {
@@ -316,6 +416,7 @@ private class GraduatedBandSlot {
     var cachedEdge: EdgePosition? = null
     var cachedEdgeHeight: Int = -1
     var cachedCaptureStart: Int = Int.MIN_VALUE
+    var cachedFadeOuterEdge: Boolean = false
     var lastRecordedGen: Long = -1L
     var lastRelX: Float = Float.NaN
     var lastRelY: Float = Float.NaN
@@ -334,6 +435,7 @@ private class GraduatedBandSlot {
         cachedEdge = null
         cachedEdgeHeight = -1
         cachedCaptureStart = Int.MIN_VALUE
+        cachedFadeOuterEdge = false
         lastRecordedGen = -1L
         lastRelX = Float.NaN
         lastRelY = Float.NaN
@@ -357,6 +459,7 @@ private class GraduatedEdgeNodeHolder : DiscardableBlurResource {
         bgArgb: Int,
         fullSourceNode: Any,
         downscaled4x: DownscaledSourceTexture?,
+        fadeOuterEdge: Boolean = false,
     ): Any? {
         val slot = bandSlots.getOrNull(band.bandIndex) ?: return null
         val inner =
@@ -375,7 +478,8 @@ private class GraduatedEdgeNodeHolder : DiscardableBlurResource {
                 slot.cachedMaxRadiusQ != maxRadiusQ ||
                 slot.cachedEdge != edge ||
                 slot.cachedEdgeHeight != edgeHeightPx ||
-                slot.cachedCaptureStart != band.captureStartPx
+                slot.cachedCaptureStart != band.captureStartPx ||
+                slot.cachedFadeOuterEdge != fadeOuterEdge
 
         if (effectDirty) {
             val effect =
@@ -384,6 +488,7 @@ private class GraduatedEdgeNodeHolder : DiscardableBlurResource {
                     maxRadiusPx = maxRadiusPx,
                     smallW = smallW,
                     smallH = smallH,
+                    fadeOuterEdge = fadeOuterEdge,
                 )
             inner.setRenderEffect(effect)
             slot.cachedSmallW = smallW
@@ -392,6 +497,7 @@ private class GraduatedEdgeNodeHolder : DiscardableBlurResource {
             slot.cachedEdge = edge
             slot.cachedEdgeHeight = edgeHeightPx
             slot.cachedCaptureStart = band.captureStartPx
+            slot.cachedFadeOuterEdge = fadeOuterEdge
             slot.lastRecordedGen = -1L
         }
 
@@ -454,6 +560,7 @@ private fun buildGraduatedBandEffect(
     maxRadiusPx: Float,
     smallW: Int,
     smallH: Int,
+    fadeOuterEdge: Boolean = false,
 ): AndroidRenderEffect {
     val maxSigmaScaled = maxRadiusPx / band.downscale.toFloat()
     val quantizedPre = VibraNativeBlurCache.quantizePx(band.preSigmaScaledPx)
@@ -478,6 +585,8 @@ private fun buildGraduatedBandEffect(
             setFloatUniform("uSlope", band.uSlope)
             setFloatUniform("uFadeInStart", band.fadeInStartU)
             setFloatUniform("uFadeInEnd", band.fadeInEndU)
+            setFloatUniform("uFadeOutStart", if (fadeOuterEdge) GRADUATED_OUTER_FADE_START_U else 1.0f)
+            setFloatUniform("uFadeOutEnd", if (fadeOuterEdge) GRADUATED_OUTER_FADE_END_U else 1.0f)
         }
 
     val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
@@ -538,12 +647,17 @@ uniform float uOffset;
 uniform float uSlope;
 uniform float uFadeInStart;
 uniform float uFadeInEnd;
+uniform float uFadeOutStart;
+uniform float uFadeOutEnd;
 
 half4 main(float2 fragCoord) {
     float2 minP = float2(0.5);
     float2 maxP = max(uSize - float2(0.5), minP);
     float u = clamp(uOffset + fragCoord.y * uSlope, 0.0, 1.0);
     float alpha = smoothstep(uFadeInStart, uFadeInEnd, u);
+    if (uFadeOutStart < 1.0) {
+        alpha *= (1.0 - smoothstep(uFadeOutStart, uFadeOutEnd, u));
+    }
     if (alpha <= 0.001) {
         return half4(0.0);
     }

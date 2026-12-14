@@ -30,7 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -64,7 +64,7 @@ fun ChartsScreen(
     viewModel: ChartsViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
@@ -198,7 +198,11 @@ fun ChartsScreen(
                                         "Trending" -> stringResource(R.string.trending)
                                         else -> section.title ?: stringResource(R.string.charts)
                                     },
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                             )
                         }
                         item {
@@ -229,7 +233,11 @@ fun ChartsScreen(
                                         Modifier
                                             .fillMaxWidth()
                                             .height(ListItemHeight * 4)
-                                            .animateItem(),
+                                            .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 ) {
                                     items(
                                         items = section.items.filterIsInstance<SongItem>().distinctBy { it.id },
@@ -275,7 +283,7 @@ fun ChartsScreen(
                                                             }
                                                         },
                                                         onLongClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            haptic.longPress()
                                                             menuState.show {
                                                                 YouTubeSongMenu(
                                                                     song = song,
@@ -296,7 +304,11 @@ fun ChartsScreen(
                         item {
                             NavigationTitle(
                                 title = stringResource(R.string.top_music_videos),
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                             )
                         }
                         item {
@@ -305,7 +317,11 @@ fun ChartsScreen(
                                     WindowInsets.systemBars
                                         .only(WindowInsetsSides.Horizontal)
                                         .asPaddingValues(),
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                             ) {
                                 items(
                                     items = topVideosSection.items.filterIsInstance<SongItem>().distinctBy { it.id },
@@ -332,7 +348,7 @@ fun ChartsScreen(
                                                         }
                                                     },
                                                     onLongClick = {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        haptic.longPress()
                                                         menuState.show {
                                                             YouTubeSongMenu(
                                                                 song = video,
@@ -341,7 +357,11 @@ fun ChartsScreen(
                                                             )
                                                         }
                                                     },
-                                                ).animateItem(),
+                                                ).animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                     )
                                 }
                             }

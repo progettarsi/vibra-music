@@ -16,45 +16,38 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,19 +59,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -91,20 +87,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraGlassCard
 import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.VibraLogoMark
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraRadio
 import app.vibra.ui.components.VibraSwitch
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
-import app.vibra.ui.motion.rememberLiquidMorphShape
+import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.rememberReducedMotion
-import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
-import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraShapes
 import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HomeStyle
@@ -112,8 +108,8 @@ import moe.rukamori.archivetune.constants.HomeStyleKey
 import moe.rukamori.archivetune.utils.rememberPreference
 
 /**
- * Noir v2 Onboarding — single continuous stage across:
- * Welcome → Import → [PickArtists] → Permissions → HowItWorks → ChooseHome.
+ * Noir Moderno v2 Onboarding — Option B (5 steps):
+ * 1. Welcome -> 2. Import -> 3. Permissions -> 4. ChooseHome -> 5. HowItWorks + "▶ Let's go" morph.
  */
 @Composable
 fun VibraOnboarding(
@@ -123,12 +119,16 @@ fun VibraOnboarding(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
     onRestoreBackup: () -> Unit = {},
+    onLaunchHome: (startBounds: Rect?, target: OnboardingMorphTarget, homeStyle: HomeStyle) -> Unit = { _, _, _ ->
+        onFinished()
+    },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = rememberVibraHaptics()
     val reducedMotion = rememberReducedMotion()
     var savedHomeStyle by rememberPreference(HomeStyleKey, HomeStyle.VIBRA.name)
+    var letsGoBounds by remember { mutableStateOf<Rect?>(null) }
 
     val notificationPermission =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -174,33 +174,10 @@ fun VibraOnboarding(
     val slideSpec = VibraMotion.screen<IntOffset>()
     val fadeSpec = VibraMotion.screen<Float>()
 
-    val backColor = VibraTheme.colors.back
-    Box(
-        modifier = modifier.fillMaxSize().background(backColor),
-    ) {
-        // Backlit nature backdrop on Welcome fading smoothly into Noir background
-        val backdropAlpha by animateFloatAsState(
-            targetValue = if (state.step == OnboardingStep.Welcome) 0.42f else 0.08f,
-            animationSpec = VibraMotion.screen(),
-            label = "onbBackdropAlpha",
-        )
-        Image(
-            painter = painterResource(R.drawable.vibra_onboarding_nature),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().alpha(backdropAlpha),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.55f to backColor.copy(alpha = 0.72f),
-                            0.85f to backColor,
-                        ),
-                    ),
+    Box(modifier = modifier.fillMaxSize()) {
+        OnboardingBackgroundLayer(
+            isWelcomeStep = state.step == OnboardingStep.Welcome,
+            modifier = Modifier.fillMaxSize(),
         )
 
         Column(
@@ -219,14 +196,9 @@ fun VibraOnboarding(
                         haptics.press()
                         viewModel.back()
                     },
-                    onSkip = {
-                        haptics.press()
-                        viewModel.next()
-                    },
-                    showSkip = state.step == OnboardingStep.Import || state.step == OnboardingStep.PickArtists || state.step == OnboardingStep.Permissions,
                 )
             } else {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
 
             AnimatedContent(
@@ -235,7 +207,7 @@ fun VibraOnboarding(
                     if (reducedMotion) {
                         fadeIn(snap()) togetherWith fadeOut(snap())
                     } else {
-                        val direction = if (viewModel.state.value.back) -1 else 1
+                        val direction = if (state.back) -1 else 1
                         (slideInHorizontally(slideSpec) { it / 4 * direction } + fadeIn(fadeSpec)) togetherWith
                             (slideOutHorizontally(slideSpec) { -it / 4 * direction } + fadeOut(fadeSpec))
                     }.using(SizeTransform(clip = false))
@@ -245,6 +217,7 @@ fun VibraOnboarding(
             ) { step ->
                 when (step) {
                     OnboardingStep.Welcome -> WelcomeScene(reducedMotion = reducedMotion)
+
                     OnboardingStep.Import ->
                         ImportScene(
                             state = state,
@@ -261,14 +234,7 @@ fun VibraOnboarding(
                                 onRestoreBackup()
                             },
                         )
-                    OnboardingStep.PickArtists ->
-                        PickArtistsScene(
-                            state = state,
-                            onToggle = { id ->
-                                haptics.press()
-                                viewModel.toggleArtist(id)
-                            },
-                        )
+
                     OnboardingStep.Permissions ->
                         PermissionsScene(
                             notificationsGranted = notificationsGranted,
@@ -288,7 +254,7 @@ fun VibraOnboarding(
                                 }
                             },
                         )
-                    OnboardingStep.HowItWorks -> HowItWorksScene()
+
                     OnboardingStep.ChooseHome ->
                         ChooseHomeScene(
                             selected = state.selectedHomeStyle,
@@ -298,27 +264,35 @@ fun VibraOnboarding(
                                 viewModel.setHomeStyle(style)
                             },
                         )
+
+                    OnboardingStep.HowItWorks ->
+                        HowItWorksScene(
+                            selectedHomeStyle = state.selectedHomeStyle,
+                        )
                 }
             }
 
             OnboardingBottomBar(
                 step = state.step,
                 state = state,
-                onSkip = {
+                onSkipImport = {
                     haptics.press()
                     viewModel.next()
                 },
                 onPrimary = {
-                    haptics.press()
                     when (state.step) {
-                        OnboardingStep.PickArtists -> viewModel.followSelected()
                         OnboardingStep.ChooseHome -> {
                             savedHomeStyle = state.selectedHomeStyle.name
-                            onFinished()
+                            viewModel.next()
+                        }
+                        OnboardingStep.HowItWorks -> {
+                            savedHomeStyle = state.selectedHomeStyle.name
+                            onLaunchHome(letsGoBounds, state.launchMorphTarget, state.selectedHomeStyle)
                         }
                         else -> viewModel.next()
                     }
                 },
+                onLetsGoBounds = { rect -> letsGoBounds = rect },
             )
         }
     }
@@ -329,30 +303,45 @@ private fun OnboardingTopProgress(
     steps: List<OnboardingStep>,
     current: OnboardingStep,
     onBack: () -> Unit,
-    onSkip: () -> Unit,
-    showSkip: Boolean,
 ) {
+    val colors = VibraTheme.colors
     val activeIdx = steps.indexOf(current).coerceAtLeast(0)
+    val backInteraction = remember { MutableInteractionSource() }
+    val backPressed by backInteraction.collectIsPressedAsState()
+
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
+        Row(
             modifier =
                 Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(VibraNoir.Surface)
-                    .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
-                    .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
+                    .height(40.dp)
+                    .vibraPressScale(backPressed, VibraPressScale.Card)
+                    .clip(VibraShapes.Pill)
+                    .background(if (backPressed) colors.tappedSurface else colors.surface)
+                    .border(1.dp, colors.hairlineDivider, VibraShapes.Pill)
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onBack,
+                    ).padding(start = 10.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 painter = painterResource(VibraIcons.Back),
-                contentDescription = stringResource(R.string.back_button_desc),
-                tint = VibraNoir.Accent,
-                modifier = Modifier.size(18.dp),
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(R.string.back_button_desc),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.accent,
+                maxLines = 1,
             )
         }
 
@@ -367,96 +356,105 @@ private fun OnboardingTopProgress(
                         Modifier
                             .weight(1f)
                             .height(3.dp)
-                            .clip(CircleShape)
-                            .background(if (filled) VibraNoir.Accent else VibraNoir.SurfaceStroke),
+                            .clip(VibraShapes.Pill)
+                            .background(if (filled) colors.accent else colors.hairlineDivider),
                 )
             }
-        }
-
-        if (showSkip) {
-            Text(
-                text = stringResource(R.string.vibra_onboarding_skip),
-                style = MaterialTheme.typography.labelLarge,
-                color = VibraNoir.Secondary,
-                modifier =
-                    Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onSkip)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        } else {
-            Spacer(Modifier.width(40.dp))
         }
     }
 }
 
 @Composable
 private fun WelcomeScene(reducedMotion: Boolean) {
-    val drawProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    val colors = VibraTheme.colors
+    val revealProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(reducedMotion) {
         if (reducedMotion) {
-            drawProgress.snapTo(1f)
+            revealProgress.snapTo(1f)
         } else {
-            drawProgress.snapTo(0f)
-            drawProgress.animateTo(
+            revealProgress.snapTo(0f)
+            revealProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                animationSpec = VibraMotion.revealOnEnterSpec(reducedMotion = false),
             )
         }
     }
 
+    val appName = stringResource(R.string.app_name)
+    val prefix = stringResource(R.string.vibra_onboarding_welcome_prefix)
+
     Column(
-        modifier = Modifier.fillMaxSize().padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize().padding(top = 28.dp, bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.weight(1f))
-
-        // Official Vibra wave logo (design-assets/logo.svg -> ic_vibra_wave_logo) with smooth reveal
-        Icon(
-            painter = painterResource(VibraIcons.VibraLogo),
-            contentDescription = stringResource(R.string.app_name),
-            tint = VibraNoir.Accent,
+        // Logo centered near the top, clean silhouette over the atmospheric backdrop
+        Box(
             modifier =
                 Modifier
-                    .size(width = 116.dp, height = 80.dp)
-                    .alpha(drawProgress.value),
-        )
+                    .graphicsLayer {
+                        val p = revealProgress.value
+                        alpha = p
+                        val s = 0.94f + 0.06f * p
+                        scaleX = s
+                        scaleY = s
+                    }.semantics { contentDescription = appName },
+        ) {
+            VibraLogoMark(
+                state = null,
+                color = colors.accent,
+                width = 68.dp,
+                height = 47.dp,
+            )
+        }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.weight(1f))
 
-        val prefix = stringResource(R.string.vibra_onboarding_welcome_prefix)
-        Text(
-            text =
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = VibraNoir.Secondary, fontWeight = FontWeight.Medium)) {
-                        append(prefix)
-                    }
-                    withStyle(
-                        SpanStyle(
-                            color = VibraNoir.Accent,
-                            fontWeight = FontWeight.Bold,
-                            fontStyle = FontStyle.Italic,
-                        ),
-                    ) {
-                        append("vibra")
-                    }
-                },
-            style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp, lineHeight = 40.sp),
-            textAlign = TextAlign.Center,
-        )
+        // Lower-third editorial headline + calm subtitle above the thumb-zone CTA
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val p = revealProgress.value
+                        alpha = p
+                        translationY = (1f - p) * 24f
+                    },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text =
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)) {
+                            append(prefix)
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = colors.accent,
+                                fontWeight = FontWeight.Bold,
+                                fontStyle = FontStyle.Italic,
+                            ),
+                        ) {
+                            append("vibra")
+                        }
+                    },
+                style =
+                    MaterialTheme.typography.displaySmall.copy(
+                        fontSize = 36.sp,
+                        lineHeight = 42.sp,
+                        letterSpacing = (-0.6).sp,
+                    ),
+                textAlign = TextAlign.Center,
+            )
 
-        Spacer(Modifier.height(12.dp))
-
-        Text(
-            text = stringResource(R.string.vibra_onboarding_welcome_body),
-            style = MaterialTheme.typography.bodyLarge,
-            color = VibraNoir.Secondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-
-        Spacer(Modifier.weight(1.2f))
+            Text(
+                text = stringResource(R.string.vibra_onboarding_welcome_body),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
     }
 }
 
@@ -467,21 +465,23 @@ private fun ImportScene(
     onSpotify: () -> Unit,
     onRestoreBackup: () -> Unit,
 ) {
+    val colors = VibraTheme.colors
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = stringResource(R.string.vibra_onboarding_import_title),
-            style = MaterialTheme.typography.headlineLarge,
-            color = VibraNoir.Accent,
+            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.accent,
         )
         Text(
             text = stringResource(R.string.vibra_onboarding_import_body),
             style = MaterialTheme.typography.bodyMedium,
-            color = VibraNoir.Secondary,
+            color = colors.secondary,
         )
-        Spacer(Modifier.height(6.dp))
+
+        Spacer(Modifier.height(4.dp))
 
         ImportSourceCard(
             title = stringResource(R.string.vibra_onb_account_youtube),
@@ -489,6 +489,7 @@ private fun ImportScene(
             iconRes = R.drawable.account,
             connected = state.youTubeConnected,
             loading = state.loadingYouTube,
+            actionLabel = stringResource(R.string.vibra_connect),
             onClick = onYouTube,
         )
 
@@ -498,6 +499,7 @@ private fun ImportScene(
             iconRes = VibraIcons.MusicNoteBold,
             connected = state.spotifyConnected,
             loading = state.loadingSpotify,
+            actionLabel = stringResource(R.string.vibra_connect),
             onClick = onSpotify,
         )
 
@@ -507,7 +509,18 @@ private fun ImportScene(
             iconRes = R.drawable.backup,
             connected = state.backupRestored,
             loading = false,
+            actionLabel = stringResource(R.string.vibra_onboarding_restore_action),
             onClick = onRestoreBackup,
+        )
+
+        Spacer(Modifier.height(6.dp))
+
+        Text(
+            text = stringResource(R.string.vibra_onboarding_import_honest_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.secondary,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }
@@ -519,15 +532,29 @@ private fun ImportSourceCard(
     iconRes: Int,
     connected: Boolean,
     loading: Boolean,
+    actionLabel: String,
     onClick: () -> Unit,
 ) {
-    val radii = LocalVibraRadii.current
+    val colors = VibraTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
     VibraGlassCard(
+        shape = VibraShapes.Large,
+        fill = if (pressed) colors.tappedSurface else colors.surface,
+        stroke = if (connected) colors.accent.copy(alpha = 0.45f) else colors.hairlineDivider,
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(radii.glassCardShape)
-                .clickable(enabled = !loading, onClick = onClick),
+                .vibraPressScale(pressed, VibraPressScale.Row)
+                .clip(VibraShapes.Large)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = !loading,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -539,14 +566,14 @@ private fun ImportSourceCard(
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(VibraNoir.SurfaceFallback),
+                        .background(colors.badgeFill),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    tint = VibraNoir.Accent,
-                    modifier = Modifier.size(22.dp),
+                    tint = colors.accent,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Column(
@@ -555,13 +582,13 @@ private fun ImportSourceCard(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = VibraNoir.Accent,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accent,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = VibraNoir.Secondary,
+                    color = colors.secondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -570,9 +597,9 @@ private fun ImportSourceCard(
                 loading -> VibraLoadingIndicator(Modifier.size(22.dp))
                 connected ->
                     Surface(
-                        shape = CircleShape,
-                        color = VibraNoir.Accent,
-                        contentColor = VibraNoir.OnAccent,
+                        shape = VibraShapes.Pill,
+                        color = colors.accent,
+                        contentColor = colors.onAccent,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -592,131 +619,17 @@ private fun ImportSourceCard(
                     }
                 else ->
                     Surface(
-                        shape = CircleShape,
-                        color = VibraNoir.SurfaceFallback,
-                        contentColor = VibraNoir.Accent,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, VibraNoir.SurfaceStroke),
+                        shape = VibraShapes.Pill,
+                        color = colors.badgeFill,
+                        contentColor = colors.accent,
+                        border = BorderStroke(1.dp, colors.hairlineDivider),
                     ) {
                         Text(
-                            text = stringResource(R.string.vibra_connect),
+                            text = actionLabel,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PickArtistsScene(
-    state: OnboardingUiState,
-    onToggle: (String) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.vibra_onboarding_pick_artists_title),
-            style = MaterialTheme.typography.headlineLarge,
-            color = VibraNoir.Accent,
-        )
-        Text(
-            text = stringResource(R.string.vibra_onboarding_pick_artists_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = VibraNoir.Secondary,
-        )
-
-        when {
-            state.loadingDiscoverArtists -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    VibraLoadingIndicator(Modifier.size(32.dp))
-                }
-            }
-            state.artists.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = stringResource(R.string.vibra_onb_artists_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VibraNoir.Muted,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 24.dp),
-                    )
-                }
-            }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.artists, key = { it.id }) { artist ->
-                        val selected = artist.id in state.selectedArtists
-                        val avatarShape =
-                            rememberLiquidMorphShape(
-                                target = if (selected) MaterialShapes.Cookie9Sided else MaterialShapes.Circle,
-                            )
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier =
-                                Modifier
-                                    .clip(app.vibra.ui.theme.adaptiveRoundedCornerShape(16.dp))
-                                    .clickable { onToggle(artist.id) }
-                                    .padding(4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                                contentAlignment = Alignment.BottomEnd,
-                            ) {
-                                VibraArtwork(
-                                    url = artist.thumbnailUrl,
-                                    shape = avatarShape,
-                                    sizePx = 240,
-                                    fallbackIcon = R.drawable.artist,
-                                    modifier =
-                                        Modifier
-                                            .fillMaxSize()
-                                            .then(
-                                                if (selected) {
-                                                    Modifier.border(2.dp, VibraNoir.Accent, avatarShape)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                )
-                                if (selected) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(VibraNoir.Accent),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(VibraIcons.Check),
-                                            contentDescription = null,
-                                            tint = VibraNoir.OnAccent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = artist.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) VibraNoir.Accent else VibraNoir.Secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -731,250 +644,132 @@ private fun PermissionsScene(
     onToggleNotifications: () -> Unit,
     onToggleMusic: () -> Unit,
 ) {
+    val colors = VibraTheme.colors
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
             text = stringResource(R.string.vibra_onboarding_permissions_title),
-            style = MaterialTheme.typography.headlineLarge,
-            color = VibraNoir.Accent,
+            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.accent,
         )
         Text(
             text = stringResource(R.string.vibra_onboarding_permissions_body),
             style = MaterialTheme.typography.bodyMedium,
-            color = VibraNoir.Secondary,
-        )
-        Spacer(Modifier.height(6.dp))
-
-        PermissionRowCard(
-            title = stringResource(R.string.vibra_onboarding_perm_notifications),
-            subtitle =
-                if (notificationsDenied && !notificationsGranted) {
-                    stringResource(R.string.vibra_onboarding_perm_denied)
-                } else {
-                    stringResource(R.string.vibra_onboarding_perm_notifications_desc)
-                },
-            iconRes = VibraIcons.Bell,
-            checked = notificationsGranted,
-            onToggle = onToggleNotifications,
+            color = colors.secondary,
         )
 
-        PermissionRowCard(
-            title = stringResource(R.string.vibra_onboarding_perm_music),
-            subtitle =
-                if (musicDenied && !musicGranted) {
-                    stringResource(R.string.vibra_onboarding_perm_denied)
-                } else {
-                    stringResource(R.string.vibra_onboarding_perm_music_desc)
-                },
-            iconRes = VibraIcons.Folder,
-            checked = musicGranted,
-            onToggle = onToggleMusic,
+        Spacer(Modifier.height(4.dp))
+
+        VibraGlassCard(
+            shape = VibraShapes.Large,
+            stroke = colors.hairlineDivider,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            PermissionToggleRow(
+                title = stringResource(R.string.vibra_onboarding_perm_notifications),
+                subtitle =
+                    if (notificationsDenied && !notificationsGranted) {
+                        stringResource(R.string.vibra_onboarding_perm_denied)
+                    } else {
+                        stringResource(R.string.vibra_onboarding_perm_notifications_desc)
+                    },
+                iconRes = VibraIcons.Bell,
+                checked = notificationsGranted,
+                onToggle = onToggleNotifications,
+            )
+
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = colors.hairlineDivider,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            PermissionToggleRow(
+                title = stringResource(R.string.vibra_onboarding_perm_music),
+                subtitle =
+                    if (musicDenied && !musicGranted) {
+                        stringResource(R.string.vibra_onboarding_perm_denied)
+                    } else {
+                        stringResource(R.string.vibra_onboarding_perm_music_desc)
+                    },
+                iconRes = VibraIcons.Folder,
+                checked = musicGranted,
+                onToggle = onToggleMusic,
+            )
+        }
+
+        Text(
+            text = stringResource(R.string.vibra_onboarding_permissions_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.secondary,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }
 
 @Composable
-private fun PermissionRowCard(
+private fun PermissionToggleRow(
     title: String,
     subtitle: String,
     iconRes: Int,
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
-    val radii = LocalVibraRadii.current
-    VibraGlassCard(
+    val colors = VibraTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(radii.glassCardShape)
-                .clickable(onClick = onToggle),
+                .vibraPressScale(pressed, VibraPressScale.Row)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Switch,
+                    onClick = onToggle,
+                ).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Box(
+            modifier =
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.badgeFill),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(VibraNoir.SurfaceFallback),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = VibraNoir.Accent,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = VibraNoir.Accent,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = VibraNoir.Secondary,
-                )
-            }
-            VibraSwitch(
-                checked = checked,
-                onCheckedChange = { onToggle() },
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(20.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun HowItWorksScene() {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.vibra_onboarding_how_title),
-            style = MaterialTheme.typography.headlineLarge,
-            color = VibraNoir.Accent,
-        )
-        Text(
-            text = stringResource(R.string.vibra_onboarding_how_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = VibraNoir.Secondary,
-        )
-
-        // Miniature For You card preview
-        VibraGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val swatchShape = app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape
-                    listOf(VibraNoir.MixRed, VibraNoir.MixGreen, VibraNoir.MixPurple).forEach { tint ->
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(swatchShape)
-                                    .background(tint.copy(alpha = 0.25f))
-                                    .border(1.dp, VibraNoir.SurfaceStroke, swatchShape),
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.vibra_for_you),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = VibraNoir.Accent,
-                )
-                Row(
-                    modifier =
-                        Modifier
-                            .clip(CircleShape)
-                            .background(VibraNoir.Accent)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(VibraIcons.Play),
-                        contentDescription = null,
-                        tint = VibraNoir.OnAccent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.play),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = VibraNoir.OnAccent,
-                    )
-                }
-            }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.accent,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondary,
+            )
         }
-
-        // Miniature Floating Glass Dock preview
-        VibraGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(CircleShape)
-                            .background(VibraNoir.SurfaceFallback)
-                            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
-                            .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(VibraNoir.SurfaceStroke),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.MusicNote),
-                            contentDescription = null,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.vibra_let_the_vibe_flow),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = VibraNoir.Secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Box(
-                    modifier =
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(VibraNoir.SurfaceFallback)
-                            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(VibraIcons.Search),
-                        contentDescription = null,
-                        tint = VibraNoir.Accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Box(
-                    modifier =
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(VibraNoir.SurfaceFallback)
-                            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.account),
-                        contentDescription = null,
-                        tint = VibraNoir.Accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
+        VibraSwitch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+        )
     }
 }
 
@@ -983,153 +778,655 @@ private fun ChooseHomeScene(
     selected: HomeStyle,
     onSelect: (HomeStyle) -> Unit,
 ) {
+    val colors = VibraTheme.colors
+    val fadeInSpec = VibraMotion.fadeDefault<Float>()
+    val fadeOutSpec = VibraMotion.fadeFast<Float>()
+
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
             text = stringResource(R.string.vibra_onboarding_home_title),
-            style = MaterialTheme.typography.headlineLarge,
-            color = VibraNoir.Accent,
+            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.accent,
         )
         Text(
             text = stringResource(R.string.vibra_onboarding_home_body),
             style = MaterialTheme.typography.bodyMedium,
-            color = VibraNoir.Secondary,
+            color = colors.secondary,
         )
+
         Spacer(Modifier.height(4.dp))
 
-        HomeStyleChoiceCard(
-            title = stringResource(R.string.vibra_home_style_vibra),
-            description = stringResource(R.string.vibra_home_style_vibra_desc),
-            selected = selected == HomeStyle.VIBRA,
-            isEditorial = true,
-            onClick = { onSelect(HomeStyle.VIBRA) },
-        )
+        // Side-by-side clean Noir wireframe cards: vibra vs Classic
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HomeStyleWireframeCard(
+                title = stringResource(R.string.vibra_home_style_vibra),
+                selected = selected == HomeStyle.VIBRA,
+                isEditorial = true,
+                onClick = { onSelect(HomeStyle.VIBRA) },
+                modifier = Modifier.weight(1f),
+            )
+            HomeStyleWireframeCard(
+                title = stringResource(R.string.vibra_home_style_classic),
+                selected = selected == HomeStyle.CLASSIC,
+                isEditorial = false,
+                onClick = { onSelect(HomeStyle.CLASSIC) },
+                modifier = Modifier.weight(1f),
+            )
+        }
 
-        HomeStyleChoiceCard(
-            title = stringResource(R.string.vibra_home_style_classic),
-            description = stringResource(R.string.vibra_home_style_classic_desc),
-            selected = selected == HomeStyle.CLASSIC,
-            isEditorial = false,
-            onClick = { onSelect(HomeStyle.CLASSIC) },
-        )
+        // Dynamic subtitle reflecting the currently chosen HomeStyle
+        AnimatedContent(
+            targetState = selected,
+            transitionSpec = { fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec) },
+            label = "homeStyleDynamicDescription",
+        ) { style ->
+            Text(
+                text =
+                    stringResource(
+                        if (style == HomeStyle.VIBRA) {
+                            R.string.vibra_home_style_vibra_desc
+                        } else {
+                            R.string.vibra_home_style_classic_desc
+                        },
+                    ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
 @Composable
-private fun HomeStyleChoiceCard(
+private fun HomeStyleWireframeCard(
     title: String,
-    description: String,
     selected: Boolean,
     isEditorial: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val radii = LocalVibraRadii.current
+    val colors = VibraTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
     VibraGlassCard(
-        stroke = if (selected) VibraNoir.Accent else VibraNoir.SurfaceStroke,
+        shape = VibraShapes.Large,
+        fill = if (pressed) colors.tappedSurface else colors.surface,
+        stroke = if (selected) colors.accent else colors.hairlineDivider,
         modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(radii.glassCardShape)
-                .clickable(onClick = onClick),
+            modifier
+                .vibraPressScale(pressed, VibraPressScale.Card)
+                .clip(VibraShapes.Large)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.RadioButton,
+                    onClick = onClick,
+                ),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Wireframe thumbnail
-            val wireframeShape = app.vibra.ui.theme.LocalVibraRadii.current.glassTileShape
-            val wireframeCellShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(6.dp)
-            val wireframeSmallCellShape = app.vibra.ui.theme.adaptiveRoundedCornerShape(4.dp)
+            // Faithful miniature phone wireframe
             Column(
                 modifier =
                     Modifier
-                        .size(width = 64.dp, height = 76.dp)
-                        .clip(wireframeShape)
-                        .background(VibraNoir.SurfaceFallback)
-                        .border(1.dp, VibraNoir.SurfaceStroke, wireframeShape)
-                        .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                        .fillMaxWidth()
+                        .height(172.dp)
+                        .clip(VibraShapes.Medium)
+                        .background(colors.back.copy(alpha = 0.85f))
+                        .border(1.dp, colors.hairlineDivider, VibraShapes.Medium)
+                        .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
+                // Centered top logo mark bar
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .size(width = 20.dp, height = 5.dp)
+                            .clip(VibraShapes.Pill)
+                            .background(colors.accent.copy(alpha = 0.7f)),
+                )
+
                 if (isEditorial) {
+                    // VIBRA Hero: atmospheric "For You" block + Play glass circle
                     Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(26.dp)
-                            .clip(wireframeCellShape)
-                            .background(VibraNoir.Accent.copy(alpha = 0.28f)),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
+                        modifier =
                             Modifier
-                                .weight(1f)
-                                .height(22.dp)
-                                .clip(wireframeCellShape)
-                                .background(VibraNoir.SurfaceStroke),
-                        )
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(22.dp)
-                                .clip(wireframeCellShape)
-                                .background(VibraNoir.SurfaceStroke),
-                        )
-                    }
-                } else {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(0.65f)
-                            .height(8.dp)
-                            .clip(CircleShape)
-                            .background(VibraNoir.Accent.copy(alpha = 0.35f)),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        repeat(2) {
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .clip(VibraShapes.Small)
+                                .background(colors.surfaceFallback)
+                                .border(1.dp, colors.hairlineDivider, VibraShapes.Small)
+                                .padding(8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomStart),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
                             Box(
                                 Modifier
-                                    .weight(1f)
-                                    .height(14.dp)
-                                    .clip(wireframeSmallCellShape)
-                                    .background(VibraNoir.SurfaceStroke),
+                                    .size(width = 44.dp, height = 8.dp)
+                                    .clip(VibraShapes.Pill)
+                                    .background(colors.accent.copy(alpha = 0.85f)),
+                            )
+                            Box(
+                                Modifier
+                                    .size(width = 30.dp, height = 4.dp)
+                                    .clip(VibraShapes.Pill)
+                                    .background(colors.muted.copy(alpha = 0.55f)),
+                            )
+                        }
+                        Box(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.badgeFill)
+                                    .border(1.dp, colors.surfaceStroke, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Play),
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(9.dp),
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        repeat(2) {
+
+                    // 3 Quick Access tiles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        repeat(3) {
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .height(22.dp)
-                                    .clip(wireframeCellShape)
-                                    .background(VibraNoir.SurfaceStroke),
+                                    .height(28.dp)
+                                    .clip(VibraShapes.ExtraSmall)
+                                    .background(colors.badgeFill),
+                            )
+                        }
+                    }
+
+                    // Bento wide card
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(VibraShapes.Small)
+                            .background(colors.surfaceStroke),
+                    )
+                } else {
+                    // Classic Home: Greeting + chips + 2×3 quick picks + carousel
+                    Box(
+                        Modifier
+                            .size(width = 58.dp, height = 8.dp)
+                            .clip(VibraShapes.Pill)
+                            .background(colors.accent.copy(alpha = 0.85f)),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            Modifier
+                                .size(width = 24.dp, height = 10.dp)
+                                .clip(VibraShapes.Pill)
+                                .background(colors.accent.copy(alpha = 0.7f)),
+                        )
+                        repeat(2) {
+                            Box(
+                                Modifier
+                                    .size(width = 26.dp, height = 10.dp)
+                                    .clip(VibraShapes.Pill)
+                                    .background(colors.badgeFill),
+                            )
+                        }
+                    }
+                    // 2×3 quick picks grid
+                    repeat(3) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            repeat(2) {
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(17.dp)
+                                        .clip(VibraShapes.ExtraSmall)
+                                        .background(colors.badgeFill),
+                                )
+                            }
+                        }
+                    }
+                    // Carousel row below
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        repeat(3) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(VibraShapes.ExtraSmall)
+                                    .background(colors.surfaceStroke),
                             )
                         }
                     }
                 }
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = VibraNoir.Accent,
+                    style =
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontStyle = if (isEditorial) FontStyle.Italic else FontStyle.Normal,
+                        ),
+                    color = colors.accent,
                 )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = VibraNoir.Secondary,
+                VibraRadio(
+                    selected = selected,
+                    onClick = onClick,
                 )
             }
+        }
+    }
+}
 
-            VibraRadio(
-                selected = selected,
-                onClick = onClick,
-            )
+@Composable
+private fun HowItWorksScene(
+    selectedHomeStyle: HomeStyle,
+) {
+    val colors = VibraTheme.colors
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.vibra_onboarding_how_title),
+            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.accent,
+        )
+
+        // Card 1 — Dynamic based on Step 4 HomeStyle choice (VIBRA vs Classic)
+        if (selectedHomeStyle == HomeStyle.VIBRA) {
+            HowItWorksVibraHeroCard()
+        } else {
+            HowItWorksClassicHomeCard()
+        }
+
+        // Card 2 — One dock, everywhere (3 modules + 3 discreet aligned micro-labels)
+        HowItWorksDockCard()
+    }
+}
+
+@Composable
+private fun HowItWorksVibraHeroCard() {
+    val colors = VibraTheme.colors
+    VibraGlassCard(
+        shape = VibraShapes.Large,
+        stroke = colors.hairlineDivider,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Faithful miniature For You Hero: dark graded surface + subtle mosaic + real glass Play button (no redundant text)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .clip(VibraShapes.Medium)
+                        .background(colors.back)
+                        .border(1.dp, colors.hairlineDivider, VibraShapes.Medium)
+                        .drawWithCache {
+                            val glow =
+                                Brush.radialGradient(
+                                    0.0f to colors.accent.copy(alpha = 0.14f),
+                                    0.6f to colors.surfaceFallback.copy(alpha = 0.55f),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(size.width * 0.74f, size.height * 0.44f),
+                                    radius = size.maxDimension * 0.65f,
+                                )
+                            onDrawBehind { drawRect(brush = glow) }
+                        }.padding(14.dp),
+            ) {
+                // Subtle muted 3×2 cover mosaic suggestion in background
+                Column(
+                    modifier = Modifier.align(Alignment.CenterStart).clearAndSetSemantics {},
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    repeat(2) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(3) { col ->
+                                val tone = if ((row + col) % 2 == 0) colors.badgeFill else colors.surfaceStroke
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(34.dp)
+                                            .clip(VibraShapes.ExtraSmall)
+                                            .background(tone)
+                                            .border(1.dp, colors.hairlineDivider, VibraShapes.ExtraSmall),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Authentic circular frosted glass Play button (matching VibraHomeScreen Hero)
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.surfaceStroke, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(VibraIcons.Play),
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_vibra_card_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.accent,
+                )
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_vibra_card_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondary,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HowItWorksClassicHomeCard() {
+    val colors = VibraTheme.colors
+    VibraGlassCard(
+        shape = VibraShapes.Large,
+        stroke = colors.hairlineDivider,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Faithful miniature Classic Home preview: filter chips + 2×3 quick picks grid
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(VibraShapes.Medium)
+                        .background(colors.back)
+                        .border(1.dp, colors.hairlineDivider, VibraShapes.Medium)
+                        .padding(12.dp)
+                        .clearAndSetSemantics {},
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        Modifier
+                            .size(width = 36.dp, height = 14.dp)
+                            .clip(VibraShapes.Pill)
+                            .background(colors.accent.copy(alpha = 0.85f)),
+                    )
+                    repeat(3) {
+                        Box(
+                            Modifier
+                                .size(width = 42.dp, height = 14.dp)
+                                .clip(VibraShapes.Pill)
+                                .background(colors.badgeFill)
+                                .border(1.dp, colors.hairlineDivider, VibraShapes.Pill),
+                        )
+                    }
+                }
+                repeat(3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(2) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .height(22.dp)
+                                        .clip(VibraShapes.ExtraSmall)
+                                        .background(colors.surface)
+                                        .border(1.dp, colors.hairlineDivider, VibraShapes.ExtraSmall)
+                                        .padding(horizontal = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(12.dp)
+                                        .clip(VibraShapes.ExtraSmall)
+                                        .background(colors.badgeFill),
+                                )
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(5.dp)
+                                        .clip(VibraShapes.Pill)
+                                        .background(colors.muted.copy(alpha = 0.45f)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_classic_card_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.accent,
+                )
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_classic_card_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondary,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HowItWorksDockCard() {
+    val colors = VibraTheme.colors
+    VibraGlassCard(
+        shape = VibraShapes.Large,
+        stroke = colors.hairlineDivider,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(VibraShapes.Medium)
+                        .background(colors.back)
+                        .border(1.dp, colors.hairlineDivider, VibraShapes.Medium)
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Authentic 3-module Dock: [Profile Avatar] [Miniplayer Pill] [Search]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(colors.floatingSurface)
+                                .border(1.dp, colors.surfaceStroke, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.account),
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+
+                    Row(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(VibraShapes.Pill)
+                                .background(colors.floatingSurface)
+                                .border(1.dp, colors.surfaceStroke, VibraShapes.Pill)
+                                .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.badgeFill),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Play),
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(0.72f)
+                                    .height(6.dp)
+                                    .clip(VibraShapes.Pill)
+                                    .background(colors.accent.copy(alpha = 0.78f)),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(0.45f)
+                                    .height(4.dp)
+                                    .clip(VibraShapes.Pill)
+                                    .background(colors.secondary.copy(alpha = 0.65f)),
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(colors.floatingSurface)
+                                .border(1.dp, colors.surfaceStroke, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(VibraIcons.Search),
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+
+                // 3 discreet aligned micro-labels directly under each Dock module
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.vibra_onboarding_dock_label_library),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.secondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(46.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.vibra_onboarding_dock_label_player),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.secondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = stringResource(R.string.vibra_onboarding_dock_label_search),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.secondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(46.dp),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_dock_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.accent,
+                )
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_how_dock_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondary,
+                    lineHeight = 18.sp,
+                )
+            }
         }
     }
 }
@@ -1138,43 +1435,95 @@ private fun HomeStyleChoiceCard(
 private fun OnboardingBottomBar(
     step: OnboardingStep,
     state: OnboardingUiState,
-    onSkip: () -> Unit,
+    onSkipImport: () -> Unit,
     onPrimary: () -> Unit,
+    onLetsGoBounds: (Rect) -> Unit,
 ) {
-    val primaryLabel =
-        when (step) {
-            OnboardingStep.PickArtists ->
-                when (val count = state.selectedArtists.size) {
-                    0 -> stringResource(R.string.vibra_onboarding_continue)
-                    1 -> stringResource(R.string.vibra_onb_artists_follow_one)
-                    else -> stringResource(R.string.vibra_onb_artists_follow, count)
-                }
-            OnboardingStep.ChooseHome -> stringResource(R.string.vibra_onboarding_lets_go)
-            else -> stringResource(R.string.vibra_onboarding_continue)
-        }
+    val colors = VibraTheme.colors
+    val fadeInSpec = VibraMotion.fadeDefault<Float>()
+    val fadeOutSpec = VibraMotion.fadeFast<Float>()
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 20.dp),
+        contentAlignment = Alignment.Center,
     ) {
         if (step == OnboardingStep.Import) {
-            Text(
-                text = stringResource(R.string.vibra_onboarding_skip),
-                style = MaterialTheme.typography.titleSmall,
-                color = VibraNoir.Secondary,
+            // Adaptive anti-friction CTA:
+            // - 0 sources active -> text-only Skip with zero background
+            // - >= 1 source active -> primary white pill "→ Continue"
+            AnimatedContent(
+                targetState = state.importCtaMode,
+                transitionSpec = { fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec) },
+                label = "importAdaptiveCta",
+                modifier = Modifier.fillMaxWidth(),
+            ) { mode ->
+                when (mode) {
+                    OnboardingImportCtaMode.SKIP_TEXT -> {
+                        val skipInteraction = remember { MutableInteractionSource() }
+                        val skipPressed by skipInteraction.collectIsPressedAsState()
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = VibraDimens.PillButtonHeight)
+                                    .vibraPressScale(skipPressed, VibraPressScale.Card)
+                                    .clip(VibraShapes.Pill)
+                                    .clickable(
+                                        interactionSource = skipInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onSkipImport,
+                                    ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vibra_onboarding_skip),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.muted,
+                            )
+                        }
+                    }
+
+                    OnboardingImportCtaMode.CONTINUE_PILL -> {
+                        VibraPrimaryWhiteButton(
+                            text = stringResource(R.string.vibra_onboarding_continue),
+                            onClick = onPrimary,
+                            icon = VibraIcons.ArrowRight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        } else {
+            val isLaunch = step == OnboardingStep.HowItWorks
+            val label =
+                if (isLaunch) {
+                    stringResource(R.string.vibra_onboarding_lets_go)
+                } else {
+                    stringResource(R.string.vibra_onboarding_continue)
+                }
+            val icon = if (isLaunch) VibraIcons.Play else VibraIcons.ArrowRight
+            VibraPrimaryWhiteButton(
+                text = label,
+                onClick = onPrimary,
+                icon = icon,
                 modifier =
                     Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onSkip)
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .fillMaxWidth()
+                        .then(
+                            if (isLaunch) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    val rect = coords.boundsInRoot()
+                                    if (!rect.isEmpty) onLetsGoBounds(rect)
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
             )
         }
-        VibraPrimaryWhiteButton(
-            text = primaryLabel,
-            onClick = onPrimary,
-            icon = if (step == OnboardingStep.ChooseHome) null else VibraIcons.ArrowRight,
-            modifier = Modifier.weight(1f),
-        )
     }
 }

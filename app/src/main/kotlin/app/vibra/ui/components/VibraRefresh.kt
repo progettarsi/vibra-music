@@ -77,7 +77,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /**
  * Pull-to-refresh where the VIBRA wave itself is the indicator (no stock spinner).
@@ -107,7 +107,7 @@ fun VibraPullToRefresh(
 ) {
     val state = rememberPullToRefreshState()
     val haptics = rememberVibraHaptics()
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -511,6 +511,12 @@ fun rememberVibraElasticOverscrollState(
         }
     }
 
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose {
+            state.snapToRest()
+        }
+    }
+
     return state
 }
 
@@ -624,25 +630,41 @@ fun VibraLogoMark(
     }
 }
 
-/** The VIBRA wave outline (same path as res/drawable/ic_vibra_logo.xml), in viewport units. */
-private fun logoPath(): Path = PathParser().parsePathString(LogoPathData).toPath()
+/**
+ * Single source of truth for the VIBRA wave vector geometry (identical to
+ * `res/drawable/ic_vibra_logo.xml`), shared between [VibraLogoMark] and [VibraBrandLoader].
+ */
+internal object VibraLogoGeometry {
+    const val ViewportWidth = 762f
+    const val ViewportHeight = 527f
+    const val ViewportX = 159f
+    const val ViewportY = 276f
+    const val AspectRatio = ViewportWidth / ViewportHeight
 
-private fun Path.scaledTo(size: Size): Path {
-    val copy = Path().apply { addPath(this@scaledTo) }
-    copy.transform(
-        Matrix().apply {
-            scale(size.width / LogoViewportWidth, size.height / LogoViewportHeight)
-            translate(-LogoViewportX, -LogoViewportY)
-        },
-    )
-    return copy
+    fun createPath(): Path = PathParser().parsePathString(LogoPathData).toPath()
+
+    fun Path.scaledTo(size: Size): Path {
+        val copy = Path().apply { addPath(this@scaledTo) }
+        copy.transform(
+            Matrix().apply {
+                scale(size.width / ViewportWidth, size.height / ViewportHeight)
+                translate(-ViewportX, -ViewportY)
+            },
+        )
+        return copy
+    }
 }
+
+/** The VIBRA wave outline (same path as res/drawable/ic_vibra_logo.xml), in viewport units. */
+private fun logoPath(): Path = VibraLogoGeometry.createPath()
+
+private fun Path.scaledTo(size: Size): Path = with(VibraLogoGeometry) { this@scaledTo.scaledTo(size) }
 
 /** How far the content is lowered while refreshing. */
 private val RefreshTravel = 88.dp
 
 /** Damping of the settle (to refreshing) and return (back home) springs. */
-private const val SettleDamping = 0.85f
+private const val SettleDamping = 0.74f
 private const val ReturnDamping = 0.78f
 private const val PendingRefreshGraceMs = 450L
 private const val ArmedGraceMs = 300L
@@ -659,8 +681,8 @@ private const val StockDragMultiplier = 0.5f
 /** Cap on the speed a release hands to the spring (refreshing positions per second). */
 private const val MaxReleaseSpeed = 8f
 
-/** A refresh is shown at least this long, so the liquid always surges in and moves. */
-private const val MinLiquidMs = 1_100L
+/** A refresh is shown at least this long, so the liquid always surges in cleanly without feeling sluggish. */
+private const val MinLiquidMs = 650L
 
 /** Completion: quick white flash, liquid fading under it, slow return to the plain colour. */
 private const val FlashInMs = 220

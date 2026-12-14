@@ -29,8 +29,10 @@ object CanvasConfig {
     /** Honest about who is asking; the catalogue hosts decide whether they answer. */
     const val USER_AGENT = "Vibra/1.4 (Android; motion artwork lookup)"
 
-    /** Shared web token source so player Canvas and Album Motion reuse the same Apple Music JWT. */
+    /** Shared web token source so player Canvas, Album Motion, and Catalog Enrichment reuse the same Apple Music JWT. */
     private val sharedAppleTokens: AppleWebTokenSource by lazy { AppleWebTokenSource(OkHttpCanvasHttp) }
+
+    fun appleTokenSource(): AppleTokenSource = sharedAppleTokens
 
     /** Priority order: Apple, Tidal, community. */
     fun providers(http: CanvasHttp = OkHttpCanvasHttp): List<CanvasProvider> =

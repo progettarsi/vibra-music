@@ -49,7 +49,7 @@ import app.vibra.canvas.CanvasEnabledKey
 import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.components.rememberRealBlurEnabled
 import kotlin.math.roundToInt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /**
  * Silent, looping animated hero video (Apple Music artist portrait or album motion artwork, or
@@ -72,7 +72,7 @@ fun ArtistHeroVideoSurface(
     verticalBias: Float = 0.32f,
     onRenderedChanged: (Boolean) -> Unit = {},
 ) {
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val canvasEnabled by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
     val allowed = !videoUrl.isNullOrBlank() && !animationsDisabled && canvasEnabled
 
@@ -198,7 +198,7 @@ fun ArtistHeroVideoSurface(
                         val s = 1.025f - 0.025f * t
                         scaleX = s
                         scaleY = s
-                        renderEffect = if (realBlur && t < 0.995f) cachedDetailBlurEffect((1f - t) * maxBlurPx) else null
+                        renderEffect = if (realBlur && t < 0.995f) cachedClampedBlurEffect((1f - t) * maxBlurPx) else null
                     },
         ) {
             AndroidView(

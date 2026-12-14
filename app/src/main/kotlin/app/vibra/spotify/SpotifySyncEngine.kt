@@ -14,10 +14,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.ArtistEntity
 import moe.rukamori.archivetune.db.entities.PlaylistEntity
@@ -31,6 +31,8 @@ import moe.rukamori.archivetune.spotify.Spotify
 import moe.rukamori.archivetune.spotify.SpotifyMapper
 import moe.rukamori.archivetune.spotify.SpotifyPlaybackResolver
 import moe.rukamori.archivetune.spotify.SpotifyRateLimitedException
+import moe.rukamori.archivetune.spotify.SpotifyTrackResolveOutcome
+import moe.rukamori.archivetune.spotify.SpotifyTrackScorer
 import moe.rukamori.archivetune.spotify.SpotifyTransport
 import moe.rukamori.archivetune.spotify.SpotifyWriteCapabilities
 import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
@@ -47,13 +49,18 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Callbacks abstracting YouTube resolution & YTM mirroring so [SpotifySyncEngine] stays 100% testable. */
 interface SpotifyExternalResolver {
     suspend fun resolveTrack(track: SpotifyTrack): MediaMetadata?
+    suspend fun resolveTrackOutcome(track: SpotifyTrack): SpotifyTrackResolveOutcome =
+        SpotifyTrackResolveOutcome(metadata = resolveTrack(track), confidence = 0.85, hadTransientError = false)
     suspend fun resolveAlbum(album: SpotifyAlbum): AlbumPage?
     suspend fun resolveArtist(artist: SpotifyArtist): ArtistEntity?
 }
 
 object DefaultSpotifyExternalResolver : SpotifyExternalResolver {
     override suspend fun resolveTrack(track: SpotifyTrack): MediaMetadata? =
-        SpotifyPlaybackResolver.resolveToMetadata(track, minScore = SpotifyLibraryFusion.INBOUND_TRACK_THRESHOLD)
+        resolveTrackOutcome(track).metadata
+
+    override suspend fun resolveTrackOutcome(track: SpotifyTrack): SpotifyTrackResolveOutcome =
+        SpotifyPlaybackResolver.resolveToOutcome(track, minScore = SpotifyLibraryFusion.INBOUND_TRACK_THRESHOLD)
 
     override suspend fun resolveAlbum(album: SpotifyAlbum): AlbumPage? {
         val artistName = album.artists.firstOrNull()?.name.orEmpty()
@@ -120,6 +127,41 @@ interface YtmMirrorBridge {
     suspend fun mirrorRemovePlaylistEntries(playlistId: String, entryIds: Set<Int>) {}
 }
 
+/** Compact resolved-track record stored in per-playlist checkpoints across interruptions. */
+@Serializable
+data class SpotifyCheckpointTrack(
+    val position: Int,
+    val spotifyTrackId: String,
+    val uid: String? = null,
+    val occurrenceIndex: Int = 0,
+    val localSongId: String? = null,
+)
+
+/**
+ * Per-playlist resumable checkpoint persisted in DataStore (under excluded `spotify_sync_` prefix)
+ * so large playlists interrupted by 429, network drops, backgrounding, or time budget resume from
+ * exact `lastCompletedOffset` without losing resolved tracks or wiping local data.
+ */
+@Serializable
+data class SpotifyPlaylistCheckpoint(
+    val spotifyPlaylistId: String,
+    val localPlaylistId: String? = null,
+    val snapshotId: String? = null,
+    val lastCompletedOffset: Int = 0,
+    val expectedTotal: Int = 0,
+    val resolvedItems: List<SpotifyCheckpointTrack> = emptyList(),
+    val status: String = STATUS_IN_PROGRESS,
+    val unmatchedCount: Int = 0,
+    val errorCount: Int = 0,
+    val updatedAt: Long = 0L,
+) {
+    companion object {
+        const val STATUS_IN_PROGRESS = "IN_PROGRESS"
+        const val STATUS_COMPLETED = "COMPLETED"
+        const val STATUS_PARTIAL = "PARTIAL"
+    }
+}
+
 /** Delta fast-path & multi-chunk resumable sweep cursors persisted in DataStore per account (cleared on restore). */
 data class SpotifySyncCursors(
     val lastFullLikesSweepAt: Long = 0L,
@@ -130,7 +172,15 @@ data class SpotifySyncCursors(
     val pendingLikesTotal: Int = -1,
     val pendingLikesHeadDigest: String = "",
     val retroactiveFusionDone: Boolean = false,
-)
+    val playlistCheckpoints: Map<String, SpotifyPlaylistCheckpoint> = emptyMap(),
+    val matcherVersion: Int = 0,
+) {
+    fun hasIncompletePlaylists(): Boolean =
+        playlistCheckpoints.values.any {
+            it.status == SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS ||
+                it.status == SpotifyPlaylistCheckpoint.STATUS_PARTIAL
+        }
+}
 
 data class SpotifySyncOptions(
     val bilateralEnabled: Boolean = true,
@@ -153,6 +203,7 @@ data class SpotifySyncProgress(
     val imported: Int = 0,
     val unmatched: Int = 0,
     val errors: Int = 0,
+    val currentPlaylist: String? = null,
 )
 
 data class SpotifySyncOutcome(
@@ -163,33 +214,53 @@ data class SpotifySyncOutcome(
     val unmatched: Int = 0,
     val errors: Int = 0,
     val remainingPendingOutbound: Int = 0,
+    val blockedOutbound: Int = 0,
     val rateLimitedUntilMs: Long = 0L,
     val sessionExpired: Boolean = false,
     val massRemovalWarning: String? = null,
+    val lastError: String? = null,
     val capabilities: SpotifyWriteCapabilities = SpotifyWriteCapabilities(),
     val updatedCursors: SpotifySyncCursors,
 )
 
 /**
- * Bilateral, resumable, delta-first Spotify synchronization and smart Spotify <-> YouTube Music
- * fusion engine.
+ * Bilateral, resumable, checkpointed, delta-first Spotify synchronization and smart
+ * Spotify <-> YouTube Music fusion engine.
  */
-class SpotifySyncEngine(
-    private val database: MusicDatabase,
+class SpotifySyncEngine internal constructor(
+    private val store: SpotifySyncStore,
     private val transport: SpotifyTransport,
     private val externalResolver: SpotifyExternalResolver = DefaultSpotifyExternalResolver,
     private val ytmMirror: YtmMirrorBridge = object : YtmMirrorBridge {},
     private val authenticatedCall: suspend (suspend () -> Unit) -> Unit = { it() },
     private val now: () -> Long = System::currentTimeMillis,
+    private val resolveConcurrency: Int = RESOLVE_CONCURRENCY,
+    private val drainerSearchPacingMs: Long = 150L,
 ) {
-    private val dao get() = database.spotifySync
-    private val drainer = SpotifyOutboxDrainer(database, transport, authenticatedCall, now)
+    constructor(
+        database: MusicDatabase,
+        transport: SpotifyTransport,
+        externalResolver: SpotifyExternalResolver = DefaultSpotifyExternalResolver,
+        ytmMirror: YtmMirrorBridge = object : YtmMirrorBridge {},
+        authenticatedCall: suspend (suspend () -> Unit) -> Unit = { it() },
+        now: () -> Long = System::currentTimeMillis,
+    ) : this(
+        store = RoomSpotifySyncStore(database),
+        transport = transport,
+        externalResolver = externalResolver,
+        ytmMirror = ytmMirror,
+        authenticatedCall = authenticatedCall,
+        now = now,
+    )
+
+    private val drainer = SpotifyOutboxDrainer(store, transport, authenticatedCall, now, drainerSearchPacingMs)
 
     suspend fun runSync(
         accountId: String,
         cursors: SpotifySyncCursors,
         options: SpotifySyncOptions,
         onProgress: (SpotifySyncProgress) -> Unit = {},
+        onCheckpointPersist: suspend (SpotifySyncCursors) -> Unit = {},
     ): SpotifySyncOutcome {
         val startedAt = now()
         val syncId = startedAt
@@ -198,17 +269,31 @@ class SpotifySyncEngine(
         var imported = 0
         var unmatched = 0
         var errors = 0
+        var lastError: String? = null
         var capabilities = SpotifyWriteCapabilities()
         var massRemovalWarning: String? = null
 
         fun budgetExceeded(): Boolean = options.timeBudgetMs > 0 && (now() - startedAt) >= options.timeBudgetMs
 
-        fun report(phase: String, total: Int = 0) {
-            onProgress(SpotifySyncProgress(phase, processed, total, imported, unmatched, errors))
+        fun report(phase: String, total: Int = 0, currentPlaylist: String? = null) {
+            onProgress(SpotifySyncProgress(phase, processed, total, imported, unmatched, errors, currentPlaylist))
+        }
+
+        suspend fun persistCursors(updated: SpotifySyncCursors) {
+            currentCursors = updated
+            runCatching { onCheckpointPersist(updated) }
+                .onFailure { if (it is CancellationException) throw it }
+        }
+
+        // One-time anti-cover matcher upgrade: purge stale low-confidence & negative track cache entries
+        // so previously mis-matched cover tracks self-heal on next sync without ever deleting user songs/playlists.
+        if (currentCursors.matcherVersion < CURRENT_MATCHER_VERSION) {
+            store.invalidateLowConfidenceTrackMatches(SpotifyTrackScorer.SONG_MIN_THRESHOLD)
+            persistCursors(currentCursors.copy(matcherVersion = CURRENT_MATCHER_VERSION))
         }
 
         if (options.forceFullSweep) {
-            dao.clearNegativeMatchCache()
+            store.clearNegativeMatchCache()
         }
 
         // ── Step 1: Drain Outbound Queues First (Drain-Before-Pull) ──────
@@ -216,11 +301,14 @@ class SpotifySyncEngine(
             report("pushing")
             val drainResult = drainer.drain(accountId)
             capabilities = drainResult.capabilities
+            if (drainResult.lastError != null) lastError = drainResult.lastError
             if (drainResult.sessionExpired) {
                 return SpotifySyncOutcome(
                     complete = false,
                     sessionExpired = true,
                     remainingPendingOutbound = drainResult.remainingPending,
+                    blockedOutbound = drainResult.blockedCount,
+                    lastError = lastError,
                     capabilities = capabilities,
                     updatedCursors = currentCursors,
                 )
@@ -231,6 +319,8 @@ class SpotifySyncEngine(
                     needsContinuation = true,
                     rateLimitedUntilMs = drainResult.rateLimitedUntilMs,
                     remainingPendingOutbound = drainResult.remainingPending,
+                    blockedOutbound = drainResult.blockedCount,
+                    lastError = lastError,
                     capabilities = capabilities,
                     updatedCursors = currentCursors,
                 )
@@ -244,17 +334,17 @@ class SpotifySyncEngine(
                     .onFailure { if (it is CancellationException) throw it }
                     .isSuccess
             if (retroOk) {
-                currentCursors = currentCursors.copy(retroactiveFusionDone = true)
+                persistCursors(currentCursors.copy(retroactiveFusionDone = true))
             }
         }
 
         val ytmSignedIn = runCatching { ytmMirror.isYtmSignedIn() }.getOrDefault(false)
         val protectionSince = startedAt - SpotifyOutboxDrainer.PROPAGATION_WINDOW_MS
-        val resolveGate = Semaphore(RESOLVE_CONCURRENCY)
+        val resolveGate = Semaphore(resolveConcurrency.coerceIn(1, MAX_RESOLVE_CONCURRENCY))
         val trackMatchCache = ConcurrentHashMap<String, SpotifyMatchCache>()
-        dao.allMatchesForKind(SpotifyMatchCache.KIND_TRACK).forEach { trackMatchCache[it.sourceId] = it }
+        store.allMatchesForKind(SpotifyMatchCache.KIND_TRACK).forEach { trackMatchCache[it.sourceId] = it }
 
-        // ── Step 3: Playlists First (so playlists appear in Library immediately, never starved by large Liked Songs)
+        // ── Step 3: Playlists First (Page-by-Page Checkpointed & Resumable) ──
         if (options.syncPlaylists) {
             report("playlists")
             try {
@@ -264,19 +354,22 @@ class SpotifySyncEngine(
                         syncId = syncId,
                         protectionSince = protectionSince,
                         ytmSignedIn = ytmSignedIn,
+                        cursors = currentCursors,
                         options = options,
                         gate = resolveGate,
                         trackMatchCache = trackMatchCache,
                         budgetExceeded = ::budgetExceeded,
-                        onPlaylistProgress = { index, totalPlaylists ->
+                        onCursorCheckpoint = { updated -> persistCursors(updated) },
+                        onPlaylistProgress = { progressProcessed, progressTotal, progressImported, progressUnmatched, playlistName ->
                             onProgress(
                                 SpotifySyncProgress(
                                     phase = "playlists",
-                                    processed = index,
-                                    total = totalPlaylists,
-                                    imported = imported,
-                                    unmatched = unmatched,
+                                    processed = processed + progressProcessed,
+                                    total = progressTotal,
+                                    imported = imported + progressImported,
+                                    unmatched = unmatched + progressUnmatched,
                                     errors = errors,
+                                    currentPlaylist = playlistName,
                                 ),
                             )
                         },
@@ -285,35 +378,37 @@ class SpotifySyncEngine(
                 imported += plOutcome.imported
                 unmatched += plOutcome.unmatched
                 errors += plOutcome.errors
+                currentCursors = plOutcome.updatedCursors
                 plOutcome.massRemovalWarning?.let { massRemovalWarning = it }
-                Log.i(
-                    TAG,
+                safeLogInfo(
                     "playlists done: processed=${plOutcome.processed} imported=${plOutcome.imported} unmatched=${plOutcome.unmatched} errors=${plOutcome.errors} cont=${plOutcome.needsContinuation}",
                 )
                 if (plOutcome.needsContinuation) {
-                    return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, currentCursors)
+                    return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, lastError, currentCursors)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SpotifyRateLimitedException) {
-                Log.w(TAG, "playlists rate-limited (${e.retryAfterSeconds}s)")
+                safeLogWarn("playlists rate-limited (${e.retryAfterSeconds}s)")
                 return rateLimitedOutcome(accountId, e, processed, imported, unmatched, errors, capabilities, currentCursors)
             } catch (e: Spotify.SpotifyException) {
                 if (e.statusCode == 401) {
                     return sessionExpiredOutcome(accountId, processed, imported, unmatched, errors, capabilities, currentCursors)
                 }
                 errors++
-                Log.w(TAG, "playlists failed (http=${e.statusCode})")
+                lastError = "playlists_http_${e.statusCode}"
+                safeLogWarn("playlists failed (http=${e.statusCode})")
                 Timber.w("Spotify playlists sync failed (%s)", e.statusCode)
             } catch (e: Exception) {
                 errors++
-                Log.w(TAG, "playlists failed (${e.javaClass.simpleName})")
+                lastError = "playlists_${e.javaClass.simpleName}"
+                safeLogWarn("playlists failed (${e.javaClass.simpleName})")
                 Timber.w("Spotify playlists sync failed (%s)", e.javaClass.simpleName)
             }
         }
 
         if (budgetExceeded()) {
-            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, currentCursors)
+            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, lastError, currentCursors)
         }
 
         // ── Step 4: Followed Artists ─────────────────────────────────────
@@ -333,30 +428,31 @@ class SpotifySyncEngine(
             unmatched += artistOutcome.unmatched
             errors += artistOutcome.errors
             artistOutcome.massRemovalWarning?.let { massRemovalWarning = it }
-            Log.i(
-                TAG,
+            safeLogInfo(
                 "artists done: processed=${artistOutcome.processed} imported=${artistOutcome.imported} unmatched=${artistOutcome.unmatched} errors=${artistOutcome.errors}",
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: SpotifyRateLimitedException) {
-            Log.w(TAG, "artists rate-limited (${e.retryAfterSeconds}s)")
+            safeLogWarn("artists rate-limited (${e.retryAfterSeconds}s)")
             return rateLimitedOutcome(accountId, e, processed, imported, unmatched, errors, capabilities, currentCursors)
         } catch (e: Spotify.SpotifyException) {
             if (e.statusCode == 401) {
                 return sessionExpiredOutcome(accountId, processed, imported, unmatched, errors, capabilities, currentCursors)
             }
             errors++
-            Log.w(TAG, "artists failed (http=${e.statusCode})")
+            lastError = "artists_http_${e.statusCode}"
+            safeLogWarn("artists failed (http=${e.statusCode})")
             Timber.w("Spotify artists sync failed (%s)", e.statusCode)
         } catch (e: Exception) {
             errors++
-            Log.w(TAG, "artists failed (${e.javaClass.simpleName})")
+            lastError = "artists_${e.javaClass.simpleName}"
+            safeLogWarn("artists failed (${e.javaClass.simpleName})")
             Timber.w("Spotify artists sync failed (%s)", e.javaClass.simpleName)
         }
 
         if (budgetExceeded()) {
-            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, currentCursors)
+            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, lastError, currentCursors)
         }
 
         // ── Step 5: Saved Albums ─────────────────────────────────────────
@@ -376,30 +472,31 @@ class SpotifySyncEngine(
             unmatched += albumOutcome.unmatched
             errors += albumOutcome.errors
             albumOutcome.massRemovalWarning?.let { massRemovalWarning = it }
-            Log.i(
-                TAG,
+            safeLogInfo(
                 "albums done: processed=${albumOutcome.processed} imported=${albumOutcome.imported} unmatched=${albumOutcome.unmatched} errors=${albumOutcome.errors}",
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: SpotifyRateLimitedException) {
-            Log.w(TAG, "albums rate-limited (${e.retryAfterSeconds}s)")
+            safeLogWarn("albums rate-limited (${e.retryAfterSeconds}s)")
             return rateLimitedOutcome(accountId, e, processed, imported, unmatched, errors, capabilities, currentCursors)
         } catch (e: Spotify.SpotifyException) {
             if (e.statusCode == 401) {
                 return sessionExpiredOutcome(accountId, processed, imported, unmatched, errors, capabilities, currentCursors)
             }
             errors++
-            Log.w(TAG, "albums failed (http=${e.statusCode})")
+            lastError = "albums_http_${e.statusCode}"
+            safeLogWarn("albums failed (http=${e.statusCode})")
             Timber.w("Spotify albums sync failed (%s)", e.statusCode)
         } catch (e: Exception) {
             errors++
-            Log.w(TAG, "albums failed (${e.javaClass.simpleName})")
+            lastError = "albums_${e.javaClass.simpleName}"
+            safeLogWarn("albums failed (${e.javaClass.simpleName})")
             Timber.w("Spotify albums sync failed (%s)", e.javaClass.simpleName)
         }
 
         if (budgetExceeded()) {
-            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, currentCursors)
+            return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, lastError, currentCursors)
         }
 
         // ── Step 6: Liked Songs (Chunked, Resumable, Delta Fast-Path) ────
@@ -416,7 +513,7 @@ class SpotifySyncEngine(
                     gate = resolveGate,
                     trackMatchCache = trackMatchCache,
                     budgetExceeded = ::budgetExceeded,
-                    onCursorCheckpoint = { checkpoint -> currentCursors = checkpoint },
+                    onCursorCheckpoint = { checkpoint -> persistCursors(checkpoint) },
                     onPageProgress = { pageProcessed, pageTotal, pageImported, pageUnmatched ->
                         onProgress(
                             SpotifySyncProgress(
@@ -436,28 +533,29 @@ class SpotifySyncEngine(
             errors += likesOutcome.errors
             currentCursors = likesOutcome.updatedCursors
             likesOutcome.massRemovalWarning?.let { massRemovalWarning = it }
-            Log.i(
-                TAG,
+            safeLogInfo(
                 "likes done: processed=${likesOutcome.processed} imported=${likesOutcome.imported} unmatched=${likesOutcome.unmatched} errors=${likesOutcome.errors} cont=${likesOutcome.needsContinuation} resumeOffset=${currentCursors.likedResumeOffset}",
             )
             if (likesOutcome.needsContinuation) {
-                return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, currentCursors)
+                return continuationOutcome(accountId, processed, imported, unmatched, errors, capabilities, massRemovalWarning, lastError, currentCursors)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: SpotifyRateLimitedException) {
-            Log.w(TAG, "likes rate-limited (${e.retryAfterSeconds}s)")
+            safeLogWarn("likes rate-limited (${e.retryAfterSeconds}s)")
             return rateLimitedOutcome(accountId, e, processed, imported, unmatched, errors, capabilities, currentCursors)
         } catch (e: Spotify.SpotifyException) {
             if (e.statusCode == 401) {
                 return sessionExpiredOutcome(accountId, processed, imported, unmatched, errors, capabilities, currentCursors)
             }
             errors++
-            Log.w(TAG, "likes failed (http=${e.statusCode})")
+            lastError = "likes_http_${e.statusCode}"
+            safeLogWarn("likes failed (http=${e.statusCode})")
             Timber.w("Spotify liked songs sync failed (%s)", e.statusCode)
         } catch (e: Exception) {
             errors++
-            Log.w(TAG, "likes failed (${e.javaClass.simpleName})")
+            lastError = "likes_${e.javaClass.simpleName}"
+            safeLogWarn("likes failed (${e.javaClass.simpleName})")
             Timber.w("Spotify liked songs sync failed (%s)", e.javaClass.simpleName)
         }
 
@@ -484,24 +582,28 @@ class SpotifySyncEngine(
                         playlistEdit = capabilities.playlistEdit && postDrain.capabilities.playlistEdit,
                     )
                 postSessionExpired = postDrain.sessionExpired
+                if (postDrain.lastError != null) lastError = postDrain.lastError
                 if (postDrain.rateLimitedUntilMs > now()) {
                     postRateLimitedUntil = postDrain.rateLimitedUntilMs
                 }
             }
         }
 
+        val hasIncompleteCheckpoints = currentCursors.likedResumeOffset > 0 || currentCursors.hasIncompletePlaylists()
         return SpotifySyncOutcome(
-            complete = errors == 0 && massRemovalWarning == null && !postSessionExpired && postRateLimitedUntil == 0L,
-            needsContinuation = postRateLimitedUntil > now(),
+            complete = errors == 0 && massRemovalWarning == null && !postSessionExpired && postRateLimitedUntil == 0L && !hasIncompleteCheckpoints,
+            needsContinuation = postRateLimitedUntil > now() || hasIncompleteCheckpoints,
             processed = processed,
             imported = imported,
             unmatched = unmatched,
             errors = errors,
             remainingPendingOutbound = countPending(accountId),
+            blockedOutbound = countBlocked(accountId),
             rateLimitedUntilMs = postRateLimitedUntil,
             sessionExpired = postSessionExpired,
             capabilities = capabilities,
             massRemovalWarning = massRemovalWarning,
+            lastError = lastError,
             updatedCursors = currentCursors,
         )
     }
@@ -516,6 +618,68 @@ class SpotifySyncEngine(
         val updatedCursors: SpotifySyncCursors = SpotifySyncCursors(),
     )
 
+    private data class TrackResolution(
+        val localSongId: String? = null,
+        val metadata: MediaMetadata? = null,
+        val hadTransientError: Boolean = false,
+    )
+
+    // ── Best-Effort Batched ISRC Enrichment ──────────────────────────────
+
+    private suspend fun enrichTracksWithIsrcIfHelpful(
+        tracks: List<SpotifyTrack>,
+        trackMatchCache: ConcurrentHashMap<String, SpotifyMatchCache>,
+        isrcDisabled: java.util.concurrent.atomic.AtomicBoolean,
+    ): List<SpotifyTrack> {
+        if (isrcDisabled.get() || tracks.isEmpty()) return tracks
+        val missingIsrcIds =
+            tracks
+                .asSequence()
+                .filter { !it.isLocal && it.id.isNotBlank() && it.isrc.isNullOrBlank() && trackMatchCache[it.id]?.localId == null }
+                .map { it.id }
+                .distinct()
+                .toList()
+        if (missingIsrcIds.isEmpty()) return tracks
+
+        val enrichedById = HashMap<String, SpotifyTrack>()
+        for (chunk in missingIsrcIds.chunked(50)) {
+            val result =
+                runCatching {
+                    var fetched: List<SpotifyTrack> = emptyList()
+                    authenticatedCall {
+                        fetched = transport.tracksByIds(chunk).getOrThrow()
+                    }
+                    fetched
+                }
+            val failure = result.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            if (failure != null) {
+                // Never stall or fail import on optional ISRC enrichment (e.g. REST 403/429).
+                isrcDisabled.set(true)
+                break
+            }
+            val list = result.getOrDefault(emptyList())
+            if (list.isEmpty()) {
+                isrcDisabled.set(true)
+                break
+            }
+            list.forEach { t ->
+                if (t.id.isNotBlank() && !t.isrc.isNullOrBlank()) {
+                    enrichedById[t.id] = t
+                }
+            }
+        }
+        if (enrichedById.isEmpty()) return tracks
+        return tracks.map { track ->
+            val extra = enrichedById[track.id]
+            if (extra?.externalIds != null && track.externalIds == null) {
+                track.copy(externalIds = extra.externalIds)
+            } else {
+                track
+            }
+        }
+    }
+
     // ── Artists ──────────────────────────────────────────────────────────
 
     private suspend fun syncArtists(
@@ -528,6 +692,7 @@ class SpotifySyncEngine(
     ): CategoryResult {
         val remoteArtists = mutableListOf<SpotifyArtist>()
         var offset = 0
+        var fetchTruncated = false
         while (true) {
             currentCoroutineContext().ensureActive()
             var pageItems: List<SpotifyArtist> = emptyList()
@@ -539,26 +704,29 @@ class SpotifySyncEngine(
                 rawCount = page.rawCount.coerceAtLeast(page.items.size)
                 total = page.total
             }
-            if (rawCount <= 0) break
+            if (rawCount <= 0) {
+                if (total > 0 && offset < total) fetchTruncated = true
+                break
+            }
             remoteArtists += pageItems
             offset += rawCount
             if (total > 0 && offset >= total) break
         }
         val distinctArtists = remoteArtists.distinctBy { it.id }
-        val prevCount = dao.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ARTIST, "")
+        val prevCount = store.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ARTIST, "")
         if (SpotifyLibraryFusion.isNonEmptyGuardTriggered(prevCount, distinctArtists.size) && !options.confirmMassRemovals) {
             return CategoryResult(massRemovalWarning = "artists")
         }
 
         val localArtistCandidates =
-            database.catalogArtistEntities()
+            store.catalogArtistEntities()
                 .filter { !it.isLocal && it.isYouTubeArtist }
                 .map { SpotifyLibraryFusion.LocalArtistCandidate(it.id, it.name) }
 
         var processed = 0
         var imported = 0
         var unmatched = 0
-        val errorCount = AtomicInteger(0)
+        val errorCount = AtomicInteger(if (fetchTruncated) 1 else 0)
 
         val resolved =
             supervisorScope {
@@ -581,20 +749,20 @@ class SpotifySyncEngine(
 
         val ts = now()
         val nowLdt = LocalDateTime.now()
-        database.withTransaction {
+        store.withTransaction {
             for ((idx, artist, localId) in resolved) {
                 processed++
                 if (localId == null) {
                     unmatched++
                     continue
                 }
-                if (!dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ARTIST, localId, protectionSince)) {
+                if (!isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ARTIST, localId, protectionSince)) {
                     val existing = getArtistById(localId)
                     if (existing != null && existing.bookmarkedAt == null) {
-                        update(existing.copy(bookmarkedAt = nowLdt, lastUpdateTime = nowLdt))
+                        updateArtist(existing.copy(bookmarkedAt = nowLdt, lastUpdateTime = nowLdt))
                     }
                 }
-                dao.upsertRemoteState(
+                upsertRemoteState(
                     SpotifyRemoteState(
                         accountId = accountId,
                         kind = SpotifyRemoteState.KIND_ARTIST,
@@ -614,23 +782,22 @@ class SpotifySyncEngine(
 
         var warning: String? = null
         val errors = errorCount.get()
-        if (errors == 0) {
-            val stale = dao.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ARTIST, "", syncId)
-            val removable = stale.filterNot { dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ARTIST, it.localId, protectionSince) }
+        if (errors == 0 && !fetchTruncated) {
+            val stale = store.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ARTIST, "", syncId)
+            val removable = stale.filterNot { store.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ARTIST, it.localId, protectionSince) }
             if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
                 warning = "artists"
             } else {
                 val mirrorToYtm = mutableListOf<String>()
-                database.withTransaction {
+                store.withTransaction {
                     for (row in removable) {
-                        dao.deleteRemoteState(accountId, SpotifyRemoteState.KIND_ARTIST, "", row.remoteKey)
+                        deleteRemoteState(accountId, SpotifyRemoteState.KIND_ARTIST, "", row.remoteKey)
                         deleteSpotifyImport("artist", row.localId)
                         if (ytmSignedIn && options.mirrorRemovals) {
-                            // Leave local bookmarkedAt intact so ytmMirror -> LibraryActions sees the transition and pushes YTM unfollow.
                             mirrorToYtm += row.localId
                         } else if (!ytmSignedIn) {
                             getArtistById(row.localId)?.takeIf { it.bookmarkedAt != null }?.let { artist ->
-                                update(artist.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
+                                updateArtist(artist.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
                             }
                         }
                     }
@@ -647,14 +814,14 @@ class SpotifySyncEngine(
         localCandidates: List<SpotifyLibraryFusion.LocalArtistCandidate>,
     ): String? {
         val ts = now()
-        val cached = dao.matchBySource(SpotifyMatchCache.KIND_ARTIST, artist.id)
+        val cached = store.matchBySource(SpotifyMatchCache.KIND_ARTIST, artist.id)
         if (cached != null) {
-            if (cached.localId != null && database.getArtistById(cached.localId) != null) return cached.localId
+            if (cached.localId != null && store.getArtistById(cached.localId) != null) return cached.localId
             if (cached.localId == null && cached.unmatchedUntil > ts) return null
         }
 
         SpotifyLibraryFusion.findLocalArtistMatch(artist, localCandidates)?.let { match ->
-            dao.upsertMatch(
+            store.upsertMatch(
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_ARTIST,
                     sourceId = artist.id,
@@ -669,9 +836,9 @@ class SpotifySyncEngine(
 
         val resolved = externalResolver.resolveArtist(artist)
         if (resolved != null && resolved.isYouTubeArtist) {
-            database.withTransaction {
-                if (getArtistById(resolved.id) == null) insert(resolved)
-                dao.upsertMatch(
+            store.withTransaction {
+                if (getArtistById(resolved.id) == null) insertArtist(resolved)
+                upsertMatch(
                     SpotifyMatchCache(
                         sourceKind = SpotifyMatchCache.KIND_ARTIST,
                         sourceId = artist.id,
@@ -685,7 +852,7 @@ class SpotifySyncEngine(
             return resolved.id
         }
 
-        dao.upsertMatch(
+        store.upsertMatch(
             SpotifyMatchCache(
                 sourceKind = SpotifyMatchCache.KIND_ARTIST,
                 sourceId = artist.id,
@@ -710,6 +877,7 @@ class SpotifySyncEngine(
     ): CategoryResult {
         val remoteAlbums = mutableListOf<Pair<SpotifyAlbum, String?>>()
         var offset = 0
+        var fetchTruncated = false
         while (true) {
             currentCoroutineContext().ensureActive()
             var pageItems: List<Pair<SpotifyAlbum, String?>> = emptyList()
@@ -721,29 +889,32 @@ class SpotifySyncEngine(
                 rawCount = page.rawCount.coerceAtLeast(page.items.size)
                 total = page.total
             }
-            if (rawCount <= 0) break
+            if (rawCount <= 0) {
+                if (total > 0 && offset < total) fetchTruncated = true
+                break
+            }
             remoteAlbums += pageItems
             offset += rawCount
             if (total > 0 && offset >= total) break
         }
         val distinctAlbums = remoteAlbums.distinctBy { it.first.id }
-        val prevCount = dao.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ALBUM, "")
+        val prevCount = store.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ALBUM, "")
         if (SpotifyLibraryFusion.isNonEmptyGuardTriggered(prevCount, distinctAlbums.size) && !options.confirmMassRemovals) {
             return CategoryResult(massRemovalWarning = "albums")
         }
 
         val localAlbumCandidates =
-            database.catalogAlbumEntities()
+            store.catalogAlbumEntities()
                 .filter { !it.isLocal && it.songCount > 0 }
                 .map { album ->
-                    val artistName = database.albumArtistEntities(album.id).firstOrNull()?.name.orEmpty()
+                    val artistName = store.albumArtistEntities(album.id).firstOrNull()?.name.orEmpty()
                     SpotifyLibraryFusion.LocalAlbumCandidate(album.id, album.title, artistName, album.year)
                 }
 
         var processed = 0
         var imported = 0
         var unmatched = 0
-        val errorCount = AtomicInteger(0)
+        val errorCount = AtomicInteger(if (fetchTruncated) 1 else 0)
 
         val resolved =
             supervisorScope {
@@ -766,7 +937,7 @@ class SpotifySyncEngine(
 
         val ts = now()
         val nowLdt = LocalDateTime.now()
-        database.withTransaction {
+        store.withTransaction {
             for ((idx, albumPair, localId) in resolved) {
                 val (album, addedAt) = albumPair
                 processed++
@@ -774,14 +945,14 @@ class SpotifySyncEngine(
                     unmatched++
                     continue
                 }
-                if (!dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ALBUM, localId, protectionSince)) {
+                if (!isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ALBUM, localId, protectionSince)) {
                     val existing = libraryAlbumEntity(localId)
                     if (existing != null && existing.bookmarkedAt == null) {
                         val bookmarked = SpotifyLibraryFusion.parseIsoToLocalDateTime(addedAt) ?: nowLdt
-                        update(existing.copy(bookmarkedAt = bookmarked, lastUpdateTime = nowLdt))
+                        updateAlbum(existing.copy(bookmarkedAt = bookmarked, lastUpdateTime = nowLdt))
                     }
                 }
-                dao.upsertRemoteState(
+                upsertRemoteState(
                     SpotifyRemoteState(
                         accountId = accountId,
                         kind = SpotifyRemoteState.KIND_ALBUM,
@@ -801,21 +972,21 @@ class SpotifySyncEngine(
 
         var warning: String? = null
         val errors = errorCount.get()
-        if (errors == 0) {
-            val stale = dao.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ALBUM, "", syncId)
-            val removable = stale.filterNot { dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ALBUM, it.localId, protectionSince) }
+        if (errors == 0 && !fetchTruncated) {
+            val stale = store.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ALBUM, "", syncId)
+            val removable = stale.filterNot { store.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ALBUM, it.localId, protectionSince) }
             if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
                 warning = "albums"
             } else {
                 val mirrorToYtm = mutableListOf<String>()
-                database.withTransaction {
+                store.withTransaction {
                     for (row in removable) {
-                        dao.deleteRemoteState(accountId, SpotifyRemoteState.KIND_ALBUM, "", row.remoteKey)
+                        deleteRemoteState(accountId, SpotifyRemoteState.KIND_ALBUM, "", row.remoteKey)
                         if (ytmSignedIn && options.mirrorRemovals) {
                             mirrorToYtm += row.localId
                         } else if (!ytmSignedIn) {
                             libraryAlbumEntity(row.localId)?.takeIf { it.bookmarkedAt != null }?.let { album ->
-                                update(album.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
+                                updateAlbum(album.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
                             }
                         }
                     }
@@ -832,14 +1003,14 @@ class SpotifySyncEngine(
         localCandidates: List<SpotifyLibraryFusion.LocalAlbumCandidate>,
     ): String? {
         val ts = now()
-        val cached = dao.matchBySource(SpotifyMatchCache.KIND_ALBUM, album.id)
+        val cached = store.matchBySource(SpotifyMatchCache.KIND_ALBUM, album.id)
         if (cached != null) {
-            if (cached.localId != null && database.libraryAlbumEntity(cached.localId) != null) return cached.localId
+            if (cached.localId != null && store.libraryAlbumEntity(cached.localId) != null) return cached.localId
             if (cached.localId == null && cached.unmatchedUntil > ts) return null
         }
 
         SpotifyLibraryFusion.findLocalAlbumMatch(album, localCandidates)?.let { match ->
-            dao.upsertMatch(
+            store.upsertMatch(
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_ALBUM,
                     sourceId = album.id,
@@ -854,11 +1025,11 @@ class SpotifySyncEngine(
 
         val page = externalResolver.resolveAlbum(album)
         if (page != null && page.songs.isNotEmpty()) {
-            database.withTransaction {
+            store.withTransaction {
                 if (libraryAlbumEntity(page.album.browseId) == null) {
-                    insert(page)
+                    insertAlbumPage(page)
                 }
-                dao.upsertMatch(
+                upsertMatch(
                     SpotifyMatchCache(
                         sourceKind = SpotifyMatchCache.KIND_ALBUM,
                         sourceId = album.id,
@@ -872,7 +1043,7 @@ class SpotifySyncEngine(
             return page.album.browseId
         }
 
-        dao.upsertMatch(
+        store.upsertMatch(
             SpotifyMatchCache(
                 sourceKind = SpotifyMatchCache.KIND_ALBUM,
                 sourceId = album.id,
@@ -897,10 +1068,10 @@ class SpotifySyncEngine(
         gate: Semaphore,
         trackMatchCache: ConcurrentHashMap<String, SpotifyMatchCache>,
         budgetExceeded: () -> Boolean,
-        onCursorCheckpoint: (SpotifySyncCursors) -> Unit,
+        onCursorCheckpoint: suspend (SpotifySyncCursors) -> Unit,
         onPageProgress: (processed: Int, total: Int, imported: Int, unmatched: Int) -> Unit,
     ): CategoryResult {
-        val prevCount = dao.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "")
+        val prevCount = store.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "")
         var offset = if (options.forceFullSweep) 0 else cursors.likedResumeOffset.coerceAtLeast(0)
         // Reuse sweepSyncId across continuation chunks so stale-unlike reconciliation completes cleanly on the final chunk!
         val sweepSyncId =
@@ -921,18 +1092,9 @@ class SpotifySyncEngine(
         val errorCount = AtomicInteger(0)
         var completeSweep = false
         var freshTotalObserved = offset
+        val isrcDisabled = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        val localSongsSnapshot =
-            database.songsByNameAsc().first()
-                .filterNot { it.song.isLocal }
-                .map { song ->
-                    SpotifyLibraryFusion.LocalSongCandidate(
-                        id = song.id,
-                        title = song.song.title,
-                        artist = song.artists.joinToString(" ") { it.name },
-                        durationSec = song.song.duration.takeIf { it > 0 },
-                    )
-                }
+        val localSongsSnapshot = store.allNonLocalSongsSnapshot()
         val knownLocalSongIds = ConcurrentHashMap.newKeySet<String>().apply { localSongsSnapshot.forEach { add(it.id) } }
 
         while (true) {
@@ -970,29 +1132,43 @@ class SpotifySyncEngine(
                         pendingLikesHeadDigest = pendingHeadDigest,
                     )
                 onCursorCheckpoint(workingCursors)
+            } else if (pageTotal > 0 && pendingTotal <= 0) {
+                pendingTotal = pageTotal
             }
 
             if (rawCount <= 0) {
-                completeSweep = errorCount.get() == 0
+                // Guard: if Spotify claimed more items remain (offset < pendingTotal), do NOT treat as complete sweep!
+                val truncated = pendingTotal > 0 && offset < pendingTotal
+                if (truncated) {
+                    errorCount.incrementAndGet()
+                    completeSweep = false
+                } else {
+                    completeSweep = errorCount.get() == 0
+                }
                 break
             }
 
             freshTotalObserved += pageItems.size
+            val enrichedTracks = enrichTracksWithIsrcIfHelpful(pageItems.map { it.first }, trackMatchCache, isrcDisabled)
+            val enrichedPairs = pageItems.indices.map { i -> enrichedTracks[i] to pageItems[i].second }
 
             val pageResolved =
                 supervisorScope {
-                    pageItems.mapIndexed { idxInPage, (track, addedAt) ->
+                    enrichedPairs.mapIndexed { idxInPage, (track, addedAt) ->
                         async {
                             gate.withPermit {
                                 currentCoroutineContext().ensureActive()
-                                runCatching {
-                                    val resolved = resolveTrackToLocal(accountId, track, localSongsSnapshot, trackMatchCache, knownLocalSongIds)
-                                    Triple(offset + idxInPage, track to addedAt, resolved)
-                                }.getOrElse { err ->
-                                    if (err is CancellationException) throw err
+                                val resolution =
+                                    runCatching {
+                                        resolveTrackToLocal(accountId, track, localSongsSnapshot, trackMatchCache, knownLocalSongIds)
+                                    }.getOrElse { err ->
+                                        if (err is CancellationException) throw err
+                                        TrackResolution(hadTransientError = true)
+                                    }
+                                if (resolution.hadTransientError) {
                                     errorCount.incrementAndGet()
-                                    Triple(offset + idxInPage, track to addedAt, null)
                                 }
+                                Triple(offset + idxInPage, track to addedAt, resolution)
                             }
                         }
                     }.awaitAll()
@@ -1000,28 +1176,30 @@ class SpotifySyncEngine(
 
             val ts = now()
             val fallbackTime = LocalDateTime.now()
-            database.withTransaction {
-                for ((globalPos, trackPair, resolved) in pageResolved) {
+            store.withTransaction {
+                for ((globalPos, trackPair, resolution) in pageResolved) {
                     val (track, addedAt) = trackPair
                     processed++
-                    if (resolved == null) {
-                        unmatched++
+                    val localId = resolution.localSongId
+                    if (localId == null) {
+                        if (!resolution.hadTransientError) unmatched++
                         continue
                     }
-                    val (localId, metadata) = resolved
-                    if (metadata != null && getSongByIdBlocking(localId) == null) {
-                        insert(metadata)
+                    val metadata = resolution.metadata
+                    if (metadata != null && !songExists(localId)) {
+                        insertSongMetadata(metadata)
+                        knownLocalSongIds.add(localId)
                     }
-                    val isProtected = dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, localId, protectionSince)
+                    val isProtected = isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, localId, protectionSince)
                     if (!isProtected) {
-                        val stored = getSongByIdBlocking(localId)?.song
+                        val stored = getSongEntity(localId)
                         if (stored != null) {
                             val likedTime =
                                 SpotifyLibraryFusion.parseIsoToLocalDateTime(addedAt)
                                     ?: stored.likedDate
                                     ?: fallbackTime.minusNanos(globalPos.toLong() * 1_000_000L)
                             if (!stored.liked || stored.inLibrary == null) {
-                                update(
+                                updateSong(
                                     stored.copy(
                                         liked = true,
                                         likedDate = stored.likedDate ?: likedTime,
@@ -1031,7 +1209,7 @@ class SpotifySyncEngine(
                             }
                         }
                     }
-                    dao.upsertRemoteState(
+                    upsertRemoteState(
                         SpotifyRemoteState(
                             accountId = accountId,
                             kind = SpotifyRemoteState.KIND_LIKED_TRACK,
@@ -1076,22 +1254,21 @@ class SpotifySyncEngine(
         val errors = errorCount.get()
         var warning: String? = null
         if (completeSweep) {
-            val stale = dao.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", sweepSyncId)
-            val removable = stale.filterNot { dao.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, it.localId, protectionSince) }
+            val stale = store.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", sweepSyncId)
+            val removable = stale.filterNot { store.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, it.localId, protectionSince) }
             if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
                 warning = "likes"
             } else {
                 val mirrorToYtm = mutableListOf<String>()
-                database.withTransaction {
+                store.withTransaction {
                     for (row in removable) {
-                        dao.deleteRemoteState(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", row.remoteKey)
+                        deleteRemoteState(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", row.remoteKey)
                         deleteSpotifyImport("liked", row.localId)
                         if (ytmSignedIn && options.mirrorRemovals) {
-                            // Leave SongEntity.liked = true so ytmMirror -> LibraryActions sees the transition and pushes YTM unlike!
                             mirrorToYtm += row.localId
                         } else if (!ytmSignedIn) {
-                            getSongByIdBlocking(row.localId)?.song?.let { song ->
-                                update(
+                            getSongEntity(row.localId)?.let { song ->
+                                updateSong(
                                     song.copy(
                                         liked = false,
                                         likedDate = null,
@@ -1117,18 +1294,23 @@ class SpotifySyncEngine(
                     pendingLikesTotal = -1,
                     pendingLikesHeadDigest = "",
                 )
+            } else if (pendingTotal > 0 && offset < pendingTotal) {
+                // Keep checkpoint offset when truncated mid-sweep so next run continues from where it stopped!
+                workingCursors.copy(likedResumeOffset = offset)
             } else {
                 workingCursors.copy(
                     likedResumeOffset = 0,
                     activeLikesSweepSyncId = 0L,
                 )
             }
+        onCursorCheckpoint(updatedCursors)
 
         return CategoryResult(
             processed = processed,
             imported = imported,
             unmatched = unmatched,
             errors = errors,
+            needsContinuation = updatedCursors.likedResumeOffset > 0,
             massRemovalWarning = warning,
             updatedCursors = updatedCursors,
         )
@@ -1140,28 +1322,28 @@ class SpotifySyncEngine(
         localCandidates: List<SpotifyLibraryFusion.LocalSongCandidate>,
         trackMatchCache: ConcurrentHashMap<String, SpotifyMatchCache>,
         knownLocalSongIds: MutableSet<String>,
-    ): Pair<String, MediaMetadata?>? {
-        if (track.id.isBlank() || track.isLocal) return null
+    ): TrackResolution {
+        if (track.id.isBlank() || track.isLocal) return TrackResolution()
         val ts = now()
 
-        val cached = trackMatchCache[track.id] ?: dao.matchBySource(SpotifyMatchCache.KIND_TRACK, track.id)?.also {
+        val cached = trackMatchCache[track.id] ?: store.matchBySource(SpotifyMatchCache.KIND_TRACK, track.id)?.also {
             trackMatchCache[track.id] = it
         }
         if (cached != null) {
             val cachedLocalId = cached.localId
             if (cachedLocalId != null) {
-                if (cachedLocalId in knownLocalSongIds || database.getSongByIdBlocking(cachedLocalId) != null) {
+                if (cachedLocalId in knownLocalSongIds || store.songExists(cachedLocalId)) {
                     knownLocalSongIds.add(cachedLocalId)
-                    return cachedLocalId to null
+                    return TrackResolution(localSongId = cachedLocalId, metadata = null)
                 }
             }
             if (cachedLocalId == null && cached.unmatchedUntil > ts) {
-                return null
+                return TrackResolution()
             }
         }
 
-        database.spotifyImport(accountId, "song", track.id)?.let { mapped ->
-            if (mapped.localId in knownLocalSongIds || database.getSongByIdBlocking(mapped.localId) != null) {
+        store.spotifyImport(accountId, "song", track.id)?.let { mapped ->
+            if (mapped.localId in knownLocalSongIds || store.songExists(mapped.localId)) {
                 knownLocalSongIds.add(mapped.localId)
                 val entry =
                     SpotifyMatchCache(
@@ -1172,9 +1354,9 @@ class SpotifySyncEngine(
                         unmatchedUntil = 0L,
                         updatedAt = ts,
                     )
-                dao.upsertMatch(entry)
+                store.upsertMatch(entry)
                 trackMatchCache[track.id] = entry
-                return mapped.localId to null
+                return TrackResolution(localSongId = mapped.localId, metadata = null)
             }
         }
 
@@ -1188,26 +1370,32 @@ class SpotifySyncEngine(
                     unmatchedUntil = 0L,
                     updatedAt = ts,
                 )
-            dao.upsertMatch(entry)
+            store.upsertMatch(entry)
             trackMatchCache[track.id] = entry
             knownLocalSongIds.add(match.id)
-            return match.id to null
+            return TrackResolution(localSongId = match.id, metadata = null)
         }
 
-        val metadata = externalResolver.resolveTrack(track)
+        val outcome = externalResolver.resolveTrackOutcome(track)
+        val metadata = outcome.metadata
         if (metadata != null) {
             val entry =
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_TRACK,
                     sourceId = track.id,
                     localId = metadata.id,
-                    confidence = 0.85,
+                    confidence = outcome.confidence.coerceAtLeast(SpotifyLibraryFusion.INBOUND_TRACK_THRESHOLD),
                     unmatchedUntil = 0L,
                     updatedAt = ts,
                 )
-            dao.upsertMatch(entry)
+            store.upsertMatch(entry)
             trackMatchCache[track.id] = entry
-            return metadata.id to metadata
+            return TrackResolution(localSongId = metadata.id, metadata = metadata)
+        }
+
+        // CRITICAL: Never poison 7-day negative match cache on transient network/429/timeout errors!
+        if (outcome.hadTransientError) {
+            return TrackResolution(hadTransientError = true)
         }
 
         val miss =
@@ -1219,26 +1407,30 @@ class SpotifySyncEngine(
                 unmatchedUntil = ts + NEGATIVE_MATCH_TTL_MS,
                 updatedAt = ts,
             )
-        dao.upsertMatch(miss)
+        store.upsertMatch(miss)
         trackMatchCache[track.id] = miss
-        return null
+        return TrackResolution()
     }
 
-    // ── Playlists (Smart Fusion + Scoped 3-Way Reconciliation) ───────────
+    // ── Playlists (Page-by-Page Checkpointed, Smart Fusion & Scoped 3-Way Reconciliation) ──
 
     private suspend fun syncPlaylists(
         accountId: String,
         syncId: Long,
         protectionSince: Long,
         ytmSignedIn: Boolean,
+        cursors: SpotifySyncCursors,
         options: SpotifySyncOptions,
         gate: Semaphore,
         trackMatchCache: ConcurrentHashMap<String, SpotifyMatchCache>,
         budgetExceeded: () -> Boolean,
-        onPlaylistProgress: (index: Int, totalPlaylists: Int) -> Unit,
+        onCursorCheckpoint: suspend (SpotifySyncCursors) -> Unit,
+        onPlaylistProgress: (processed: Int, total: Int, imported: Int, unmatched: Int, playlistName: String) -> Unit,
     ): CategoryResult {
+        var workingCursors = cursors
         val remotePlaylists = mutableListOf<SpotifyPlaylist>()
         var offset = 0
+        var listTruncated = false
         while (true) {
             currentCoroutineContext().ensureActive()
             var pageItems: List<SpotifyPlaylist> = emptyList()
@@ -1250,36 +1442,65 @@ class SpotifySyncEngine(
                 rawCount = page.rawCount.coerceAtLeast(page.items.size)
                 total = page.total
             }
-            if (rawCount <= 0) break
+            if (rawCount <= 0) {
+                if (total > 0 && offset < total) listTruncated = true
+                break
+            }
             remotePlaylists += pageItems
             offset += rawCount
             if (total > 0 && offset >= total) break
         }
         val distinctPlaylists = remotePlaylists.distinctBy { it.id }
-        Log.i(TAG, "syncPlaylists fetched remoteCount=${distinctPlaylists.size}")
+        val prevActiveCount = store.activeLinkedLocalPlaylistIds(accountId).size
+        safeLogInfo("syncPlaylists fetched remoteCount=${distinctPlaylists.size} prevActiveCount=$prevActiveCount truncated=$listTruncated")
+        if (
+            !options.confirmMassRemovals &&
+            distinctPlaylists.isEmpty() &&
+            SpotifyLibraryFusion.isSuspiciousPlaylistListRemoval(
+                prevActiveCount = prevActiveCount,
+                freshCount = 0,
+                removableCount = prevActiveCount,
+            )
+        ) {
+            safeHealthWarn("Spotify syncPlaylists anti-wipe blocked empty response (prevActive=$prevActiveCount)")
+            return CategoryResult(
+                processed = 0,
+                imported = 0,
+                unmatched = 0,
+                errors = 0,
+                massRemovalWarning = "playlists",
+                updatedCursors = workingCursors,
+            )
+        }
 
-        val localSongsSnapshot =
-            database.songsByNameAsc().first()
-                .filterNot { it.song.isLocal }
-                .map { song ->
-                    SpotifyLibraryFusion.LocalSongCandidate(
-                        id = song.id,
-                        title = song.song.title,
-                        artist = song.artists.joinToString(" ") { it.name },
-                        durationSec = song.song.duration.takeIf { it > 0 },
-                    )
-                }
+        val localSongsSnapshot = store.allNonLocalSongsSnapshot()
         val knownLocalSongIds = ConcurrentHashMap.newKeySet<String>().apply { localSongsSnapshot.forEach { add(it.id) } }
+        val isrcDisabled = java.util.concurrent.atomic.AtomicBoolean(false)
 
         var processed = 0
         var imported = 0
         var unmatched = 0
-        val errorCount = AtomicInteger(0)
+        val errorCount = AtomicInteger(if (listTruncated) 1 else 0)
         var warning: String? = null
+
+        suspend fun savePlaylistCheckpoint(checkpoint: SpotifyPlaylistCheckpoint) {
+            val nextMap = workingCursors.playlistCheckpoints.toMutableMap()
+            nextMap[checkpoint.spotifyPlaylistId] = checkpoint
+            workingCursors = workingCursors.copy(playlistCheckpoints = nextMap)
+            onCursorCheckpoint(workingCursors)
+        }
+
+        suspend fun clearPlaylistCheckpoint(spotifyPlaylistId: String) {
+            if (spotifyPlaylistId !in workingCursors.playlistCheckpoints) return
+            val nextMap = workingCursors.playlistCheckpoints.toMutableMap()
+            nextMap.remove(spotifyPlaylistId)
+            workingCursors = workingCursors.copy(playlistCheckpoints = nextMap)
+            onCursorCheckpoint(workingCursors)
+        }
 
         for ((playlistIndex, source) in distinctPlaylists.withIndex()) {
             currentCoroutineContext().ensureActive()
-            onPlaylistProgress(playlistIndex + 1, distinctPlaylists.size)
+            onPlaylistProgress(processed, distinctPlaylists.size, imported, unmatched, source.name)
             if (budgetExceeded()) {
                 return CategoryResult(
                     processed = processed,
@@ -1288,18 +1509,28 @@ class SpotifySyncEngine(
                     errors = errorCount.get(),
                     needsContinuation = true,
                     massRemovalWarning = warning,
+                    updatedCursors = workingCursors,
                 )
             }
 
-            val existingLink = dao.playlistLinkBySpotifyId(accountId, source.id)
-            if (existingLink?.unlinkedByUser == true) continue
+            val existingLink = store.playlistLinkBySpotifyId(accountId, source.id)
+            if (existingLink?.unlinkedByUser == true) {
+                clearPlaylistCheckpoint(source.id)
+                continue
+            }
 
             val writable = source.owner?.id == accountId || source.collaborative
             val remoteTrackCount = source.tracks?.total ?: -1
-            val existingLocal = existingLink?.let { database.getPlaylistById(it.localPlaylistId) }
+            val existingLocal = existingLink?.let { store.getPlaylistById(it.localPlaylistId) }
+            val existingCheckpoint = workingCursors.playlistCheckpoints[source.id]
+            val checkpointIncomplete =
+                existingCheckpoint != null &&
+                    (existingCheckpoint.status == SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS ||
+                        existingCheckpoint.status == SpotifyPlaylistCheckpoint.STATUS_PARTIAL)
 
             val canSkipTracks =
                 !options.forceFullSweep &&
+                    !checkpointIncomplete &&
                     existingLink != null &&
                     existingLocal != null &&
                     (existingLocal.songCount > 0 || remoteTrackCount == 0) &&
@@ -1308,7 +1539,7 @@ class SpotifySyncEngine(
                     (remoteTrackCount < 0 || existingLink.lastSyncedTrackCount == remoteTrackCount) &&
                     existingLocal.playlist.name == source.name
             if (canSkipTracks) {
-                dao.upsertPlaylistLink(
+                store.upsertPlaylistLink(
                     existingLink.copy(
                         writable = writable,
                         lastSeenSyncId = syncId,
@@ -1318,10 +1549,39 @@ class SpotifySyncEngine(
                 continue
             }
 
-            val remoteItems = mutableListOf<Triple<SpotifyTrack, String?, Int>>()
-            var itemOffset = 0
+            // Determine whether to resume an IN_PROGRESS playlist checkpoint from exact offset.
+            val resumableCheckpoint =
+                existingCheckpoint?.takeIf { cp ->
+                    !options.forceFullSweep &&
+                        cp.status == SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS &&
+                        cp.lastCompletedOffset > 0 &&
+                        (cp.snapshotId.isNullOrBlank() ||
+                            source.snapshotId.isNullOrBlank() ||
+                            cp.snapshotId == source.snapshotId)
+                }
+
+            var itemOffset = resumableCheckpoint?.lastCompletedOffset ?: 0
+            var expectedTotal =
+                resumableCheckpoint?.expectedTotal?.coerceAtLeast(remoteTrackCount.coerceAtLeast(0))
+                    ?: remoteTrackCount.coerceAtLeast(0)
+            val accumulatedItems =
+                resumableCheckpoint?.resolvedItems?.toMutableList() ?: mutableListOf()
             val occurrenceCounter = HashMap<String, Int>()
-            var fetchFailed = false
+            for (saved in accumulatedItems) {
+                occurrenceCounter[saved.spotifyTrackId] =
+                    maxOf(occurrenceCounter.getOrDefault(saved.spotifyTrackId, 0), saved.occurrenceIndex + 1)
+            }
+            var playlistErrors = resumableCheckpoint?.errorCount ?: 0
+            var playlistUnmatched = resumableCheckpoint?.unmatchedCount ?: 0
+            var totalObservedItems = accumulatedItems.size
+            var fetchIncomplete = false
+            var hitBudgetMidPlaylist = false
+
+            // Resolve or reuse checkpointed local playlist target early if already known so incremental commits work.
+            var incrementalLocalPlaylistId: String? =
+                existingLocal?.playlist?.id
+                    ?: existingCheckpoint?.localPlaylistId?.takeIf { store.getPlaylistById(it) != null }
+
             try {
                 while (true) {
                     currentCoroutineContext().ensureActive()
@@ -1329,7 +1589,7 @@ class SpotifySyncEngine(
                     var pageTotal = 0
                     var pageEntries: List<Pair<SpotifyTrack, String?>> = emptyList()
                     authenticatedCall {
-                        val page = transport.playlistTracks(source.id, limit = 100, offset = itemOffset).getOrThrow()
+                        val page = transport.playlistTracks(source.id, limit = PLAYLIST_PAGE_LIMIT, offset = itemOffset).getOrThrow()
                         pageRaw = page.rawCount.coerceAtLeast(page.items.size)
                         pageTotal = page.total
                         pageEntries =
@@ -1337,75 +1597,260 @@ class SpotifySyncEngine(
                                 .filterNot { it.isLocal || it.track == null || it.track!!.isLocal || it.track!!.id.isBlank() }
                                 .map { it.track!! to it.uid }
                     }
-                    if (pageRaw <= 0) break
-                    for ((track, uid) in pageEntries) {
-                        val occ = occurrenceCounter.getOrDefault(track.id, 0)
-                        occurrenceCounter[track.id] = occ + 1
-                        remoteItems += Triple(track, uid, occ)
+                    if (pageTotal > 0) {
+                        expectedTotal = maxOf(expectedTotal, pageTotal)
                     }
+                    if (pageRaw <= 0) {
+                        // CRITICAL Anti-Truncation Guard: never treat an unexpected empty page mid-playlist as complete!
+                        if (expectedTotal > 0 && itemOffset < expectedTotal) {
+                            safeLogWarn(
+                                "playlistTracks truncated early at offset=$itemOffset expected=$expectedTotal; saving IN_PROGRESS checkpoint",
+                            )
+                            fetchIncomplete = true
+                            playlistErrors++
+                            errorCount.incrementAndGet()
+                            savePlaylistCheckpoint(
+                                SpotifyPlaylistCheckpoint(
+                                    spotifyPlaylistId = source.id,
+                                    localPlaylistId = incrementalLocalPlaylistId,
+                                    snapshotId = source.snapshotId,
+                                    lastCompletedOffset = itemOffset,
+                                    expectedTotal = expectedTotal,
+                                    resolvedItems = accumulatedItems.toList(),
+                                    status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                                    unmatchedCount = playlistUnmatched,
+                                    errorCount = playlistErrors,
+                                    updatedAt = now(),
+                                ),
+                            )
+                        }
+                        break
+                    }
+
+                    val enrichedTracks = enrichTracksWithIsrcIfHelpful(pageEntries.map { it.first }, trackMatchCache, isrcDisabled)
+                    val pageNumbered =
+                        pageEntries.indices.map { i ->
+                            val track = enrichedTracks[i]
+                            val uid = pageEntries[i].second
+                            val occ = occurrenceCounter.getOrDefault(track.id, 0)
+                            occurrenceCounter[track.id] = occ + 1
+                            val globalPos = totalObservedItems++
+                            Triple(globalPos, track, uid to occ)
+                        }
+
+                    val pageResolved =
+                        supervisorScope {
+                            pageNumbered.map { (globalPos, track, uidAndOcc) ->
+                                async {
+                                    gate.withPermit {
+                                        currentCoroutineContext().ensureActive()
+                                        val resolution =
+                                            runCatching {
+                                                resolveTrackToLocal(accountId, track, localSongsSnapshot, trackMatchCache, knownLocalSongIds)
+                                            }.getOrElse { err ->
+                                                if (err is CancellationException) throw err
+                                                TrackResolution(hadTransientError = true)
+                                            }
+                                        if (resolution.hadTransientError) {
+                                            errorCount.incrementAndGet()
+                                        }
+                                        ResolvedPlaylistItem(
+                                            position = globalPos,
+                                            track = track,
+                                            uid = uidAndOcc.first,
+                                            occurrenceIndex = uidAndOcc.second,
+                                            localSongId = resolution.localSongId,
+                                            metadata = resolution.metadata,
+                                            hadTransientError = resolution.hadTransientError,
+                                        )
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+
+                    // Persist newly discovered song metadata & SpotifyImportMap immediately per page (zero lost work on crash!).
+                    val pageTs = now()
+                    store.withTransaction {
+                        for (item in pageResolved) {
+                            val songId = item.localSongId ?: continue
+                            if (item.metadata != null && !songExists(songId)) {
+                                insertSongMetadata(item.metadata)
+                                knownLocalSongIds.add(songId)
+                            }
+                            saveSpotifyImport(SpotifyImportMap(accountId, "song", item.track.id, songId, pageTs))
+                        }
+                    }
+
+                    for (item in pageResolved) {
+                        processed++
+                        if (item.hadTransientError) {
+                            playlistErrors++
+                        } else if (item.localSongId == null) {
+                            unmatched++
+                            playlistUnmatched++
+                        }
+                        accumulatedItems +=
+                            SpotifyCheckpointTrack(
+                                position = item.position,
+                                spotifyTrackId = item.track.id,
+                                uid = item.uid,
+                                occurrenceIndex = item.occurrenceIndex,
+                                localSongId = item.localSongId,
+                            )
+                    }
+
                     itemOffset += pageRaw
-                    if (pageTotal > 0 && itemOffset >= pageTotal) break
+
+                    // Persist IN_PROGRESS checkpoint immediately after every page so 429 / app-kill / Doze resumes seamlessly!
+                    val isFinalPage = expectedTotal > 0 && itemOffset >= expectedTotal
+                    if (!isFinalPage) {
+                        savePlaylistCheckpoint(
+                            SpotifyPlaylistCheckpoint(
+                                spotifyPlaylistId = source.id,
+                                localPlaylistId = incrementalLocalPlaylistId,
+                                snapshotId = source.snapshotId,
+                                lastCompletedOffset = itemOffset,
+                                expectedTotal = expectedTotal,
+                                resolvedItems = accumulatedItems.toList(),
+                                status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                                unmatchedCount = playlistUnmatched,
+                                errorCount = playlistErrors,
+                                updatedAt = now(),
+                            ),
+                        )
+                    }
+
+                    onPlaylistProgress(
+                        processed,
+                        expectedTotal.coerceAtLeast(itemOffset).coerceAtLeast(distinctPlaylists.size),
+                        imported,
+                        unmatched,
+                        source.name,
+                    )
+
+                    if (isFinalPage) break
+
+                    if (budgetExceeded()) {
+                        hitBudgetMidPlaylist = true
+                        break
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SpotifyRateLimitedException) {
+                // Save exact offset before propagating 429 so WorkManager cooldown wakeup resumes right here!
+                if (itemOffset > 0) {
+                    savePlaylistCheckpoint(
+                        SpotifyPlaylistCheckpoint(
+                            spotifyPlaylistId = source.id,
+                            localPlaylistId = incrementalLocalPlaylistId,
+                            snapshotId = source.snapshotId,
+                            lastCompletedOffset = itemOffset,
+                            expectedTotal = expectedTotal,
+                            resolvedItems = accumulatedItems.toList(),
+                            status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                            unmatchedCount = playlistUnmatched,
+                            errorCount = playlistErrors,
+                            updatedAt = now(),
+                        ),
+                    )
+                }
                 throw e
             } catch (e: Spotify.SpotifyException) {
-                if (e.statusCode == 401) throw e
-                Log.w(TAG, "playlistTracks failed (http=${e.statusCode})")
-                fetchFailed = true
+                if (e.statusCode == 401) {
+                    if (itemOffset > 0) {
+                        savePlaylistCheckpoint(
+                            SpotifyPlaylistCheckpoint(
+                                spotifyPlaylistId = source.id,
+                                localPlaylistId = incrementalLocalPlaylistId,
+                                snapshotId = source.snapshotId,
+                                lastCompletedOffset = itemOffset,
+                                expectedTotal = expectedTotal,
+                                resolvedItems = accumulatedItems.toList(),
+                                status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                                unmatchedCount = playlistUnmatched,
+                                errorCount = playlistErrors,
+                                updatedAt = now(),
+                            ),
+                        )
+                    }
+                    throw e
+                }
+                safeLogWarn("playlistTracks failed (http=${e.statusCode}) at offset=$itemOffset")
+                fetchIncomplete = true
                 errorCount.incrementAndGet()
+                if (itemOffset > 0) {
+                    savePlaylistCheckpoint(
+                        SpotifyPlaylistCheckpoint(
+                            spotifyPlaylistId = source.id,
+                            localPlaylistId = incrementalLocalPlaylistId,
+                            snapshotId = source.snapshotId,
+                            lastCompletedOffset = itemOffset,
+                            expectedTotal = expectedTotal,
+                            resolvedItems = accumulatedItems.toList(),
+                            status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                            unmatchedCount = playlistUnmatched,
+                            errorCount = playlistErrors + 1,
+                            updatedAt = now(),
+                        ),
+                    )
+                }
             } catch (e: Exception) {
-                Log.w(TAG, "playlistTracks failed (${e.javaClass.simpleName})")
-                fetchFailed = true
+                safeLogWarn("playlistTracks failed (${e.javaClass.simpleName}) at offset=$itemOffset")
+                fetchIncomplete = true
                 errorCount.incrementAndGet()
+                if (itemOffset > 0) {
+                    savePlaylistCheckpoint(
+                        SpotifyPlaylistCheckpoint(
+                            spotifyPlaylistId = source.id,
+                            localPlaylistId = incrementalLocalPlaylistId,
+                            snapshotId = source.snapshotId,
+                            lastCompletedOffset = itemOffset,
+                            expectedTotal = expectedTotal,
+                            resolvedItems = accumulatedItems.toList(),
+                            status = SpotifyPlaylistCheckpoint.STATUS_IN_PROGRESS,
+                            unmatchedCount = playlistUnmatched,
+                            errorCount = playlistErrors + 1,
+                            updatedAt = now(),
+                        ),
+                    )
+                }
             }
 
-            if (fetchFailed) continue
+            if (hitBudgetMidPlaylist) {
+                return CategoryResult(
+                    processed = processed,
+                    imported = imported,
+                    unmatched = unmatched,
+                    errors = errorCount.get(),
+                    needsContinuation = true,
+                    massRemovalWarning = warning,
+                    updatedCursors = workingCursors,
+                )
+            }
+            if (fetchIncomplete) continue
 
-            val resolvedEntries =
-                supervisorScope {
-                    remoteItems.mapIndexed { idx, (track, uid, occ) ->
-                        async {
-                            gate.withPermit {
-                                currentCoroutineContext().ensureActive()
-                                val resolved =
-                                    runCatching { resolveTrackToLocal(accountId, track, localSongsSnapshot, trackMatchCache, knownLocalSongIds) }
-                                        .getOrElse { err ->
-                                            if (err is CancellationException) throw err
-                                            errorCount.incrementAndGet()
-                                            null
-                                        }
-                                ResolvedPlaylistItem(idx, track, uid, occ, resolved?.first, resolved?.second)
-                            }
-                        }
-                    }.awaitAll()
-                }
-
-            val resolvedIds = resolvedEntries.mapNotNull { it.localSongId }
-            processed += resolvedEntries.size
-            unmatched += resolvedEntries.count { it.localSongId == null }
-
+            val resolvedIds = accumulatedItems.mapNotNull { it.localSongId }
             val ts = now()
             val nowLdt = LocalDateTime.now()
 
-            val linkedIds = dao.activeLinkedLocalPlaylistIds(accountId).toSet()
+            val linkedIds = store.activeLinkedLocalPlaylistIds(accountId).toSet()
             val targetPlaylist: Pair<PlaylistEntity, Boolean> =
                 if (existingLocal != null) {
                     existingLocal.playlist to false
                 } else {
-                    val legacyLocalId = database.spotifyImport(accountId, "playlist", source.id)?.localId
-                    val legacyEntity = legacyLocalId?.let { database.getPlaylistById(it)?.playlist }
+                    val legacyLocalId = store.spotifyImport(accountId, "playlist", source.id)?.localId
+                    val legacyEntity = legacyLocalId?.let { store.getPlaylistById(it)?.playlist }
                     if (legacyEntity != null && legacyEntity.id !in linkedIds) {
                         legacyEntity to false
                     } else {
                         val candidates =
-                            database.playlistsByNameAsc().first()
+                            store.allPlaylistsSnapshot()
                                 .filter { it.id !in linkedIds }
                                 .sortedByDescending { it.playlist.browseId != null }
                         var fused: PlaylistEntity? = null
                         for (candidate in candidates) {
-                            val candSongs = database.playlistSongs(candidate.id).first().map { it.song.id }
+                            val candSongs = store.playlistSongIds(candidate.id)
                             if (SpotifyLibraryFusion.shouldAutoFusePlaylist(
                                     spotifyName = source.name,
                                     localName = candidate.playlist.name,
@@ -1426,7 +1871,7 @@ class SpotifySyncEngine(
                                 isLocal = false,
                                 isEditable = writable,
                                 bookmarkedAt = nowLdt,
-                                remoteSongCount = remoteItems.size,
+                                remoteSongCount = accumulatedItems.size,
                                 thumbnailUrl = SpotifyMapper.getPlaylistThumbnail(source),
                             ) to true
                         }
@@ -1434,55 +1879,71 @@ class SpotifySyncEngine(
                 }
 
             val (entity, isNewOrInitialFusion) = targetPlaylist
-            val isBrandNew = database.getPlaylistById(entity.id) == null
+            val isBrandNew = store.getPlaylistById(entity.id) == null
 
-            if (!isBrandNew && dao.isPlaylistProtected(accountId, entity.id, source.id, protectionSince)) {
-                dao.upsertPlaylistLink(
+            // Protect playlists with pending/recent local outbox mutations: NEVER overwrite local tracks OR advance snapshotId!
+            if (!isBrandNew && store.isPlaylistProtected(accountId, entity.id, source.id, protectionSince)) {
+                store.upsertPlaylistLink(
                     SpotifyPlaylistLink(
                         accountId = accountId,
                         spotifyPlaylistId = source.id,
                         localPlaylistId = entity.id,
                         ownerId = source.owner?.id.orEmpty(),
                         writable = writable,
-                        snapshotId = source.snapshotId,
-                        lastSyncedTrackCount = remoteItems.size,
+                        snapshotId = existingLink?.snapshotId,
+                        lastSyncedTrackCount = existingLink?.lastSyncedTrackCount ?: accumulatedItems.size,
                         lastSeenSyncId = syncId,
                         unlinkedByUser = false,
                         updatedAt = ts,
                     ),
                 )
+                clearPlaylistCheckpoint(source.id)
                 continue
             }
 
-            val prevRemoteRows = dao.remoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, source.id)
+            val prevRemoteRows = store.remoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, source.id)
             val prevRemoteSongIds = prevRemoteRows.map { it.localId }
-            val currentEntries = if (isBrandNew) emptyList() else database.playlistEntries(entity.id)
+            val currentEntries = if (isBrandNew) emptyList() else store.playlistEntries(entity.id)
             val currentLocalIds = currentEntries.map { it.songId }
 
             val canPushToYtm = ytmSignedIn && entity.browseId != null && entity.isEditable
-            val reconcile =
-                SpotifyLibraryFusion.reconcilePlaylistTracks(
-                    previousRemote = prevRemoteSongIds,
-                    freshRemote = resolvedIds,
-                    currentLocal = currentLocalIds,
-                    isInitialFusion = isNewOrInitialFusion && !isBrandNew,
-                    canPushToSpotify = writable && options.bilateralEnabled,
-                    canPushToYtm = canPushToYtm,
-                )
+            val isPartialDueToTrackErrors = playlistErrors > 0
 
-            if (!isNewOrInitialFusion &&
+            val reconcile =
+                if (isPartialDueToTrackErrors) {
+                    // Offline-First Anti-Wipe: on partial track resolution errors, ONLY merge additively (never drop existing local songs!).
+                    val additiveMerged = mergeImportedPlaylist(resolvedIds, currentLocalIds)
+                    SpotifyLibraryFusion.PlaylistReconcilePlan(
+                        mergedSongIds = additiveMerged,
+                        toPushToSpotify = emptyList(),
+                        toPushToYtmAdd = emptyList(),
+                        toPushToYtmRemove = emptyList(),
+                        removedCount = 0,
+                    )
+                } else {
+                    SpotifyLibraryFusion.reconcilePlaylistTracks(
+                        previousRemote = prevRemoteSongIds,
+                        freshRemote = resolvedIds,
+                        currentLocal = currentLocalIds,
+                        isInitialFusion = isNewOrInitialFusion && !isBrandNew,
+                        canPushToSpotify = writable && options.bilateralEnabled,
+                        canPushToYtm = canPushToYtm,
+                    )
+                }
+
+            if (!isPartialDueToTrackErrors &&
+                !isNewOrInitialFusion &&
                 SpotifyLibraryFusion.isSuspiciousMassRemoval(prevRemoteSongIds.size, reconcile.removedCount, isPlaylist = true) &&
                 !options.confirmMassRemovals
             ) {
-                // P0-2 fix: bump lastSeenSyncId (keeping old snapshotId) so stalePlaylistLinks NEVER deletes this paused playlist!
                 if (existingLink != null) {
-                    dao.upsertPlaylistLink(existingLink.copy(lastSeenSyncId = syncId, updatedAt = ts))
+                    store.upsertPlaylistLink(existingLink.copy(lastSeenSyncId = syncId, updatedAt = ts))
                 }
                 warning = "playlist:${source.name}"
+                clearPlaylistCheckpoint(source.id)
                 continue
             }
 
-            // Preserve YTM isEditable faithfully when browseId != null so read-only followed YTM playlists never queue 403 edits.
             val finalEntity =
                 entity.copy(
                     name = if (entity.browseId != null && isNewOrInitialFusion) entity.name else source.name,
@@ -1494,7 +1955,6 @@ class SpotifySyncEngine(
                     lastUpdateTime = nowLdt,
                 )
 
-            // Pre-compute exact entryIds to remove on YTM (respecting occurrence count so duplicates are never over-deleted).
             val ytmEntryIdsToRemove = mutableSetOf<Int>()
             if (canPushToYtm && reconcile.toPushToYtmRemove.isNotEmpty() && options.mirrorRemovals) {
                 val removeBudget = reconcile.toPushToYtmRemove.groupingBy { it }.eachCount().toMutableMap()
@@ -1507,30 +1967,40 @@ class SpotifySyncEngine(
                 }
             }
 
-            // Preserve existing setVideoIds per songId occurrence for YTM playlists.
             val setVideoIdsBySong = HashMap<String, ArrayDeque<String?>>()
             for (entry in currentEntries) {
                 setVideoIdsBySong.getOrPut(entry.songId) { ArrayDeque() }.addLast(entry.setVideoId)
             }
 
-            database.withTransaction {
-                for (item in resolvedEntries) {
-                    val songId = item.localSongId ?: continue
-                    if (item.metadata != null && getSongByIdBlocking(songId) == null) {
-                        insert(item.metadata)
-                    }
-                    saveSpotifyImport(SpotifyImportMap(accountId, "song", item.track.id, songId, ts))
+            var abortedDueToConcurrentLocalEdit = false
+            store.withTransaction {
+                // Re-verify outbox protection INSIDE transaction to prevent TOCTOU overwrite if user edited while fetching!
+                if (!isBrandNew && isPlaylistProtected(accountId, entity.id, source.id, protectionSince)) {
+                    abortedDueToConcurrentLocalEdit = true
+                    upsertPlaylistLink(
+                        SpotifyPlaylistLink(
+                            accountId = accountId,
+                            spotifyPlaylistId = source.id,
+                            localPlaylistId = entity.id,
+                            ownerId = source.owner?.id.orEmpty(),
+                            writable = writable,
+                            snapshotId = existingLink?.snapshotId,
+                            lastSyncedTrackCount = existingLink?.lastSyncedTrackCount ?: accumulatedItems.size,
+                            lastSeenSyncId = syncId,
+                            unlinkedByUser = false,
+                            updatedAt = ts,
+                        ),
+                    )
+                    return@withTransaction
                 }
 
-                if (isBrandNew) insert(finalEntity) else update(finalEntity)
+                if (isBrandNew) insertPlaylist(finalEntity) else updatePlaylist(finalEntity)
 
-                // For fused editable YTM playlists, delegate delta add/remove to LibraryActions below so YTM PlaylistOutbox
-                // receives real mutations with intact setVideoIds; for Spotify-only/read-only playlists, write merged list directly.
                 if (!canPushToYtm) {
                     clearPlaylist(finalEntity.id)
                     reconcile.mergedSongIds.forEachIndexed { position, songId ->
                         val preservedSetId = setVideoIdsBySong[songId]?.removeFirstOrNull()
-                        insert(
+                        insertPlaylistEntry(
                             PlaylistSongMap(
                                 playlistId = finalEntity.id,
                                 songId = songId,
@@ -1541,17 +2011,19 @@ class SpotifySyncEngine(
                     }
                 }
 
-                dao.deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, source.id)
+                if (!isPartialDueToTrackErrors) {
+                    deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, source.id)
+                }
                 val remoteStateRows =
-                    resolvedEntries.mapNotNull { item ->
+                    accumulatedItems.mapNotNull { item ->
                         val localId = item.localSongId ?: return@mapNotNull null
-                        val key = SpotifyLibraryFusion.playlistItemRemoteKey(item.track.id, item.uid, item.occurrenceIndex)
+                        val key = SpotifyLibraryFusion.playlistItemRemoteKey(item.spotifyTrackId, item.uid, item.occurrenceIndex)
                         SpotifyRemoteState(
                             accountId = accountId,
                             kind = SpotifyRemoteState.KIND_PLAYLIST_ITEM,
                             parentId = source.id,
                             remoteKey = key,
-                            remoteId = item.track.id,
+                            remoteId = item.spotifyTrackId,
                             localId = localId,
                             position = item.position,
                             remoteExtra = item.uid,
@@ -1559,17 +2031,18 @@ class SpotifySyncEngine(
                             updatedAt = ts,
                         )
                     }
-                if (remoteStateRows.isNotEmpty()) dao.upsertRemoteStates(remoteStateRows)
+                if (remoteStateRows.isNotEmpty()) upsertRemoteStates(remoteStateRows)
 
-                dao.upsertPlaylistLink(
+                upsertPlaylistLink(
                     SpotifyPlaylistLink(
                         accountId = accountId,
                         spotifyPlaylistId = source.id,
                         localPlaylistId = finalEntity.id,
                         ownerId = source.owner?.id.orEmpty(),
                         writable = writable,
-                        snapshotId = source.snapshotId,
-                        lastSyncedTrackCount = remoteItems.size,
+                        // Only advance snapshotId when playlist finished with 0 transient track errors!
+                        snapshotId = if (isPartialDueToTrackErrors) null else source.snapshotId,
+                        lastSyncedTrackCount = accumulatedItems.size,
                         lastSeenSyncId = syncId,
                         unlinkedByUser = false,
                         updatedAt = ts,
@@ -1588,7 +2061,7 @@ class SpotifySyncEngine(
                 saveSpotifyImport(SpotifyImportMap(accountId, PLAYLIST_SNAPSHOT_KIND, finalEntity.id, snapshot, ts))
 
                 for (songIdToPush in reconcile.toPushToSpotify) {
-                    dao.insertPlaylistOutbox(
+                    insertPlaylistOutbox(
                         SpotifyPlaylistOutbox(
                             accountId = accountId,
                             localPlaylistId = finalEntity.id,
@@ -1600,6 +2073,30 @@ class SpotifySyncEngine(
                         ),
                     )
                 }
+            }
+
+            if (abortedDueToConcurrentLocalEdit) {
+                clearPlaylistCheckpoint(source.id)
+                continue
+            }
+
+            if (isPartialDueToTrackErrors) {
+                savePlaylistCheckpoint(
+                    SpotifyPlaylistCheckpoint(
+                        spotifyPlaylistId = source.id,
+                        localPlaylistId = finalEntity.id,
+                        snapshotId = null,
+                        lastCompletedOffset = 0,
+                        expectedTotal = expectedTotal,
+                        resolvedItems = emptyList(),
+                        status = SpotifyPlaylistCheckpoint.STATUS_PARTIAL,
+                        unmatchedCount = playlistUnmatched,
+                        errorCount = playlistErrors,
+                        updatedAt = ts,
+                    ),
+                )
+            } else {
+                clearPlaylistCheckpoint(source.id)
             }
 
             if (canPushToYtm) {
@@ -1614,41 +2111,66 @@ class SpotifySyncEngine(
             imported++
         }
 
-        // Guard stale link cleanup on zero errors AND zero mass-removal warnings.
+        // Guard stale link cleanup on zero errors, zero truncation, zero mass-removal warnings, and playlist-list circuit breaker.
         val errors = errorCount.get()
-        if (errors == 0 && warning == null) {
-            val staleLinks = dao.stalePlaylistLinks(accountId, syncId)
-            for (stale in staleLinks) {
-                if (dao.isPlaylistProtected(accountId, stale.localPlaylistId, stale.spotifyPlaylistId, protectionSince)) continue
-                database.withTransaction {
-                    dao.deletePlaylistLink(accountId, stale.spotifyPlaylistId)
-                    dao.deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, stale.spotifyPlaylistId)
-                    val local = getPlaylistById(stale.localPlaylistId)?.playlist
-                    if (local != null && local.browseId == null) {
-                        delete(local)
-                        deleteSpotifyImport("playlist", local.id)
-                        deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT_KIND, local.id)
+        if (errors == 0 && !listTruncated && warning == null) {
+            val staleLinks = store.stalePlaylistLinks(accountId, syncId)
+            val removable =
+                staleLinks.filterNot {
+                    store.isPlaylistProtected(accountId, it.localPlaylistId, it.spotifyPlaylistId, protectionSince)
+                }
+            if (
+                !options.confirmMassRemovals &&
+                SpotifyLibraryFusion.isSuspiciousPlaylistListRemoval(
+                    prevActiveCount = prevActiveCount,
+                    freshCount = distinctPlaylists.size,
+                    removableCount = removable.size,
+                )
+            ) {
+                warning = "playlists"
+                safeHealthWarn(
+                    "Spotify syncPlaylists anti-wipe blocked truncation (prevActive=$prevActiveCount, remote=${distinctPlaylists.size}, removable=${removable.size})",
+                )
+            } else {
+                for (stale in removable) {
+                    store.withTransaction {
+                        deletePlaylistLink(accountId, stale.spotifyPlaylistId)
+                        deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, stale.spotifyPlaylistId)
+                        val local = getPlaylistById(stale.localPlaylistId)?.playlist
+                        if (local != null && local.browseId == null) {
+                            deletePlaylist(local)
+                            deleteSpotifyImport("playlist", local.id)
+                            deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT_KIND, local.id)
+                        }
                     }
+                    clearPlaylistCheckpoint(stale.spotifyPlaylistId)
                 }
             }
         }
 
-        return CategoryResult(processed = processed, imported = imported, unmatched = unmatched, errors = errors, massRemovalWarning = warning)
+        return CategoryResult(
+            processed = processed,
+            imported = imported,
+            unmatched = unmatched,
+            errors = errors,
+            massRemovalWarning = warning,
+            updatedCursors = workingCursors,
+        )
     }
 
     private suspend fun runRetroactivePlaylistFusion(accountId: String) {
-        val allPlaylists = database.playlistsByNameAsc().first()
+        val allPlaylists = store.allPlaylistsSnapshot()
         val ytmPlaylists = allPlaylists.filter { it.playlist.browseId != null }
         val spotifyOnlyPlaylists = allPlaylists.filter { it.playlist.browseId == null }
         if (ytmPlaylists.isEmpty() || spotifyOnlyPlaylists.isEmpty()) return
 
-        val importedIds = database.spotifyImportedIds("playlist").toSet()
+        val importedIds = store.spotifyImportedIds("playlist").toSet()
         for (spPlaylist in spotifyOnlyPlaylists) {
             if (spPlaylist.id !in importedIds) continue
-            val spSongs = database.playlistSongs(spPlaylist.id).first().map { it.song.id }
+            val spSongs = store.playlistSongIds(spPlaylist.id)
             val match =
                 ytmPlaylists.firstOrNull { ytm ->
-                    val ytmSongs = database.playlistSongs(ytm.id).first().map { it.song.id }
+                    val ytmSongs = store.playlistSongIds(ytm.id)
                     SpotifyLibraryFusion.shouldAutoFusePlaylist(
                         spotifyName = spPlaylist.playlist.name,
                         localName = ytm.playlist.name,
@@ -1657,21 +2179,21 @@ class SpotifySyncEngine(
                     )
                 } ?: continue
 
-            val ytmEntries = database.playlistEntries(match.id)
+            val ytmEntries = store.playlistEntries(match.id)
             val ytmCounts = ytmEntries.groupingBy { it.songId }.eachCount().toMutableMap()
             val extras = mutableListOf<String>()
             for (songId in spSongs) {
                 val c = ytmCounts[songId] ?: 0
                 if (c > 0) ytmCounts[songId] = c - 1 else extras += songId
             }
-            database.withTransaction {
+            store.withTransaction {
                 var nextPos = (maxPlaylistSongPosition(match.id) ?: -1) + 1
                 extras.forEach { songId ->
-                    insert(PlaylistSongMap(playlistId = match.id, songId = songId, position = nextPos++))
+                    insertPlaylistEntry(PlaylistSongMap(playlistId = match.id, songId = songId, position = nextPos++))
                 }
                 deleteSpotifyImport("playlist", spPlaylist.id)
                 deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT_KIND, spPlaylist.id)
-                delete(spPlaylist.playlist)
+                deletePlaylist(spPlaylist.playlist)
             }
         }
     }
@@ -1682,10 +2204,12 @@ class SpotifySyncEngine(
         trackMatchCache: ConcurrentHashMap<String, SpotifyMatchCache>,
     ) {
         val top = mutableListOf<SpotifyTrack>()
-        authenticatedCall {
-            listOf("short_term", "medium_term").forEach { range ->
-                top += transport.topTracks(timeRange = range).getOrThrow().items
+        for (range in listOf("short_term", "medium_term")) {
+            var rangeItems: List<SpotifyTrack> = emptyList()
+            authenticatedCall {
+                rangeItems = transport.topTracks(timeRange = range).getOrThrow().items
             }
+            top += rangeItems
         }
         val distinctTop = top.distinctBy { it.id }
         if (distinctTop.isEmpty()) return
@@ -1696,18 +2220,18 @@ class SpotifySyncEngine(
                     async {
                         gate.withPermit {
                             currentCoroutineContext().ensureActive()
-                            val resolved = resolveTrackToLocal(accountId, track, emptyList(), trackMatchCache, knownIds)
-                            resolved?.let { (localId, metadata) -> Triple(track.id, localId, metadata) }
+                            val res = resolveTrackToLocal(accountId, track, emptyList(), trackMatchCache, knownIds)
+                            res.localSongId?.let { localId -> Triple(track.id, localId, res.metadata) }
                         }
                     }
                 }.awaitAll().filterNotNull()
             }
         if (matched.isNotEmpty()) {
             val ts = now()
-            database.withTransaction {
-                database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG)
+            store.withTransaction {
+                clearSpotifyTopAlgo()
                 matched.forEach { (sourceId, localId, metadata) ->
-                    if (metadata != null && getSongByIdBlocking(localId) == null) insert(metadata)
+                    if (metadata != null && !songExists(localId)) insertSongMetadata(metadata)
                     saveSpotifyImport(SpotifyImportMap(accountId, "song", sourceId, localId, ts))
                     saveSpotifyImport(SpotifyImportMap(accountId, app.vibra.algo.SPOTIFY_TOP_SONG, sourceId, localId, ts))
                 }
@@ -1722,10 +2246,14 @@ class SpotifySyncEngine(
         val occurrenceIndex: Int,
         val localSongId: String?,
         val metadata: MediaMetadata?,
+        val hadTransientError: Boolean = false,
     )
 
     private suspend fun countPending(accountId: String): Int =
-        dao.pendingLibraryOutbox(accountId).size + dao.pendingPlaylistOutbox(accountId).size
+        store.pendingLibraryOutbox(accountId).size + store.pendingPlaylistOutbox(accountId).size
+
+    private suspend fun countBlocked(accountId: String): Int =
+        store.countBlockedLibraryOutbox(accountId) + store.countBlockedPlaylistOutbox(accountId)
 
     private suspend fun rateLimitedOutcome(
         accountId: String,
@@ -1744,7 +2272,9 @@ class SpotifySyncEngine(
         unmatched = unmatched,
         errors = errors,
         remainingPendingOutbound = countPending(accountId),
+        blockedOutbound = countBlocked(accountId),
         rateLimitedUntilMs = now() + e.retryAfterSeconds * 1000L,
+        lastError = "rate_limited_${e.retryAfterSeconds}s",
         capabilities = capabilities,
         updatedCursors = cursors,
     )
@@ -1764,7 +2294,9 @@ class SpotifySyncEngine(
         unmatched = unmatched,
         errors = errors,
         remainingPendingOutbound = countPending(accountId),
+        blockedOutbound = countBlocked(accountId),
         sessionExpired = true,
+        lastError = "session_expired",
         capabilities = capabilities,
         updatedCursors = cursors,
     )
@@ -1777,6 +2309,7 @@ class SpotifySyncEngine(
         errors: Int,
         capabilities: SpotifyWriteCapabilities,
         warning: String?,
+        lastError: String?,
         cursors: SpotifySyncCursors,
     ) = SpotifySyncOutcome(
         complete = false,
@@ -1786,14 +2319,31 @@ class SpotifySyncEngine(
         unmatched = unmatched,
         errors = errors,
         remainingPendingOutbound = countPending(accountId),
+        blockedOutbound = countBlocked(accountId),
         massRemovalWarning = warning,
+        lastError = lastError,
         capabilities = capabilities,
         updatedCursors = cursors,
     )
 
+    private fun safeLogInfo(message: String) {
+        runCatching { Log.i(TAG, message) }
+    }
+
+    private fun safeLogWarn(message: String) {
+        runCatching { Log.w(TAG, message) }
+    }
+
+    private fun safeHealthWarn(message: String) {
+        runCatching { app.vibra.diagnostics.VibraHealthLogger.warn("LIBRARY_SYNC", message) }
+    }
+
     companion object {
         private const val TAG = "VibraSpotifySync"
-        private const val RESOLVE_CONCURRENCY = 10
+        internal const val RESOLVE_CONCURRENCY = 3
+        private const val MAX_RESOLVE_CONCURRENCY = 3
+        private const val PLAYLIST_PAGE_LIMIT = 100
+        internal const val CURRENT_MATCHER_VERSION = 2
         private const val FULL_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1_000L
         private const val NEGATIVE_MATCH_TTL_MS = 7 * 24 * 60 * 60 * 1_000L
         internal const val PLAYLIST_SNAPSHOT_KIND = "playlist_snapshot"

@@ -10,6 +10,7 @@ package app.vibra.ui.components
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
@@ -66,12 +67,12 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.LocalPlaybackSpin
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.independentTapFeedback
-import app.vibra.ui.motion.nudge
-import app.vibra.ui.motion.rememberLiquidMorphShape
-import app.vibra.ui.motion.rememberLiquidNudge
 import app.vibra.ui.motion.rememberPlaybackSpin
 import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.VibraDimens
 import moe.rukamori.archivetune.R
 
@@ -123,7 +124,11 @@ fun VibraPlayButton(
             label = "playCircleToCookie",
         )
     val pressScaleState =
-        animateFloatAsState(if (pressed) 0.9f else 1f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressScale")
+        animateFloatAsState(
+            targetValue = if (pressed) VibraPressScale.Icon else 1f,
+            animationSpec = VibraMotion.press(),
+            label = "playPressScale",
+        )
     val activeMorph = if (morphToCircleWhenPaused) playStateMorph else pressMorph
     val activeProgressState = if (morphToCircleWhenPaused) playShapeProgressState else pressProgressState
     val loaderShape =
@@ -131,7 +136,6 @@ fun VibraPlayButton(
             LiquidMorphShape(activeMorph, progressProvider = { activeProgressState.value })
         }
     val loader = rememberShapeTracingLoaderState(active = isBuffering)
-    val bounce = rememberLiquidNudge()
     val onArtwork = artworkUrl != null
     val glyphColor = if (onArtwork) Color.White else contentColor
     val description = stringResource(if (isPlaying) R.string.pause else R.string.play)
@@ -141,7 +145,6 @@ fun VibraPlayButton(
             modifier
                 .size(size)
                 .independentTapFeedback()
-                .nudge(bounce, squash = 0.12f)
                 .graphicsLayer {
                     val s = pressScaleState.value
                     scaleX = s
@@ -167,8 +170,7 @@ fun VibraPlayButton(
                     indication = null,
                     role = Role.Button,
                 ) {
-                    haptics.toggle(on = !isPlaying)
-                    bounce.kick()
+                    haptics.confirm()
                     onClick()
                 }.semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
@@ -199,7 +201,8 @@ fun VibraPlayButton(
             AnimatedContent(
                 targetState = isPlaying,
                 transitionSpec = {
-                    scaleIn(glyphEnter, initialScale = 0.4f) togetherWith scaleOut(glyphExit, targetScale = 0.4f)
+                    (scaleIn(glyphEnter, initialScale = 0.4f) togetherWith scaleOut(glyphExit, targetScale = 0.4f))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "playGlyph",
             ) { playing ->
@@ -390,11 +393,6 @@ fun VibraGlassPillButton(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-        label = "glassPillScale",
-    )
     val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
         if (useRealBlur) {
@@ -407,11 +405,8 @@ fun VibraGlassPillButton(
         modifier =
             modifier
                 .heightIn(min = height)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
-                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = pressed)
+                .vibraPressScale(pressed, VibraPressScale.Card)
+                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = false)
                 .then(surfaceMod)
                 .playbackClickable(
                     interactionSource = interactionSource,
@@ -472,11 +467,6 @@ fun VibraCollapsibleGlassPillButton(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-        label = "collapsibleGlassPillScale",
-    )
     val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
         if (useRealBlur) {
@@ -516,11 +506,8 @@ fun VibraCollapsibleGlassPillButton(
     Layout(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
-                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = pressed)
+                .vibraPressScale(pressed, VibraPressScale.Card)
+                .vibraOuterShadow(shadowElevation, CircleShape, isMorphing = false)
                 .then(surfaceMod)
                 .then(clickMod)
                 .semantics { this.contentDescription = text },
@@ -592,11 +579,6 @@ fun VibraGlassIconButton(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-        label = "glassIconScale",
-    )
     val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
         if (useRealBlur) {
@@ -609,10 +591,7 @@ fun VibraGlassIconButton(
         modifier =
             modifier
                 .size(size)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
+                .vibraPressScale(pressed, VibraPressScale.Icon)
                 .then(surfaceMod)
                 .playbackClickable(
                     interactionSource = interactionSource,
@@ -648,11 +627,6 @@ fun VibraPrimaryWhiteButton(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-        label = "whiteBtnScale",
-    )
     val bg =
         if (enabled) app.vibra.ui.theme.VibraNoir.Accent else app.vibra.ui.theme.VibraNoir.Accent.copy(alpha = 0.35f)
 
@@ -660,10 +634,7 @@ fun VibraPrimaryWhiteButton(
         modifier =
             modifier
                 .heightIn(min = height)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
+                .vibraPressScale(pressed, VibraPressScale.Card)
                 .clip(CircleShape)
                 .background(bg)
                 .playbackClickable(
@@ -713,19 +684,11 @@ fun VibraDangerButton(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-        label = "dangerBtnScale",
-    )
     Box(
         modifier =
             modifier
                 .heightIn(min = height)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
+                .vibraPressScale(pressed, VibraPressScale.Card)
                 .clip(CircleShape)
                 .background(containerColor)
                 .playbackClickable(

@@ -276,8 +276,19 @@ class ResolveAudioStreamUseCase
             )
             val future = scope.future { invoke(request) }
             return try {
-                future.get().also {
+                future.get(BLOCKING_HARD_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS).also {
                     Timber.tag(TAG).d("Resolution delivered elapsedMs=%d", SystemClock.elapsedRealtime() - startedAt)
+                }
+            } catch (throwable: java.util.concurrent.TimeoutException) {
+                future.cancel(true)
+                Timber.tag(TAG).w(
+                    "timeout hard ceiling (%dms) reached in resolveBlocking mediaId=%s purpose=%s",
+                    BLOCKING_HARD_TIMEOUT_MS,
+                    request.mediaId,
+                    request.purpose,
+                )
+                throw java.net.SocketTimeoutException("Audio stream resolution exceeded ${BLOCKING_HARD_TIMEOUT_MS}ms").apply {
+                    initCause(throwable)
                 }
             } catch (throwable: InterruptedException) {
                 future.cancel(true)
@@ -431,12 +442,17 @@ class ResolveAudioStreamUseCase
         }
 
         private fun isFresh(stream: ResolvedAudioStream): Boolean =
-            stream.expiresAtMs > System.currentTimeMillis() + STREAM_EXPIRY_SAFETY_MS
+            app.vibra.playback.StreamUrlExpiryGuard.isFresh(
+                url = stream.url,
+                expiresAtMs = stream.expiresAtMs,
+                safetyMarginMs = STREAM_EXPIRY_SAFETY_MS,
+            )
 
         private companion object {
             const val TAG = "AudioStreamResolver"
-            const val STREAM_EXPIRY_SAFETY_MS = 60_000L
+            const val STREAM_EXPIRY_SAFETY_MS = app.vibra.playback.StreamUrlExpiryGuard.DEFAULT_SAFETY_MARGIN_MS
             const val MAX_CACHE_ENTRIES = 256
+            const val BLOCKING_HARD_TIMEOUT_MS = 35_000L
         }
     }
 

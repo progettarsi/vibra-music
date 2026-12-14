@@ -140,6 +140,7 @@ private fun Modifier.drawOutlineProgress(
  */
 @Composable
 fun rememberShapeTracingLoaderState(active: Boolean): ShapeTracingLoaderState? {
+    val reducedMotion = app.vibra.ui.motion.rememberReducedMotion() || !app.vibra.ui.motion.ambientMotionAllowed
     val visibility =
         animateFloatAsState(
             targetValue = if (active) 1f else 0f,
@@ -148,6 +149,15 @@ fun rememberShapeTracingLoaderState(active: Boolean): ShapeTracingLoaderState? {
         )
     val fadingOut by remember { derivedStateOf { visibility.value > 0.01f } }
     if (!active && !fadingOut) return null
+    if (reducedMotion) {
+        return remember(visibility) {
+            ShapeTracingLoaderState(
+                visibility = { visibility.value },
+                phase = { 0f },
+                breath = { 0.5f },
+            )
+        }
+    }
     val transition = rememberInfiniteTransition(label = "shapeLoader")
     val phase =
         transition.animateFloat(

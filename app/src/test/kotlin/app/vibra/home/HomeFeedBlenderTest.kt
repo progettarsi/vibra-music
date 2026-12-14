@@ -468,7 +468,7 @@ class HomeFeedBlenderTest {
             disk.write("acct_a", feed)
             val restored = disk.read("acct_a")
             assertNotNull(restored)
-            assertEquals("Daily Mix 1", (restored!!.sections.single().items.single() as SpotifyHomeFeedItem.Playlist).name)
+            assertEquals("Daily Mix 1", (restored!!.first.sections.single().items.single() as SpotifyHomeFeedItem.Playlist).name)
 
             // Different account invalidates the snapshot.
             assertNull(disk.read("acct_b"))

@@ -7,18 +7,13 @@
 
 package moe.rukamori.archivetune.network
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import dagger.hilt.android.qualifiers.ApplicationContext
+import app.vibra.network.NetworkStateMonitor
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,8 +31,10 @@ internal class ValidatedNetworkRegistry<T>(
 ) {
     private val validatedNetworks = initialValidatedNetworks.toMutableSet()
 
+    @Synchronized
     fun isOnline(): Boolean = validatedNetworks.isNotEmpty()
 
+    @Synchronized
     fun onCapabilitiesChanged(
         network: T,
         isValidatedInternet: Boolean,
@@ -47,12 +44,13 @@ internal class ValidatedNetworkRegistry<T>(
         } else {
             validatedNetworks -= network
         }
-        return isOnline()
+        return validatedNetworks.isNotEmpty()
     }
 
+    @Synchronized
     fun onLost(network: T): Boolean {
         validatedNetworks -= network
-        return isOnline()
+        return validatedNetworks.isNotEmpty()
     }
 }
 
@@ -91,62 +89,29 @@ internal fun <T> currentValidatedNetworkStatusFlow(
     register: (NetworkEvents<T>) -> AutoCloseable,
 ): Flow<Boolean> = flow { emitAll(validatedNetworkStatusFlow(current(), register)) }
 
+/**
+ * Unified facade delegating to the single Application-scoped [NetworkStateMonitor] so all
+ * repositories, banners, and download workers share one consistent source of truth without
+ * registering duplicate [android.net.ConnectivityManager.NetworkCallback]s or double-debouncing.
+ */
 @Singleton
 class NetworkMonitor
     @Inject
     constructor(
-        @ApplicationContext context: Context,
+        private val networkStateMonitor: NetworkStateMonitor,
     ) {
-        private val connectivityManager =
-            requireNotNull(context.getSystemService(ConnectivityManager::class.java))
-
+        /**
+         * Emits the synchronous active connectivity state immediately at collection start (so
+         * short-lived `.first()` consumers always read live truth) and then tracks un-debounced
+         * transitions (preserving [ObserveNetworkBannerStateUseCase]'s own 750ms offline debounce).
+         */
         val isOnline: Flow<Boolean> =
-            currentValidatedNetworkStatusFlow(current = ::currentValidatedNetworks) { events ->
-                val callback =
-                    object : ConnectivityManager.NetworkCallback() {
-                        override fun onCapabilitiesChanged(
-                            network: Network,
-                            networkCapabilities: NetworkCapabilities,
-                        ) {
-                            events.onCapabilitiesChanged(
-                                network = network,
-                                isValidatedInternet = networkCapabilities.isValidatedInternet(),
-                            )
-                        }
+            flow {
+                emit(networkStateMonitor.isCurrentlyOnline())
+                emitAll(networkStateMonitor.instantIsOnline)
+            }.distinctUntilChanged()
 
-                        override fun onLost(network: Network) {
-                            events.onLost(network)
-                        }
-                    }
+        fun isCurrentlyOnline(): Boolean = networkStateMonitor.isCurrentlyOnline()
 
-                val request =
-                    NetworkRequest
-                        .Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .build()
-
-                connectivityManager.registerNetworkCallback(request, callback)
-
-                AutoCloseable {
-                    runCatching {
-                        connectivityManager.unregisterNetworkCallback(callback)
-                    }
-                }
-            }
-
-        fun isCurrentlyOnline(): Boolean = currentValidatedNetworks().isNotEmpty()
-
-        private fun currentValidatedNetworks(): Set<Network> {
-            val activeNetwork = connectivityManager.activeNetwork ?: return emptySet()
-            val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
-            return if (capabilities.isValidatedInternet()) {
-                setOf(activeNetwork)
-            } else {
-                emptySet()
-            }
-        }
+        fun recheckNow(reason: String = "manual"): Boolean = networkStateMonitor.recheckNow(reason).isOnline
     }
-
-private fun NetworkCapabilities?.isValidatedInternet(): Boolean =
-    this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
-        this.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)

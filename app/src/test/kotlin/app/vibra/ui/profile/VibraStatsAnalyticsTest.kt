@@ -141,4 +141,52 @@ class VibraStatsAnalyticsTest {
             }
         }
     }
+
+    @Test
+    fun `msToMinutes and formatCompactDuration produce clean non-repetitive values`() {
+        assertEquals(0, VibraStatsAnalytics.msToMinutes(-100L))
+        assertEquals(0, VibraStatsAnalytics.msToMinutes(59_999L))
+        assertEquals(1, VibraStatsAnalytics.msToMinutes(60_000L))
+        assertEquals(231, VibraStatsAnalytics.msToMinutes(231L * 60_000L))
+
+        assertEquals("0 min", VibraStatsAnalytics.formatCompactDuration(0))
+        assertEquals("45 min", VibraStatsAnalytics.formatCompactDuration(45))
+        assertEquals("1h", VibraStatsAnalytics.formatCompactDuration(60))
+        assertEquals("3h 51m", VibraStatsAnalytics.formatCompactDuration(231))
+    }
+
+    @Test
+    fun `computePeriodRhythm builds rolling 7 days for Week and Mon-Sun buckets for Month`() {
+        val friday = LocalDate.of(2026, 11, 27) // Friday
+        val prevSaturdayMillis = LocalDateTime.of(2026, 11, 21, 14, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val thursdayMillis = LocalDateTime.of(2026, 11, 26, 18, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val fridayMillis = LocalDateTime.of(2026, 11, 27, 10, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val oldMondayMillis = LocalDateTime.of(2026, 11, 9, 10, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+        val events =
+            listOf(
+                ListeningEventPoint("s1", prevSaturdayMillis, 300_000L), // 5m (rolling offset 0)
+                ListeningEventPoint("s2", thursdayMillis, 900_000L), // 15m (rolling offset 5)
+                ListeningEventPoint("s3", fridayMillis, 600_000L), // 10m (rolling offset 6 = today)
+                ListeningEventPoint("s4", oldMondayMillis, 1_200_000L), // 20m (outside Week, inside Month Mon)
+            )
+
+        val week = VibraStatsAnalytics.computePeriodRhythm(events, StatsPeriod.Week, today = friday, locale = Locale.ENGLISH)
+        assertEquals(7, week.bars.size)
+        assertEquals(5, week.bars[0].minutes)
+        assertEquals(15, week.bars[5].minutes)
+        assertEquals(10, week.bars[6].minutes)
+        assertTrue(week.bars[6].isToday)
+        assertEquals(5, week.peakIndex)
+        assertEquals(30, week.totalMinutes)
+
+        val month = VibraStatsAnalytics.computePeriodRhythm(events, StatsPeriod.Month, today = friday, locale = Locale.ENGLISH)
+        assertEquals(7, month.bars.size)
+        assertEquals(20, month.bars[0].minutes) // Monday
+        assertEquals(15, month.bars[3].minutes) // Thursday
+        assertEquals(10, month.bars[4].minutes) // Friday
+        assertEquals(5, month.bars[5].minutes) // Saturday
+        assertEquals(0, month.peakIndex)
+        assertEquals(50, month.totalMinutes)
+    }
 }

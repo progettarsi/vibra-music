@@ -241,6 +241,20 @@ fun AccountSettings(
             SpotifyAccountCard()
         }
 
+        item(key = "backup_shortcut_section", contentType = "section") {
+            VibraSettingsSectionHeader(title = stringResource(R.string.backup_restore))
+            VibraSettingsCard(hasLeadingIcons = true) {
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.vibra_profile_restore_backup),
+                        subtitle = stringResource(R.string.vibra_profile_restore_backup_sub),
+                        iconRes = VibraIcons.History,
+                        onClick = { navController.navigate("settings/backup_restore") },
+                    )
+                }
+            }
+        }
+
         item(key = "ytm_general_section", contentType = "section") {
             AnimatedVisibility(
                 visible = isLoggedIn,

@@ -155,15 +155,20 @@ class VibraFacadesTest {
 
         playback.playWhenReady.value = true
         assertTrue(playback.snapshotMiniNowPlaying().isBuffering)
+        assertTrue(playback.snapshotMiniNowPlaying().isResolvingOrBuffering)
+        assertTrue(playback.snapshotMiniNowPlaying().playWhenReady)
 
         playback.playbackState.value = Player.STATE_READY
         assertFalse(playback.snapshotMiniNowPlaying().isBuffering)
+        assertFalse(playback.snapshotMiniNowPlaying().isResolvingOrBuffering)
 
         playback.playbackAttempt.value = PlaybackAttempt(phase = PlaybackAttemptPhase.RECOVERING)
         assertTrue(playback.snapshotMiniNowPlaying().isBuffering)
+        assertTrue(playback.snapshotMiniNowPlaying().isResolvingOrBuffering)
 
         playback.playWhenReady.value = false
         assertFalse(playback.snapshotMiniNowPlaying().isBuffering)
+        assertFalse(playback.snapshotMiniNowPlaying().playWhenReady)
     }
 
     private class FakeLibraryFacade : LibraryFacade {
@@ -243,6 +248,7 @@ class VibraFacadesTest {
         override val playbackState = MutableStateFlow(Player.STATE_IDLE)
         override val playbackAttempt = MutableStateFlow(PlaybackAttempt())
         override val playWhenReady = MutableStateFlow(false)
+        override val isResolvingOrBuffering = MutableStateFlow(false)
         override val repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
         override val shuffleModeEnabled = MutableStateFlow(false)
         override val canSkipPrevious = MutableStateFlow(false)
@@ -252,6 +258,7 @@ class VibraFacadesTest {
         override val currentWindowIndex = MutableStateFlow(-1)
         override val currentSong = MutableStateFlow<Song?>(null)
         override val error = MutableStateFlow<PlaybackException?>(null)
+        override val activePlaybackQuality = MutableStateFlow<app.vibra.playback.ActivePlaybackQualityState?>(null)
         override val autoDjTransition = MutableStateFlow(app.vibra.domain.playback.AutoDjVisualTransition())
 
         override fun playQueue(queue: Queue) = Unit

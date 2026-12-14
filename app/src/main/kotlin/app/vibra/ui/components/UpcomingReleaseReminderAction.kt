@@ -45,6 +45,7 @@ class UpcomingReleaseReminderController(
 @Composable
 fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderController {
     val context = LocalContext.current
+    val toastHost = LocalVibraToastHost.current
     val locale = remember { Locale.getDefault() }
 
     LaunchedEffect(context) {
@@ -54,6 +55,14 @@ fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderControll
     val remindedIds by UpcomingReleaseReminderStore.remindedIds.collectAsStateWithLifecycle()
     var pendingRelease by remember { mutableStateOf<UpcomingRelease?>(null) }
 
+    fun showToast(message: String) {
+        if (toastHost != null) {
+            toastHost.show(text = message)
+        } else {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun applyToggle(release: UpcomingRelease) {
         when (val result = UpcomingReleaseReminderManager.toggle(context, release)) {
             is ReminderToggleResult.Scheduled -> {
@@ -61,19 +70,11 @@ fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderControll
                     result.targetDate.format(
                         DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale),
                     )
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.vibra_upcoming_reminder_scheduled, formatted),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                showToast(context.getString(R.string.vibra_upcoming_reminder_scheduled, formatted))
             }
 
             ReminderToggleResult.Cancelled -> {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.vibra_upcoming_reminder_removed),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                showToast(context.getString(R.string.vibra_upcoming_reminder_removed))
             }
 
             ReminderToggleResult.Unavailable -> Unit
@@ -87,11 +88,7 @@ fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderControll
             if (granted && target != null) {
                 applyToggle(target)
             } else if (!granted) {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.vibra_upcoming_reminder_permission_needed),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                showToast(context.getString(R.string.vibra_upcoming_reminder_permission_needed))
             }
         }
 

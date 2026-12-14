@@ -16,6 +16,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
@@ -40,12 +41,42 @@ data class PeriodCounters(
     val totalMinutes: Int,
 )
 
+@Immutable
+data class ListeningRhythmBar(
+    val shortLabel: String,
+    val detailLabel: String,
+    val minutes: Int,
+    val isToday: Boolean = false,
+)
+
+@Immutable
+data class PeriodRhythm(
+    val bars: List<ListeningRhythmBar>,
+    val peakIndex: Int,
+    val totalMinutes: Int,
+)
+
 /**
  * Pure analytics functions for Profile & Statistics.
  * IMPORTANT: Event.timestamp stores user's local LocalDateTime encoded at ZoneOffset.UTC;
  * therefore all epoch-millis <-> LocalDate conversions MUST use ZoneOffset.UTC!
  */
 object VibraStatsAnalytics {
+    /** Single unified ms -> minutes rounding used across Profile and Stats (zero drift). */
+    fun msToMinutes(ms: Long): Int = (ms.coerceAtLeast(0L) / 60_000L).toInt()
+
+    /**
+     * Human, compact listening duration without redundant repetition:
+     * e.g. `0 min`, `45 min`, `2h`, `3h 51m`.
+     */
+    fun formatCompactDuration(minutes: Int): String {
+        val safe = minutes.coerceAtLeast(0)
+        if (safe < 60) return "$safe min"
+        val hours = safe / 60
+        val rem = safe % 60
+        return if (rem == 0) "${hours}h" else "${hours}h ${rem}m"
+    }
+
     fun utcMillisToLocalDate(utcMillis: Long): LocalDate =
         Instant.ofEpochMilli(utcMillis).atOffset(ZoneOffset.UTC).toLocalDate()
 
@@ -91,6 +122,72 @@ object VibraStatsAnalytics {
             minutesByDay = minutes,
             peakDayIndex = peak,
             totalMinutes = minutes.sum(),
+        )
+    }
+
+    /**
+     * Period-aware 7-bar listening rhythm aligned 1:1 with the selected [StatsPeriod]:
+     * - [StatsPeriod.Week]: rolling 7 days ending on [today] (last bar = today).
+     * - [StatsPeriod.Month] / [StatsPeriod.Year] / [StatsPeriod.AllTime]: Monday..Sunday
+     *   day-of-week distribution across the selected period so bar heights morph smoothly
+     *   in place without changing bar count.
+     */
+    fun computePeriodRhythm(
+        events: List<ListeningEventPoint>,
+        period: StatsPeriod,
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
+    ): PeriodRhythm {
+        val bars =
+            if (period == StatsPeriod.Week) {
+                val startDay = today.minusDays(6)
+                val msByOffset = LongArray(7)
+                for (e in events) {
+                    val d = utcMillisToLocalDate(e.timestampUtcMillis)
+                    val offset = (d.toEpochDay() - startDay.toEpochDay()).toInt()
+                    if (offset in 0..6) {
+                        msByOffset[offset] += e.playTimeMs.coerceAtLeast(0L)
+                    }
+                }
+                List(7) { offset ->
+                    val date = startDay.plusDays(offset.toLong())
+                    val dow = date.dayOfWeek
+                    ListeningRhythmBar(
+                        shortLabel = dow.getDisplayName(TextStyle.NARROW, locale).uppercase(locale),
+                        detailLabel =
+                            dow.getDisplayName(TextStyle.SHORT, locale).replaceFirstChar { ch ->
+                                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+                            },
+                        minutes = msToMinutes(msByOffset[offset]),
+                        isToday = date == today,
+                    )
+                }
+            } else {
+                val msByDow = LongArray(7)
+                for (e in events) {
+                    val d = utcMillisToLocalDate(e.timestampUtcMillis)
+                    val idx = d.dayOfWeek.value - 1 // Mon=0 .. Sun=6
+                    msByDow[idx] += e.playTimeMs.coerceAtLeast(0L)
+                }
+                List(7) { idx ->
+                    val dow = DayOfWeek.of(idx + 1)
+                    ListeningRhythmBar(
+                        shortLabel = dow.getDisplayName(TextStyle.NARROW, locale).uppercase(locale),
+                        detailLabel =
+                            dow.getDisplayName(TextStyle.SHORT, locale).replaceFirstChar { ch ->
+                                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+                            },
+                        minutes = msToMinutes(msByDow[idx]),
+                        isToday = false,
+                    )
+                }
+            }
+        val maxMinutes = bars.maxOfOrNull { it.minutes } ?: 0
+        val peakIndex = if (maxMinutes > 0) bars.indexOfFirst { it.minutes == maxMinutes } else -1
+        return PeriodRhythm(
+            bars = bars,
+            peakIndex = peakIndex,
+            totalMinutes = bars.sumOf { it.minutes },
         )
     }
 

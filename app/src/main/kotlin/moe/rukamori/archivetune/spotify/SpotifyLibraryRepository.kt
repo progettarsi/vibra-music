@@ -51,6 +51,7 @@ class SpotifyLibraryRepository
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
+        private val silentRefresher: SpotifySilentSessionRefresher,
     ) {
         private val _playlists = MutableStateFlow<List<SpotifyPlaylist>>(emptyList())
         val playlists: StateFlow<List<SpotifyPlaylist>> = _playlists.asStateFlow()
@@ -357,6 +358,27 @@ class SpotifyLibraryRepository
                 }
             }
 
+        /** Vibra: recent releases from artists followed on Spotify (GQL queryWhatsNewFeed). */
+        suspend fun newReleases(limit: Int = 20): List<SpotifyAlbum> =
+            withContext(Dispatchers.IO) {
+                ensureAuthenticated()
+                spotifyCallWithTokenRetry {
+                    transport.newReleases(limit = limit, offset = 0).getOrThrow().items
+                }
+            }
+
+        /** Vibra: Spotify algorithmic Song Radio / Autoplay tracks for a seed track URI. */
+        suspend fun radioTracks(
+            seedTrackUri: String,
+            limit: Int = 25,
+        ): List<SpotifyTrack> =
+            withContext(Dispatchers.IO) {
+                ensureAuthenticated()
+                spotifyCallWithTokenRetry {
+                    transport.radioTracks(seedTrackUri = seedTrackUri, limit = limit).getOrThrow()
+                }
+            }
+
         suspend fun <T> withAuthenticatedCall(block: suspend () -> T): T =
             withContext(Dispatchers.IO) {
                 ensureAuthenticated()
@@ -384,6 +406,7 @@ class SpotifyLibraryRepository
             spDc: String,
             spKey: String,
             rejectedAccessToken: String? = null,
+            allowSilentCookieRecovery: Boolean = true,
         ): Result<Unit> =
             try {
                 var refreshedNewToken = false
@@ -405,9 +428,32 @@ class SpotifyLibraryRepository
                         return@withLock
                     }
 
-                    val token = SpotifyAuth.fetchAccessToken(spDc = spDc, spKey = spKey).getOrThrow()
+                    var activeSpDc = spDc
+                    var activeSpKey = spKey
+                    val token =
+                        runCatching {
+                            SpotifyAuth.fetchAccessToken(spDc = activeSpDc, spKey = activeSpKey).getOrThrow()
+                        }.getOrElse { firstErr ->
+                            val is401 = (firstErr as? Spotify.SpotifyException)?.statusCode == 401
+                            if (!is401 || !allowSilentCookieRecovery) throw firstErr
+                            val recovered =
+                                silentRefresher.tryRefresh(rejectedSpDc = activeSpDc)
+                                    ?: throw firstErr
+                            activeSpDc = recovered.spDc
+                            activeSpKey = recovered.spKey
+                            SpotifyAuth.fetchAccessToken(spDc = activeSpDc, spKey = activeSpKey).getOrThrow()
+                        }
+
                     Spotify.accessToken = token.accessToken
                     context.dataStore.edit { mutablePrefs ->
+                        if (activeSpDc != spDc || activeSpKey != spKey) {
+                            mutablePrefs[SpotifySpDcKey] = activeSpDc
+                            if (activeSpKey.isNotBlank()) {
+                                mutablePrefs[SpotifySpKeyKey] = activeSpKey
+                            } else {
+                                mutablePrefs.remove(SpotifySpKeyKey)
+                            }
+                        }
                         mutablePrefs[SpotifyAccessTokenKey] = token.accessToken
                         mutablePrefs[SpotifyAccessTokenExpiresAtKey] = token.accessTokenExpirationTimestampMs
                         mutablePrefs[SpotifySessionExpiredKey] = false
@@ -498,6 +544,38 @@ class SpotifyLibraryRepository
                 null
             }
 
+        /**
+         * Attempts to silently recover an expired Spotify session via persistent WebView cookies.
+         * Returns true if a fresh valid token was obtained and session expiry was cleared.
+         */
+        suspend fun trySilentReconnectIfExpired(): Boolean =
+            withContext(Dispatchers.IO) {
+                val prefs = context.dataStore.data.first()
+                val spDc = prefs[SpotifySpDcKey].orEmpty()
+                if (spDc.isBlank()) return@withContext false
+                if (prefs[SpotifySessionExpiredKey] != true && !_sessionExpired.value) return@withContext true
+                val recovered = silentRefresher.tryRefresh(rejectedSpDc = spDc) ?: return@withContext false
+                val result =
+                    refreshAccessToken(
+                        spDc = recovered.spDc,
+                        spKey = recovered.spKey,
+                        allowSilentCookieRecovery = false,
+                    )
+                if (result.isSuccess) {
+                    context.dataStore.edit { editPrefs ->
+                        editPrefs[SpotifySpDcKey] = recovered.spDc
+                        if (recovered.spKey.isNotBlank()) {
+                            editPrefs[SpotifySpKeyKey] = recovered.spKey
+                        } else {
+                            editPrefs.remove(SpotifySpKeyKey)
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+
         private suspend fun <T> spotifyCallWithTokenRetry(block: suspend () -> T): T =
             Spotify.accessToken.let { rejectedAccessToken ->
                 runCatching { block() }
@@ -511,10 +589,42 @@ class SpotifyLibraryRepository
                             spKey = prefs[SpotifySpKeyKey].orEmpty(),
                             rejectedAccessToken = rejectedAccessToken,
                         ).getOrThrow()
-                        // Vibra: circuit breaker — if the freshly minted token STILL gets 401, mark
-                        // SessionExpired instead of looping against /api/token.
+                        // Vibra: if the freshly minted token STILL gets 401, attempt one silent
+                        // cookie refresh before marking SessionExpired (circuit breaker).
                         runCatching { block() }.getOrElse { secondError ->
                             if ((secondError as? Spotify.SpotifyException)?.statusCode == 401) {
+                                val currentSpDc = context.dataStore.data.first()[SpotifySpDcKey].orEmpty()
+                                val recovered =
+                                    if (currentSpDc.isNotBlank()) {
+                                        silentRefresher.tryRefresh(rejectedSpDc = currentSpDc)
+                                    } else {
+                                        null
+                                    }
+                                if (recovered != null) {
+                                    val retryToken =
+                                        refreshAccessToken(
+                                            spDc = recovered.spDc,
+                                            spKey = recovered.spKey,
+                                            rejectedAccessToken = Spotify.accessToken,
+                                            allowSilentCookieRecovery = false,
+                                        )
+                                    if (retryToken.isSuccess) {
+                                        context.dataStore.edit { editPrefs ->
+                                            editPrefs[SpotifySpDcKey] = recovered.spDc
+                                            if (recovered.spKey.isNotBlank()) {
+                                                editPrefs[SpotifySpKeyKey] = recovered.spKey
+                                            } else {
+                                                editPrefs.remove(SpotifySpKeyKey)
+                                            }
+                                        }
+                                        return@getOrElse runCatching { block() }.getOrElse { thirdError ->
+                                            if ((thirdError as? Spotify.SpotifyException)?.statusCode == 401) {
+                                                markSessionExpired()
+                                            }
+                                            throw thirdError
+                                        }
+                                    }
+                                }
                                 markSessionExpired()
                             }
                             throw secondError

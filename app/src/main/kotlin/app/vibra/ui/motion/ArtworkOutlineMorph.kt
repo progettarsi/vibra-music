@@ -25,28 +25,34 @@ internal class ArtworkOutlineMorph(
     private val start = sample(startOutline)
     private val end = sample(endOutline)
     private val alignment = alignContours(start, end)
+    // Reused scratch objects: safe because `pathAt` is consumed synchronously in DrawScope `clipPath`
+    // and never retained inside `Outline.Generic` or across frames.
+    private val scratchPath = Path()
+    private val scratchMatrix = Matrix()
 
     fun pathAt(size: Size, progress: Float): Path {
-        val path = Path()
+        scratchPath.rewind()
         val endpoint = when {
             progress <= 0f -> startOutline
             progress >= 1f -> endOutline
             else -> null
         }
         if (endpoint != null) {
-            path.addPath(endpoint)
-            path.transform(Matrix().apply { scale(size.width, size.height) })
-            return path
+            scratchPath.addPath(endpoint)
+            scratchMatrix.reset()
+            scratchMatrix.scale(size.width, size.height)
+            scratchPath.transform(scratchMatrix)
+            return scratchPath
         }
         for (point in 0 until Samples) {
             val a = 2 * point
             val b = 2 * (alignment.start + point * alignment.direction).mod(Samples)
             val x = (start[a] + (end[b] - start[a]) * progress) * size.width
             val y = (start[a + 1] + (end[b + 1] - start[a + 1]) * progress) * size.height
-            if (point == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            if (point == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
         }
-        path.close()
-        return path
+        scratchPath.close()
+        return scratchPath
     }
 
     private fun normalizedPath(outline: Outline, size: Size): Path = Path().apply {

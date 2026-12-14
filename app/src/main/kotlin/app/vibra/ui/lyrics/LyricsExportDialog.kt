@@ -97,6 +97,7 @@ import app.vibra.ui.motion.VibraIconButton
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
@@ -107,8 +108,10 @@ internal fun LyricsSelectionBar(
     onCancel: () -> Unit,
     onPreview: () -> Unit,
     modifier: Modifier = Modifier,
+    selectedCount: Int = 0,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val shareInteraction = remember { MutableInteractionSource() }
     val sharePressed by shareInteraction.collectIsPressedAsState()
     val shareScale by animateFloatAsState(
@@ -123,23 +126,29 @@ internal fun LyricsSelectionBar(
         animationSpec = VibraMotion.press(),
         label = "lyricsCancelScale",
     )
+    val shareLabel =
+        if (selectedCount > 0) {
+            "${stringResource(R.string.vibra_lyrics_share)} · $selectedCount"
+        } else {
+            stringResource(R.string.vibra_lyrics_share)
+        }
     Row(
-        modifier = modifier.fillMaxWidth().padding(bottom = 6.dp),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier =
                 Modifier
-                    .heightIn(min = 50.dp)
+                    .heightIn(min = 54.dp)
                     .graphicsLayer {
                         scaleX = shareScale
                         scaleY = shareScale
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (sharePressed) VibraNoir.TappedSurface else VibraNoir.Surface,
-                        strokeColor = VibraNoir.SurfaceStroke,
+                        tint = if (sharePressed) colors.tappedSurface else colors.surface,
+                        strokeColor = colors.surfaceStroke,
                     ).foundationClickable(
                         interactionSource = shareInteraction,
                         indication = null,
@@ -159,7 +168,7 @@ internal fun LyricsSelectionBar(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                stringResource(R.string.vibra_lyrics_share),
+                shareLabel,
                 color = Color.White,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
@@ -170,15 +179,15 @@ internal fun LyricsSelectionBar(
         Box(
             modifier =
                 Modifier
-                    .size(50.dp)
+                    .size(54.dp)
                     .graphicsLayer {
                         scaleX = cancelScale
                         scaleY = cancelScale
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (cancelPressed) VibraNoir.TappedSurface else VibraNoir.Surface,
-                        strokeColor = VibraNoir.SurfaceStroke,
+                        tint = if (cancelPressed) colors.tappedSurface else colors.surface,
+                        strokeColor = colors.surfaceStroke,
                     ).foundationClickable(
                         interactionSource = cancelInteraction,
                         indication = null,
@@ -300,9 +309,14 @@ internal fun LyricsExportDialog(
     }
     val artwork: @Composable (Modifier) -> Unit = { modifier ->
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-            val targetWidth = minOf(maxWidth, maxHeight * format.aspectRatio, 300.dp)
+            // Reserve 16 dp shadow bleed inside the preview slot so the animated 14 dp card shadow
+            // never touches or clips against container edges when toggling Square <-> Portrait.
+            val safeW = (maxWidth - 32.dp).coerceAtLeast(120.dp)
+            val safeH = (maxHeight - 32.dp).coerceAtLeast(120.dp)
+            val targetWidth = minOf(safeW, safeH * format.aspectRatio, 300.dp)
             val width by animateDpAsState(targetWidth, Liquid.spatial(), label = "lyrics card width")
             val height by animateDpAsState(targetWidth / format.aspectRatio, Liquid.spatial(), label = "lyrics card height")
+            val previewShape = app.vibra.ui.theme.LocalVibraRadii.current.fieldShape
             val bitmap = when (card) {
                 is CardPreview.Ready -> card.bitmap
                 CardPreview.Loading -> lastReady
@@ -317,7 +331,8 @@ internal fun LyricsExportDialog(
                     ),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(width, height)
-                        .shadow(14.dp, app.vibra.ui.theme.LocalVibraRadii.current.fieldShape, clip = true),
+                        .shadow(14.dp, previewShape, clip = false)
+                        .clip(previewShape),
                 )
                 card == CardPreview.Loading -> CircularProgressIndicator(Modifier.size(28.dp))
                 card == CardPreview.TooLong -> Text(

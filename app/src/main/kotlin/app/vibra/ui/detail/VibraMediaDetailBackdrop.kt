@@ -129,8 +129,12 @@ private fun peekDetailBackdropPalette(
             secondaryGlow = Color(0xFF561042),
         )
     }
+    val derivedKey = "detail|${ArtworkPalettes.normalizeUrlForCache(artworkUrl)}|${fallback.value}|$tintStrength"
+    ArtworkPalettes.peekDerived<DetailBackdropPalette>(derivedKey)?.let { return it }
     return ArtworkPalettes.peek(artworkUrl)?.let { palette ->
-        deriveDetailBackdropPalette(palette, fallback, tintStrength)
+        ArtworkPalettes.getOrPutDerived(derivedKey) {
+            deriveDetailBackdropPalette(palette, fallback, tintStrength)
+        }
     }
 }
 
@@ -179,7 +183,11 @@ fun rememberMediaDetailPalette(
             }
             return@LaunchedEffect
         }
-        target = deriveDetailBackdropPalette(palette, fallback, tintStrength)
+        val derivedKey = "detail|${ArtworkPalettes.normalizeUrlForCache(artworkUrl)}|${fallback.value}|$tintStrength"
+        target =
+            ArtworkPalettes.getOrPutDerived(derivedKey) {
+                deriveDetailBackdropPalette(palette, fallback, tintStrength)
+            }
         hasResolvedPalette = true
     }
 
@@ -371,7 +379,7 @@ fun VibraMediaDetailBackdrop(
                                 .graphicsLayer {
                                     val t = artworkSwap.value
                                     alpha = (1f - t).coerceIn(0f, 1f)
-                                    renderEffect = if (realBlur) cachedDetailBlurEffect(t * swapBlurPx) else null
+                                    renderEffect = if (realBlur) cachedClampedBlurEffect(t * swapBlurPx) else null
                                 },
                     )
                 }
@@ -398,12 +406,14 @@ fun VibraMediaDetailBackdrop(
                                 val s = 1.02f - 0.02f * swapT
                                 scaleX = s
                                 scaleY = s
-                                renderEffect = if (realBlur) cachedDetailBlurEffect((1f - swapT) * swapBlurPx) else null
+                                renderEffect = if (realBlur) cachedClampedBlurEffect((1f - swapT) * swapBlurPx) else null
                             } else if (enterT < 0.995f) {
                                 val s = 1.025f - 0.025f * enterT
                                 scaleX = s
                                 scaleY = s
-                                renderEffect = if (realBlur) cachedDetailBlurEffect((1f - enterT) * enterBlurPx) else null
+                                renderEffect = if (realBlur) cachedClampedBlurEffect((1f - enterT) * enterBlurPx) else null
+                            } else {
+                                renderEffect = null
                             }
                         },
             )

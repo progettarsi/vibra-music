@@ -97,12 +97,14 @@ import moe.rukamori.archivetune.innertube.pages.SearchResult
 import moe.rukamori.archivetune.innertube.pages.SearchSuggestionPage
 import moe.rukamori.archivetune.innertube.pages.SearchSummary
 import moe.rukamori.archivetune.innertube.pages.SearchSummaryPage
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.Proxy
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -121,6 +123,42 @@ object YouTube {
     private val playlistCoverResponseJson = Json { ignoreUnknownKeys = true }
 
     private val innerTube = InnerTube()
+    private val dohLock = Any()
+    @Volatile
+    private var lastDohUrl: String? = null
+    @Volatile
+    private var cachedDohDns: Dns? = null
+    @Volatile
+    private var dohConnectionPool: ConnectionPool? = null
+
+    @Volatile
+    var onVisitorDataRefreshed: ((cookieSnapshot: String?, newVisitorData: String) -> Unit)? = null
+
+    var healthLogger: ((category: String, message: String) -> Unit)?
+        get() = innerTube.healthLogger
+        set(value) {
+            innerTube.healthLogger = value
+        }
+
+    var onRealTrafficSuccess: (() -> Unit)?
+        get() = innerTube.onRealTrafficSuccess
+        set(value) {
+            innerTube.onRealTrafficSuccess = value
+        }
+
+    private val sessionHealer =
+        InnerTubeSessionHealer(
+            currentAuthState = ::currentPlaybackAuthState,
+            evictConnections = ::evictConnections,
+            refreshVisitorData = { refreshVisitorData() },
+            onLog = { category, message -> healthLogger?.invoke(category, message) },
+        )
+
+    init {
+        innerTube.onEvictExtraPools = {
+            runCatchingCancellable { dohConnectionPool?.evictAll() }
+        }
+    }
     private val accountSwitcherClient =
         WEB.copy(
             loginSupported = true,
@@ -147,9 +185,29 @@ object YouTube {
     fun updateAuthState(transform: (PlaybackAuthState) -> PlaybackAuthState): PlaybackAuthState =
         synchronized(authStateLock) {
             val updated = transform(mutableAuthState.value).normalized()
-            mutableAuthState.value = updated
-            innerTube.applyAuthState(updated)
-            updated
+            val resolved = innerTube.applyAuthState(updated)
+            mutableAuthState.value = resolved
+            resolved
+        }
+
+    fun evictConnections(reason: String) {
+        innerTube.evictConnections(reason)
+    }
+
+    suspend fun refreshVisitorData(): Result<String> =
+        visitorData().onSuccess { freshVisitorData ->
+            val applied =
+                synchronized(authStateLock) {
+                    innerTube.applyHealedVisitorData(freshVisitorData)?.also { (_, resolved) ->
+                        mutableAuthState.value = resolved
+                    }
+                }
+            if (applied != null) {
+                val (cookieSnapshot, resolved) = applied
+                resolved.visitorData?.let { healed ->
+                    onVisitorDataRefreshed?.invoke(cookieSnapshot, healed)
+                }
+            }
         }
 
     var locale: YouTubeLocale
@@ -231,14 +289,33 @@ object YouTube {
 
     fun currentPlaybackAuthState(): PlaybackAuthState = authState
 
-    fun createDnsOverHttps(url: String): Dns {
-        val bootstrapClient = OkHttpClient.Builder().build()
-        return DnsOverHttps
-            .Builder()
-            .client(bootstrapClient)
-            .url(url.toHttpUrl())
-            .build()
-    }
+    fun createDnsOverHttps(url: String): Dns =
+        synchronized(dohLock) {
+            if (lastDohUrl == url && cachedDohDns != null) {
+                return@synchronized cachedDohDns!!
+            }
+            dohConnectionPool?.let { runCatchingCancellable { it.evictAll() } }
+            val pool = ConnectionPool(3, 2, TimeUnit.MINUTES)
+            val bootstrapClient =
+                OkHttpClient
+                    .Builder()
+                    .connectionPool(pool)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .writeTimeout(10, TimeUnit.SECONDS)
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .build()
+            val built =
+                DnsOverHttps
+                    .Builder()
+                    .client(bootstrapClient)
+                    .url(url.toHttpUrl())
+                    .build()
+            lastDohUrl = url
+            dohConnectionPool = pool
+            cachedDohDns = built
+            built
+        }
 
     private fun resolvePlayerPoToken(
         client: YouTubeClient,
@@ -356,7 +433,7 @@ object YouTube {
         filter: SearchFilter,
         useAccountContext: Boolean = true,
     ): Result<SearchResult> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .search(
@@ -411,7 +488,7 @@ object YouTube {
         continuation: String,
         useAccountContext: Boolean = true,
     ): Result<SearchResult> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .search(
@@ -468,7 +545,7 @@ object YouTube {
         browseId: String,
         withSongs: Boolean = true,
     ): Result<AlbumPage> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, browseId).body<BrowseResponse>()
             val playlistId =
                 AlbumPage.getPlaylistId(response)
@@ -497,7 +574,7 @@ object YouTube {
             val songs =
                 if (withSongs) {
                     val fetchedSongs =
-                        runCatching {
+                        runCatchingCancellable {
                             albumSongs(playlistId, albumItem).getOrThrow()
                         }.getOrElse { error ->
                             if (inlineSongs.isNotEmpty()) {
@@ -538,7 +615,7 @@ object YouTube {
         playlistId: String,
         album: AlbumItem? = null,
     ): Result<List<SongItem>> =
-        runCatching {
+        runCatchingCancellable {
             var response = innerTube.browse(WEB_REMIX, "VL$playlistId").body<BrowseResponse>()
             val songs = linkedMapOf<String, SongItem>()
 
@@ -608,7 +685,7 @@ object YouTube {
         }
 
     suspend fun artist(browseId: String, authState: PlaybackAuthState = currentPlaybackAuthState()): Result<ArtistPage> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, browseId, authState = authState).body<BrowseResponse>()
             val immersiveHeader = response.header?.musicImmersiveHeaderRenderer
             val subscribeButtonRenderer = immersiveHeader?.subscriptionButton?.subscribeButtonRenderer
@@ -736,7 +813,7 @@ object YouTube {
         }
 
     suspend fun artistItems(endpoint: BrowseEndpoint): Result<ArtistItemsPage> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, endpoint.browseId, endpoint.params).body<BrowseResponse>()
             val sectionContents = response.artistItemsSectionContents()
             val gridRenderer = sectionContents.firstNotNullOfOrNull { it.findGridRenderer() }
@@ -810,7 +887,7 @@ object YouTube {
         musicShelfRenderer ?: itemSectionRenderer?.contents?.firstNotNullOfOrNull { it.musicShelfRenderer }
 
     suspend fun artistItemsContinuation(continuation: String): Result<ArtistItemsContinuationPage> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, continuation = continuation).body<BrowseResponse>()
 
             when {
@@ -859,7 +936,7 @@ object YouTube {
         }
 
     suspend fun playlist(playlistId: String): Result<PlaylistPage> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -995,7 +1072,7 @@ object YouTube {
         continuation: String,
         playlistId: String? = null,
     ): Result<PlaylistContinuationPage> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1040,22 +1117,27 @@ object YouTube {
     suspend fun home(
         continuation: String? = null,
         params: String? = null,
+        useAccountContext: Boolean = true,
     ): Result<HomePage> =
-        runCatching {
+        runCatchingCancellable {
             if (continuation != null) {
-                return@runCatching homeContinuation(continuation).getOrThrow()
+                return@runCatchingCancellable homeContinuation(
+                    continuation = continuation,
+                    useAccountContext = useAccountContext,
+                ).getOrThrow()
             }
 
-            val accountPage = homePage(params = params, useAccountContext = true)
-            if (accountPage.sections.isNotEmpty()) {
-                return@runCatching accountPage
+            sessionHealer.fetchHomeWithHealing { accountCtx, authOverride ->
+                homePage(
+                    params = params,
+                    useAccountContext = accountCtx,
+                    authState = authOverride ?: currentPlaybackAuthState(),
+                )
             }
-
-            homePage(params = params, useAccountContext = false)
         }
 
     suspend fun podcast(browseId: String): Result<PodcastPage> =
-        runCatching {
+        runCatchingCancellable {
             val normalizedBrowseId =
                 browseId.takeIf { it.startsWith(PODCAST_SHOW_BROWSE_PREFIX) }
                     ?: "$PODCAST_SHOW_BROWSE_PREFIX$browseId"
@@ -1070,7 +1152,7 @@ object YouTube {
         }
 
     suspend fun podcastContinuation(continuation: String): Result<PodcastPage.Continuation> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1084,6 +1166,7 @@ object YouTube {
     private suspend fun homePage(
         params: String?,
         useAccountContext: Boolean,
+        authState: PlaybackAuthState = currentPlaybackAuthState(),
     ): HomePage {
         val response =
             innerTube
@@ -1093,6 +1176,7 @@ object YouTube {
                     params = params,
                     setLogin = true,
                     useAccountContext = useAccountContext,
+                    authState = authState,
                 ).body<BrowseResponse>()
         return response.toHomePage()
     }
@@ -1121,10 +1205,37 @@ object YouTube {
         return HomePage(chips, sections, continuation)
     }
 
-    private suspend fun homeContinuation(continuation: String): Result<HomePage> =
-        runCatching {
+    private suspend fun homeContinuation(
+        continuation: String,
+        useAccountContext: Boolean = true,
+    ): Result<HomePage> =
+        runCatchingCancellable {
+            val auth = currentPlaybackAuthState()
             val response =
-                innerTube.browse(WEB_REMIX, continuation = continuation).body<BrowseResponse>()
+                try {
+                    innerTube
+                        .browse(
+                            client = WEB_REMIX,
+                            continuation = continuation,
+                            setLogin = useAccountContext,
+                            useAccountContext = useAccountContext,
+                            authState = auth,
+                        ).body<BrowseResponse>()
+                } catch (e: io.ktor.client.plugins.ClientRequestException) {
+                    val status = e.response.status.value
+                    if (useAccountContext && (status == 401 || status == 403) && !auth.dataSyncId.isNullOrBlank()) {
+                        innerTube
+                            .browse(
+                                client = WEB_REMIX,
+                                continuation = continuation,
+                                setLogin = true,
+                                useAccountContext = true,
+                                authState = auth.copy(dataSyncId = null),
+                            ).body<BrowseResponse>()
+                    } else {
+                        throw e
+                    }
+                }
             val sections =
                 response.continuationContents
                     ?.sectionListContinuation
@@ -1132,15 +1243,12 @@ object YouTube {
                     ?.mapNotNull { it.toHomeSection() }
                     ?.mergeAdjacentFeaturedCardSections()
                     .orEmpty()
-            val nextContinuation =
-                if (sections.isEmpty()) {
-                    null
-                } else {
-                    response.continuationContents
-                        ?.sectionListContinuation
-                        ?.continuations
-                        ?.getContinuation()
-                }
+            val rawNextContinuation =
+                response.continuationContents
+                    ?.sectionListContinuation
+                    ?.continuations
+                    ?.getContinuation()
+            val nextContinuation = rawNextContinuation?.takeIf { it != continuation }
             HomePage(
                 chips = null,
                 sections = sections,
@@ -1149,7 +1257,7 @@ object YouTube {
         }
 
     suspend fun explore(useAccountContext: Boolean = true): Result<ExplorePage> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1210,14 +1318,14 @@ object YouTube {
         }
 
     suspend fun newReleaseAlbums(): Result<List<AlbumItem>> =
-        runCatching {
+        runCatchingCancellable {
             newReleaseAlbumsFromBrowsePage(BROWSE_ID_NEW_RELEASE_ALBUMS)
                 .takeIf { it.isNotEmpty() }
-                ?.let { return@runCatching it }
+                ?.let { return@runCatchingCancellable it }
 
             newReleaseAlbumsFromBrowsePage(BROWSE_ID_NEW_RELEASES)
                 .takeIf { it.isNotEmpty() }
-                ?.let { return@runCatching it }
+                ?.let { return@runCatchingCancellable it }
 
             explore(useAccountContext = false).getOrThrow().newReleaseAlbums
         }
@@ -1337,7 +1445,7 @@ object YouTube {
     }
 
     suspend fun moodAndGenres(): Result<List<MoodAndGenres>> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, browseId = BROWSE_ID_MOODS_AND_GENRES).body<BrowseResponse>()
             response.contents
                 ?.singleColumnBrowseResultsRenderer
@@ -1354,7 +1462,7 @@ object YouTube {
         browseId: String,
         params: String?,
     ): Result<BrowseResult> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body<BrowseResponse>()
             val browseItems =
                 response.contents
@@ -1466,7 +1574,7 @@ object YouTube {
     suspend fun library(
         browseId: String,
         tabIndex: Int = 0,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         val response =
             innerTube
                 .browse(
@@ -1505,7 +1613,7 @@ object YouTube {
     }
 
     suspend fun libraryContinuation(continuation: String) =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1569,7 +1677,7 @@ object YouTube {
         }
 
     suspend fun libraryRecentActivity(): Result<LibraryPage> =
-        runCatching {
+        runCatchingCancellable {
             val continuation = LibraryFilter.FILTER_RECENT_ACTIVITY.value
 
             val response =
@@ -1589,7 +1697,7 @@ object YouTube {
                     ?.items
 
             if (gridItems == null) {
-                return@runCatching LibraryPage(
+                return@runCatchingCancellable LibraryPage(
                     items = emptyList(),
                     continuation = null,
                 )
@@ -1631,7 +1739,7 @@ object YouTube {
         }
 
     suspend fun getChartsPage(continuation: String? = null): Result<ChartsPage> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1883,7 +1991,7 @@ object YouTube {
     }
 
     suspend fun musicHistory() =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1918,7 +2026,7 @@ object YouTube {
         }
 
     suspend fun musicHistoryContinuation(continuation: String) =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .browse(
@@ -1969,7 +2077,7 @@ object YouTube {
         videoId: String,
         like: Boolean,
         authState: PlaybackAuthState = currentPlaybackAuthState(),
-    ) = runCatching {
+    ) = runCatchingCancellable {
         if (like) {
             innerTube.likeVideo(WEB_REMIX, videoId, authState)
         } else {
@@ -1981,7 +2089,7 @@ object YouTube {
         playlistId: String,
         like: Boolean,
         authState: PlaybackAuthState = currentPlaybackAuthState(),
-    ) = runCatching {
+    ) = runCatchingCancellable {
         if (like) {
             innerTube.likePlaylist(WEB_REMIX, playlistId, authState)
         } else {
@@ -1993,7 +2101,7 @@ object YouTube {
         channelId: String,
         subscribe: Boolean,
         authState: PlaybackAuthState = currentPlaybackAuthState(),
-    ) = runCatching {
+    ) = runCatchingCancellable {
         if (subscribe) {
             innerTube.subscribeChannel(WEB_REMIX, channelId, authState)
         } else {
@@ -2118,7 +2226,7 @@ object YouTube {
     suspend fun addPlaylistToPlaylist(
         playlistId: String,
         addPlaylistId: String,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         withPlaylistMutationAuthRecovery {
             innerTube.addPlaylistToPlaylist(WEB_REMIX, playlistId, addPlaylistId)
         }
@@ -2127,7 +2235,7 @@ object YouTube {
     suspend fun playlistEntrySetVideoIds(
         playlistId: String,
         videoId: String,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         val setVideoIds = mutableListOf<String>()
 
         fun collectSetVideoIds(songs: List<SongItem>) {
@@ -2158,7 +2266,7 @@ object YouTube {
         playlistId: String,
         videoId: String,
         setVideoId: String,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         withPlaylistMutationAuthRecovery {
             innerTube.removeFromPlaylist(WEB_REMIX, playlistId, videoId, setVideoId)
                 .also { if (innerTube.hasLibraryAuth()) it.body<AddItemYouTubePlaylistResponse>().requireSuccessfulPlaylistEdit() }
@@ -2169,7 +2277,7 @@ object YouTube {
         playlistId: String,
         setVideoId: String,
         successorSetVideoId: String?,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         withPlaylistMutationAuthRecovery {
             innerTube.moveSongPlaylist(WEB_REMIX, playlistId, setVideoId, successorSetVideoId)
                 .also { if (innerTube.hasLibraryAuth()) it.body<AddItemYouTubePlaylistResponse>().requireSuccessfulPlaylistEdit() }
@@ -2179,7 +2287,7 @@ object YouTube {
     suspend fun createPlaylist(
         title: String,
         videoIds: List<String> = emptyList(),
-    ) = runCatching {
+    ) = runCatchingCancellable {
         withPlaylistMutationAuthRecovery {
             innerTube.createPlaylist(WEB_REMIX, title, videoIds).body<CreatePlaylistResponse>()
         }.playlistId
@@ -2188,7 +2296,7 @@ object YouTube {
     suspend fun renamePlaylist(
         playlistId: String,
         name: String,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         withPlaylistMutationAuthRecovery {
             innerTube.renamePlaylist(WEB_REMIX, playlistId, name)
                 .also { if (innerTube.hasLibraryAuth()) it.body<AddItemYouTubePlaylistResponse>().requireSuccessfulPlaylistEdit() }
@@ -2199,7 +2307,7 @@ object YouTube {
         playlistId: String,
         image: ByteArray,
     ): Result<String> =
-        runCatching {
+        runCatchingCancellable {
             require(playlistId.isNotBlank())
             require(image.isNotEmpty())
 
@@ -2228,7 +2336,7 @@ object YouTube {
         }
 
     suspend fun removeCustomPlaylistCover(playlistId: String): Result<String?> =
-        runCatching {
+        runCatchingCancellable {
             require(playlistId.isNotBlank())
             withPlaylistMutationAuthRecovery {
                 innerTube
@@ -2239,7 +2347,7 @@ object YouTube {
         }
 
     suspend fun deletePlaylist(playlistId: String) =
-        runCatching {
+        runCatchingCancellable {
             withPlaylistMutationAuthRecovery {
                 innerTube.deletePlaylist(WEB_REMIX, playlistId)
             }
@@ -2287,7 +2395,7 @@ object YouTube {
         playlistId: String? = null,
         playbackTracking: String,
         authState: PlaybackAuthState = currentPlaybackAuthState(),
-    ) = runCatching {
+    ) = runCatchingCancellable {
         val cpn =
             (1..16)
                 .map {
@@ -2312,7 +2420,7 @@ object YouTube {
         continuation: String? = null,
         followAutomixPreview: Boolean = true,
     ): Result<NextResult> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .next(
@@ -2386,7 +2494,7 @@ object YouTube {
                     ?.navigationEndpoint
                     ?.watchPlaylistEndpoint
                     ?.let { watchPlaylistEndpoint ->
-                        return@runCatching next(watchPlaylistEndpoint).getOrThrow().let { result ->
+                        return@runCatchingCancellable next(watchPlaylistEndpoint).getOrThrow().let { result ->
                             result.copy(
                                 title = title,
                                 items = songs + result.items,
@@ -2410,16 +2518,16 @@ object YouTube {
         }
 
     suspend fun lyrics(endpoint: BrowseEndpoint): Result<String?> =
-        runCatching {
+        runCatchingCancellable {
             val androidMusicLyrics =
-                runCatching {
+                runCatchingCancellable {
                     extractAndroidMusicLyrics(
                         innerTube.timedLyrics(endpoint.browseId, endpoint.params).body<JsonObject>(),
                     )
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
                 }.getOrNull()
-            if (!androidMusicLyrics.isNullOrBlank()) return@runCatching androidMusicLyrics
+            if (!androidMusicLyrics.isNullOrBlank()) return@runCatchingCancellable androidMusicLyrics
 
             val response = innerTube.browse(WEB_REMIX, endpoint.browseId, endpoint.params).body<BrowseResponse>()
             response.contents
@@ -2493,7 +2601,7 @@ object YouTube {
         }
 
     suspend fun related(endpoint: BrowseEndpoint): Result<RelatedPage> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.browse(WEB_REMIX, endpoint.browseId).body<BrowseResponse>()
             val songs = mutableListOf<SongItem>()
             val albums = mutableListOf<AlbumItem>()
@@ -2547,7 +2655,7 @@ object YouTube {
         videoIds: List<String>? = null,
         playlistId: String? = null,
     ): Result<List<SongItem>> =
-        runCatching {
+        runCatchingCancellable {
             if (videoIds != null) {
                 assert(videoIds.size <= MAX_GET_QUEUE_SIZE) // Max video limit
             }
@@ -2566,7 +2674,7 @@ object YouTube {
         videoId: String,
         authState: PlaybackAuthState = currentPlaybackAuthState(),
     ): Result<String> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 innerTube
                     .getTranscript(
@@ -2599,7 +2707,7 @@ object YouTube {
         }
 
     suspend fun visitorData(): Result<String> =
-        runCatching {
+        runCatchingCancellable {
             Json
                 .parseToJsonElement(innerTube.getSwJsData().bodyAsText().substring(5))
                 .jsonArray[0]
@@ -2613,7 +2721,7 @@ object YouTube {
         }
 
     suspend fun accountSessionIndex(authState: PlaybackAuthState = currentPlaybackAuthState()): Result<Int> =
-        runCatching {
+        runCatchingCancellable {
             check(authState.hasLoginCookie) { "YouTube login cookie is missing" }
             val page = innerTube.getSignedInMusicPage(authState).bodyAsText()
             check(SIGNED_IN_PAGE_REGEX.containsMatchIn(page)) { "YouTube Music did not accept the login cookie" }
@@ -2626,7 +2734,7 @@ object YouTube {
         }
 
     suspend fun accountInfo(): Result<AccountInfo> =
-        runCatching {
+        runCatchingCancellable {
             val response = innerTube.accountMenu(WEB_REMIX).body<AccountMenuResponse>()
             val accountInfo =
                 response.actions
@@ -2641,7 +2749,7 @@ object YouTube {
         }
 
     suspend fun accountChannels(): Result<List<AccountChannel>> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 Json.parseToJsonElement(
                     innerTube.accountChannels(accountSwitcherClient).bodyAsText(),
@@ -2656,7 +2764,7 @@ object YouTube {
         }
 
     suspend fun accountDataSyncId(): Result<String> =
-        runCatching {
+        runCatchingCancellable {
             val response =
                 Json.parseToJsonElement(
                     innerTube.accountChannels(accountSwitcherClient).bodyAsText(),

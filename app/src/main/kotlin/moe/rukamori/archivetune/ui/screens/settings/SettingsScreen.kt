@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,7 +246,7 @@ private fun SettingsAccountHeaderCard(
     } else {
         stringResource(R.string.login)
     }
-    val shape = RoundedCornerShape(app.vibra.ui.theme.VibraDimens.GlassRadius)
+    val shape = app.vibra.ui.theme.VibraShapes.Large
 
     Row(
         modifier = modifier

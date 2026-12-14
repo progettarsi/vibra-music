@@ -688,49 +688,182 @@ interface DatabaseDao {
     ): Flow<List<Artist>>
 
     @Transaction
+    @Query(
+        """
+        SELECT song.id, song.title, song.thumbnailUrl,
+               e.songCountListened AS songCountListened,
+               e.timeListened AS timeListened
+        FROM song
+        JOIN (
+            SELECT event.songId AS songId,
+                   COUNT(1) AS songCountListened,
+                   COALESCE(SUM(event.playTime), 0) AS timeListened
+            FROM event
+            JOIN song s ON s.id = event.songId
+            WHERE event.timestamp >= :fromTimeStamp
+              AND event.timestamp <= :toTimeStamp
+              AND s.isPodcast = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM podcast p
+                  WHERE p.browseId = s.albumId
+                     OR (p.playlistId IS NOT NULL AND s.albumId IS NOT NULL AND p.playlistId = s.albumId)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM song_artist_map sam
+                  JOIN artist a ON a.id = sam.artistId
+                  WHERE sam.songId = s.id
+                    AND a.blockedAt IS NOT NULL
+              )
+            GROUP BY event.songId
+            ORDER BY songCountListened DESC, timeListened DESC, event.songId ASC
+            LIMIT :limit
+            OFFSET :offset
+        ) AS e ON song.id = e.songId
+        ORDER BY e.songCountListened DESC, e.timeListened DESC, song.id ASC
+    """,
+    )
+    fun mostPlayedMusicSongsStats(
+        fromTimeStamp: Long,
+        limit: Int = 20,
+        offset: Int = 0,
+        toTimeStamp: Long = Long.MAX_VALUE,
+    ): Flow<List<SongWithStats>>
+
+    @Transaction
+    @RewriteQueriesToDropUnusedColumns
+    @Query(
+        """
+        SELECT song.*,
+               e.songCountListened AS songCountListened,
+               e.timeListened AS timeListened
+        FROM song
+        JOIN (
+            SELECT event.songId AS songId,
+                   COUNT(1) AS songCountListened,
+                   COALESCE(SUM(event.playTime), 0) AS timeListened
+            FROM event
+            JOIN song s ON s.id = event.songId
+            WHERE event.timestamp >= :fromTimeStamp
+              AND event.timestamp <= :toTimeStamp
+              AND s.isPodcast = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM podcast p
+                  WHERE p.browseId = s.albumId
+                     OR (p.playlistId IS NOT NULL AND s.albumId IS NOT NULL AND p.playlistId = s.albumId)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM song_artist_map sam
+                  JOIN artist a ON a.id = sam.artistId
+                  WHERE sam.songId = s.id
+                    AND a.blockedAt IS NOT NULL
+              )
+            GROUP BY event.songId
+            ORDER BY songCountListened DESC, timeListened DESC, event.songId ASC
+            LIMIT :limit
+            OFFSET :offset
+        ) AS e ON song.id = e.songId
+        ORDER BY e.songCountListened DESC, e.timeListened DESC, song.id ASC
+    """,
+    )
+    fun mostPlayedMusicSongs(
+        fromTimeStamp: Long,
+        limit: Int = 20,
+        offset: Int = 0,
+        toTimeStamp: Long = Long.MAX_VALUE,
+    ): Flow<List<Song>>
+
+    @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
         """
         SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM song_artist_map
-                         JOIN event ON song_artist_map.songId = event.songId
-                         JOIN song ON song.id = song_artist_map.songId
-                WHERE artistId = artist.id
-                  AND song.isPodcast = 0
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCount,
-               (SELECT SUM(event.playTime)
-                FROM song_artist_map
-                         JOIN event ON song_artist_map.songId = event.songId
-                         JOIN song ON song.id = song_artist_map.songId
-                WHERE artistId = artist.id
-                  AND song.isPodcast = 0
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
+               ranked.songCount AS songCount,
+               ranked.timeListened AS timeListened
         FROM artist
-                 JOIN(SELECT artistId, SUM(songTotalPlayTime) AS totalPlayTime
-                      FROM song_artist_map
-                               JOIN song ON song.id = song_artist_map.songId
-                               JOIN (SELECT songId, SUM(playTime) AS songTotalPlayTime
-                                     FROM event
-                                     WHERE timestamp > :fromTimeStamp
-                                     AND timestamp <= :toTimeStamp
-                                     GROUP BY songId) AS e
-                                    ON song_artist_map.songId = e.songId
-                      WHERE song.isPodcast = 0
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime DESC
-                      LIMIT :limit
-                      OFFSET :offset)
-                     ON artist.id = artistId
-        WHERE artist.blockedAt IS NULL
+        JOIN (
+            SELECT song_artist_map.artistId AS artistId,
+                   COUNT(1) AS songCount,
+                   MIN(COALESCE(SUM(event.playTime), 0), 2147483647) AS timeListened
+            FROM song_artist_map
+            JOIN event ON song_artist_map.songId = event.songId
+            JOIN song ON song.id = song_artist_map.songId
+            JOIN artist a ON a.id = song_artist_map.artistId
+            WHERE a.blockedAt IS NULL
+              AND song.isPodcast = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM podcast p
+                  WHERE p.browseId = song.albumId
+                     OR (p.playlistId IS NOT NULL AND song.albumId IS NOT NULL AND p.playlistId = song.albumId)
+              )
+              AND event.timestamp >= :fromTimeStamp
+              AND event.timestamp <= :toTimeStamp
+            GROUP BY song_artist_map.artistId
+            HAVING timeListened > 0
+            ORDER BY timeListened DESC, song_artist_map.artistId ASC
+            LIMIT :limit
+            OFFSET :offset
+        ) AS ranked ON artist.id = ranked.artistId
+        ORDER BY ranked.timeListened DESC, artist.id ASC
     """,
     )
     fun mostPlayedMusicArtists(
         fromTimeStamp: Long,
         limit: Int = 6,
         offset: Int = 0,
-        toTimeStamp: Long? = LocalDateTime.now().toInstant(ZoneOffset.UTC).toEpochMilli(),
+        toTimeStamp: Long = Long.MAX_VALUE,
     ): Flow<List<Artist>>
+
+    @Transaction
+    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
+    @Query(
+        """
+        SELECT album.*,
+               COUNT(DISTINCT song_album_map.songId) AS downloadCount,
+               ranked.songCountListened AS songCountListened,
+               ranked.timeListened AS timeListened
+        FROM album
+        JOIN song_album_map ON album.id = song_album_map.albumId
+        JOIN (
+            SELECT sam.albumId AS albumId,
+                   COUNT(1) AS songCountListened,
+                   COALESCE(SUM(e.playTime), 0) AS timeListened
+            FROM event e
+            JOIN song_album_map sam ON e.songId = sam.songId
+            JOIN song s ON s.id = e.songId
+            JOIN album al ON al.id = sam.albumId
+            WHERE e.timestamp >= :fromTimeStamp
+              AND e.timestamp <= :toTimeStamp
+              AND s.isPodcast = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM podcast p
+                  WHERE p.browseId = al.id
+                     OR (al.playlistId IS NOT NULL AND p.playlistId IS NOT NULL AND p.playlistId = al.playlistId)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM album_artist_map blocked_album_artist
+                  JOIN artist a ON a.id = blocked_album_artist.artistId
+                  WHERE blocked_album_artist.albumId = al.id
+                    AND a.blockedAt IS NOT NULL
+              )
+            GROUP BY sam.albumId
+            HAVING timeListened > 0
+            ORDER BY timeListened DESC, sam.albumId ASC
+            LIMIT :limit
+            OFFSET :offset
+        ) AS ranked ON album.id = ranked.albumId
+        GROUP BY album.id
+        ORDER BY ranked.timeListened DESC, album.id ASC
+    """,
+    )
+    fun mostPlayedMusicAlbums(
+        fromTimeStamp: Long,
+        limit: Int = 6,
+        offset: Int = 0,
+        toTimeStamp: Long = Long.MAX_VALUE,
+    ): Flow<List<Album>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1767,6 +1900,59 @@ interface DatabaseDao {
 
     @Query("SELECT songId, MIN(timestamp) AS firstTimestampUtcMillis FROM event GROUP BY songId")
     fun songFirstSeenTimestamps(): Flow<List<SongFirstSeenRow>>
+
+    @Query(
+        """
+        SELECT DISTINCT event.timestamp / 86400000 AS epochDay
+        FROM event
+        JOIN song ON song.id = event.songId
+        WHERE song.isPodcast = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM podcast p
+              WHERE p.browseId = song.albumId
+                 OR (p.playlistId IS NOT NULL AND song.albumId IS NOT NULL AND p.playlistId = song.albumId)
+          )
+        ORDER BY epochDay DESC
+        LIMIT 400
+    """,
+    )
+    fun distinctMusicListeningEpochDays(): Flow<List<Long>>
+
+    @Query(
+        """
+        SELECT event.songId AS songId,
+               event.timestamp AS timestampUtcMillis,
+               event.playTime AS playTimeMs
+        FROM event
+        JOIN song ON song.id = event.songId
+        WHERE song.isPodcast = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM podcast p
+              WHERE p.browseId = song.albumId
+                 OR (p.playlistId IS NOT NULL AND song.albumId IS NOT NULL AND p.playlistId = song.albumId)
+          )
+          AND event.timestamp >= :fromTimeStamp
+        ORDER BY event.timestamp ASC
+    """,
+    )
+    fun musicListeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>>
+
+    @Query(
+        """
+        SELECT event.songId AS songId,
+               MIN(event.timestamp) AS firstTimestampUtcMillis
+        FROM event
+        JOIN song ON song.id = event.songId
+        WHERE song.isPodcast = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM podcast p
+              WHERE p.browseId = song.albumId
+                 OR (p.playlistId IS NOT NULL AND song.albumId IS NOT NULL AND p.playlistId = song.albumId)
+          )
+        GROUP BY event.songId
+    """,
+    )
+    fun musicSongFirstSeenTimestamps(): Flow<List<SongFirstSeenRow>>
 
     @Transaction
     @Query("DELETE FROM event")

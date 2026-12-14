@@ -71,6 +71,14 @@ interface SpotifySyncDao {
     @Query("SELECT * FROM spotify_remote_state WHERE accountId = :accountId AND kind = :kind AND localId = :localId LIMIT 1")
     suspend fun remoteStateByLocalId(accountId: String, kind: String, localId: String): SpotifyRemoteState?
 
+    @Query("SELECT * FROM spotify_remote_state WHERE accountId = :accountId AND kind = :kind AND parentId = :parentId AND localId = :localId LIMIT 1")
+    suspend fun remoteStateByScopeAndLocalId(
+        accountId: String,
+        kind: String,
+        parentId: String,
+        localId: String,
+    ): SpotifyRemoteState?
+
     @Query("SELECT EXISTS(SELECT 1 FROM spotify_remote_state WHERE kind = :kind AND localId = :localId)")
     suspend fun hasAnyRemoteStateForLocal(kind: String, localId: String): Boolean
 
@@ -100,6 +108,9 @@ interface SpotifySyncDao {
     @Query("UPDATE spotify_match_cache SET unmatchedUntil = 0 WHERE localId IS NULL")
     suspend fun clearNegativeMatchCache()
 
+    @Query("DELETE FROM spotify_match_cache WHERE sourceKind = 'track' AND (localId IS NULL OR confidence < :minConfidence)")
+    suspend fun invalidateLowConfidenceTrackMatches(minConfidence: Double)
+
     // ── Library Outbox (Unordered Set-State Coalescing) ──────────────────
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -113,6 +124,9 @@ interface SpotifySyncDao {
 
     @Query("SELECT COUNT(*) FROM spotify_library_outbox WHERE accountId = :accountId AND completedAt IS NULL AND blocked = 0")
     fun observePendingLibraryOutboxCount(accountId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM spotify_library_outbox WHERE accountId = :accountId AND completedAt IS NULL AND blocked = 1")
+    suspend fun countBlockedLibraryOutbox(accountId: String): Int
 
     /**
      * Active propagation protection window: excludes permanently `blocked = 1` rows so a
@@ -164,6 +178,24 @@ interface SpotifySyncDao {
 
     @Query("SELECT COUNT(*) FROM spotify_playlist_outbox WHERE accountId = :accountId AND completedAt IS NULL AND blocked = 0")
     fun observePendingPlaylistOutboxCount(accountId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM spotify_playlist_outbox WHERE accountId = :accountId AND completedAt IS NULL AND blocked = 1")
+    suspend fun countBlockedPlaylistOutbox(accountId: String): Int
+
+    @Query(
+        """
+        SELECT * FROM spotify_playlist_outbox
+        WHERE accountId = :accountId AND localPlaylistId = :localPlaylistId
+          AND action = 'add' AND songId = :songId
+          AND completedAt IS NULL AND blocked = 0 AND attemptCount = 0
+        ORDER BY id DESC LIMIT 1
+        """,
+    )
+    suspend fun latestUnattemptedPlaylistAddForSong(
+        accountId: String,
+        localPlaylistId: String,
+        songId: String,
+    ): SpotifyPlaylistOutbox?
 
     @Query(
         """

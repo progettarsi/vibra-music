@@ -31,7 +31,8 @@ import androidx.navigation.NavController
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.detail.VibraArtistGridSubScreenScaffold
-import app.vibra.ui.detail.VibraBlurReveal
+import app.vibra.ui.motion.rememberVibraRevealSession
+import app.vibra.ui.motion.vibraRevealOnEnter
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.VibraDimens
 import moe.rukamori.archivetune.R
@@ -52,6 +53,7 @@ fun ArtistAlbumsScreen(
 
     val lazyGridState = rememberLazyGridState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val revealSession = rememberVibraRevealSession(artist?.id ?: "artist_albums")
 
     val distinctAlbums = remember(albums) { albums.distinctBy { it.id } }
     val artworkUrls =
@@ -79,18 +81,24 @@ fun ArtistAlbumsScreen(
             items = distinctAlbums,
             key = { it.id },
         ) { album ->
-            VibraBlurReveal(maxBlur = 6.dp, drift = 8.dp, durationMs = 300) {
-                VibraAlbumCover(
-                    title = album.album.title,
-                    subtitle = album.album.year?.toString(),
-                    artworkUrl = album.album.thumbnailUrl,
-                    kind = MediaCardKind.Album,
-                    cornerRadius = VibraDimens.GlassRadius,
-                    onClick = { navController.navigateToAlbum(album.id) },
-                    onLongClick = { itemActions.showMenu(album) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            VibraAlbumCover(
+                title = album.album.title,
+                subtitle = album.album.year?.toString(),
+                artworkUrl = album.album.thumbnailUrl,
+                kind = MediaCardKind.Album,
+                cornerRadius = VibraDimens.GlassRadius,
+                onClick = { navController.navigateToAlbum(album.id) },
+                onLongClick = { itemActions.showMenu(album) },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .vibraRevealOnEnter(
+                            itemKey = album.id,
+                            session = revealSession,
+                            drift = 12.dp,
+                            durationMs = 300,
+                        ),
+            )
         }
     }
 }

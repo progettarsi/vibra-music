@@ -8,8 +8,10 @@
 package moe.rukamori.archivetune.utils
 
 import android.content.Context
+import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.library.CHANNEL
 import app.vibra.library.LibraryActions
+import app.vibra.library.LibrarySyncAntiWipeGuard
 import app.vibra.library.MOVE
 import app.vibra.library.PLAYLIST
 import app.vibra.library.PlaylistEdit
@@ -19,6 +21,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -35,6 +38,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.constants.SelectedYtmPlaylistsKey
 import moe.rukamori.archivetune.constants.YtmSyncKey
@@ -64,6 +68,7 @@ import javax.inject.Singleton
 
 private const val SYNC_DATABASE_BATCH_SIZE = 900
 private const val LIKED_SONG_ORDER_STEP_NANOS = 1_000_000L
+private const val LIBRARY_SYNC_REMOTE_TIMEOUT_MS = 30_000L
 class LibraryLoginRequiredException : IllegalStateException()
 
 class LibrarySyncDisabledException : IllegalStateException()
@@ -78,7 +83,10 @@ class SyncUtils
         private val listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>,
         @ApplicationContext private val context: Context,
     ) {
-        private val syncScope = CoroutineScope(Dispatchers.IO)
+        private val syncScope =
+            CoroutineScope(
+                SupervisorJob() + Dispatchers.IO + VibraHealthLogger.exceptionHandler("SyncUtils"),
+            )
         private val syncEnabled = MutableStateFlow(true)
         private val syncGeneration = AtomicLong(0L)
 
@@ -126,21 +134,42 @@ class SyncUtils
                         return@withContext
                     }
 
+                    val sessionVerified =
+                        if (authoritative) {
+                            YouTube.accountInfo().isSuccess.also { verified ->
+                                if (!verified) {
+                                    VibraHealthLogger.warn(
+                                        "LIBRARY_SYNC",
+                                        "performFullSync(authoritative=true): accountInfo verification failed; disabling authoritative removals",
+                                    )
+                                }
+                            }
+                        } else {
+                            false
+                        }
+                    val effectiveAuthoritative = authoritative && sessionVerified
+
                     supervisorScope {
                         val songResults = listOf(
-                            captureSyncFailure { syncLikedSongs(authoritative, propagateFailures = true) },
-                            captureSyncFailure { syncLibrarySongs(authoritative, propagateFailures = true) },
+                            captureSyncFailure { syncLikedSongs(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) },
+                            captureSyncFailure { syncLibrarySongs(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) },
                         )
                         val results = songResults + listOf(
-                            async { captureSyncFailure { syncLikedAlbums(authoritative, propagateFailures = true) } },
-                            async { captureSyncFailure { syncArtistsSubscriptions(authoritative, propagateFailures = true) } },
-                            async { captureSyncFailure { syncSavedPlaylists(authoritative, propagateFailures = true) } },
-                            async { captureSyncFailure { syncSavedPodcasts(propagateFailures = true) } },
+                            async { captureSyncFailure { syncLikedAlbums(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) } },
+                            async { captureSyncFailure { syncArtistsSubscriptions(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) } },
+                            async { captureSyncFailure { syncSavedPlaylists(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) } },
+                            async { captureSyncFailure { syncSavedPodcasts(effectiveAuthoritative, propagateFailures = true, sessionVerified = sessionVerified) } },
                         ).awaitAll()
                         results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
-                        if (!authoritative) syncAutoSyncPlaylists(propagateFailures)
+                        if (!effectiveAuthoritative) syncAutoSyncPlaylists(propagateFailures)
                         syncScope.launch {
-                            listeningHistoryImporter.get().importYouTubeMusicHistory()
+                            try {
+                                listeningHistoryImporter.get().importYouTubeMusicHistory()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                VibraHealthLogger.warn("LIBRARY_SYNC", "importYouTubeMusicHistory failed: ${e.javaClass.simpleName}", e)
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -261,10 +290,18 @@ class SyncUtils
 
         private fun isSyncStillEnabled(gen: Long): Boolean = syncEnabled.value && syncGeneration.get() == gen
 
-        suspend fun syncLikedSongs(authoritative: Boolean = false, propagateFailures: Boolean = false) {
+        suspend fun syncLikedSongs(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) {
             if (authoritative || propagateFailures) {
                 likedSongsSyncMutex.withLock {
-                    syncLikedSongsInternal(authoritative = authoritative, propagateFailures = propagateFailures)
+                    syncLikedSongsInternal(
+                        authoritative = authoritative,
+                        propagateFailures = propagateFailures,
+                        sessionVerified = sessionVerified,
+                    )
                 }
                 return
             }
@@ -275,14 +312,21 @@ class SyncUtils
             }
 
             try {
-                syncLikedSongsInternal(authoritative = false, propagateFailures = propagateFailures)
+                syncLikedSongsInternal(
+                    authoritative = false,
+                    propagateFailures = propagateFailures,
+                    sessionVerified = sessionVerified,
+                )
             } finally {
                 likedSongsSyncMutex.unlock()
             }
         }
 
-        private suspend fun syncLikedSongsInternal(authoritative: Boolean, propagateFailures: Boolean) =
-            coroutineScope {
+        private suspend fun syncLikedSongsInternal(
+            authoritative: Boolean,
+            propagateFailures: Boolean,
+            sessionVerified: Boolean,
+        ) = coroutineScope {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncLikedSongs - user not logged in")
@@ -295,9 +339,11 @@ class SyncUtils
                 }
                 val refresh = libraryActions.refreshSnapshot()
                 val gen = syncGeneration.get()
-                YouTube
-                    .library("VLLM")
-                    .completed()
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    YouTube
+                        .library("VLLM")
+                        .completed()
+                } ?: Result.failure(java.net.SocketTimeoutException("syncLikedSongs timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .onSuccess { page ->
                         if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh)) return@onSuccess
                         val rawRemoteSongs = page.items.filterIsInstance<SongItem>().distinctBy { song -> song.id }
@@ -333,12 +379,27 @@ class SyncUtils
                                     .map { it.copy(liked = false, likedDate = null) }
                                     .toList()
                             if (staleLikedSongs.isNotEmpty()) {
-                                database.withTransaction {
-                                    staleLikedSongs.forEach { staleSong ->
-                                        if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
-                                            update(staleSong)
+                                val allowRemoval =
+                                    LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                        localCount = localLikedSongs.size,
+                                        remoteCount = remoteSongs.size,
+                                        staleCount = staleLikedSongs.size,
+                                        authoritative = authoritative,
+                                        sessionVerified = sessionVerified,
+                                    )
+                                if (allowRemoval) {
+                                    database.withTransaction {
+                                        staleLikedSongs.forEach { staleSong ->
+                                            if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
+                                                update(staleSong)
+                                            }
                                         }
                                     }
+                                } else {
+                                    VibraHealthLogger.warn(
+                                        "LIBRARY_SYNC",
+                                        "syncLikedSongs anti-wipe blocked stale removal (local=${localLikedSongs.size}, remote=${remoteSongs.size}, stale=${staleLikedSongs.size})",
+                                    )
                                 }
                             }
                         }
@@ -380,8 +441,11 @@ class SyncUtils
                     }
             }
 
-        suspend fun syncLibrarySongs(authoritative: Boolean = false, propagateFailures: Boolean = false) =
-            coroutineScope {
+        suspend fun syncLibrarySongs(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) = coroutineScope {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncLibrarySongs - user not logged in")
@@ -394,9 +458,11 @@ class SyncUtils
                 }
                 val refresh = libraryActions.refreshSnapshot()
                 val gen = syncGeneration.get()
-                YouTube
-                    .library("FEmusic_liked_videos")
-                    .completed()
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    YouTube
+                        .library("FEmusic_liked_videos")
+                        .completed()
+                } ?: Result.failure(java.net.SocketTimeoutException("syncLibrarySongs timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .onSuccess { page ->
                         if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh)) return@onSuccess
                         val rawRemoteSongs = page.items.filterIsInstance<SongItem>().reversed()
@@ -425,12 +491,27 @@ class SyncUtils
                                     .map { it.song.copy(inLibrary = null) }
                                     .toList()
                             if (staleLibrarySongs.isNotEmpty()) {
-                                database.withTransaction {
-                                    staleLibrarySongs.forEach { staleSong ->
-                                        if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
-                                            update(staleSong)
+                                val allowRemoval =
+                                    LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                        localCount = localSongs.size,
+                                        remoteCount = remoteSongs.size,
+                                        staleCount = staleLibrarySongs.size,
+                                        authoritative = authoritative,
+                                        sessionVerified = sessionVerified,
+                                    )
+                                if (allowRemoval) {
+                                    database.withTransaction {
+                                        staleLibrarySongs.forEach { staleSong ->
+                                            if (libraryActions.isCurrent(refresh) && !libraryActions.protects(refresh, staleSong.id, VIDEO)) {
+                                                update(staleSong)
+                                            }
                                         }
                                     }
+                                } else {
+                                    VibraHealthLogger.warn(
+                                        "LIBRARY_SYNC",
+                                        "syncLibrarySongs anti-wipe blocked stale removal (local=${localSongs.size}, remote=${remoteSongs.size}, stale=${staleLibrarySongs.size})",
+                                    )
                                 }
                             }
                         }
@@ -465,8 +546,11 @@ class SyncUtils
                     }
             }
 
-        suspend fun syncLikedAlbums(authoritative: Boolean = false, propagateFailures: Boolean = false) =
-            coroutineScope {
+        suspend fun syncLikedAlbums(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) = coroutineScope {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncLikedAlbums - user not logged in")
@@ -479,9 +563,11 @@ class SyncUtils
                 }
                 val refresh = libraryActions.refreshSnapshot()
                 val gen = syncGeneration.get()
-                YouTube
-                    .library("FEmusic_liked_albums")
-                    .completed()
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    YouTube
+                        .library("FEmusic_liked_albums")
+                        .completed()
+                } ?: Result.failure(java.net.SocketTimeoutException("syncLikedAlbums timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .onSuccess { page ->
                         if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh)) return@onSuccess
                         val remoteAlbums = page.items.filterIsInstance<AlbumItem>().reversed()
@@ -509,11 +595,26 @@ class SyncUtils
                                     .map { it.album.localToggleLike() }
                                     .toList()
                             if (staleAlbums.isNotEmpty()) {
-                                database.withTransaction {
-                                    if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                    staleAlbums.forEach {
-                                        if (!libraryActions.protects(refresh, it.id, PLAYLIST, it.playlistId)) update(it)
+                                val allowRemoval =
+                                    LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                        localCount = localAlbums.size,
+                                        remoteCount = remoteAlbums.size,
+                                        staleCount = staleAlbums.size,
+                                        authoritative = authoritative,
+                                        sessionVerified = sessionVerified,
+                                    )
+                                if (allowRemoval) {
+                                    database.withTransaction {
+                                        if (!libraryActions.isCurrent(refresh)) return@withTransaction
+                                        staleAlbums.forEach {
+                                            if (!libraryActions.protects(refresh, it.id, PLAYLIST, it.playlistId)) update(it)
+                                        }
                                     }
+                                } else {
+                                    VibraHealthLogger.warn(
+                                        "LIBRARY_SYNC",
+                                        "syncLikedAlbums anti-wipe blocked stale removal (local=${localAlbums.size}, remote=${remoteAlbums.size}, stale=${staleAlbums.size})",
+                                    )
                                 }
                             }
                         }
@@ -521,11 +622,13 @@ class SyncUtils
                         remoteAlbums.forEach { album ->
                             launch {
                                 if (!isSyncStillEnabled(gen)) return@launch
-                                dbWriteSemaphore.withPermit {
-                                    if (!isSyncStillEnabled(gen)) return@withPermit
-                                    val needsMetadata = database.libraryAlbumEntity(album.id) == null
-                                    val page = if (needsMetadata) YouTube.album(album.browseId) else Result.success(null)
-                                    page.onSuccess { albumPage ->
+                                // Perform remote metadata HTTP fetch OUTSIDE dbWriteSemaphore so slow networks never starve Room writes.
+                                val needsMetadata = database.libraryAlbumEntity(album.id) == null
+                                val page = if (needsMetadata) YouTube.album(album.browseId) else Result.success(null)
+                                if (!isSyncStillEnabled(gen)) return@launch
+                                page.onSuccess { albumPage ->
+                                    dbWriteSemaphore.withPermit {
+                                        if (!isSyncStillEnabled(gen)) return@withPermit
                                         database.withTransaction {
                                             if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh) ||
                                                 libraryActions.protects(refresh, album.id, PLAYLIST, album.playlistId)
@@ -536,10 +639,10 @@ class SyncUtils
                                                 update(current.localToggleLike())
                                             }
                                         }
-                                    }.onFailure { e ->
-                                        if (e is CancellationException || propagateFailures) throw e
-                                        Timber.w("syncLikedAlbums: Failed to fetch album ${album.id}", e)
                                     }
+                                }.onFailure { e ->
+                                    if (e is CancellationException || propagateFailures) throw e
+                                    Timber.w("syncLikedAlbums: Failed to fetch album ${album.id}", e)
                                 }
                             }
                         }
@@ -549,8 +652,11 @@ class SyncUtils
                     }
             }
 
-        suspend fun syncArtistsSubscriptions(authoritative: Boolean = false, propagateFailures: Boolean = false) =
-            coroutineScope {
+        suspend fun syncArtistsSubscriptions(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) = coroutineScope {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncArtistsSubscriptions - user not logged in")
@@ -563,9 +669,11 @@ class SyncUtils
                 }
                 val refresh = libraryActions.refreshSnapshot()
                 val gen = syncGeneration.get()
-                YouTube
-                    .library("FEmusic_library_corpus_artists")
-                    .completed()
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    YouTube
+                        .library("FEmusic_library_corpus_artists")
+                        .completed()
+                } ?: Result.failure(java.net.SocketTimeoutException("syncArtistsSubscriptions timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .onSuccess { page ->
                         if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh)) return@onSuccess
                         val remoteArtists = page.items.filterIsInstance<ArtistItem>().distinctBy { it.id }
@@ -594,11 +702,26 @@ class SyncUtils
                                     .map { it.artist.copy(bookmarkedAt = null, lastUpdateTime = now) }
                                     .toList()
                             if (staleArtists.isNotEmpty()) {
-                                database.withTransaction {
-                                    if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                    staleArtists.forEach {
-                                        if (!libraryActions.protects(refresh, it.id, CHANNEL, it.channelId)) update(it)
+                                val allowRemoval =
+                                    LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                        localCount = localArtists.size,
+                                        remoteCount = remoteArtists.size,
+                                        staleCount = staleArtists.size,
+                                        authoritative = authoritative,
+                                        sessionVerified = sessionVerified,
+                                    )
+                                if (allowRemoval) {
+                                    database.withTransaction {
+                                        if (!libraryActions.isCurrent(refresh)) return@withTransaction
+                                        staleArtists.forEach {
+                                            if (!libraryActions.protects(refresh, it.id, CHANNEL, it.channelId)) update(it)
+                                        }
                                     }
+                                } else {
+                                    VibraHealthLogger.warn(
+                                        "LIBRARY_SYNC",
+                                        "syncArtistsSubscriptions anti-wipe blocked stale removal (local=${localArtists.size}, remote=${remoteArtists.size}, stale=${staleArtists.size})",
+                                    )
                                 }
                             }
                         }
@@ -657,8 +780,11 @@ class SyncUtils
                     }
             }
 
-        suspend fun syncSavedPlaylists(authoritative: Boolean = false, propagateFailures: Boolean = false) =
-            playlistSyncMutex.withLock {
+        suspend fun syncSavedPlaylists(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) = playlistSyncMutex.withLock {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncSavedPlaylists - user not logged in")
@@ -675,7 +801,9 @@ class SyncUtils
                 val refresh = libraryActions.refreshSnapshot()
                 val gen = syncGeneration.get()
 
-                libraryActions.withRefreshAuth(refresh) { YouTube.library("FEmusic_liked_playlists").completed() }
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    libraryActions.withRefreshAuth(refresh) { YouTube.library("FEmusic_liked_playlists").completed() }
+                } ?: Result.failure(java.net.SocketTimeoutException("syncSavedPlaylists timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .onSuccess { page ->
                         if (!isSyncStillEnabled(gen) || !libraryActions.isCurrent(refresh)) return@onSuccess
                         val remotePlaylists =
@@ -704,6 +832,7 @@ class SyncUtils
                         val remoteLikedIds = remotePlaylists.map { it.id }.toSet()
 
                         val linkedSpotifyPlaylists = app.vibra.spotify.activeSpotifyLinkedLocalPlaylistIds(context, database)
+                        val localRemoteBackedCount = localPlaylists.count { it.playlist.browseId != null }
                         val stalePlaylists =
                             localPlaylists
                                 .asSequence()
@@ -712,22 +841,37 @@ class SyncUtils
                                 .filter { it.browseId !in remoteLikedIds }
                                 .toList()
                         if (stalePlaylists.isNotEmpty()) {
-                            database.withTransaction {
-                                if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                                stalePlaylists.forEach { stale ->
-                                    val latest = getPlaylistById(stale.id)?.playlist ?: return@forEach
-                                    if (latest.browseId == stale.browseId &&
-                                        !libraryActions.protects(refresh, stale.id, PLAYLIST, stale.browseId) &&
-                                        !libraryActions.protectsPlaylist(refresh, stale.id, stale.browseId)
-                                    ) {
-                                        // Vibra: if this playlist is fused with Spotify, detach YTM browseId instead of hiding it.
-                                        if (latest.id in linkedSpotifyPlaylists) {
-                                            update(latest.copy(browseId = null, lastUpdateTime = now))
-                                        } else {
-                                            update(latest.copy(bookmarkedAt = null, lastUpdateTime = now))
+                            val allowRemoval =
+                                LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                    localCount = localRemoteBackedCount,
+                                    remoteCount = remotePlaylists.size,
+                                    staleCount = stalePlaylists.size,
+                                    authoritative = authoritative,
+                                    sessionVerified = sessionVerified,
+                                )
+                            if (allowRemoval) {
+                                database.withTransaction {
+                                    if (!libraryActions.isCurrent(refresh)) return@withTransaction
+                                    stalePlaylists.forEach { stale ->
+                                        val latest = getPlaylistById(stale.id)?.playlist ?: return@forEach
+                                        if (latest.browseId == stale.browseId &&
+                                            !libraryActions.protects(refresh, stale.id, PLAYLIST, stale.browseId) &&
+                                            !libraryActions.protectsPlaylist(refresh, stale.id, stale.browseId)
+                                        ) {
+                                            // Vibra: if this playlist is fused with Spotify, detach YTM browseId instead of hiding it.
+                                            if (latest.id in linkedSpotifyPlaylists) {
+                                                update(latest.copy(browseId = null, lastUpdateTime = now))
+                                            } else {
+                                                update(latest.copy(bookmarkedAt = null, lastUpdateTime = now))
+                                            }
                                         }
                                     }
                                 }
+                            } else {
+                                VibraHealthLogger.warn(
+                                    "LIBRARY_SYNC",
+                                    "syncSavedPlaylists anti-wipe blocked mass hide (localRemote=$localRemoteBackedCount, remote=${remotePlaylists.size}, stale=${stalePlaylists.size}, authoritative=$authoritative)",
+                                )
                             }
                         }
 
@@ -817,8 +961,11 @@ class SyncUtils
                     }
             }
 
-        suspend fun syncSavedPodcasts(propagateFailures: Boolean = false) =
-            podcastSyncMutex.withLock {
+        suspend fun syncSavedPodcasts(
+            authoritative: Boolean = false,
+            propagateFailures: Boolean = false,
+            sessionVerified: Boolean = authoritative,
+        ) = podcastSyncMutex.withLock {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     return@withLock
@@ -831,26 +978,46 @@ class SyncUtils
                 val refresh = libraryActions.refreshSnapshot()
                 try {
                     val remotePodcasts =
-                        YouTube
-                            .library(PODCAST_LIBRARY_BROWSE_ID)
-                            .completed()
+                        (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                            YouTube
+                                .library(PODCAST_LIBRARY_BROWSE_ID)
+                                .completed()
+                        } ?: Result.failure(java.net.SocketTimeoutException("syncSavedPodcasts timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                             .getOrThrow()
                             .items
                             .filterIsInstance<PodcastItem>()
                             .distinctBy(PodcastItem::browseId)
+                    if (remotePodcasts.isEmpty() && !authoritative) {
+                        Timber.w("syncSavedPodcasts: Remote podcasts list is empty, preserving local cache")
+                        return@withLock
+                    }
                     val remoteIds = remotePodcasts.mapTo(HashSet()) { podcast -> podcast.browseId }
                     val now = LocalDateTime.now()
 
                     database.withTransaction {
                         if (!libraryActions.isCurrent(refresh)) return@withTransaction
-                        getAllPodcasts()
-                            .asSequence()
-                            .filter { podcast -> podcast.remoteSavedAt != null && podcast.browseId !in remoteIds }
-                            .forEach { podcast ->
+                        val allRemoteSaved = getAllPodcasts().filter { it.remoteSavedAt != null }
+                        val stalePodcasts = allRemoteSaved.filter { it.browseId !in remoteIds }
+                        val allowRemoval =
+                            LibrarySyncAntiWipeGuard.shouldAllowStaleRemoval(
+                                localCount = allRemoteSaved.size,
+                                remoteCount = remotePodcasts.size,
+                                staleCount = stalePodcasts.size,
+                                authoritative = authoritative,
+                                sessionVerified = sessionVerified,
+                            )
+                        if (allowRemoval) {
+                            stalePodcasts.forEach { podcast ->
                                 if (!libraryActions.protects(refresh, podcast.browseId, PLAYLIST, podcast.playlistId)) {
                                     upsert(podcast.copy(remoteSavedAt = null, lastUpdateTime = now))
                                 }
                             }
+                        } else if (stalePodcasts.isNotEmpty()) {
+                            VibraHealthLogger.warn(
+                                "LIBRARY_SYNC",
+                                "syncSavedPodcasts anti-wipe blocked removal (local=${allRemoteSaved.size}, remote=${remotePodcasts.size}, stale=${stalePodcasts.size})",
+                            )
+                        }
                         remotePodcasts.forEach { podcast ->
                             if (libraryActions.protects(refresh, podcast.browseId, PLAYLIST, podcast.playlistId)) return@forEach
                             val existing = getPodcast(podcast.browseId)
@@ -971,13 +1138,16 @@ class SyncUtils
             Timber.d("syncPlaylist: Starting sync for browseId=$browseId, playlistId=$playlistId")
 
             val page =
-                libraryActions.withRefreshAuth(refresh) { YouTube.playlist(browseId).completed() }.getOrElse { e ->
-                    Timber.e(e, "syncPlaylist: Failed to fetch playlist from YouTube")
-                    if (propagateFailures) {
-                        throw e
+                (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
+                    libraryActions.withRefreshAuth(refresh) { YouTube.playlist(browseId).completed() }
+                } ?: Result.failure(java.net.SocketTimeoutException("syncPlaylist timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
+                    .getOrElse { e ->
+                        Timber.e(e, "syncPlaylist: Failed to fetch playlist from YouTube")
+                        if (propagateFailures) {
+                            throw e
+                        }
+                        return@coroutineScope
                     }
-                    return@coroutineScope
-                }
             if (!canApply()) return@coroutineScope
             val songs =
                 page.songs
@@ -986,11 +1156,24 @@ class SyncUtils
             Timber.d("syncPlaylist: Fetched ${songs.size} songs from remote")
 
             if (songs.isEmpty()) {
-                if (authoritative) {
+                val localCount = runCatching { database.playlistEntries(playlistId).size }.getOrDefault(0)
+                val allowClear =
+                    LibrarySyncAntiWipeGuard.shouldAllowPlaylistReplacement(
+                        localTrackCount = localCount,
+                        remoteTrackCount = 0,
+                        authoritative = authoritative,
+                        sessionVerified = authoritative,
+                    )
+                if (allowClear) {
                     database.withTransaction {
                         if (!canApply()) return@withTransaction
                         database.clearPlaylist(playlistId)
                     }
+                } else if (localCount > 0) {
+                    VibraHealthLogger.warn(
+                        "LIBRARY_SYNC",
+                        "syncPlaylist anti-wipe blocked empty clear for $playlistId (local=$localCount, authoritative=$authoritative)",
+                    )
                 }
                 Timber.w("syncPlaylist: Remote playlist is empty, skipping sync")
                 return@coroutineScope
@@ -1048,6 +1231,20 @@ class SyncUtils
                     if (!canApply()) return@withTransaction false
                     val playlistEntity = getPlaylistById(playlistId)?.playlist ?: return@withTransaction false
                     val localEntries = playlistEntries(playlistId)
+                    val allowReplacement =
+                        LibrarySyncAntiWipeGuard.shouldAllowPlaylistReplacement(
+                            localTrackCount = localEntries.size,
+                            remoteTrackCount = songs.size,
+                            authoritative = authoritative,
+                            sessionVerified = authoritative,
+                        )
+                    if (!allowReplacement) {
+                        VibraHealthLogger.warn(
+                            "LIBRARY_SYNC",
+                            "syncPlaylist anti-wipe blocked suspicious truncation for $playlistId (local=${localEntries.size}, remote=${songs.size})",
+                        )
+                        return@withTransaction false
+                    }
                     val reconciled = reconcileRemotePlaylistOrder(playlistEntity.isEditable, localEntries, songs)
                     val orderedSongs = reconciled.orderedSongs
 

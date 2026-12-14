@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.ui.theme.SmoothCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -76,7 +76,7 @@ import moe.rukamori.archivetune.utils.isLowRamDevice
 import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberPreference
 
-private val HomePreviewFrameShape = RoundedCornerShape(14.dp)
+private val HomePreviewFrameShape = SmoothCornerShape(14.dp)
 private val HomePreviewGlowViolet = Color(0xFF9E66FF)
 private val HomePreviewGlowBlue = Color(0xFF5379FF)
 
@@ -91,7 +91,7 @@ fun VibraAppearanceSettingsScreen(
 ) {
     val context = LocalContext.current
     val (homeStyle, setHomeStyle) = rememberEnumPreference(HomeStyleKey, HomeStyle.VIBRA)
-    val (showSectionTitles, setShowSectionTitles) = rememberPreference(HomeShowSectionTitlesKey, true)
+    val (showSectionTitles, setShowSectionTitles) = rememberPreference(HomeShowSectionTitlesKey, false)
 
     val (useSystemLanguage, setUseSystemLanguage) = rememberPreference(UseSystemLanguageKey, true)
     val (appLanguage, setAppLanguage) = rememberPreference(AppLanguageKey, "en")

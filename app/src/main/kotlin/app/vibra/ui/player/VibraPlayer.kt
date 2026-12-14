@@ -7,6 +7,7 @@
 
 package app.vibra.ui.player
 
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
@@ -98,6 +99,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Outline
@@ -105,7 +107,9 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -151,6 +155,7 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.navigation.NavController
 import app.vibra.canvas.CanvasArtwork
+import app.vibra.canvas.CanvasEnabledKey
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.motion.LocalAmbientMotion
@@ -160,6 +165,8 @@ import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.ArtworkAtmosphere
 import app.vibra.ui.components.LocalChromeBlurEnabled
 import app.vibra.ui.components.LocalVibraBlurStack
+import app.vibra.ui.components.LocalVibraModalHost
+import app.vibra.ui.components.rememberVibraModalMorphTrigger
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MarqueeScroll
@@ -178,7 +185,9 @@ import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import app.vibra.ui.detail.cachedDetailBlurEffect
+import app.vibra.ui.detail.blurBleedFor
+import app.vibra.ui.detail.cachedClampedBlurEffect
+import app.vibra.ui.detail.vibraUnboundedBlurLayer
 import app.vibra.ui.detail.rememberMediaDetailPalette
 import app.vibra.ui.dock.MiniPlayerGeometry
 import app.vibra.ui.dock.MiniPlayerTrackText
@@ -193,7 +202,8 @@ import app.vibra.ui.motion.nudge
 import app.vibra.ui.motion.rememberLiquidNudge
 import app.vibra.ui.motion.rememberLiquidSheetState
 import app.vibra.ui.motion.rememberScreenCorners
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTextStyles
@@ -212,6 +222,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.resolvePodcastArtists
 import moe.rukamori.archivetune.playback.SleepTimer
 import moe.rukamori.archivetune.playback.stream.ArtworkVideoStream
 import moe.rukamori.archivetune.ui.component.LocalBottomSheetPageState
@@ -321,11 +332,48 @@ fun VibraPlayerSheet(
     }
     if (!warm && !sheet.isOpenOrOpening) return
     val nowPlaying = connection.collectNowPlaying()
-    val metadata = nowPlaying.metadata
-    if (metadata == null) {
+    val rawMetadata = nowPlaying.metadata
+    if (rawMetadata == null) {
         // The queue was cleared while the player was open: fold back into the dock.
         if (sheet.isOpenOrOpening) LaunchedEffect(Unit) { sheet.collapse() }
         return
+    }
+    // Immediate optimistic skip target so tapping Next/Prev updates cover, bleed/backdrop,
+    // title/artist, and accent atomically on Frame 0 before audio buffering completes.
+    var optimisticSkip by remember { mutableStateOf<MediaMetadata?>(null) }
+    LaunchedEffect(rawMetadata.id) {
+        optimisticSkip = null
+    }
+    LaunchedEffect(optimisticSkip?.id) {
+        if (optimisticSkip != null) {
+            delay(1_200L)
+            optimisticSkip = null
+        }
+    }
+    val metadata = optimisticSkip ?: rawMetadata
+    val onSkipNextAtomic: () -> Unit = {
+        if (!connection.isDisposed) {
+            val nextIdx = connection.player.nextMediaItemIndex
+            if (nextIdx != C.INDEX_UNSET && nextIdx < connection.player.mediaItemCount) {
+                connection.player.getMediaItemAt(nextIdx).metadata?.let { nextMeta ->
+                    if (nextMeta.id != metadata.id) optimisticSkip = nextMeta
+                }
+            }
+            connection.seekToNext()
+        }
+    }
+    val onSkipPreviousAtomic: () -> Unit = {
+        if (!connection.isDisposed) {
+            val player = connection.player
+            val prevIdx = player.previousMediaItemIndex
+            val willJumpToPrevious = player.currentPosition <= player.maxSeekToPreviousPosition
+            if (willJumpToPrevious && prevIdx != C.INDEX_UNSET && prevIdx < player.mediaItemCount) {
+                player.getMediaItemAt(prevIdx).metadata?.let { prevMeta ->
+                    if (prevMeta.id != metadata.id) optimisticSkip = prevMeta
+                }
+            }
+            connection.seekToPrevious()
+        }
     }
 
     val queueSheet =
@@ -346,7 +394,7 @@ fun VibraPlayerSheet(
     val lyricsState =
         animateFloatAsState(
             targetValue = if (lyricsVisible) 1f else 0f,
-            animationSpec = Liquid.container(),
+            animationSpec = Liquid.container(minimumDurationScale = app.vibra.ui.motion.LyricsMinimumDurationScale),
             label = "lyricsTransition",
         )
     val lyrics = { lyricsState.value }
@@ -360,22 +408,43 @@ fun VibraPlayerSheet(
         }
     }
 
-    PlayerBackHandlers(sheet = sheet, queueSheet = queueSheet, lyricsVisible = { lyricsVisible }, timerOpen = { timerPanel.isOpen })
+    val modalHost = LocalVibraModalHost.current
+    PlayerBackHandlers(
+        sheet = sheet,
+        queueSheet = queueSheet,
+        lyricsVisible = { lyricsVisible },
+        timerOpen = { timerPanel.isOpen },
+        modalOpen = { modalHost?.isVisible == true },
+    )
     // A closing player takes the timer panel with it.
     LaunchedEffect(sheet.isExpanded) { if (!sheet.isExpanded) timerPanel.close() }
 
     val screenCorners = rememberScreenCorners()
-    val screenCornerPixels = screenCorners.pixels(LocalDensity.current)
+    val rawScreenCornerPixels = screenCorners.pixels(LocalDensity.current)
+    val fallbackScreenCornerPx = with(LocalDensity.current) { PlayerTransitionMath.FALLBACK_SCREEN_CORNER_DP.dp.toPx() }
+    val screenCornerPixels =
+        remember(rawScreenCornerPixels, fallbackScreenCornerPx) {
+            PlayerTransitionMath.resolvePlayerScreenCorners(rawScreenCornerPixels, fallbackScreenCornerPx)
+        }
+    val vibraColors = app.vibra.ui.theme.VibraTheme.colors
+    val miniPlayerOpaqueColor =
+        remember(vibraColors.back, vibraColors.floatingSurface) {
+            app.vibra.ui.components
+                .compositeOverlayTint(vibraColors.back, vibraColors.floatingSurface)
+                .copy(alpha = 1f)
+        }
+    val closingStrokeColor = vibraColors.surfaceStroke
     val spin = LocalPlaybackSpin.current
     // Hoisted ahead of backdrop/accent so a track skip keeps cover, baked extension, radial wash,
-    // and accent strictly lockstep-synchronized until the incoming artwork is decoded and analysed.
+    // and accent strictly lockstep-synchronized until BOTH incoming artwork and bleed backdrop are ready.
+    val backdropBaker = rememberBackdropBaker()
     val coverSwipe = remember { CoverSwipeState() }
     val coverHandoff = remember { CoverHandoff() }
-    val crossfadeFrame = rememberCoverCrossfade(metadata.thumbnailUrl, coverHandoff)
+    val crossfadeFrame = rememberCoverCrossfade(metadata.thumbnailUrl, coverHandoff, backdropBaker)
     val coverCrossfade = crossfadeFrame.state
     val fadingUrl = crossfadeFrame.fadingUrl
     val visualBackdropUrl =
-        if (fadingUrl != null && coverCrossfade.drawn != metadata.thumbnailUrl) {
+        if (fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f) {
             fadingUrl
         } else {
             metadata.thumbnailUrl
@@ -453,7 +522,7 @@ fun VibraPlayerSheet(
     // Dedicated single-pass shared blur layer for the open Player so every control (TopBar,
     // Transport, Bottom Row, Lyrics) samples ONE downscaled GPU texture (0 cost when parked or static).
     val playerHazeState = rememberHazeState()
-    val playerSharedBlur = rememberVibraSharedBlurLayer("PlayerBackdrop")
+    val playerSharedBlur = rememberVibraSharedBlurLayer("PlayerBackdrop", minCaptureIntervalMs = 32L)
     val playerBlurStack = remember(effectiveBackdropColor) { VibraBlurStackContext(backgroundColor = effectiveBackdropColor) }
 
     // Bright covers (a white sleeve) flip the free ink — title, artists, times — to near-black so
@@ -506,75 +575,127 @@ fun VibraPlayerSheet(
             // Landscape phones get a two-pane player (artwork | controls).
             val landscape = maxWidth > maxHeight
             val pillCorner = VibraDimens.DockHeight / 2
+            val pillCornerPx = with(density) { pillCorner.toPx() }
+            val strokeWidthPx = with(density) { 1.dp.toPx() }
+            val statusTopPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }
+            val containerBounds: () -> Rect = {
+                playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), sheet.progress)
+            }
+            val halfBounds = playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), 0.5f)
+            val flightStartRounding =
+                PlayerTransitionMath.flightStartCornerRounding(
+                    pillCornerPx = pillCornerPx,
+                    screenCorners = screenCornerPixels,
+                    containerMaxSideAtHalfPx = maxOf(halfBounds.width, halfBounds.height),
+                )
+            val containerCornerPxAtHalf =
+                PlayerTransitionMath
+                    .containerCornerRadiiPx(
+                        screenCorners = screenCornerPixels,
+                        pillCornerPx = pillCornerPx,
+                        containerWidthPx = halfBounds.width,
+                        containerHeightPx = halfBounds.height,
+                        progress = 0.5f,
+                    ).let { c -> (c.topLeft + c.topRight + c.bottomRight + c.bottomLeft) * 0.25f }
 
-            // ── 1. Container: pill → window, stadium → display corner radius ───────────────
+            // ── Unified clipped Player container (p < 0.9999f): clips backdrop, artwork,
+            //    controls, BottomRow, TopBar, Queue, and Lyrics to one continuous shape while
+            //    leaving clip = false at rest (p == 1f) so unbounded SleepTimer blur stays intact. ──
             Box(
                 modifier =
                     Modifier
-                        .layout { measurable, constraints ->
+                        .fillMaxSize()
+                        .graphicsLayer {
                             val p = sheet.progress.coerceIn(0f, 1f)
-                            val bounds = playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), p)
-                            val left = bounds.left
-                            val top = bounds.top
-                            val right = bounds.right
-                            val bottom = bounds.bottom
-                            val placeable =
-                                measurable.measure(
-                                    Constraints.fixed(
-                                        (right - left).toInt().coerceAtLeast(0),
-                                        (bottom - top).toInt().coerceAtLeast(0),
-                                    ),
-                                )
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.place(left.toInt(), top.toInt())
+                            clip = p < 0.9999f
+                            if (clip) {
+                                shape =
+                                    PlayerContainerShape(
+                                        bounds = containerBounds(),
+                                        corners = screenCornerPixels,
+                                        from = pillCornerPx,
+                                        progress = p,
+                                    )
                             }
-                        }.graphicsLayer {
+                        }.drawWithContent {
+                            drawContent()
                             val p = sheet.progress.coerceIn(0f, 1f)
-                            shape = screenCorners.shape(pillCorner, p)
-                            clip = true
-                        }.then(
+                            val borderAlpha = PlayerTransitionMath.closingBorderAlpha(p)
+                            if (borderAlpha > 0.001f) {
+                                val bounds = containerBounds()
+                                val halfStroke = strokeWidthPx * 0.5f
+                                val insetBounds =
+                                    Rect(
+                                        left = bounds.left + halfStroke,
+                                        top = bounds.top + halfStroke,
+                                        right = (bounds.right - halfStroke).coerceAtLeast(bounds.left + halfStroke),
+                                        bottom = (bounds.bottom - halfStroke).coerceAtLeast(bounds.top + halfStroke),
+                                    )
+                                val rr =
+                                    screenCornerPixels.roundRect(
+                                        rect = insetBounds,
+                                        from = (pillCornerPx - halfStroke).coerceAtLeast(0f),
+                                        progress = p,
+                                    )
+                                drawOutline(
+                                    outline = Outline.Rounded(rr),
+                                    color = closingStrokeColor.copy(alpha = closingStrokeColor.alpha * borderAlpha),
+                                    style = Stroke(width = strokeWidthPx),
+                                )
+                            }
+                        },
+            ) {
+            // ── 1. Surface backdrop: full-size Box inside clipped container (0 Brush realloc/frame) ──
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .then(
                             if (sheet.isOpenOrOpening && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 Modifier.hazeSource(state = playerHazeState, zIndex = 0f)
                             } else {
                                 Modifier
                             },
-                        ).background(detailPalette.baseColor),
-            ) {
-                // Album & Playlist atmospheric radial wash underneath the cover & baked continuation.
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = ((sheet.progress - 0.1f) / 0.5f).coerceIn(0f, 1f) }
-                            .drawWithCache {
-                                val baseColor = detailPalette.baseColor
-                                val primaryGlow1 =
-                                    Brush.radialGradient(
-                                        colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.34f), Color.Transparent),
-                                        center = Offset(size.width * 0.50f, size.width * 0.92f),
-                                        radius = (size.width * 0.98f).coerceAtLeast(1f),
-                                    )
-                                val secondaryGlow =
-                                    Brush.radialGradient(
-                                        colors = listOf(detailPalette.secondaryGlow.copy(alpha = 0.24f), Color.Transparent),
-                                        center = Offset(size.width * 0.16f, size.height * 0.68f),
-                                        radius = (size.width * 0.88f).coerceAtLeast(1f),
-                                    )
-                                val primaryGlow2 =
-                                    Brush.radialGradient(
-                                        colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.18f), Color.Transparent),
-                                        center = Offset(size.width * 0.86f, size.height * 0.84f),
-                                        radius = (size.width * 0.80f).coerceAtLeast(1f),
-                                    )
-                                onDrawBehind {
-                                    drawRect(baseColor)
-                                    drawRect(brush = primaryGlow1)
-                                    drawRect(brush = secondaryGlow)
-                                    drawRect(brush = primaryGlow2)
+                        ).drawWithCache {
+                            val primaryGlow1 =
+                                Brush.radialGradient(
+                                    colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.34f), Color.Transparent),
+                                    center = Offset(size.width * 0.50f, size.width * 0.92f),
+                                    radius = (size.width * 0.98f).coerceAtLeast(1f),
+                                )
+                            val secondaryGlow =
+                                Brush.radialGradient(
+                                    colors = listOf(detailPalette.secondaryGlow.copy(alpha = 0.24f), Color.Transparent),
+                                    center = Offset(size.width * 0.16f, size.height * 0.68f),
+                                    radius = (size.width * 0.88f).coerceAtLeast(1f),
+                                )
+                            val primaryGlow2 =
+                                Brush.radialGradient(
+                                    colors = listOf(detailPalette.primaryGlow.copy(alpha = 0.18f), Color.Transparent),
+                                    center = Offset(size.width * 0.86f, size.height * 0.84f),
+                                    radius = (size.width * 0.80f).coerceAtLeast(1f),
+                                )
+                            onDrawBehind {
+                                val p = sheet.progress.coerceIn(0f, 1f)
+                                val fillAlpha = PlayerTransitionMath.backdropFillAlpha(p)
+                                if (fillAlpha > 0.001f) {
+                                    val blendedBase =
+                                        lerpColor(
+                                            miniPlayerOpaqueColor,
+                                            detailPalette.baseColor,
+                                            PlayerTransitionMath.surfaceColorBlend(p),
+                                        )
+                                    drawRect(color = blendedBase, alpha = fillAlpha)
+                                    val washAlpha = PlayerTransitionMath.radialWashAlpha(p) * fillAlpha
+                                    if (washAlpha > 0.001f) {
+                                        drawRect(brush = primaryGlow1, alpha = washAlpha)
+                                        drawRect(brush = secondaryGlow, alpha = washAlpha)
+                                        drawRect(brush = primaryGlow2, alpha = washAlpha)
+                                    }
                                 }
-                            },
-                )
-            }
+                            }
+                        },
+            )
 
             // ── 2 + 3. Player foreground: the scene stays still, only the interface recedes ──
             // Where the cover lands, measured in the foreground's own space. The interface (which
@@ -587,41 +708,75 @@ fun VibraPlayerSheet(
                     if (connection.isDisposed) null to null else connection.player.neighbourArtwork()
                 }
             PrefetchCovers(listOf(previousCover, nextCover))
-            // The backdrops are baked once per cover (blurring them every frame made the
-            // lyrics, which keep the player redrawing, crawl); neighbours are baked ahead.
-            val backdropBaker = rememberBackdropBaker()
-            // A Canvas (see CanvasVideo) is looked up as soon as the player opens, independently of
-            // the cover and the audio. It belongs to this track only, comes before the track's music
-            // video, and gives way to the still cover in battery saver and with reduced motion.
+            // Deterministic `Cover ↔ Video ↔ Canvas` visual state machine:
+            // - Cover stays rendered underneath at all times until the active motion surface
+            //   confirms `FIRST_FRAME_READY` for `metadata.id` (zero black flashes, zero stale callbacks).
+            // - Switching tracks resets readiness immediately on Frame 0; decode/network errors
+            //   fall back silently to Canvas or Cover without interrupting audio.
             val ambient = ambientMotionAllowed
-            val canvasLookup = rememberCanvasLookup(metadata, enabled = sheet.isOpenOrOpening && ambient)
-            val canvasArtwork = canvasForSurface(canvas = canvasLookup.artwork, mediaId = metadata.id, ambientAllowed = ambient)
-            // A music video plays in place of the cover (see ArtworkVideo) when there is no Canvas:
-            // only on the settled player, uncovered and in the foreground, and it gives way to the
-            // cover as soon as the player starts closing. "Songs only" turns videos off entirely.
+            val canvasSettingEnabled by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
             val songsOnly by rememberVibraSetting(HideVideoKey, defaultValue = false)
-            val artworkVideo =
+            val visualMachine = remember { PlayerVisualStateMachine() }
+            val rawVisualState by visualMachine.state.collectAsStateWithLifecycle()
+            val canvasLookup = rememberCanvasLookup(metadata, enabled = sheet.isOpenOrOpening && ambient)
+            val rawCanvasArtwork = canvasForSurface(canvas = canvasLookup.artwork, mediaId = metadata.id, ambientAllowed = ambient)
+            val visualState =
+                if (rawVisualState.mediaId == metadata.id) {
+                    rawVisualState
+                } else {
+                    PlayerVisualState(
+                        mediaId = metadata.id,
+                        ambientAllowed = ambient,
+                        canvasEnabled = canvasSettingEnabled,
+                        videoEnabled = !songsOnly,
+                    )
+                }
+            val rawArtworkVideo =
                 rememberArtworkVideoStream(
-                    metadata,
-                    enabled = sheet.isOpenOrOpening && musicVideoAllowed(ambient, songsOnly, canvasLookup),
+                    metadata = metadata,
+                    enabled = sheet.isOpenOrOpening && ambient && !songsOnly,
                     request = connection::requestArtworkVideo,
+                    allowFallbackRequest =
+                        canvasLookup.settled &&
+                            (rawCanvasArtwork == null || visualState.userPreference == PlayerVisualPreference.VIDEO),
                 )
+            SideEffect {
+                visualMachine.onMediaChanged(metadata.id)
+                visualMachine.onPolicyChanged(
+                    ambientAllowed = ambient,
+                    canvasEnabled = canvasSettingEnabled,
+                    videoEnabled = !songsOnly,
+                )
+                visualMachine.onCanvasAvailability(
+                    mediaId = metadata.id,
+                    available = rawCanvasArtwork != null,
+                    settled = canvasLookup.settled,
+                )
+                visualMachine.onVideoAvailability(
+                    mediaId = metadata.id,
+                    available = rawArtworkVideo != null,
+                )
+            }
+            val canvasArtwork = rawCanvasArtwork?.takeIf { visualState.shouldPrepareCanvas && it.mediaId == metadata.id }
+            val artworkVideo = rawArtworkVideo?.takeIf { visualState.shouldPrepareVideo && it.mediaId == metadata.id }
             val currentVideo = remember { CurrentArtworkVideo() }
             // A vertical Canvas runs full screen behind the controls (portrait); every other one
             // lives inside the cover.
             val screenCanvas = canvasArtwork?.takeIf { it.portraitUrl != null && !landscape }
             val coverCanvas = canvasArtwork?.takeIf { screenCanvas == null }
+            val screenCanvasShowing = screenCanvas != null && visualState.displayedMode == PlayerVisualMode.CANVAS
             val lightCrop = rememberCoverCrop(visualBackdropUrl)
-            val lightTop = !landscape && screenCanvas == null && !lyricsVisible && lightCrop?.lightTop == true
-            val lightBottom = !landscape && screenCanvas == null && !lyricsVisible && lightCrop?.lightBottom == true
             val queueOpen = queueSheet.isExpanded
+            val lightTop = !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightTop == true
+            val lightBottom = !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightBottom == true
             SideEffect {
                 playerLight.top = lightTop
                 playerLight.bottom = lightBottom
                 systemBars?.lightStatusBar = if (queueOpen) null else lightTop
                 systemBars?.lightNavigationBar = if (queueOpen) null else lightBottom
             }
-            val hasExpandedMotionMedia = !landscape && (coverCanvas != null || artworkVideo != null || currentVideo.playback != null)
+            // Deterministic on Frame 0 so arriving video/canvas streams or mode toggles never jump coverSlot height.
+            val hasExpandedMotionMedia = !landscape && metadata.isMusicVideo && !songsOnly && screenCanvas == null
             val queueProgress = { queueSheet.progress.coerceIn(0f, 1f) }
             val overlayMode = { maxOf(lyrics(), queueProgress()) }
             // The cover's content (image and video), drawn a second time, blurred, as the live
@@ -653,10 +808,13 @@ fun VibraPlayerSheet(
             val cropTail = remember { derivedStateOf(structuralEqualityPolicy()) { flightFrame().tail } }
             val unifiedSurface = { unifiedFlight }
             val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+            val realBlurEnabled = app.vibra.ui.components.rememberRealBlurEnabled()
             val videoVisibility = { if (unifiedFlight) flightFrame().videoOpacity else ((sheet.progress - VideoFadeStart) / (1f - VideoFadeStart)).coerceIn(0f, 1f) }
+            // Keep live Canvas/video running behind Queue & Lyrics when real GPU blur is active
+            // (so the blurred live motion stays alive); pause under overlays only in PowerSave / reducedMotion.
             val videoAllowed = {
-                queueSheet.progress < 0.01f && lyrics() < 0.99f &&
-                    lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+                lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    (realBlurEnabled || overlayMode() < 0.98f)
             }
             // The decoder is kept while the player is open: the queue and the lyrics only pause it
             // (releasing it made closing them rebuild the player on the main thread).
@@ -715,6 +873,11 @@ fun VibraPlayerSheet(
             LaunchedEffect(backdropBaker) {
                 snapshotFlow { sheet.isOpenOrOpening }.collect { open -> if (!open) backdropBaker.retainOnly(currentUrl) }
             }
+            LaunchedEffect(queueSheet.isOpenOrOpening, lyricsVisible, metadata.thumbnailUrl) {
+                if (queueSheet.isOpenOrOpening || lyricsVisible) {
+                    backdropBaker.ensureBlurred(metadata.thumbnailUrl)
+                }
+            }
             // Pre-bake outgoing & incoming backdrops as soon as an AutoDJ transition approaches so both
             // unified decks have their blurred full-screen backdrops ready at frame 0.
             LaunchedEffect(
@@ -739,7 +902,7 @@ fun VibraPlayerSheet(
                 )
             }
             val suppressMotionMedia = !landscape && (autoDjMeta.approaching || autoDjController.isVisible)
-            val animationsDisabled = LocalAnimationsDisabled.current
+            val animationsDisabled = rememberReducedMotion()
             val canvasDjAlphaState =
                 animateFloatAsState(
                     targetValue = if (suppressMotionMedia) 0f else 1f,
@@ -767,30 +930,17 @@ fun VibraPlayerSheet(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            // While growing, nothing may show outside the growing container.
-                            val p = sheet.progress.coerceIn(0f, 1f)
-                            clip = p < 0.9999f
-                            if (clip) {
-                                shape =
-                                    PlayerContainerShape(
-                                        bounds = playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), p),
-                                        corners = screenCornerPixels,
-                                        from = pillCorner.toPx(),
-                                        progress = p,
-                                    )
-                            }
-                            // The scene (cover and backdrop) never moves for the queue: only the interface recedes.
-                        }.onPlaced {
+                        .onPlaced {
                             geometry.foreground = it
                             measureSlot()
                         }
                         .draggable(
                             orientation = Orientation.Vertical,
+                            enabled = sheet.isInteractive,
                             // Read when a drag happens, not in composition: opening the queue must not
                             // recompose the whole player on the animation's first frame.
                             state = rememberDraggableState { delta -> if (playerDragAllowed()) sheet.dragBy(delta) },
-                            onDragStopped = { velocity -> if (playerDragAllowed()) sheet.settle(velocity) },
+                            onDragStopped = { velocity -> sheet.settleIfDragged(velocity) },
                         ),
             ) {
                 // Layer P0b: Cover / Video / Portrait Canvas / AutoDJ / Overlay dim captured ONCE
@@ -802,28 +952,68 @@ fun VibraPlayerSheet(
                             .vibraSharedBlurSource(
                                 layer = playerSharedBlur,
                                 enabled = { sheet.isOpenOrOpening && playerChromeBlurEnabled },
+                                frozen = { sheet.progress < 0.995f || sheet.isDragging || coverSwipe.offsetPx != 0f },
                             ),
                 ) {
+                // Full-bleed closing backdrop spanning 100% of the unified PlayerContainerShape width
+                // while ArtworkFlightScene detaches leftward into the Miniplayer cookie (p < 0.55f),
+                // eliminating any right-side vertical cutoff band.
+                if (!landscape && unifiedFlight) {
+                    val closingBaked = backdropBaker.bitmap(visualBackdropUrl)
+                    if (closingBaked != null) {
+                        androidx.compose.foundation.Canvas(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = sheet.progress.coerceIn(0f, 1f)
+                                        val closingAlpha =
+                                            if (p >= 0.55f) 0f else PlayerTransitionMath.closingFullBleedBackdropAlpha(p)
+                                        alpha = closingAlpha
+                                        if (closingAlpha > 0.001f) {
+                                            val c = containerBounds()
+                                            val scale = maxOf(c.width / size.width.coerceAtLeast(1f), c.height / size.height.coerceAtLeast(1f))
+                                            transformOrigin = TransformOrigin(0f, 0f)
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = c.center.x - (size.width * 0.5f) * scale
+                                            translationY = c.center.y - (size.height * 0.5f) * scale
+                                        }
+                                    },
+                        ) {
+                            if (sheet.progress >= 0.55f || sheet.progress <= 0.08f) return@Canvas
+                            drawImage(
+                                image = closingBaked,
+                                srcSize = IntSize(closingBaked.width, closingBaked.height),
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                            )
+                        }
+                    }
+                }
                 ArtworkFlightScene(
                     slot = coverSlot ?: cookieOrigin(),
                     cookie = cookieOrigin,
                     source = coverContent,
                     frame = { if (unifiedFlight) flightFrame() else ArtworkFlightFrame(sheet.progress, 0f, videoVisibility(), 0f) },
-                    container = { playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), sheet.progress) },
+                    container = containerBounds,
                     enabled = unifiedFlight,
+                    startCornerRounding = flightStartRounding,
+                    containerCornerPxAtHalf = containerCornerPxAtHalf,
                 ) {
                     // The backdrop as the cover's own continuation (portrait, Android 12+); during
                     // a swipe the neighbouring track's page comes in beside it.
                     if (!landscape) {
                         val backdropVisibility = { if (unifiedSurface()) 1f else ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) }
                         CoverExtension(
-                            url = visualBackdropUrl,
+                            url = metadata.thumbnailUrl,
                             baker = backdropBaker,
                             visibility = backdropVisibility,
                             offsetX = { coverSwipe.offsetPx },
                             // After a completed swipe the new page is already on screen: no second fade.
                             dissolve = { fadingUrl != null },
                             overlay = overlayMode,
+                            fadingUrl = fadingUrl,
+                            fadingAlpha = coverCrossfade::fadingAlpha,
                         )
                         LiveCoverExtension(
                             video = currentVideo,
@@ -870,10 +1060,26 @@ fun VibraPlayerSheet(
                         canvasLayer = { layerCanvas, current ->
                             CanvasSurface(
                                 canvas = layerCanvas,
-                                // A Canvas keeps looping while the audio is paused: only visibility and lifecycle stop it.
-                                active = { current && videoActive() && canvasDjAlpha() > 0.01f },
-                                prepareWhen = { current && videoPrepare() },
+                                // A Canvas keeps looping while the audio is paused: only visibility, lifecycle, and state machine stop it.
+                                active = {
+                                    current &&
+                                        videoActive() &&
+                                        canvasDjAlpha() > 0.01f &&
+                                        visualMachine.current.mediaId == layerCanvas.mediaId &&
+                                        visualMachine.current.shouldPrepareCanvas
+                                },
+                                prepareWhen = {
+                                    current &&
+                                        videoPrepare() &&
+                                        visualMachine.current.mediaId == layerCanvas.mediaId &&
+                                        visualMachine.current.shouldPrepareCanvas
+                                },
                                 visibility = { videoVisibility() * canvasDjAlpha() },
+                                displayed = !current || visualState.displayedMode == PlayerVisualMode.CANVAS,
+                                onLoading = { visualMachine.onSurfaceLoading(layerCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onFirstFrame = { visualMachine.onFirstFrameRendered(layerCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onFailed = { visualMachine.onSurfaceFailed(layerCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onParked = { visualMachine.onSurfaceParked(layerCanvas.mediaId, PlayerVisualMode.CANVAS) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
@@ -883,11 +1089,27 @@ fun VibraPlayerSheet(
                             ArtworkVideoSurface(
                                 stream = video,
                                 master = connection.player,
-                                active = { current && videoActive() && canvasDjAlpha() > 0.01f },
-                                prepareWhen = { current && videoPrepare() },
+                                active = {
+                                    current &&
+                                        videoActive() &&
+                                        canvasDjAlpha() > 0.01f &&
+                                        visualMachine.current.mediaId == video.mediaId &&
+                                        visualMachine.current.shouldPrepareVideo
+                                },
+                                prepareWhen = {
+                                    current &&
+                                        videoPrepare() &&
+                                        visualMachine.current.mediaId == video.mediaId &&
+                                        visualMachine.current.shouldPrepareVideo
+                                },
                                 visibility = { videoVisibility() * canvasDjAlpha() },
                                 current = currentVideo.takeIf { current },
                                 pictureAspect = pictureAspect,
+                                displayed = !current || visualState.displayedMode == PlayerVisualMode.VIDEO,
+                                onLoading = { visualMachine.onSurfaceLoading(video.mediaId, PlayerVisualMode.VIDEO) },
+                                onFirstFrame = { visualMachine.onFirstFrameRendered(video.mediaId, PlayerVisualMode.VIDEO) },
+                                onFailed = { visualMachine.onSurfaceFailed(video.mediaId, PlayerVisualMode.VIDEO) },
+                                onParked = { visualMachine.onSurfaceParked(video.mediaId, PlayerVisualMode.VIDEO) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
@@ -905,7 +1127,19 @@ fun VibraPlayerSheet(
                                             content = layer, slot = slot,
                                             titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
                                             crop = rememberCoverCrop(layerUrl),
-                                            visibility = { (if (layerUrl == metadata.thumbnailUrl) 1f else coverCrossfade.fadingAlpha()) * (1f - overlayMode()) },
+                                            visibility = {
+                                                val layerAlpha =
+                                                    if (layerUrl == metadata.thumbnailUrl) {
+                                                        if (fadingUrl != null) {
+                                                            smootherstep(((1f - coverCrossfade.fadingAlpha()) / 0.25f).coerceIn(0f, 1f))
+                                                        } else {
+                                                            1f
+                                                        }
+                                                    } else {
+                                                        coverCrossfade.fadingAlpha()
+                                                    }
+                                                layerAlpha * (1f - overlayMode())
+                                            },
                                             offsetX = { coverSwipe.offsetPx },
                                             blurRadius = timerBlurRadius,
                                         )
@@ -922,11 +1156,27 @@ fun VibraPlayerSheet(
                             CanvasSurface(
                                 canvas = fullCanvas,
                                 portrait = true,
-                                // Pause decoder immediately when player closes (while keeping decoder warm until park delay).
-                                active = { sheet.isOpenOrOpening && videoAllowed() && canvasDjAlpha() > 0.01f },
-                                prepareWhen = { videoPrepare() },
+                                overlayProgress = overlayMode,
+                                // Pause decoder immediately when player closes or mode switches (while keeping decoder warm until park delay).
+                                active = {
+                                    sheet.isOpenOrOpening &&
+                                        videoAllowed() &&
+                                        canvasDjAlpha() > 0.01f &&
+                                        visualMachine.current.mediaId == fullCanvas.mediaId &&
+                                        visualMachine.current.shouldPrepareCanvas
+                                },
+                                prepareWhen = {
+                                    videoPrepare() &&
+                                        visualMachine.current.mediaId == fullCanvas.mediaId &&
+                                        visualMachine.current.shouldPrepareCanvas
+                                },
                                 // The scene already hides everything while the cookie is the mini-player.
                                 visibility = { (if (unifiedFlight) 1f else videoVisibility()) * canvasDjAlpha() },
+                                displayed = visualState.displayedMode == PlayerVisualMode.CANVAS,
+                                onLoading = { visualMachine.onSurfaceLoading(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onFirstFrame = { visualMachine.onFirstFrameRendered(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onFailed = { visualMachine.onSurfaceFailed(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                onParked = { visualMachine.onSurfaceParked(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
                                 // Like the cover page, it slides with a swipe.
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
@@ -953,17 +1203,30 @@ fun VibraPlayerSheet(
                     }
                 }
                 if (!landscape) {
-                    // Both Lyrics and Queue sit over the blurred cover with a cover-aware dark veil.
+                    // Unified adaptive OKLCH tint + light dark scrim shared identically by BOTH Queue and Lyrics
+                    // over the live-blurred Canvas / artwork backdrop (degrades cleanly when realBlurEnabled == false).
                     val coverDim by animateFloatAsState(
-                        targetValue = rememberCoverCrop(metadata.thumbnailUrl)?.dim ?: 0f,
-                        animationSpec = tween(DissolveMillis),
+                        targetValue = lightCrop?.dim ?: 0f,
+                        animationSpec = VibraMotion.dissolve(),
                         label = "overlayBackdropDim",
                     )
+                    val overlayVeilSource = lightCrop?.bottomDominant ?: detailPalette.baseColor
+                    val overlayScrim =
+                        remember(overlayVeilSource, coverDim, realBlurEnabled) {
+                            resolveOverlayBackdropScrim(
+                                sourceColor = overlayVeilSource,
+                                coverDim = coverDim,
+                                realBlurEnabled = realBlurEnabled,
+                            )
+                        }
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { alpha = overlayMode() }
-                            .drawBehind { drawRect(Color.Black.copy(alpha = 1f - (1f - LyricsBackdropDim) * (1f - coverDim))) },
+                            .graphicsLayer { alpha = smootherstep(overlayMode()) }
+                            .drawBehind {
+                                drawRect(overlayScrim.tintColor)
+                                drawRect(Color.Black.copy(alpha = overlayScrim.darkAlpha))
+                            },
                     )
                 }
                 }
@@ -973,7 +1236,7 @@ fun VibraPlayerSheet(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            renderEffect = timerBlurEffect(timerBlurRadius())
+                            renderEffect = if (realBlurEnabled) timerBlurEffect(timerBlurRadius()) else null
                         },
                 ) {
                     PlayerContent(
@@ -1005,6 +1268,11 @@ fun VibraPlayerSheet(
                         overlayMode = overlayMode,
                         autoDjController = autoDjController,
                         autoDjAccentBrushProvider = autoDjAccentBrushProvider,
+                        containerBounds = containerBounds,
+                        viewportHeightPx = fullHeightPx,
+                        onSkipPrevious = onSkipPreviousAtomic,
+                        onSkipNext = onSkipNextAtomic,
+                        backdropColor = effectiveBackdropColor,
                     )
 
                     FlyingMiniText(metadata = metadata, flight = titleFlight, sheet = sheet, scroll = miniTitleScroll)
@@ -1015,15 +1283,31 @@ fun VibraPlayerSheet(
             val menuState = LocalMenuState.current
             val bottomSheetPageState = LocalBottomSheetPageState.current
             val queueTopEdgeFraction = remember { mutableFloatStateOf(0f) }
+            val lyricsTopEdgeFraction = remember { mutableFloatStateOf(0f) }
             var lyricsMoreAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+            val moreMorphTrigger =
+                rememberVibraModalMorphTrigger(
+                    triggerId = PlayerMoreMorphOriginId,
+                    triggerIcon = {
+                        Icon(
+                            painter = painterResource(VibraIcons.MenuDots),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
             val showPlayerMenu = {
-                menuState.show {
+                timerPanel.close()
+                menuState.show(morphOrigin = moreMorphTrigger.captureOrigin()) {
                     PlayerMenu(
                         mediaMetadata = metadata,
                         navController = navController,
                         onCollapsePlayer = sheet::collapse,
                         onShowDetailsDialog = { bottomSheetPageState.show { ShowMediaInfo(metadata.id) } },
                         onDismiss = menuState::dismiss,
+                        visualState = visualState,
+                        onSelectVisualPreference = visualMachine::selectPreference,
                     )
                 }
             }
@@ -1040,6 +1324,7 @@ fun VibraPlayerSheet(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer {
+                                alpha = PlayerTransitionMath.overlaySubScreenAlpha(sheet.progress)
                                 renderEffect = timerBlurEffect(timerBlurRadius())
                             },
                 )
@@ -1063,11 +1348,20 @@ fun VibraPlayerSheet(
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
-                            .graphicsLayer {
+                            .vibraUnboundedBlurLayer(bleed = blurBleedFor(TimerBlur)) {
                                 val o = overlayMode()
-                                alpha = ((sheet.progress - 0.5f) / 0.5f).coerceIn(0f, 1f) * (1f - o * 1.6f).coerceIn(0f, 1f)
-                                translationY = o * BottomRowSink.toPx()
-                                renderEffect = timerBlurEffect(timerBlurRadius())
+                                val pose =
+                                    PlayerTransitionMath.bottomRowPose(
+                                        progress = sheet.progress,
+                                        containerBottomPx = containerBounds().bottom,
+                                        viewportHeightPx = fullHeightPx,
+                                    )
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                                alpha = pose.alpha * (1f - o * 1.6f).coerceIn(0f, 1f)
+                                scaleX = pose.scale
+                                scaleY = pose.scale
+                                translationY = pose.translationYPx + o * BottomRowSink.toPx()
+                                renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
                             }.navigationBarsPadding()
                             .padding(horizontal = VibraDimens.Gutter, vertical = 18.dp),
                 )
@@ -1093,7 +1387,13 @@ fun VibraPlayerSheet(
                     embeddedControlsInset = if (landscape) null else LyricsControlsInset,
                     showTopBar = false,
                     onRegisterMoreAction = { lyricsMoreAction = it },
-                    modifier = Modifier.fillMaxSize(),
+                    onTopEdgeFractionChange = { lyricsTopEdgeFraction.floatValue = it },
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = PlayerTransitionMath.overlaySubScreenAlpha(sheet.progress)
+                            },
                 )
             }
 
@@ -1102,11 +1402,13 @@ fun VibraPlayerSheet(
             // rotating 90°; the right `⋯` button stays stationary with contextual screen options.
             val topBarEdgeBlur =
                 rememberQuantizedEdgeBlur {
-                    if (queueSheet.isOpenOrOpening) queueTopEdgeFraction.floatValue * queueProgress() else 0f
+                    val queueFrac = if (queueSheet.isOpenOrOpening) queueTopEdgeFraction.floatValue * queueProgress() else 0f
+                    val lyricsFrac = if (lyricsVisible || lyricsComposed) lyricsTopEdgeFraction.floatValue * lyrics() else 0f
+                    maxOf(queueFrac, lyricsFrac)
                 }
             ProvideVibraBlurStack(addedBlur = topBarEdgeBlur) {
                 PlayerUnifiedTopBar(
-                    contentAlpha = { ((sheet.progress - 0.4f) / 0.6f).coerceIn(0f, 1f) },
+                    contentAlpha = { 1f },
                     lyricsProgress = lyrics,
                     queueProgress = queueProgress,
                     lyricsVisible = lyricsVisible,
@@ -1127,14 +1429,27 @@ fun VibraPlayerSheet(
                             showPlayerMenu()
                         }
                     },
+                    moreButtonModifier = moreMorphTrigger.triggerModifier,
                     modifier =
                         Modifier
                             .align(Alignment.TopCenter)
-                            .graphicsLayer {
-                                renderEffect = timerBlurEffect(timerBlurRadius())
+                            .vibraUnboundedBlurLayer(bleed = blurBleedFor(TimerBlur)) {
+                                val pose =
+                                    PlayerTransitionMath.topBarPose(
+                                        progress = sheet.progress,
+                                        containerTopPx = containerBounds().top,
+                                        statusTopPx = statusTopPx,
+                                    )
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                alpha = pose.alpha
+                                scaleX = pose.scale
+                                scaleY = pose.scale
+                                translationY = pose.translationYPx
+                                renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
                             },
                 )
             }
+            } // end unified clipped Player container
 
             // ── Sleep timer: its button grows into the panel, over a softened, lightly dimmed player ──
             Box(
@@ -1162,28 +1477,35 @@ fun VibraPlayerSheet(
 
 /** Back: close lyrics → close queue → collapse player, each with predictive preview (the sleep
  *  timer panel handles its own, see SleepTimerOverlay). */
+private data object PlayerMoreMorphOriginId
+
+private data object PlayerAddMorphOriginId
+
 @Composable
 private fun PlayerBackHandlers(
     sheet: LiquidSheetState,
     queueSheet: LiquidSheetState,
     lyricsVisible: () -> Boolean,
     timerOpen: () -> Boolean,
+    modalOpen: () -> Boolean,
 ) {
-    PredictiveBackHandler(enabled = sheet.isExpanded && !queueSheet.isOpenOrOpening && !lyricsVisible() && !timerOpen()) { events ->
+    PredictiveBackHandler(
+        enabled = sheet.isExpanded && !queueSheet.isOpenOrOpening && !lyricsVisible() && !timerOpen() && !modalOpen(),
+    ) { events ->
         try {
             events.collect { sheet.previewBack(it.progress) }
             sheet.collapse()
         } catch (cancelled: CancellationException) {
-            sheet.expand()
+            if (sheet.isExpanded) sheet.expand()
             throw cancelled
         }
     }
-    PredictiveBackHandler(enabled = queueSheet.isExpanded) { events ->
+    PredictiveBackHandler(enabled = queueSheet.isExpanded && !modalOpen()) { events ->
         try {
             events.collect { queueSheet.previewBack(it.progress) }
             queueSheet.collapse()
         } catch (cancelled: CancellationException) {
-            queueSheet.expand()
+            if (queueSheet.isExpanded) queueSheet.expand()
             throw cancelled
         }
     }
@@ -1367,7 +1689,7 @@ private fun FlyingCover(
                     val l = lyrics()
                     renderEffect =
                         if (fullBleed && l > 0.01f) {
-                            cachedDetailBlurEffect(l * LyricsCoverBlur.toPx())
+                            cachedClampedBlurEffect(l * LyricsCoverBlur.toPx())
                         } else {
                             null
                         }
@@ -1444,7 +1766,7 @@ private fun FlyingCover(
                                         val a = fadingAlpha()
                                         alpha = a
                                         val radius = (1f - a) * CrossfadeBlur.toPx()
-                                        renderEffect = cachedDetailBlurEffect(radius)
+                                        renderEffect = cachedClampedBlurEffect(radius)
                                     }
                                 } else {
                                     Modifier
@@ -1477,7 +1799,7 @@ private fun FlyingCover(
                                 },
                         )
                         canvasFor(layerUrl)?.let { layerCanvas -> key(layerCanvas.mediaId) { canvasLayer(layerCanvas, !isFading) } }
-                        videoFor(layerUrl)?.let { layerVideo -> videoLayer(layerVideo, !isFading, cachedCoverCrop(layerUrl)?.contentAspectRatio) }
+                        videoFor(layerUrl)?.let { layerVideo -> key(layerVideo.mediaId) { videoLayer(layerVideo, !isFading, cachedCoverCrop(layerUrl)?.contentAspectRatio) } }
                         }
                     }
                 }
@@ -1514,14 +1836,27 @@ private fun PlayerContent(
     overlayMode: () -> Float,
     autoDjController: AutoDjVisualController,
     autoDjAccentBrushProvider: (() -> Brush?)? = null,
+    containerBounds: () -> Rect,
+    viewportHeightPx: Float,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    backdropColor: Color,
 ) {
     val density = LocalDensity.current
 
-    val contentAlpha: () -> Float = { ((sheet.progress - 0.4f) / 0.6f).coerceIn(0f, 1f) }
     val riseModifier =
         Modifier.graphicsLayer {
-            alpha = contentAlpha()
-            translationY = (1f - sheet.progress.coerceIn(0f, 1f)) * with(density) { 56.dp.toPx() }
+            val pose =
+                PlayerTransitionMath.controlsPose(
+                    progress = sheet.progress,
+                    containerBottomPx = containerBounds().bottom,
+                    viewportHeightPx = viewportHeightPx,
+                )
+            transformOrigin = TransformOrigin(0.5f, 1f)
+            alpha = pose.alpha
+            scaleX = pose.scale
+            scaleY = pose.scale
+            translationY = pose.translationYPx
             // In Lyrics and Queue, the shared SeekBar + 5-button Transport Deck glides down to rest
             // cleanly above the navigation bar as the bottom row sinks away.
             if (!landscape) translationY += overlayMode() * ControlsSink.toPx()
@@ -1556,23 +1891,25 @@ private fun PlayerContent(
                     var a = titleFlight.crossfade()
 
                     if (!landscape && l > 0.001f) {
-                        // Lyrics opening: title rises & scales smoothly into the TopBar center slot.
+                        // Lyrics opening: title rises & fades strictly BEFORE TopBar title enters
+                        // (zero simultaneous double-title collision, see LyricsTitleTransitionMath).
                         val eased = smootherstep(l)
                         val targetY = statusTopPx + 22.dp.toPx()
                         val targetX = (slot.width * 0.30f).coerceAtLeast(64.dp.toPx())
                         tx += targetX * eased
                         ty += (targetY - slot.top) * eased
                         sc *= lerp(1f, 0.56f, eased)
-                        a *= (1f - smootherstep(((l - 0.55f) / 0.35f).coerceIn(0f, 1f)))
+                        a *= LyricsTitleTransitionMath.flyingTitleAlpha(l)
                     } else if (!landscape && q > 0.001f) {
-                        // Queue opening: title glides smoothly into the "Now playing" card title slot.
+                        // Queue opening: title glides smoothly into the "Now playing" card title slot
+                        // and finishes fading strictly before QueueTransitionMath.OPEN_REVEAL_START (0.78f).
                         val eased = smootherstep(q)
                         val targetY = statusTopPx + 126.dp.toPx()
                         val targetX = 70.dp.toPx()
                         tx += targetX * eased
                         ty += (targetY - slot.top) * eased
                         sc *= lerp(1f, 0.52f, eased)
-                        a *= (1f - smootherstep(((q - 0.52f) / 0.34f).coerceIn(0f, 1f)))
+                        a *= QueueTransitionMath.flyingPlayerTitleAlpha(q)
                     }
 
                     alpha = a
@@ -1597,9 +1934,16 @@ private fun PlayerContent(
             if (sameTitle && sameArtists) {
                 PlayerTitleBlock(
                     title = metadata.title,
-                    artists = metadata.artists,
+                    artists =
+                        resolvePodcastArtists(
+                            isPodcast = metadata.isPodcast,
+                            artists = metadata.artists,
+                            fallbackShowName = metadata.album?.title ?: metadata.albumArtist,
+                            fallbackShowId = metadata.album?.id,
+                        ),
                     navController = navController,
                     sheet = sheet,
+                    isPodcast = metadata.isPodcast,
                     modifier = baseTitleModifier,
                 )
             } else {
@@ -1704,9 +2048,16 @@ private fun PlayerContent(
         } else {
             PlayerTitleBlock(
                 title = metadata.title,
-                artists = metadata.artists,
+                artists =
+                    resolvePodcastArtists(
+                        isPodcast = metadata.isPodcast,
+                        artists = metadata.artists,
+                        fallbackShowName = metadata.album?.title ?: metadata.albumArtist,
+                        fallbackShowId = metadata.album?.id,
+                    ),
                 navController = navController,
                 sheet = sheet,
+                isPodcast = metadata.isPodcast,
                 modifier = baseTitleModifier,
             )
         }
@@ -1717,6 +2068,7 @@ private fun PlayerContent(
     )
     val lyricsPreview: @Composable () -> Unit = {
         if (showLyricsPreview) {
+            val lyricsDriftPx = with(density) { 36.dp.toPx() }
             LiveLyricsPreviewRow(
                 metadata = metadata,
                 connection = connection,
@@ -1727,18 +2079,27 @@ private fun PlayerContent(
                     Modifier.graphicsLayer {
                         val l = lyricsProgress().coerceIn(0f, 1f)
                         val q = queueProgress().coerceIn(0f, 1f)
+                        // In landscape the parent column already applies riseModifier (avoid double transform).
+                        val sheetPose =
+                            if (landscape) {
+                                PlayerChromePose(alpha = 1f, translationYPx = 0f, scale = 1f)
+                            } else {
+                                PlayerTransitionMath.lyricsPreviewPose(sheet.progress, lyricsDriftPx)
+                            }
                         transformOrigin = TransformOrigin(0f, 0.5f)
                         if (l > 0.001f) {
                             // Lyrics opening: the inline preview bar expands & rises into the active verse.
                             val eased = smootherstep(l)
-                            val sc = lerp(1f, 1.32f, eased)
+                            val sc = lerp(1f, 1.32f, eased) * sheetPose.scale
                             scaleX = sc
                             scaleY = sc
-                            translationY = -eased * 136.dp.toPx()
-                            alpha = contentAlpha() * (1f - smootherstep(((l - 0.14f) / 0.36f).coerceIn(0f, 1f)))
+                            translationY = -eased * 136.dp.toPx() + sheetPose.translationYPx
+                            alpha = sheetPose.alpha * (1f - smootherstep(((l - 0.14f) / 0.36f).coerceIn(0f, 1f)))
                         } else {
-                            alpha = contentAlpha() * (1f - q * 2.2f).coerceIn(0f, 1f)
-                            translationY = -q * 24.dp.toPx()
+                            scaleX = sheetPose.scale
+                            scaleY = sheetPose.scale
+                            alpha = sheetPose.alpha * (1f - q * 2.2f).coerceIn(0f, 1f)
+                            translationY = -q * 24.dp.toPx() + sheetPose.translationYPx
                         }
                     },
             )
@@ -1752,6 +2113,9 @@ private fun PlayerContent(
             compact = landscape,
             shown = { sheet.isOpenOrOpening },
             autoDjAccentBrushProvider = autoDjAccentBrushProvider,
+            onSkipPrevious = onSkipPrevious,
+            onSkipNext = onSkipNext,
+            backdropColor = backdropColor,
         )
     }
 
@@ -2027,6 +2391,7 @@ private fun PlayerTitleBlock(
     navController: NavController,
     sheet: LiquidSheetState,
     modifier: Modifier = Modifier,
+    isPodcast: Boolean = false,
     interactive: Boolean = true,
     titleModifier: Modifier = Modifier,
     artistModifier: Modifier = Modifier,
@@ -2049,7 +2414,11 @@ private fun PlayerTitleBlock(
             modifier = artistModifier,
             onArtist = { id ->
                 sheet.collapse()
-                navController.navigateToArtist(id)
+                if (isPodcast && id.startsWith("MPSP")) {
+                    navController.navigate("podcast/${Uri.encode(id)}")
+                } else {
+                    navController.navigateToArtist(id)
+                }
             },
         )
     }
@@ -2177,9 +2546,13 @@ private fun PlayerControls(
     compact: Boolean,
     shown: () -> Boolean,
     autoDjAccentBrushProvider: (() -> Brush?)? = null,
+    onSkipPrevious: () -> Unit = connection::seekToPrevious,
+    onSkipNext: () -> Unit = connection::seekToNext,
+    backdropColor: Color = app.vibra.ui.theme.VibraNoir.Back,
 ) {
     val haptics = rememberVibraHaptics()
     val accent = LocalPlayerAccent.current
+    val timerPanel = LocalSleepTimerPanel.current
     val librarySong by connection.currentSong.collectAsStateWithLifecycle(initialValue = null)
     val dbLiked = librarySong?.song?.liked ?: metadata.liked
     // Optimistic local state so tapping Like responds in 0 ms while offline DB save + online sync run.
@@ -2194,7 +2567,23 @@ private fun PlayerControls(
         }
     }
     val liked = optimisticLiked ?: dbLiked
-    val showAddToPlaylist = rememberAddToPlaylistLauncher(metadata)
+    val addMorphTrigger =
+        rememberVibraModalMorphTrigger(
+            triggerId = PlayerAddMorphOriginId,
+            triggerIcon = {
+                Icon(
+                    painter = painterResource(VibraIcons.AddCircle),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(23.dp),
+                )
+            },
+        )
+    val showAddToPlaylist =
+        rememberAddToPlaylistLauncher(
+            metadata = metadata,
+            morphOriginProvider = addMorphTrigger::captureOrigin,
+        )
 
     Spacer(Modifier.height(8.dp))
 
@@ -2221,17 +2610,19 @@ private fun PlayerControls(
             contentDescription = stringResource(R.string.add_to_playlist),
             onClick = {
                 haptics.press()
+                timerPanel?.close()
                 showAddToPlaylist()
             },
             size = TransportButton,
             iconSize = 23.dp,
+            modifier = addMorphTrigger.triggerModifier,
         )
         SkipButton(
             icon = VibraIcons.RewindBack,
             contentDescription = stringResource(R.string.vibra_skip_previous),
             enabled = nowPlaying.canSkipPrevious,
             towardsEnd = false,
-            onClick = connection::seekToPrevious,
+            onClick = onSkipPrevious,
         )
         VibraPlayButton(
             isPlaying = nowPlaying.isPlaying,
@@ -2249,12 +2640,25 @@ private fun PlayerControls(
             contentDescription = stringResource(R.string.vibra_skip_next),
             enabled = nowPlaying.canSkipNext,
             towardsEnd = true,
-            onClick = connection::seekToNext,
+            onClick = onSkipNext,
         )
+        val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
+        val likedToastMsg = stringResource(R.string.vibra_toast_liked)
+        val unlikedToastMsg = stringResource(R.string.vibra_toast_unliked)
+        val favouriteColors =
+            remember(accent.color, backdropColor, liked) {
+                resolveFavouriteButtonColors(
+                    accentColor = accent.color,
+                    backdropColor = backdropColor,
+                    liked = liked,
+                )
+            }
         PlayerCircleButton(
             icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
             contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
             active = liked,
+            activeIconTint = favouriteColors.iconTint,
+            inactiveContainer = favouriteColors.containerFill,
             size = TransportButton,
             iconSize = 22.dp,
             onClick = {
@@ -2262,6 +2666,10 @@ private fun PlayerControls(
                 optimisticLiked = nextLiked
                 haptics.toggle(on = nextLiked)
                 connection.toggleLike()
+                toastHost?.show(
+                    text = if (nextLiked) likedToastMsg else unlikedToastMsg,
+                    iconRes = if (nextLiked) VibraIcons.HeartFilled else VibraIcons.Heart,
+                )
             },
         )
     }
@@ -2328,11 +2736,10 @@ internal fun SleepTimerButton(
             }
         }
     }
-    val container by animateColorAsState(if (active) accent.color else BackdropContainer, Liquid.effects(), label = "sleepContainer")
-    val content by animateColorAsState(if (active) accent.on else OnBackdrop, Liquid.effects(), label = "sleepContent")
+    val content by animateColorAsState(if (active) accent.color else OnBackdrop, Liquid.effects(), label = "sleepContent")
     // The panel's surface leaves from and lands on these colours.
     SideEffect {
-        panel.buttonColor = container
+        panel.buttonColor = BackdropContainer
         panel.buttonContentColor = content
     }
     val interactionSource = remember { MutableInteractionSource() }
@@ -2355,7 +2762,7 @@ internal fun SleepTimerButton(
                 .graphicsLayer { alpha = if (panel.progress.value > 0f) 0f else 1f }
                 .height(44.dp)
                 .defaultMinSize(minWidth = 44.dp)
-                .interactiveSurface(CircleShape, container, interactionSource = interactionSource, onClick = onTimerPress)
+                .interactiveSurface(CircleShape, BackdropContainer, interactionSource = interactionSource, onClick = onTimerPress)
                 .semantics { contentDescription = description }
                 .animateContentSize(Liquid.spatial())
                 .padding(horizontal = 11.dp),
@@ -2470,13 +2877,8 @@ private fun BackdropCircleButton(
 ) {
     val accent = LocalPlayerAccent.current
     val interactionSource = remember { MutableInteractionSource() }
-    val containerColor by animateColorAsState(
-        targetValue = if (active) accent.color else container,
-        animationSpec = Liquid.effects(),
-        label = "backdropButtonContainer",
-    )
     val content by animateColorAsState(
-        targetValue = if (active) accent.on else OnBackdrop,
+        targetValue = if (active) accent.color else OnBackdrop,
         animationSpec = Liquid.effects(),
         label = "backdropButtonContent",
     )
@@ -2487,7 +2889,7 @@ private fun BackdropCircleButton(
                 .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
                 .interactiveSurface(
                     shape = CircleShape,
-                    containerColor = containerColor,
+                    containerColor = container,
                     enabled = enabled,
                     interactionSource = interactionSource,
                     onClick = onClick,
@@ -2637,10 +3039,11 @@ private const val TitleCrossfadeEnd = 0.55f
 /** Sheet progress below which a music video has given way to the cover again (closing). */
 private const val VideoFadeStart = 0.85f
 
-/** Quantized cache of timer blur RenderEffects (0.5 px step) to avoid per-frame allocations. */
+/** Quantized caches of timer blur RenderEffects (0.5 px step) to avoid per-frame allocations. */
 private val TimerBlurCache = android.util.LruCache<Int, androidx.compose.ui.graphics.RenderEffect>(32)
+private val TimerUnboundedBlurCache = android.util.LruCache<Int, androidx.compose.ui.graphics.RenderEffect>(32)
 
-/** The light blur behind the open sleep timer; none below half a pixel or before Android 12. */
+/** The light blur behind the open sleep timer for full-bleed layers (TileMode.CLAMP); none below 0.5 px or before Android 12. */
 internal fun timerBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !radiusPx.isFinite() || radiusPx <= 0.5f) return null
     val key = (radiusPx * 2f).roundToInt()
@@ -2650,6 +3053,18 @@ internal fun timerBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.Rend
         .createBlurEffect(quantized, quantized, FrameworkShader.TileMode.CLAMP)
         .asComposeRenderEffect()
         .also { TimerBlurCache.put(key, it) }
+}
+
+/** The light blur behind the open sleep timer for floating chrome (TopBar, BottomRow) using TileMode.DECAL so no rectangular edge is visible. */
+internal fun timerUnboundedBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !radiusPx.isFinite() || radiusPx <= 0.5f) return null
+    val key = (radiusPx * 2f).roundToInt()
+    TimerUnboundedBlurCache.get(key)?.let { return it }
+    val quantized = key / 2f
+    return FrameworkRenderEffect
+        .createBlurEffect(quantized, quantized, FrameworkShader.TileMode.DECAL)
+        .asComposeRenderEffect()
+        .also { TimerUnboundedBlurCache.put(key, it) }
 }
 
 /** Blur of the player behind the open sleep timer: enough to set the panel apart, the cover still reads. */

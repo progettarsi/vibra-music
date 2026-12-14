@@ -13,6 +13,9 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader as AndroidShader
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -256,6 +259,7 @@ private class SharedBlurSlot(
 class VibraSharedBlurLayer(
     private val label: String = "VibraBlur",
     internal val region: VibraBlurRegion = VibraBlurRegion.Full,
+    internal val minCaptureIntervalMs: Long = 0L,
 ) : DiscardableBlurResource {
     internal var sourceNode: Any? = null
     internal var hostCoordinates: LayoutCoordinates? = null
@@ -276,6 +280,27 @@ class VibraSharedBlurLayer(
     private val discardVersionState = mutableIntStateOf(0)
     internal val discardVersion: Int get() = discardVersionState.intValue
 
+    private val trailingRefreshState = mutableIntStateOf(0)
+    internal val trailingRefresh: Int get() = trailingRefreshState.intValue
+
+    private var lastCaptureNs: Long = 0L
+    private var genPostPending: Boolean = false
+    private var trailingRefreshPending: Boolean = false
+
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull()
+    }
+    private val generationPostRunnable = Runnable {
+        genPostPending = false
+        if (generationState.longValue != rawGeneration) {
+            generationState.longValue = rawGeneration
+        }
+    }
+    private val trailingRefreshRunnable = Runnable {
+        trailingRefreshPending = false
+        trailingRefreshState.intValue += 1
+    }
+
     private var lastHostWindowPos: Offset = Offset.Unspecified
     private val hostPosVersionState = mutableIntStateOf(0)
     internal val hostPositionVersion: Int get() = hostPosVersionState.intValue
@@ -283,9 +308,48 @@ class VibraSharedBlurLayer(
     private val downscaledSources = HashMap<Long, DownscaledSourceSlot>(2)
     private val slots = HashMap<Long, SharedBlurSlot>(4)
 
+    /** Limits display-list capture and FBO baking during fast scrolling, then schedules a trailing capture. */
+    internal fun shouldCaptureNow(): Boolean {
+        if (minCaptureIntervalMs <= 0L || !hasSourceContent()) {
+            cancelTrailingRefresh()
+            lastCaptureNs = SystemClock.elapsedRealtimeNanos()
+            return true
+        }
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val minIntervalNs = minCaptureIntervalMs * 1_000_000L
+        val elapsedNs = nowNs - lastCaptureNs
+        if (elapsedNs >= minIntervalNs) {
+            cancelTrailingRefresh()
+            lastCaptureNs = nowNs
+            return true
+        }
+        val delayMs = ((minIntervalNs - elapsedNs) / 1_000_000L).coerceAtLeast(1L) + 2L
+        scheduleTrailingRefresh(delayMs)
+        return false
+    }
+
+    private fun scheduleTrailingRefresh(delayMs: Long) {
+        if (trailingRefreshPending) return
+        val handler = mainHandler ?: return
+        trailingRefreshPending = true
+        handler.postDelayed(trailingRefreshRunnable, delayMs)
+    }
+
+    private fun cancelTrailingRefresh() {
+        if (!trailingRefreshPending) return
+        trailingRefreshPending = false
+        mainHandler?.removeCallbacks(trailingRefreshRunnable)
+    }
+
     internal fun bumpGeneration() {
         rawGeneration += 1L
-        generationState.longValue = rawGeneration
+        val handler = mainHandler
+        if (handler == null) {
+            generationState.longValue = rawGeneration
+        } else if (!genPostPending) {
+            genPostPending = true
+            handler.post(generationPostRunnable)
+        }
     }
 
     internal fun updateHostCoordinates(coords: LayoutCoordinates) {
@@ -480,6 +544,11 @@ class VibraSharedBlurLayer(
     }
 
     override fun discard() {
+        mainHandler?.removeCallbacks(generationPostRunnable)
+        mainHandler?.removeCallbacks(trailingRefreshRunnable)
+        genPostPending = false
+        trailingRefreshPending = false
+        lastCaptureNs = 0L
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             sourceNode?.let { discardRenderNode(it) }
             downscaledSources.values.forEach { discardRenderNode(it.node) }
@@ -510,8 +579,9 @@ val LocalSharedBlurFrozen = compositionLocalOf { false }
 fun rememberVibraSharedBlurLayer(
     label: String = "VibraBlur",
     region: VibraBlurRegion = VibraBlurRegion.Full,
+    minCaptureIntervalMs: Long = 0L,
 ): VibraSharedBlurLayer {
-    val layer = remember(label, region) { VibraSharedBlurLayer(label, region) }
+    val layer = remember(label, region, minCaptureIntervalMs) { VibraSharedBlurLayer(label, region, minCaptureIntervalMs) }
     DisposableEffect(layer) {
         VibraSharedBlurRegistry.register(layer)
         onDispose {
@@ -537,6 +607,7 @@ fun Modifier.vibraSharedBlurSource(
 ): Modifier =
     composed {
         val localFrozen = LocalSharedBlurFrozen.current
+        val renderMode = LocalVibraRenderMode.current
         val hardwareAllowed = LocalRealBlurHardwareAllowed.current
         val densityPx = LocalDensity.current.density
         // Isolating each source inside its own graphicsLayer boundary guarantees that sibling/parent
@@ -552,8 +623,11 @@ fun Modifier.vibraSharedBlurSource(
                 // never to generationState, guaranteeing re-capture after discard with 0 feedback loop.
                 @Suppress("UNUSED_VARIABLE")
                 val discardVersion = layer.discardVersion
+                @Suppress("UNUSED_VARIABLE")
+                val trailing = layer.trailingRefresh
                 val canRecord =
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (renderMode != VibraRenderMode.LITE) &&
                         (hardwareAllowed != false) &&
                         enabled() &&
                         drawContext.canvas.nativeCanvas.isHardwareAccelerated
@@ -568,6 +642,10 @@ fun Modifier.vibraSharedBlurSource(
                     return@drawWithContent
                 }
                 val isFrozen = (localFrozen || frozen()) && layer.hasSourceContent() && layer.width == w && layer.height == h
+                if (!isFrozen && !layer.shouldCaptureNow()) {
+                    drawContent()
+                    return@drawWithContent
+                }
                 val node = layer.ensureSourceNode(w, h, densityPx)
                 if (node == null) {
                     drawContent()
@@ -806,9 +884,12 @@ fun Modifier.vibraFrozenSnapshot(frozen: Boolean): Modifier =
         }
     }
 
-/** Clears cached native blur RenderEffects on memory trim. */
+/** Clears cached native blur RenderEffects and pre-baked Home caches on memory trim. */
 fun trimSharedBlurCaches() {
     VibraNativeBlurCache.clear()
+    trimHomeHeaderGridCache()
+    app.vibra.ui.home.trimHomeWideBleedCache()
+    app.vibra.ui.home.trimHomeAmbientOrbsCache()
 }
 
 /** Discards all live shared blur and edge RenderNodes immediately (e.g. Activity.onStop). */

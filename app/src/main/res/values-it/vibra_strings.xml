@@ -371,14 +371,17 @@
     <string name="vibra_onboarding_continue">Continua</string>
     <string name="vibra_onboarding_skip">Salta</string>
     <string name="vibra_onboarding_lets_go">Iniziamo</string>
-    <string name="vibra_onboarding_import_title">Porta la tua musica</string>
-    <string name="vibra_onboarding_import_body">Collega una fonte o ripristina un backup. Puoi combinarli o saltare per ora.</string>
+    <string name="vibra_onboarding_import_title">Importa la tua musica</string>
+    <string name="vibra_onboarding_import_body">Porta la tua libreria da un servizio o ripristina un backup.</string>
+    <string name="vibra_onboarding_import_honest_note">YouTube Music resta sincronizzato. Spotify importa la tua libreria e si sincronizza dove supportato. Puoi aggiungere o gestire le fonti in qualsiasi momento dal Profilo.</string>
     <string name="vibra_onboarding_restore_backup">Ripristina da backup</string>
     <string name="vibra_onboarding_restore_backup_desc">Importa un file .backup da questo dispositivo</string>
+    <string name="vibra_onboarding_restore_action">Ripristina</string>
     <string name="vibra_onboarding_pick_artists_title">Scegli qualche artista</string>
     <string name="vibra_onboarding_pick_artists_body">Scegli gli artisti che ami così il primo mix Per te parte già giusto.</string>
     <string name="vibra_onboarding_permissions_title">Permessi</string>
-    <string name="vibra_onboarding_permissions_body">Facoltativi. I controlli media funzionano anche senza notifiche.</string>
+    <string name="vibra_onboarding_permissions_body">Scegli a cosa può accedere vibra su questo dispositivo.</string>
+    <string name="vibra_onboarding_permissions_note">Entrambi sono facoltativi. I controlli di riproduzione sulla schermata di blocco funzionano anche senza notifiche.</string>
     <string name="vibra_onboarding_perm_notifications">Notifiche</string>
     <string name="vibra_onboarding_perm_notifications_desc">Mostra i controlli di riproduzione e gli aggiornamenti</string>
     <string name="vibra_onboarding_perm_music">Musica su questo telefono</string>
@@ -386,6 +389,15 @@
     <string name="vibra_onboarding_perm_denied">Attivabile in qualsiasi momento dalle Impostazioni</string>
     <string name="vibra_onboarding_how_title">Come funziona vibra</string>
     <string name="vibra_onboarding_how_body">Un tocco per far partire il flusso, e tutto il resto è nella dock.</string>
+    <string name="vibra_onboarding_how_vibra_card_title">Premi play, tutto qui</string>
+    <string name="vibra_onboarding_how_vibra_card_desc">Un tocco per iniziare. Il tuo feed si adatta a ciò che ascolti davvero.</string>
+    <string name="vibra_onboarding_how_classic_card_title">Familiare, più veloce</string>
+    <string name="vibra_onboarding_how_classic_card_desc">Le tue scorciatoie in alto, i caroselli curati subito sotto.</string>
+    <string name="vibra_onboarding_how_dock_title">Una dock, ovunque</string>
+    <string name="vibra_onboarding_how_dock_desc">Libreria, player attivo e ricerca istantanea sempre a portata di pollice.</string>
+    <string name="vibra_onboarding_dock_label_library">Libreria</string>
+    <string name="vibra_onboarding_dock_label_player">Player</string>
+    <string name="vibra_onboarding_dock_label_search">Cerca</string>
     <string name="vibra_onboarding_home_title">Scegli la tua home</string>
     <string name="vibra_onboarding_home_body">Scegli il layout che preferisci. Puoi cambiarlo da Impostazioni › Homepage.</string>
 
@@ -445,6 +457,13 @@
     <string name="vibra_home_section_mixes">Mix per te</string>
     <string name="vibra_home_section_artists">Artisti per te</string>
     <string name="vibra_home_section_songs">Brani per te</string>
+    <string name="vibra_spotify_import_in_progress">Importazione libreria Spotify</string>
+    <string name="vibra_spotify_session_expired_banner">Sessione Spotify scaduta</string>
+    <string name="vibra_spotify_reconnect_action">Ricollega</string>
+    <plurals name="vibra_folder_playlist_count">
+        <item quantity="one">%d playlist</item>
+        <item quantity="other">%d playlist</item>
+    </plurals>
     <plurals name="vibra_home_upcoming_days_short">
         <item quantity="one">%dg</item>
         <item quantity="other">%dg</item>
@@ -607,4 +626,83 @@
     <string name="vibra_settings_made_with_care">Fatta con cura · 2026</string>
     <string name="vibra_home_style_vibra_short">Mosaico bento Per te</string>
     <string name="vibra_home_style_classic_short">Scelte rapide e caroselli</string>
+    <string name="vibra_home_kicker_your_mixes">I tuoi mix</string>
+    <string name="vibra_home_kicker_your_favourites">I tuoi preferiti</string>
+
+    <!-- Profilo: libreria integrata e scaffale fissati -->
+    <string name="vibra_profile_your_number_one">Il tuo #1</string>
+    <string name="vibra_profile_min_total">%1$s min totali</string>
+    <string name="vibra_profile_streak">Serie</string>
+    <string name="vibra_profile_avatar_shape">Forma avatar</string>
+    <string name="vibra_profile_name_label">Nome</string>
+    <string name="vibra_profile_pinned_title">Fissati</string>
+    <string name="vibra_profile_pinned_empty_hint">Tieni premuta una playlist, un album o un artista qui sotto per fissarlo nello scaffale.</string>
+    <string name="vibra_profile_saved_songs">Brani salvati</string>
+    <string name="vibra_profile_tile_compact">Compatto</string>
+    <string name="vibra_profile_tile_wide">Grande</string>
+    <string name="vibra_profile_pin_to_shelf">Fissa nello scaffale</string>
+    <string name="vibra_profile_unpin_from_shelf">Rimuovi dai fissati</string>
+    <string name="vibra_profile_move_earlier">Sposta prima</string>
+    <string name="vibra_profile_move_later">Sposta dopo</string>
+    <string name="vibra_profile_empty_playlists_title">Nessuna playlist</string>
+    <string name="vibra_profile_empty_playlists_body">Crea una playlist o collega il tuo account per trovarle qui.</string>
+    <string name="vibra_profile_empty_albums_title">Nessun album salvato</string>
+    <string name="vibra_profile_empty_albums_body">Salva gli album dalla ricerca o dalle pagine artista per aggiungerli alla tua raccolta.</string>
+    <string name="vibra_profile_empty_artists_title">Nessun artista</string>
+    <string name="vibra_profile_empty_artists_body">Segui gli artisti o salva i loro brani per ritrovarli qui.</string>
+    <string name="vibra_profile_empty_songs_title">Nessun brano salvato</string>
+    <string name="vibra_profile_empty_songs_body">Metti mi piace ai brani mentre ascolti e appariranno subito qui.</string>
+    <string name="vibra_settings_spotify_connected">Spotify · Connesso</string>
+    <string name="vibra_settings_accounts_connected">YouTube Music e Spotify · Connessi</string>
+
+    <!-- Pagine Mood -->
+    <string name="vibra_mood_section_playlists">Playlist del mood</string>
+    <string name="vibra_mood_section_more_playlists">Altre playlist</string>
+    <string name="vibra_mood_section_albums">Album</string>
+    <string name="vibra_mood_section_artists">Artisti</string>
+    <string name="vibra_mood_error_title">Impossibile caricare questo mood</string>
+    <string name="vibra_mood_error_body">Controlla la connessione e riprova.</string>
+
+    <!-- Statistiche v2 -->
+    <string name="vibra_stats_recap">Riepilogo</string>
+    <string name="vibra_stats_listening_rhythm">Ritmo di ascolto</string>
+    <string name="vibra_stats_new_short">Nuovi</string>
+    <string name="vibra_stats_peak">Picco</string>
+    <string name="vibra_stats_today">Oggi</string>
+    <string name="vibra_stats_number_one">#1</string>
+    <string name="vibra_stats_empty_title">Nessun ascolto ancora</string>
+    <string name="vibra_profile_pinned_done">Fine</string>
+    <string name="vibra_profile_pinned_resize_cd">Ridimensiona riquadro</string>
+    <plurals name="vibra_stats_days_count">
+        <item quantity="one">%1$d giorno</item>
+        <item quantity="other">%1$d giorni</item>
+    </plurals>
+    <plurals name="vibra_stats_consecutive_days">
+        <item quantity="one">giorno consecutivo</item>
+        <item quantity="other">giorni consecutivi</item>
+    </plurals>
+
+    <!-- Modalità offline e feedback Dark Glass -->
+    <string name="vibra_offline_pill_go_downloads">Offline · Vai ai download</string>
+    <string name="vibra_offline_available_title">Disponibili offline</string>
+    <string name="vibra_offline_available_subtitle">%1$d brani scaricati pronti all\’ascolto</string>
+    <string name="vibra_offline_empty_title">Sei offline</string>
+    <string name="vibra_offline_empty_body">Connettiti a internet per caricare la Home oppure ascolta la tua musica scaricata.</string>
+    <string name="vibra_offline_empty_no_downloads_body">Connettiti a internet e riprova per caricare la Home.</string>
+    <string name="vibra_offline_open_downloads">Vai ai download</string>
+    <string name="vibra_offline_item_unavailable">Brano non disponibile offline</string>
+    <string name="vibra_toast_play_next">In riproduzione come prossimo</string>
+    <string name="vibra_toast_liked">Aggiunto ai Preferiti</string>
+    <string name="vibra_toast_unliked">Rimosso dai Preferiti</string>
+    <string name="vibra_toast_link_copied">Link copiato</string>
+    <string name="vibra_visual_switch_to_video">Passa a Video</string>
+    <string name="vibra_visual_switch_to_canvas">Passa a Canvas</string>
+    <string name="vibra_visual_switch_to_cover">Passa a Copertina</string>
+    <string name="vibra_podcast_resume_at">Riprendi · %1$s</string>
+    <string name="vibra_podcast_played">Ascoltato</string>
+    <string name="vibra_podcast_show_more">Mostra altro</string>
+    <string name="vibra_podcast_show_less">Mostra meno</string>
+    <string name="vibra_podcast_save">Salva</string>
+    <string name="vibra_podcast_saved">Salvato</string>
+    <string name="vibra_podcast_go_to_show">Vai al podcast</string>
 </resources>

@@ -37,6 +37,23 @@ class ExoDownloadService :
     @Inject
     lateinit var downloadUtil: DownloadUtil
 
+    private data class ForegroundNotificationSignature(
+        val activeCount: Int,
+        val totalCount: Int,
+        val totalPercentage: Int,
+        val hasKnownProgress: Boolean,
+        val contentText: String,
+    )
+
+    @Volatile
+    private var lastNotificationSignature: ForegroundNotificationSignature? = null
+
+    @Volatile
+    private var lastNotification: Notification? = null
+
+    @Volatile
+    private var lastNotificationBuildMs: Long = 0L
+
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
@@ -75,30 +92,48 @@ class ExoDownloadService :
             } else {
                 resources.getQuantityString(R.plurals.n_song, downloads.size, downloads.size)
             }
-        return Notification
-            .Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.download)
-            .setContentTitle(getString(R.string.downloading))
-            .setContentText(contentText)
-            .setProgress(
-                100 * activeDownloads.size,
-                totalPercentage,
-                !hasKnownProgress && activeDownloads.isNotEmpty(),
-            ).setOngoing(true)
-            .setShowWhen(false)
-            .addAction(
-                Notification.Action
-                    .Builder(
-                        Icon.createWithResource(this, R.drawable.close),
-                        getString(android.R.string.cancel),
-                        PendingIntent.getService(
-                            this,
-                            0,
-                            Intent(this, ExoDownloadService::class.java).setAction(REMOVE_ALL_PENDING_DOWNLOADS),
-                            PendingIntent.FLAG_IMMUTABLE,
-                        ),
-                    ).build(),
-            ).build()
+        val signature =
+            ForegroundNotificationSignature(
+                activeCount = activeDownloads.size,
+                totalCount = downloads.size,
+                totalPercentage = totalPercentage,
+                hasKnownProgress = hasKnownProgress,
+                contentText = contentText,
+            )
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val cached = lastNotification
+        if (cached != null && (signature == lastNotificationSignature || nowMs - lastNotificationBuildMs < NOTIFICATION_THROTTLE_MS)) {
+            return cached
+        }
+        val built =
+            Notification
+                .Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.download)
+                .setContentTitle(getString(R.string.downloading))
+                .setContentText(contentText)
+                .setProgress(
+                    100 * activeDownloads.size,
+                    totalPercentage,
+                    !hasKnownProgress && activeDownloads.isNotEmpty(),
+                ).setOngoing(true)
+                .setShowWhen(false)
+                .addAction(
+                    Notification.Action
+                        .Builder(
+                            Icon.createWithResource(this, R.drawable.close),
+                            getString(android.R.string.cancel),
+                            PendingIntent.getService(
+                                this,
+                                0,
+                                Intent(this, ExoDownloadService::class.java).setAction(REMOVE_ALL_PENDING_DOWNLOADS),
+                                PendingIntent.FLAG_IMMUTABLE,
+                            ),
+                        ).build(),
+                ).build()
+        lastNotificationSignature = signature
+        lastNotification = built
+        lastNotificationBuildMs = nowMs
+        return built
     }
 
     /**
@@ -132,5 +167,6 @@ class ExoDownloadService :
         const val NOTIFICATION_ID = 1
         const val JOB_ID = 1
         const val REMOVE_ALL_PENDING_DOWNLOADS = "REMOVE_ALL_PENDING_DOWNLOADS"
+        private const val NOTIFICATION_THROTTLE_MS = 750L
     }
 }

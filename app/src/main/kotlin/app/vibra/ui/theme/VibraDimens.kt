@@ -3,16 +3,8 @@
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
-
 package app.vibra.ui.theme
 
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.toShape
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 
 /**
@@ -26,6 +18,10 @@ object VibraDimens {
     /** Vertical gap between cards and sections. */
     val CardGap = 12.dp
     val SectionGap = 24.dp
+
+    /** Homepage mobile vertical rhythm: 20 dp between independent sections, 5 dp inside coupled sections & grids. */
+    val HomeSectionGap = 20.dp
+    val HomeIntraSectionGap = 5.dp
 
     /** Gap between song rows inside legacy cards. */
     val RowGap = 10.dp
@@ -79,55 +75,4 @@ object VibraDimens {
 
     /** Progress line thickness (preserved). */
     val ProgressTrack = 4.dp
-}
-
-/** Corner radii and expressive shapes used by the design. */
-object VibraShapes {
-    /** Home/profile cards ("Rectangle" bg, radius 32). */
-    val Card: Shape @Composable get() = LocalVibraRadii.current.cardShape
-
-    /** Nested artwork inside cards (cover cards 22–24). */
-    val InnerArtwork: Shape @Composable get() = LocalVibraRadii.current.innerArtworkShape
-
-    /** Song row container (radius 24). */
-    val Row: Shape @Composable get() = LocalVibraRowShapes.current?.container ?: LocalVibraRadii.current.rowShapes.container
-
-    /** Song row thumbnail: the row radius minus its 8 dp inset. */
-    val RowThumbnail: Shape @Composable get() = LocalVibraRowShapes.current?.thumbnail ?: LocalVibraRadii.current.rowShapes.thumbnail
-
-    /** Album hero cover. */
-    val AlbumCover: Shape @Composable get() = LocalVibraRadii.current.albumCoverShape
-
-    /** Bottom sheets / list containers ("Rectangle 18" with top corners 32). */
-    val SheetTop: Shape @Composable get() = LocalVibraRadii.current.sheetShape
-
-    /** Dock pills are full stadiums. */
-    val Pill: Shape = CircleShape
-
-    /** Centred dialogs (same radius as Material's AlertDialog, so both families match). */
-    val Dialog: Shape @Composable get() = LocalVibraRadii.current.cardShape
-
-    /** Anchored dropdown menus. */
-    val Menu: Shape @Composable get() = LocalVibraRadii.current.menuShape
-
-    /** Groups of rows inside a sheet (action menus, pickers). */
-    val SheetGroup: Shape @Composable get() = LocalVibraRadii.current.cardShape
-
-    // ── M3 Expressive shape set (Figma "Shape Set" instances) ──────────────────────
-    // MaterialShapes.toShape() is composable (it caches the outline per composition).
-
-    /** "For you" genre covers and favourites artwork. */
-    val Cookie9: Shape @Composable get() = MaterialShapes.Cookie9Sided.toShape()
-
-    /** Playlist hero cover (soft pentagon). */
-    val Pentagon: Shape @Composable get() = MaterialShapes.Pentagon.toShape()
-
-    /** Profile picture frame (flower). */
-    val Flower: Shape @Composable get() = MaterialShapes.Flower.toShape()
-
-    /** Playlist card artwork (soft burst). */
-    val SoftBurst: Shape @Composable get() = MaterialShapes.SoftBurst.toShape()
-
-    /** "For you" large cover blob. */
-    val Sunny: Shape @Composable get() = MaterialShapes.Sunny.toShape()
 }

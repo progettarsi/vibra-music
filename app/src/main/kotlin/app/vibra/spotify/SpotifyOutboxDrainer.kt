@@ -11,7 +11,6 @@ import app.vibra.spotify.db.SpotifyPlaylistOutbox
 import app.vibra.spotify.db.SpotifyRemoteState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.spotify.Spotify
 import moe.rukamori.archivetune.spotify.SpotifyHashProvider
@@ -30,8 +29,11 @@ data class SpotifyOutboxDrainResult(
     val completedLibrary: Int = 0,
     val completedPlaylist: Int = 0,
     val remainingPending: Int = 0,
+    val blockedCount: Int = 0,
+    val failedCount: Int = 0,
     val rateLimitedUntilMs: Long = 0L,
     val sessionExpired: Boolean = false,
+    val lastError: String? = null,
     val capabilities: SpotifyWriteCapabilities = SpotifyWriteCapabilities(),
 )
 
@@ -82,25 +84,41 @@ internal const val MOVE_BEFORE_PREFIX = "before:"
  * Guarantees:
  * - CAS [revision] verification before marking any outbox row complete.
  * - Idempotent `attempt` UUID check before `CREATE` to guarantee zero duplicate Spotify playlists on crash recovery.
- * - Batched library writes (up to 40 URIs/call) & batched consecutive playlist `ACTION_ADD` writes (up to 100 URIs/call).
- * - Fresh `snapshot_id` propagation across playlist mutations and accurate anchor-based `ACTION_MOVE`.
+ * - Batched library writes (up to 40 URIs/call) & batched consecutive playlist `ACTION_ADD` writes.
+ * - Zero silent drops: unmatched tracks are marked `blocked = true` (never silently completed), transient
+ *   errors schedule exponential backoff retry, and 400/409 stale `snapshot_id` conflicts refresh once and retry.
+ * - Per-page `authenticatedCall` inside [fetchRemoteSnapshot] so a mid-pagination 401 refresh never duplicates items.
  */
-class SpotifyOutboxDrainer(
-    private val database: MusicDatabase,
+class SpotifyOutboxDrainer internal constructor(
+    private val store: SpotifySyncStore,
     private val transport: SpotifyTransport,
     private val authenticatedCall: suspend (suspend () -> Unit) -> Unit = { it() },
     private val now: () -> Long = System::currentTimeMillis,
     private val searchPacingMs: Long = DEFAULT_SEARCH_PACING_MS,
 ) {
-    private val dao get() = database.spotifySync
+    constructor(
+        database: MusicDatabase,
+        transport: SpotifyTransport,
+        authenticatedCall: suspend (suspend () -> Unit) -> Unit = { it() },
+        now: () -> Long = System::currentTimeMillis,
+        searchPacingMs: Long = DEFAULT_SEARCH_PACING_MS,
+    ) : this(
+        store = RoomSpotifySyncStore(database),
+        transport = transport,
+        authenticatedCall = authenticatedCall,
+        now = now,
+        searchPacingMs = searchPacingMs,
+    )
 
     suspend fun drain(accountId: String): SpotifyOutboxDrainResult {
         var completedLibrary = 0
         var completedPlaylist = 0
+        var failedCount = 0
+        var lastError: String? = null
         var capabilities = SpotifyWriteCapabilities()
 
         // 1. Drain unordered library outbox (likes, albums, artists) in small chunks so partial progress commits before any 429.
-        val pendingLibrary = dao.pendingLibraryOutbox(accountId).filter { (it.nextAttemptAt ?: 0L) <= now() }
+        val pendingLibrary = store.pendingLibraryOutbox(accountId).filter { (it.nextAttemptAt ?: 0L) <= now() }
 
         for (pendingChunk in pendingLibrary.chunked(MAX_RESOLVE_BATCH)) {
             val resolvedBatch = mutableListOf<Pair<SpotifyLibraryOutbox, String>>()
@@ -121,11 +139,14 @@ class SpotifyOutboxDrainer(
                             hitSessionExpired = true
                             break
                         }
+                        failedCount++
+                        lastError = describeError(e)
                         scheduleLibraryRetry(row, e)
                         continue
                     }
 
                 if (remoteId == null) {
+                    Timber.w("Spotify library outbox blocked: could not resolve remote ID for kind=%s", row.kind)
                     markLibraryRowBlocked(row)
                     continue
                 }
@@ -145,37 +166,43 @@ class SpotifyOutboxDrainer(
 
                     if (failure is CancellationException) throw failure
                     if (failure is SpotifyRateLimitedException) {
-                        return SpotifyOutboxDrainResult(
+                        return buildResult(
+                            accountId = accountId,
                             completedLibrary = completedLibrary,
                             completedPlaylist = completedPlaylist,
-                            remainingPending = countPending(accountId),
+                            failedCount = failedCount,
                             rateLimitedUntilMs = now() + failure.retryAfterSeconds * 1000L,
+                            lastError = "rate_limited_${failure.retryAfterSeconds}s",
                             capabilities = capabilities,
                         )
                     }
                     if ((failure as? Spotify.SpotifyException)?.statusCode == 401) {
-                        return SpotifyOutboxDrainResult(
+                        return buildResult(
+                            accountId = accountId,
                             completedLibrary = completedLibrary,
                             completedPlaylist = completedPlaylist,
-                            remainingPending = countPending(accountId),
+                            failedCount = failedCount,
                             sessionExpired = true,
+                            lastError = "session_expired",
                             capabilities = capabilities,
                         )
                     }
                     if ((failure as? Spotify.SpotifyException)?.statusCode == 403) {
                         capabilities = capabilities.copy(libraryWrite = false)
+                        lastError = "library_write_forbidden_403"
+                        Timber.w("Spotify library write returned 403; degrading libraryWrite capability")
                         chunk.forEach { (row, _) -> markLibraryRowBlocked(row) }
                         continue
                     }
 
                     if (failure == null) {
                         val completedTime = now()
-                        database.withTransaction {
+                        store.withTransaction {
                             for ((row, uri) in chunk) {
-                                val latest = dao.libraryOutboxRow(row.accountId, row.kind, row.localId)
+                                val latest = libraryOutboxRow(row.accountId, row.kind, row.localId)
                                 if (latest?.revision == row.revision) {
                                     val remoteId = uri.substringAfterLast(":")
-                                    dao.upsertLibraryOutbox(
+                                    upsertLibraryOutbox(
                                         latest.copy(
                                             remoteId = remoteId,
                                             completedAt = completedTime,
@@ -184,7 +211,7 @@ class SpotifyOutboxDrainer(
                                         ),
                                     )
                                     if (latest.desired) {
-                                        dao.upsertRemoteState(
+                                        upsertRemoteState(
                                             SpotifyRemoteState(
                                                 accountId = accountId,
                                                 kind = latest.kind,
@@ -197,40 +224,46 @@ class SpotifyOutboxDrainer(
                                             ),
                                         )
                                     } else {
-                                        dao.deleteRemoteState(accountId, latest.kind, "", remoteId)
+                                        deleteRemoteState(accountId, latest.kind, "", remoteId)
                                     }
                                     completedLibrary++
                                 }
                             }
                         }
                     } else {
+                        failedCount += chunk.size
+                        lastError = describeError(failure)
                         chunk.forEach { (row, _) -> scheduleLibraryRetry(row, failure) }
                     }
                 }
             }
 
             if (hitSessionExpired) {
-                return SpotifyOutboxDrainResult(
+                return buildResult(
+                    accountId = accountId,
                     completedLibrary = completedLibrary,
                     completedPlaylist = completedPlaylist,
-                    remainingPending = countPending(accountId),
+                    failedCount = failedCount,
                     sessionExpired = true,
+                    lastError = "session_expired",
                     capabilities = capabilities,
                 )
             }
             if (hitRateLimit != null) {
-                return SpotifyOutboxDrainResult(
+                return buildResult(
+                    accountId = accountId,
                     completedLibrary = completedLibrary,
                     completedPlaylist = completedPlaylist,
-                    remainingPending = countPending(accountId),
+                    failedCount = failedCount,
                     rateLimitedUntilMs = now() + hitRateLimit.retryAfterSeconds * 1000L,
+                    lastError = "rate_limited_${hitRateLimit.retryAfterSeconds}s",
                     capabilities = capabilities,
                 )
             }
         }
 
-        // 2. Drain strictly ordered FIFO playlist outbox per playlist (batching consecutive ADDs up to 100 URIs).
-        val allPlaylistEdits = dao.pendingPlaylistOutbox(accountId)
+        // 2. Drain strictly ordered FIFO playlist outbox per playlist (batching consecutive ADDs).
+        val allPlaylistEdits = store.pendingPlaylistOutbox(accountId)
         val byPlaylist = allPlaylistEdits.groupBy { it.localPlaylistId }
 
         for ((localPlaylistId, queue) in byPlaylist) {
@@ -250,44 +283,54 @@ class SpotifyOutboxDrainer(
                         addRun += candidate
                         j++
                     }
-                    val batchOk =
+                    val batchOutcome =
                         try {
-                            val newSnapshot = processPlaylistAddBatch(accountId, localPlaylistId, addRun)
-                            // Invalidate cached item list since newly added tracks don't yet have GQL uids; keep fresh snapshotId.
-                            cachedRemoteSnapshot =
-                                if (newSnapshot != null) null else null
-                            completedPlaylist += addRun.size
-                            true
+                            val addBatchResult = processPlaylistAddBatch(accountId, localPlaylistId, addRun)
+                            // Invalidate cached item list since newly added tracks don't yet have GQL uids.
+                            cachedRemoteSnapshot = null
+                            completedPlaylist += addBatchResult.completedCount
+                            failedCount += addBatchResult.failedCount
+                            addBatchResult.lastError?.let { lastError = it }
+                            addBatchResult.canAdvanceQueue
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: SpotifyRateLimitedException) {
-                            return SpotifyOutboxDrainResult(
+                            return buildResult(
+                                accountId = accountId,
                                 completedLibrary = completedLibrary,
                                 completedPlaylist = completedPlaylist,
-                                remainingPending = countPending(accountId),
+                                failedCount = failedCount,
                                 rateLimitedUntilMs = now() + e.retryAfterSeconds * 1000L,
+                                lastError = "rate_limited_${e.retryAfterSeconds}s",
                                 capabilities = capabilities,
                             )
                         } catch (e: Exception) {
                             val status = (e as? Spotify.SpotifyException)?.statusCode
                             if (status == 401) {
-                                return SpotifyOutboxDrainResult(
+                                return buildResult(
+                                    accountId = accountId,
                                     completedLibrary = completedLibrary,
                                     completedPlaylist = completedPlaylist,
-                                    remainingPending = countPending(accountId),
+                                    failedCount = failedCount,
                                     sessionExpired = true,
+                                    lastError = "session_expired",
                                     capabilities = capabilities,
                                 )
                             }
                             if (status == 403) {
                                 capabilities = capabilities.copy(playlistEdit = false)
+                                lastError = "playlist_edit_forbidden_403"
+                                Timber.w("Spotify playlist ADD returned 403; marking playlist read-only/blocked")
+                                markPlaylistLinkReadOnlyIfNeeded(accountId, localPlaylistId)
                                 addRun.forEach { markPlaylistEditBlocked(it) }
                             } else {
+                                failedCount += addRun.size
+                                lastError = describeError(e)
                                 addRun.forEach { schedulePlaylistRetry(it, e) }
                             }
                             false
                         }
-                    if (!batchOk) break
+                    if (!batchOutcome) break
                     idx = j
                     continue
                 }
@@ -304,21 +347,25 @@ class SpotifyOutboxDrainer(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: SpotifyRateLimitedException) {
-                        return SpotifyOutboxDrainResult(
+                        return buildResult(
+                            accountId = accountId,
                             completedLibrary = completedLibrary,
                             completedPlaylist = completedPlaylist,
-                            remainingPending = countPending(accountId),
+                            failedCount = failedCount,
                             rateLimitedUntilMs = now() + e.retryAfterSeconds * 1000L,
+                            lastError = "rate_limited_${e.retryAfterSeconds}s",
                             capabilities = capabilities,
                         )
                     } catch (e: Exception) {
                         val status = (e as? Spotify.SpotifyException)?.statusCode
                         if (status == 401) {
-                            return SpotifyOutboxDrainResult(
+                            return buildResult(
+                                accountId = accountId,
                                 completedLibrary = completedLibrary,
                                 completedPlaylist = completedPlaylist,
-                                remainingPending = countPending(accountId),
+                                failedCount = failedCount,
                                 sessionExpired = true,
+                                lastError = "session_expired",
                                 capabilities = capabilities,
                             )
                         }
@@ -329,9 +376,19 @@ class SpotifyOutboxDrainer(
                                 } else {
                                     capabilities.copy(playlistEdit = false)
                                 }
+                            lastError = "playlist_${head.action}_forbidden_403"
+                            Timber.w("Spotify playlist %s returned 403; blocking outbox row", head.action)
+                            if (head.action != SpotifyPlaylistOutbox.ACTION_CREATE &&
+                                head.action != SpotifyPlaylistOutbox.ACTION_UNFOLLOW &&
+                                head.action != SpotifyPlaylistOutbox.ACTION_DELETE
+                            ) {
+                                markPlaylistLinkReadOnlyIfNeeded(accountId, localPlaylistId)
+                            }
                             markPlaylistEditBlocked(head)
                             break
                         }
+                        failedCount++
+                        lastError = describeError(e)
                         schedulePlaylistRetry(head, e)
                         break
                     }
@@ -344,16 +401,40 @@ class SpotifyOutboxDrainer(
             }
         }
 
-        dao.pruneCompletedLibraryOutbox(now() - COMPLETED_RETENTION_MS)
-        dao.pruneCompletedPlaylistOutbox(now() - COMPLETED_RETENTION_MS)
+        store.pruneCompletedLibraryOutbox(now() - COMPLETED_RETENTION_MS)
+        store.pruneCompletedPlaylistOutbox(now() - COMPLETED_RETENTION_MS)
 
-        return SpotifyOutboxDrainResult(
+        return buildResult(
+            accountId = accountId,
             completedLibrary = completedLibrary,
             completedPlaylist = completedPlaylist,
-            remainingPending = countPending(accountId),
+            failedCount = failedCount,
+            lastError = lastError,
             capabilities = capabilities,
         )
     }
+
+    private suspend fun buildResult(
+        accountId: String,
+        completedLibrary: Int,
+        completedPlaylist: Int,
+        failedCount: Int,
+        rateLimitedUntilMs: Long = 0L,
+        sessionExpired: Boolean = false,
+        lastError: String? = null,
+        capabilities: SpotifyWriteCapabilities,
+    ): SpotifyOutboxDrainResult =
+        SpotifyOutboxDrainResult(
+            completedLibrary = completedLibrary,
+            completedPlaylist = completedPlaylist,
+            remainingPending = countPending(accountId),
+            blockedCount = countBlocked(accountId),
+            failedCount = failedCount,
+            rateLimitedUntilMs = rateLimitedUntilMs,
+            sessionExpired = sessionExpired,
+            lastError = lastError,
+            capabilities = capabilities,
+        )
 
     private data class RemotePlaylistSnapshot(
         val playlistId: String,
@@ -361,39 +442,66 @@ class SpotifyOutboxDrainer(
         val items: MutableList<Spotify.PlaylistItemRef>,
     )
 
+    private data class AddBatchOutcome(
+        val completedCount: Int,
+        val failedCount: Int,
+        val canAdvanceQueue: Boolean,
+        val lastError: String? = null,
+    )
+
     private suspend fun processPlaylistAddBatch(
         accountId: String,
         localPlaylistId: String,
         batch: List<SpotifyPlaylistOutbox>,
-    ): String? {
-        val link = dao.playlistLinkByLocalId(accountId, localPlaylistId)
+    ): AddBatchOutcome {
+        val link = store.playlistLinkByLocalId(accountId, localPlaylistId)
         val remotePlaylistId = batch.firstNotNullOfOrNull { it.spotifyPlaylistId } ?: link?.spotifyPlaylistId
         if (remotePlaylistId.isNullOrBlank() || (link != null && !link.writable)) {
+            Timber.w("Spotify playlist ADD blocked: playlist missing link or read-only")
             batch.forEach { markPlaylistEditBlocked(it) }
-            return null
+            return AddBatchOutcome(
+                completedCount = 0,
+                failedCount = 0,
+                canAdvanceQueue = false,
+                lastError = if (link != null && !link.writable) "playlist_read_only" else "playlist_unlinked",
+            )
         }
 
         val uris = mutableListOf<String>()
-        val validEdits = mutableListOf<SpotifyPlaylistOutbox>()
+        val resolvedEdits = mutableListOf<SpotifyPlaylistOutbox>()
+        val unmatchedEdits = mutableListOf<SpotifyPlaylistOutbox>()
         var hitRateLimit: SpotifyRateLimitedException? = null
+        var transientFailure: Throwable? = null
+        var failedRow: SpotifyPlaylistOutbox? = null
+
         for (row in batch) {
-            val fresh = dao.playlistOutboxById(row.id) ?: continue
+            val fresh = store.playlistOutboxById(row.id) ?: continue
             if (fresh.completedAt != null || fresh.blocked) continue
             val songId = fresh.songId
-            if (songId == null) {
-                validEdits += fresh
+            if (songId.isNullOrBlank()) {
+                unmatchedEdits += fresh
                 continue
             }
             val remoteTrackId =
                 try {
                     resolveSpotifyTrackId(accountId, songId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: SpotifyRateLimitedException) {
                     hitRateLimit = e
                     break
+                } catch (e: Exception) {
+                    if ((e as? Spotify.SpotifyException)?.statusCode == 401) throw e
+                    transientFailure = e
+                    failedRow = fresh
+                    break
                 }
-            validEdits += fresh
             if (remoteTrackId != null) {
                 uris += "spotify:track:$remoteTrackId"
+                resolvedEdits += fresh
+            } else {
+                Timber.w("Spotify playlist ADD blocked: track could not be matched cleanly on Spotify")
+                unmatchedEdits += fresh
             }
         }
 
@@ -404,22 +512,43 @@ class SpotifyOutboxDrainer(
             }
         }
 
-        if (validEdits.isNotEmpty()) {
+        if (resolvedEdits.isNotEmpty() || unmatchedEdits.isNotEmpty()) {
             val ts = now()
-            database.withTransaction {
-                for (edit in validEdits) {
-                    val latest = dao.playlistOutboxById(edit.id) ?: continue
+            store.withTransaction {
+                for (edit in resolvedEdits) {
+                    val latest = playlistOutboxById(edit.id) ?: continue
                     if (latest.revision == edit.revision) {
-                        dao.updatePlaylistOutbox(latest.copy(completedAt = ts, nextAttemptAt = null, blocked = false))
+                        updatePlaylistOutbox(latest.copy(completedAt = ts, nextAttemptAt = null, blocked = false))
+                    }
+                }
+                for (edit in unmatchedEdits) {
+                    val latest = playlistOutboxById(edit.id) ?: continue
+                    if (latest.revision == edit.revision) {
+                        updatePlaylistOutbox(latest.copy(blocked = true, nextAttemptAt = null))
                     }
                 }
                 if (!updatedSnapshot.isNullOrBlank() && link != null) {
-                    dao.upsertPlaylistLink(link.copy(snapshotId = updatedSnapshot, updatedAt = ts))
+                    upsertPlaylistLink(link.copy(snapshotId = updatedSnapshot, updatedAt = ts))
                 }
             }
         }
+
         if (hitRateLimit != null) throw hitRateLimit
-        return updatedSnapshot
+        if (transientFailure != null && failedRow != null) {
+            schedulePlaylistRetry(failedRow, transientFailure)
+            return AddBatchOutcome(
+                completedCount = resolvedEdits.size,
+                failedCount = 1,
+                canAdvanceQueue = false,
+                lastError = describeError(transientFailure),
+            )
+        }
+        return AddBatchOutcome(
+            completedCount = resolvedEdits.size,
+            failedCount = 0,
+            canAdvanceQueue = true,
+            lastError = if (unmatchedEdits.isNotEmpty()) "unmatched_outbound_track" else null,
+        )
     }
 
     private suspend fun processPlaylistEdit(
@@ -429,20 +558,20 @@ class SpotifyOutboxDrainer(
         cachedSnapshot: RemotePlaylistSnapshot?,
         onSnapshotUpdated: (RemotePlaylistSnapshot?) -> Unit,
     ): Boolean {
-        val current = dao.playlistOutboxById(edit.id) ?: return true
+        val current = store.playlistOutboxById(edit.id) ?: return true
         if (current.completedAt != null || current.blocked) return true
 
         if (current.action == SpotifyPlaylistOutbox.ACTION_CREATE) {
             val targetName =
                 current.value?.takeIf { it.isNotBlank() }
-                    ?: database.getPlaylistById(localPlaylistId)?.playlist?.name
+                    ?: store.getPlaylistById(localPlaylistId)?.playlist?.name
                     ?: "vibra"
             val marker = current.attempt ?: "vibra-create:${UUID.randomUUID()}"
             if (current.attempt == null) {
-                database.withTransaction {
-                    val fresh = dao.playlistOutboxById(current.id) ?: return@withTransaction
+                store.withTransaction {
+                    val fresh = playlistOutboxById(current.id) ?: return@withTransaction
                     if (fresh.completedAt == null && fresh.attempt == null) {
-                        dao.updatePlaylistOutbox(fresh.copy(attempt = marker))
+                        updatePlaylistOutbox(fresh.copy(attempt = marker))
                     }
                 }
             } else {
@@ -469,7 +598,7 @@ class SpotifyOutboxDrainer(
             return true
         }
 
-        val link = dao.playlistLinkByLocalId(accountId, localPlaylistId)
+        val link = store.playlistLinkByLocalId(accountId, localPlaylistId)
         val remotePlaylistId = current.spotifyPlaylistId ?: link?.spotifyPlaylistId
         if (remotePlaylistId.isNullOrBlank()) {
             markPlaylistEditBlocked(current)
@@ -483,13 +612,13 @@ class SpotifyOutboxDrainer(
                 authenticatedCall {
                     transport.unfollowPlaylist(remotePlaylistId).getOrThrow()
                 }
-                database.withTransaction {
-                    val latest = dao.playlistOutboxById(current.id)
+                store.withTransaction {
+                    val latest = playlistOutboxById(current.id)
                     if (latest?.revision == current.revision) {
-                        dao.updatePlaylistOutbox(latest.copy(completedAt = now(), nextAttemptAt = null, blocked = false))
+                        updatePlaylistOutbox(latest.copy(completedAt = now(), nextAttemptAt = null, blocked = false))
                     }
-                    dao.deletePlaylistLink(accountId, remotePlaylistId)
-                    dao.deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, remotePlaylistId)
+                    deletePlaylistLink(accountId, remotePlaylistId)
+                    deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, remotePlaylistId)
                 }
                 onSnapshotUpdated(null)
                 return true
@@ -515,18 +644,53 @@ class SpotifyOutboxDrainer(
                     markPlaylistEditBlocked(current)
                     return false
                 }
-                val snapshot =
+                // Resolve target Spotify identity BEFORE fetching snapshot so unresolvable songs are blocked, not silently dropped.
+                val hasExplicitUid = !current.remoteUid.isNullOrBlank()
+                val resolvedTrackId =
+                    if (!hasExplicitUid) {
+                        current.songId?.let { resolveSpotifyTrackId(accountId, it) }
+                    } else {
+                        current.songId?.let { runCatching { resolveSpotifyTrackId(accountId, it) }.getOrNull() }
+                    }
+                if (!hasExplicitUid && resolvedTrackId == null) {
+                    Timber.w("Spotify playlist REMOVE blocked: track could not be mapped to Spotify URI")
+                    markPlaylistEditBlocked(current)
+                    return false
+                }
+
+                var snapshot =
                     cachedSnapshot?.takeIf { it.playlistId == remotePlaylistId }
                         ?: fetchRemoteSnapshot(remotePlaylistId).also(onSnapshotUpdated)
-                val targetRef = resolveRemoveTarget(accountId, current, snapshot)
-                if (targetRef != null) {
+
+                for (snapshotAttempt in 0..1) {
+                    val targetRef = resolveRemoveTarget(current.remoteUid, resolvedTrackId, snapshot)
+                    if (targetRef == null) {
+                        // Track identity is known and is genuinely absent from Spotify playlist -> idempotent completion.
+                        completePlaylistEdit(current)
+                        return true
+                    }
+
                     val duplicateCount = snapshot.items.count { it.uri == targetRef.uri }
                     val usesGqlUidRemoval = SpotifyHashProvider.hasVerifiedHash("removeFromPlaylist") && targetRef.uid.isNotBlank()
                     var newSnapshotId: String? = null
-                    authenticatedCall {
-                        newSnapshotId =
-                            transport.removeTracksFromPlaylist(remotePlaylistId, listOf(targetRef), snapshot.snapshotId).getOrThrow()
+                    val removeError =
+                        runCatching {
+                            authenticatedCall {
+                                newSnapshotId =
+                                    transport.removeTracksFromPlaylist(remotePlaylistId, listOf(targetRef), snapshot.snapshotId).getOrThrow()
+                            }
+                        }.exceptionOrNull()
+
+                    if (removeError is CancellationException) throw removeError
+                    val status = (removeError as? Spotify.SpotifyException)?.statusCode
+                    if ((status == 400 || status == 409) && snapshotAttempt == 0) {
+                        // Stale snapshot_id conflict: refresh snapshot once and retry cleanly.
+                        Timber.w("Spotify playlist REMOVE got %d (possible stale snapshot_id); refreshing snapshot", status)
+                        snapshot = fetchRemoteSnapshot(remotePlaylistId).also(onSnapshotUpdated)
+                        continue
                     }
+                    if (removeError != null) throw removeError
+
                     if (usesGqlUidRemoval) {
                         snapshot.items.remove(targetRef)
                         if (!newSnapshotId.isNullOrBlank()) snapshot.snapshotId = newSnapshotId
@@ -542,11 +706,12 @@ class SpotifyOutboxDrainer(
                         onSnapshotUpdated(null) // Force fresh snapshot before any subsequent REMOVE/MOVE.
                     }
                     if (!newSnapshotId.isNullOrBlank() && link != null) {
-                        dao.upsertPlaylistLink(link.copy(snapshotId = newSnapshotId, updatedAt = now()))
+                        store.upsertPlaylistLink(link.copy(snapshotId = newSnapshotId, updatedAt = now()))
                     }
+                    completePlaylistEdit(current)
+                    return true
                 }
-                completePlaylistEdit(current)
-                return true
+                return false
             }
 
             SpotifyPlaylistOutbox.ACTION_MOVE -> {
@@ -554,16 +719,13 @@ class SpotifyOutboxDrainer(
                     markPlaylistEditBlocked(current)
                     return false
                 }
-                val snapshot =
-                    cachedSnapshot?.takeIf { it.playlistId == remotePlaylistId }
-                        ?: fetchRemoteSnapshot(remotePlaylistId).also(onSnapshotUpdated)
+                val hasExplicitUid = !current.remoteUid.isNullOrBlank()
                 val remoteTrackId = current.songId?.let { resolveSpotifyTrackId(accountId, it) }
-                val sourceIdx =
-                    when {
-                        !current.remoteUid.isNullOrBlank() -> snapshot.items.indexOfFirst { it.uid == current.remoteUid }
-                        remoteTrackId != null -> snapshot.items.indexOfFirst { it.uri == "spotify:track:$remoteTrackId" }
-                        else -> -1
-                    }
+                if (!hasExplicitUid && remoteTrackId == null) {
+                    Timber.w("Spotify playlist MOVE blocked: source track could not be mapped to Spotify URI")
+                    markPlaylistEditBlocked(current)
+                    return false
+                }
                 val anchorSongId =
                     current.value
                         ?.removePrefix(MOVE_AFTER_PREFIX)
@@ -571,28 +733,57 @@ class SpotifyOutboxDrainer(
                         ?.takeIf { it.isNotBlank() }
                 val anchorUri =
                     anchorSongId?.let { resolveSpotifyTrackId(accountId, it) }?.let { "spotify:track:$it" }
-                val move =
-                    computeSpotifyMove(
-                        items = snapshot.items,
-                        sourceIndex = sourceIdx,
-                        anchorSpec = current.value,
-                        anchorUri = anchorUri,
-                        toEnd = current.toEnd,
-                    )
-                if (move != null) {
+
+                var snapshot =
+                    cachedSnapshot?.takeIf { it.playlistId == remotePlaylistId }
+                        ?: fetchRemoteSnapshot(remotePlaylistId).also(onSnapshotUpdated)
+
+                for (snapshotAttempt in 0..1) {
+                    val sourceIdx =
+                        when {
+                            !current.remoteUid.isNullOrBlank() -> snapshot.items.indexOfFirst { it.uid == current.remoteUid }
+                            remoteTrackId != null -> snapshot.items.indexOfFirst { it.uri == "spotify:track:$remoteTrackId" }
+                            else -> -1
+                        }
+                    val move =
+                        computeSpotifyMove(
+                            items = snapshot.items,
+                            sourceIndex = sourceIdx,
+                            anchorSpec = current.value,
+                            anchorUri = anchorUri,
+                            toEnd = current.toEnd,
+                        )
+                    if (move == null) {
+                        completePlaylistEdit(current)
+                        return true
+                    }
+
                     val source = snapshot.items[move.sourceIndex]
                     var newSnapshotId: String? = null
-                    authenticatedCall {
-                        newSnapshotId =
-                            transport.moveItemsInPlaylist(
-                                playlistId = remotePlaylistId,
-                                uids = listOfNotNull(source.uid.ifBlank { null }),
-                                beforeUid = move.beforeUid,
-                                rangeStart = move.sourceIndex,
-                                insertBefore = move.insertBefore,
-                                snapshotId = snapshot.snapshotId,
-                            ).getOrThrow()
+                    val moveError =
+                        runCatching {
+                            authenticatedCall {
+                                newSnapshotId =
+                                    transport.moveItemsInPlaylist(
+                                        playlistId = remotePlaylistId,
+                                        uids = listOfNotNull(source.uid.ifBlank { null }),
+                                        beforeUid = move.beforeUid,
+                                        rangeStart = move.sourceIndex,
+                                        insertBefore = move.insertBefore,
+                                        snapshotId = snapshot.snapshotId,
+                                    ).getOrThrow()
+                            }
+                        }.exceptionOrNull()
+
+                    if (moveError is CancellationException) throw moveError
+                    val status = (moveError as? Spotify.SpotifyException)?.statusCode
+                    if ((status == 400 || status == 409) && snapshotAttempt == 0) {
+                        Timber.w("Spotify playlist MOVE got %d (possible stale snapshot_id); refreshing snapshot", status)
+                        snapshot = fetchRemoteSnapshot(remotePlaylistId).also(onSnapshotUpdated)
+                        continue
                     }
+                    if (moveError != null) throw moveError
+
                     snapshot.items.removeAt(move.sourceIndex)
                     val adjustedIdx =
                         (if (move.insertBefore > move.sourceIndex) move.insertBefore - 1 else move.insertBefore)
@@ -601,18 +792,29 @@ class SpotifyOutboxDrainer(
                     if (!newSnapshotId.isNullOrBlank()) {
                         snapshot.snapshotId = newSnapshotId
                         if (link != null) {
-                            dao.upsertPlaylistLink(link.copy(snapshotId = newSnapshotId, updatedAt = now()))
+                            store.upsertPlaylistLink(link.copy(snapshotId = newSnapshotId, updatedAt = now()))
                         }
                     }
+                    completePlaylistEdit(current)
+                    return true
                 }
-                completePlaylistEdit(current)
-                return true
+                return false
             }
 
             else -> {
                 markPlaylistEditBlocked(current)
                 return false
             }
+        }
+    }
+
+    private suspend fun markPlaylistLinkReadOnlyIfNeeded(
+        accountId: String,
+        localPlaylistId: String,
+    ) {
+        val link = store.playlistLinkByLocalId(accountId, localPlaylistId) ?: return
+        if (link.writable) {
+            store.upsertPlaylistLink(link.copy(writable = false, updatedAt = now()))
         }
     }
 
@@ -624,8 +826,8 @@ class SpotifyOutboxDrainer(
         snapshotId: String? = null,
     ) {
         val ts = now()
-        database.withTransaction {
-            dao.upsertPlaylistLink(
+        store.withTransaction {
+            upsertPlaylistLink(
                 SpotifyPlaylistLink(
                     accountId = accountId,
                     spotifyPlaylistId = remotePlaylistId,
@@ -639,9 +841,9 @@ class SpotifyOutboxDrainer(
                     updatedAt = ts,
                 ),
             )
-            dao.pendingPlaylistOutboxForPlaylist(accountId, localPlaylistId).forEach { pending ->
+            pendingPlaylistOutboxForPlaylist(accountId, localPlaylistId).forEach { pending ->
                 if (pending.id == edit.id) {
-                    dao.updatePlaylistOutbox(
+                    updatePlaylistOutbox(
                         pending.copy(
                             spotifyPlaylistId = remotePlaylistId,
                             completedAt = ts,
@@ -651,7 +853,7 @@ class SpotifyOutboxDrainer(
                         ),
                     )
                 } else if (pending.spotifyPlaylistId == null) {
-                    dao.updatePlaylistOutbox(pending.copy(spotifyPlaylistId = remotePlaylistId))
+                    updatePlaylistOutbox(pending.copy(spotifyPlaylistId = remotePlaylistId))
                 }
             }
         }
@@ -659,38 +861,45 @@ class SpotifyOutboxDrainer(
 
     private suspend fun fetchRemoteSnapshot(playlistId: String): RemotePlaylistSnapshot {
         var metaSnapshot: String? = null
-        val refs = mutableListOf<Spotify.PlaylistItemRef>()
         authenticatedCall {
             metaSnapshot = transport.playlist(playlistId).getOrNull()?.snapshotId
-            var offset = 0
-            val limit = 50
-            while (true) {
+        }
+        val refs = mutableListOf<Spotify.PlaylistItemRef>()
+        var offset = 0
+        val limit = 100
+        while (true) {
+            var pageItems: List<Spotify.PlaylistItemRef> = emptyList()
+            var step = 0
+            var total = 0
+            authenticatedCall {
                 val page = transport.playlistTracks(playlistId, limit = limit, offset = offset).getOrThrow()
-                val step = page.rawCount.coerceAtLeast(page.items.size)
-                if (step <= 0) break
-                for (item in page.items) {
-                    val track = item.track ?: continue
-                    if (track.isLocal || track.id.isBlank()) continue
-                    refs += Spotify.PlaylistItemRef(uri = "spotify:track:${track.id}", uid = item.uid.orEmpty())
-                }
-                offset += step
-                if (page.total > 0 && offset >= page.total) break
+                step = page.rawCount.coerceAtLeast(page.items.size)
+                total = page.total
+                pageItems =
+                    page.items.mapNotNull { item ->
+                        val track = item.track ?: return@mapNotNull null
+                        if (track.isLocal || track.id.isBlank()) return@mapNotNull null
+                        Spotify.PlaylistItemRef(uri = "spotify:track:${track.id}", uid = item.uid.orEmpty())
+                    }
             }
+            if (step <= 0) break
+            refs += pageItems
+            offset += step
+            if (total > 0 && offset >= total) break
         }
         return RemotePlaylistSnapshot(playlistId = playlistId, snapshotId = metaSnapshot, items = refs)
     }
 
-    private suspend fun resolveRemoveTarget(
-        accountId: String,
-        edit: SpotifyPlaylistOutbox,
+    private fun resolveRemoveTarget(
+        remoteUid: String?,
+        resolvedTrackId: String?,
         snapshot: RemotePlaylistSnapshot,
     ): Spotify.PlaylistItemRef? {
-        if (!edit.remoteUid.isNullOrBlank()) {
-            snapshot.items.firstOrNull { it.uid == edit.remoteUid }?.let { return it }
+        if (!remoteUid.isNullOrBlank()) {
+            snapshot.items.firstOrNull { it.uid == remoteUid }?.let { return it }
         }
-        val songId = edit.songId ?: return null
-        val remoteTrackId = resolveSpotifyTrackId(accountId, songId) ?: return null
-        return snapshot.items.firstOrNull { it.uri == "spotify:track:$remoteTrackId" }
+        if (resolvedTrackId.isNullOrBlank()) return null
+        return snapshot.items.firstOrNull { it.uri == "spotify:track:$resolvedTrackId" }
     }
 
     private suspend fun resolveRemoteIdForLibraryRow(
@@ -705,12 +914,12 @@ class SpotifyOutboxDrainer(
         }
 
     private suspend fun resolveSpotifyTrackId(accountId: String, localSongId: String): String? {
-        dao.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, localSongId)?.remoteId?.let { return it }
-        dao.matchByLocal(SpotifyMatchCache.KIND_TRACK, localSongId)?.sourceId?.let { return it }
-        val song = database.song(localSongId).first() ?: return null
-        val title = song.song.title
-        val artist = song.artists.joinToString(" ") { it.name }
-        val query = listOf(song.artists.firstOrNull()?.name.orEmpty(), title).filter { it.isNotBlank() }.joinToString(" ")
+        store.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, localSongId)?.remoteId?.let { return it }
+        store.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, localSongId)?.remoteId?.let { return it }
+        store.matchByLocal(SpotifyMatchCache.KIND_TRACK, localSongId)?.sourceId?.let { return it }
+        val song = store.getSongLookupInfo(localSongId) ?: return null
+        val primaryArtist = song.artists.firstOrNull().orEmpty()
+        val query = listOf(primaryArtist, song.title).filter { it.isNotBlank() }.joinToString(" ")
         if (query.isBlank()) return null
 
         var matchedId: String? = null
@@ -720,16 +929,18 @@ class SpotifyOutboxDrainer(
             val result = transport.search(query = query, types = listOf("track"), limit = 10).getOrThrow()
             val match =
                 SpotifyLibraryFusion.findSpotifyTrackMatch(
-                    localTitle = title,
-                    localArtist = artist,
-                    localDurationSec = song.song.duration.takeIf { it > 0 },
+                    localTitle = song.title,
+                    localArtist = song.artists.joinToString(" "),
+                    localDurationSec = song.durationSec,
                     candidates = result.tracks?.items.orEmpty(),
+                    localArtists = song.artists,
+                    localAlbum = song.albumTitle,
                 )
             matchedId = match?.id
             matchedScore = match?.confidence ?: 0.0
         }
         if (matchedId != null) {
-            dao.upsertMatch(
+            store.upsertMatch(
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_TRACK,
                     sourceId = matchedId!!,
@@ -744,12 +955,10 @@ class SpotifyOutboxDrainer(
     }
 
     private suspend fun resolveSpotifyAlbumId(accountId: String, localAlbumId: String): String? {
-        dao.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ALBUM, localAlbumId)?.remoteId?.let { return it }
-        dao.matchByLocal(SpotifyMatchCache.KIND_ALBUM, localAlbumId)?.sourceId?.let { return it }
-        val albumWithSongs = database.albumWithSongs(localAlbumId).first() ?: return null
-        val title = albumWithSongs.album.title
-        val artist = albumWithSongs.artists.firstOrNull()?.name.orEmpty()
-        val query = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ")
+        store.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ALBUM, localAlbumId)?.remoteId?.let { return it }
+        store.matchByLocal(SpotifyMatchCache.KIND_ALBUM, localAlbumId)?.sourceId?.let { return it }
+        val album = store.albumLookupInfo(localAlbumId) ?: return null
+        val query = listOf(album.primaryArtist, album.title).filter { it.isNotBlank() }.joinToString(" ")
         if (query.isBlank()) return null
 
         var matchedId: String? = null
@@ -758,16 +967,16 @@ class SpotifyOutboxDrainer(
             val result = transport.search(query = query, types = listOf("album"), limit = 10).getOrThrow()
             val match =
                 SpotifyLibraryFusion.findSpotifyAlbumMatch(
-                    localTitle = title,
-                    localArtist = artist,
-                    localYear = albumWithSongs.album.year,
+                    localTitle = album.title,
+                    localArtist = album.primaryArtist,
+                    localYear = album.year,
                     candidates = result.albums?.items.orEmpty(),
                 )
             matchedId = match?.id
             matchedScore = match?.confidence ?: 0.0
         }
         if (matchedId != null) {
-            dao.upsertMatch(
+            store.upsertMatch(
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_ALBUM,
                     sourceId = matchedId!!,
@@ -782,25 +991,24 @@ class SpotifyOutboxDrainer(
     }
 
     private suspend fun resolveSpotifyArtistId(accountId: String, localArtistId: String): String? {
-        dao.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ARTIST, localArtistId)?.remoteId?.let { return it }
-        dao.matchByLocal(SpotifyMatchCache.KIND_ARTIST, localArtistId)?.sourceId?.let { return it }
-        val artist = database.artist(localArtistId).first()?.artist ?: return null
-        if (artist.name.isBlank()) return null
+        store.remoteStateByLocalId(accountId, SpotifyRemoteState.KIND_ARTIST, localArtistId)?.remoteId?.let { return it }
+        store.matchByLocal(SpotifyMatchCache.KIND_ARTIST, localArtistId)?.sourceId?.let { return it }
+        val name = store.artistName(localArtistId)?.takeIf { it.isNotBlank() } ?: return null
 
         var matchedId: String? = null
         var matchedScore = 0.0
         authenticatedCall {
-            val result = transport.search(query = artist.name, types = listOf("artist"), limit = 10).getOrThrow()
+            val result = transport.search(query = name, types = listOf("artist"), limit = 10).getOrThrow()
             val match =
                 SpotifyLibraryFusion.findSpotifyArtistMatch(
-                    localName = artist.name,
+                    localName = name,
                     candidates = result.artists?.items.orEmpty(),
                 )
             matchedId = match?.id
             matchedScore = match?.confidence ?: 0.0
         }
         if (matchedId != null) {
-            dao.upsertMatch(
+            store.upsertMatch(
                 SpotifyMatchCache(
                     sourceKind = SpotifyMatchCache.KIND_ARTIST,
                     sourceId = matchedId!!,
@@ -816,28 +1024,28 @@ class SpotifyOutboxDrainer(
 
     private suspend fun completePlaylistEdit(edit: SpotifyPlaylistOutbox) {
         val ts = now()
-        database.withTransaction {
-            val latest = dao.playlistOutboxById(edit.id) ?: return@withTransaction
+        store.withTransaction {
+            val latest = playlistOutboxById(edit.id) ?: return@withTransaction
             if (latest.revision == edit.revision) {
-                dao.updatePlaylistOutbox(latest.copy(completedAt = ts, nextAttemptAt = null, blocked = false))
+                updatePlaylistOutbox(latest.copy(completedAt = ts, nextAttemptAt = null, blocked = false))
             }
         }
     }
 
     private suspend fun markLibraryRowBlocked(row: SpotifyLibraryOutbox) {
-        database.withTransaction {
-            val latest = dao.libraryOutboxRow(row.accountId, row.kind, row.localId)
+        store.withTransaction {
+            val latest = libraryOutboxRow(row.accountId, row.kind, row.localId)
             if (latest?.revision == row.revision) {
-                dao.upsertLibraryOutbox(latest.copy(blocked = true, nextAttemptAt = null))
+                upsertLibraryOutbox(latest.copy(blocked = true, nextAttemptAt = null))
             }
         }
     }
 
     private suspend fun markPlaylistEditBlocked(edit: SpotifyPlaylistOutbox) {
-        database.withTransaction {
-            val latest = dao.playlistOutboxById(edit.id) ?: return@withTransaction
+        store.withTransaction {
+            val latest = playlistOutboxById(edit.id) ?: return@withTransaction
             if (latest.revision == edit.revision) {
-                dao.updatePlaylistOutbox(latest.copy(blocked = true, nextAttemptAt = null))
+                updatePlaylistOutbox(latest.copy(blocked = true, nextAttemptAt = null))
             }
         }
     }
@@ -846,11 +1054,11 @@ class SpotifyOutboxDrainer(
         val retryable = error.isRetryableSpotifyError() && row.attemptCount < MAX_ATTEMPTS
         val nextCount = row.attemptCount + 1
         val backoff = computeBackoffMs(nextCount)
-        Timber.w("Spotify library outbox failed (%s, retryable=%s)", error.javaClass.simpleName, retryable)
-        database.withTransaction {
-            val latest = dao.libraryOutboxRow(row.accountId, row.kind, row.localId)
+        Timber.w("Spotify library outbox failed (%s, retryable=%s, attempt=%d)", error.javaClass.simpleName, retryable, nextCount)
+        store.withTransaction {
+            val latest = libraryOutboxRow(row.accountId, row.kind, row.localId)
             if (latest?.revision == row.revision) {
-                dao.upsertLibraryOutbox(
+                upsertLibraryOutbox(
                     latest.copy(
                         attemptCount = nextCount,
                         nextAttemptAt = if (retryable) now() + backoff else null,
@@ -865,11 +1073,11 @@ class SpotifyOutboxDrainer(
         val retryable = error.isRetryableSpotifyError() && edit.attemptCount < MAX_ATTEMPTS
         val nextCount = edit.attemptCount + 1
         val backoff = computeBackoffMs(nextCount)
-        Timber.w("Spotify playlist outbox failed (%s, retryable=%s)", error.javaClass.simpleName, retryable)
-        database.withTransaction {
-            val latest = dao.playlistOutboxById(edit.id) ?: return@withTransaction
+        Timber.w("Spotify playlist outbox failed (%s, retryable=%s, attempt=%d)", error.javaClass.simpleName, retryable, nextCount)
+        store.withTransaction {
+            val latest = playlistOutboxById(edit.id) ?: return@withTransaction
             if (latest.revision == edit.revision) {
-                dao.updatePlaylistOutbox(
+                updatePlaylistOutbox(
                     latest.copy(
                         attemptCount = nextCount,
                         nextAttemptAt = if (retryable) now() + backoff else null,
@@ -881,7 +1089,17 @@ class SpotifyOutboxDrainer(
     }
 
     private suspend fun countPending(accountId: String): Int =
-        dao.pendingLibraryOutbox(accountId).size + dao.pendingPlaylistOutbox(accountId).size
+        store.pendingLibraryOutbox(accountId).size + store.pendingPlaylistOutbox(accountId).size
+
+    private suspend fun countBlocked(accountId: String): Int =
+        store.countBlockedLibraryOutbox(accountId) + store.countBlockedPlaylistOutbox(accountId)
+
+    private fun describeError(e: Throwable): String =
+        when (e) {
+            is Spotify.SpotifyException -> "http_${e.statusCode}"
+            is SpotifyRateLimitedException -> "rate_limited_${e.retryAfterSeconds}s"
+            else -> e.javaClass.simpleName
+        }
 
     companion object {
         const val PROPAGATION_WINDOW_MS = 5 * 60 * 1_000L

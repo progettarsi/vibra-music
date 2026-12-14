@@ -27,11 +27,14 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraElevation
+import app.vibra.ui.components.shadowBleedFor
 import app.vibra.ui.components.vibraOuterShadow
+import app.vibra.ui.components.vibraUnboundedShadowLayer
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberReducedMotion
 import kotlin.math.PI
@@ -154,15 +157,21 @@ fun QueueFlightOverlay(
     val startCornerPx = with(density) { 11.dp.toPx() }
     val progress = remember(request.id) { Animatable(0f) }
 
+    androidx.compose.runtime.DisposableEffect(request.id) {
+        onDispose { controller.finish(request.id) }
+    }
+
     LaunchedEffect(request.id) {
-        if (reducedMotion) {
+        try {
+            if (reducedMotion) {
+                request.onLanded()
+                return@LaunchedEffect
+            }
+            progress.animateTo(1f, VibraMotion.flySpec(false))
             request.onLanded()
+        } finally {
             controller.finish(request.id)
-            return@LaunchedEffect
         }
-        progress.animateTo(1f, VibraMotion.flySpec(false))
-        request.onLanded()
-        controller.finish(request.id)
     }
 
     val startRect = request.startBounds
@@ -175,35 +184,53 @@ fun QueueFlightOverlay(
     val widthDp = with(density) { startRect.width.toDp() }
     val heightDp = with(density) { startRect.height.toDp() }
 
-    Box(modifier = modifier.fillMaxSize().zIndex(1.5f)) {
+    val flightShadowBleed = shadowBleedFor(VibraElevation.Level4)
+    val flightShadowBleedPx = with(density) { flightShadowBleed.toPx() }
+    val thumbShape = app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape
+
+    Box(modifier = modifier.fillMaxSize().zIndex(1.5f).clearAndSetSemantics {}) {
+        // Outer layer: unbounded shadow + flight transform (clip = false) so Level4 outer shadow
+        // never gets truncated by the morphing rounded-rect clip or fade-out FBO.
         Box(
             modifier =
                 Modifier
                     .size(widthDp, heightDp)
-                    .graphicsLayer {
+                    .vibraUnboundedShadowLayer(bleed = flightShadowBleed) {
                         val t = progress.value.coerceIn(0f, 1f)
                         val center = QueueFlightGeometry.quadraticBezier(startCenter, control, endCenter, t)
                         val s = QueueFlightGeometry.scaleAt(t, endScale)
                         val rot = QueueFlightGeometry.rotationDegreesAt(t)
-                        val corner = QueueFlightGeometry.cornerRadiusPxAt(t, startCornerPx, size.minDimension)
+                        val logicalW = (size.width - flightShadowBleedPx * 2f).coerceAtLeast(1f)
+                        val logicalH = (size.height - flightShadowBleedPx * 2f).coerceAtLeast(1f)
                         transformOrigin = TransformOrigin.Center
-                        translationX = center.x - size.width * 0.5f
-                        translationY = center.y - size.height * 0.5f
+                        translationX = center.x - logicalW * 0.5f
+                        translationY = center.y - logicalH * 0.5f
                         scaleX = s
                         scaleY = s
                         rotationZ = rot
-                        shape = RoundedCornerShape(corner)
-                        clip = true
                         alpha = if (t >= 0.98f) 0f else 1f
-                    }.vibraOuterShadow(VibraElevation.Level4, app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape, isMorphing = true),
+                    }.vibraOuterShadow(VibraElevation.Level4, thumbShape, isMorphing = false),
         ) {
-            VibraArtwork(
-                url = request.artworkUrl,
-                shape = app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape,
-                sizePx = SmallArtworkPx,
-                fallbackIcon = R.drawable.music_note,
-                modifier = Modifier.fillMaxSize(),
-            )
+            // Inner layer: clipped flying artwork.
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val t = progress.value.coerceIn(0f, 1f)
+                            val corner = QueueFlightGeometry.cornerRadiusPxAt(t, startCornerPx, size.minDimension)
+                            shape = RoundedCornerShape(corner)
+                            clip = true
+                        },
+            ) {
+                VibraArtwork(
+                    url = request.artworkUrl,
+                    shape = thumbShape,
+                    sizePx = SmallArtworkPx,
+                    fallbackIcon = R.drawable.music_note,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

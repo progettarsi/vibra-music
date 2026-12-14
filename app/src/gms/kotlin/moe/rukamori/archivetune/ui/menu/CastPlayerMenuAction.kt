@@ -36,7 +36,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import app.vibra.ui.components.VibraBottomSheet
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -153,6 +154,7 @@ private fun CastRoutePickerBottomSheet(
     onRouteClick: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
+    val haptics = rememberVibraHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     DisposableEffect(onStartDiscovery, onStopDiscovery) {
@@ -160,11 +162,9 @@ private fun CastRoutePickerBottomSheet(
         onDispose(onStopDiscovery)
     }
 
-    ModalBottomSheet(
+    VibraBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        sheetMaxWidth = 640.dp,
-        tonalElevation = 0.dp,
     ) {
         Column(
             modifier =
@@ -188,12 +188,18 @@ private fun CastRoutePickerBottomSheet(
                 CastRoutePickerStatus(
                     castState = castState,
                     screenState = screenState,
-                    onDisconnect = onDisconnect,
+                    onDisconnect = {
+                        haptics.press()
+                        onDisconnect()
+                    },
                 )
 
                 CastRoutePickerContent(
                     screenState = screenState,
-                    onRouteClick = onRouteClick,
+                    onRouteClick = { routeId ->
+                        haptics.press()
+                        onRouteClick(routeId)
+                    },
                 )
             }
         }

@@ -88,7 +88,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -137,7 +137,7 @@ fun LocalSongScreen(
     viewModel: LocalSongsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val menuState = LocalMenuState.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsState()
@@ -534,7 +534,7 @@ fun LocalSongScreen(
                                         }
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.longPress()
                                         menuState.show {
                                             SongMenu(
                                                 originalSong = song,
@@ -544,7 +544,11 @@ fun LocalSongScreen(
                                         }
                                     },
                                 ).padding(horizontal = 16.dp)
-                                .animateItem(),
+                                .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                     )
                 }
             }

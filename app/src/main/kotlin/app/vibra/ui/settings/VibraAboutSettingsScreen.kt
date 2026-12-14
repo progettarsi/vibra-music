@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.ui.theme.VibraShapes
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -202,7 +202,7 @@ fun VibraAboutSettingsScreen(
                     Row(
                         modifier =
                             Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(VibraShapes.Pill)
                                 .background(colors.accent.copy(alpha = 0.10f))
                                 .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,

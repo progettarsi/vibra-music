@@ -10,6 +10,7 @@
 package moe.rukamori.archivetune.ui.menu
 
 import android.content.Intent
+import android.net.Uri
 import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,20 +29,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,6 +61,10 @@ import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import app.vibra.ui.components.*
 import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.player.PlayerVisualMode
+import app.vibra.ui.player.PlayerVisualPreference
+import app.vibra.ui.player.PlayerVisualState
+import app.vibra.ui.theme.VibraIcons
 import coil3.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.log2
@@ -85,8 +84,6 @@ import moe.rukamori.archivetune.playback.songShareUrl
 import moe.rukamori.archivetune.playback.startSongDownload
 import moe.rukamori.archivetune.ui.component.BottomSheetState
 import moe.rukamori.archivetune.ui.component.ListDialog
-import moe.rukamori.archivetune.ui.component.rememberControlledSliderState
-import moe.rukamori.archivetune.ui.player.rememberDeviceMusicVolumeController
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.utils.isLocalMediaId
@@ -131,6 +128,8 @@ fun PlayerMenu(
   onRemoveFromQueue: (() -> Unit)? = null,
   onShowDetailsDialog: () -> Unit,
   onDismiss: () -> Unit,
+  visualState: PlayerVisualState? = null,
+  onSelectVisualPreference: ((PlayerVisualPreference) -> Unit)? = null,
 ) {
   mediaMetadata ?: return
   val context = LocalContext.current
@@ -278,7 +277,6 @@ fun PlayerMenu(
       MediaMenuLayout.Compact,
       onPlay = null,
     )
-    if (isQueueTrigger != true) PlayerVolumeControl()
     val menuScroll = rememberScrollState()
     MenuCard(modifier = Modifier.weight(1f, fill = false)) {
       Column(
@@ -293,7 +291,66 @@ fun PlayerMenu(
       ) {
         castPlayerMenuAction?.let { MediaMenuActionRows(listOf(it)) }
 
-        if (splitArtists.isNotEmpty() || mediaMetadata.album != null) {
+        if (visualState != null && visualState.hasToggleableMotion && onSelectVisualPreference != null) {
+          val (toggleLabelRes, toggleIconRes, nextPreference) =
+            when (visualState.desiredMode) {
+              PlayerVisualMode.COVER ->
+                if (visualState.canShowVideo) {
+                  Triple(R.string.vibra_visual_switch_to_video, VibraIcons.Play, PlayerVisualPreference.VIDEO)
+                } else {
+                  Triple(R.string.vibra_visual_switch_to_canvas, VibraIcons.PaletteOutline, PlayerVisualPreference.CANVAS)
+                }
+              PlayerVisualMode.CANVAS ->
+                if (visualState.canShowVideo) {
+                  Triple(R.string.vibra_visual_switch_to_video, VibraIcons.Play, PlayerVisualPreference.VIDEO)
+                } else {
+                  Triple(R.string.vibra_visual_switch_to_cover, VibraIcons.GalleryEdit, PlayerVisualPreference.COVER)
+                }
+              PlayerVisualMode.VIDEO ->
+                Triple(R.string.vibra_visual_switch_to_cover, VibraIcons.GalleryEdit, PlayerVisualPreference.COVER)
+            }
+          MediaMenuRow(
+            headlineContent = { Text(text = stringResource(toggleLabelRes)) },
+            leadingContent = {
+              Icon(
+                painter = painterResource(toggleIconRes),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+              )
+            },
+            modifier =
+              Modifier.clickable {
+                onSelectVisualPreference(nextPreference)
+                onDismiss()
+              },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+          )
+        }
+
+        if (mediaMetadata.isPodcast) {
+          val podcastBrowseId =
+            mediaMetadata.album?.id?.takeIf { it.startsWith("MPSP") }
+              ?: mediaMetadata.artists.firstOrNull()?.id?.takeIf { it.startsWith("MPSP") }
+          if (podcastBrowseId != null) {
+            MediaMenuRow(
+              headlineContent = { Text(text = stringResource(R.string.vibra_podcast_go_to_show)) },
+              leadingContent = {
+                Icon(
+                  painter = painterResource(VibraIcons.Mic),
+                  contentDescription = null,
+                  modifier = Modifier.size(22.dp),
+                )
+              },
+              modifier =
+                Modifier.clickable {
+                  onDismiss()
+                  onCollapsePlayer()
+                  navController.navigate("podcast/${Uri.encode(podcastBrowseId)}")
+                },
+              colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+          }
+        } else if (splitArtists.isNotEmpty() || mediaMetadata.album != null) {
 
           Column {
             if (splitArtists.isNotEmpty()) {
@@ -498,123 +555,6 @@ fun PlayerMenu(
       }
     }
   }
-}
-
-// Read volume in its own restart scope; dragging must not rebuild the action menu.
-@Composable
-private fun PlayerVolumeControl() {
-  val controller = rememberDeviceMusicVolumeController()
-  val change = remember(controller) { { value: Float -> controller.setVolumeFraction(value) } }
-  PlayerVolumeCard(controller.volumeFraction, change)
-}
-
-@Composable
-private fun PlayerVolumeCard(
-  volume: Float,
-  onVolumeChange: (Float) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val safeVolume = volume.coerceIn(0f, 1f)
-
-  Surface(
-    shape = RoundedCornerShape(MenuTokens.CardRadius),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    modifier = modifier.fillMaxWidth(),
-  ) {
-    // Vibra: a menu card like the others, its slider tray concentric with it.
-    Column(
-      modifier = Modifier.padding(MenuTokens.ActionsInset),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Text(
-          text = stringResource(R.string.volume),
-          style = MaterialTheme.typography.titleSmall,
-          modifier = Modifier.weight(1f),
-        )
-
-        Text(
-          text = "${(safeVolume * 100).roundToInt()}%",
-          style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.primary,
-        )
-      }
-
-      Surface(
-        shape = RoundedCornerShape(concentric(MenuTokens.CardRadius, MenuTokens.ActionsInset)),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-          Icon(
-            painter = painterResource(R.drawable.volume_off),
-            contentDescription = stringResource(R.string.minimum_volume),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
-
-          VolumeSliderL(
-            value = safeVolume,
-            onValueChange = onVolumeChange,
-            modifier = Modifier.weight(1f),
-          )
-
-          Icon(
-            painter = painterResource(R.drawable.volume_up),
-            contentDescription = stringResource(R.string.maximum_volume),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun VolumeSliderL(
-  value: Float,
-  onValueChange: (Float) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val safeValue = value.coerceIn(0f, 1f)
-  var sliderValue by remember { mutableFloatStateOf(safeValue) }
-  var isDragging by remember { mutableStateOf(false) }
-
-  LaunchedEffect(safeValue) { if (!isDragging) sliderValue = safeValue }
-  val sliderState = rememberControlledSliderState(value = sliderValue, valueRange = 0f..1f)
-
-  Slider(
-    state = sliderState,
-    onValueChange = { updated ->
-      isDragging = true
-      val coerced = updated.coerceIn(0f, 1f)
-      sliderState.value = coerced
-      sliderValue = coerced
-      onValueChange(coerced)
-    },
-    onValueChangeFinished = { isDragging = false },
-    modifier = modifier.height(36.dp),
-    thumb = {
-      Box(
-        modifier =
-          Modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
-      )
-    },
-    colors =
-      SliderDefaults.colors(
-        thumbColor = MaterialTheme.colorScheme.primary,
-        activeTrackColor = MaterialTheme.colorScheme.primary,
-        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-        activeTickColor = Color.Transparent,
-        inactiveTickColor = Color.Transparent,
-      ),
-  )
 }
 
 @Composable

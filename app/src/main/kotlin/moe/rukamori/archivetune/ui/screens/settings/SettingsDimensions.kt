@@ -49,13 +49,8 @@ object SettingsDimensions {
 }
 
 object SettingsAnimations {
-    val PressScale = 0.97f
+    val PressScale = app.vibra.ui.motion.VibraPressScale.Card
 
     @Composable
-    fun <T> pressSpring(): FiniteAnimationSpec<T> =
-        if (LocalAnimationsDisabled.current) {
-            snap()
-        } else {
-            spring(stiffness = Spring.StiffnessHigh)
-        }
+    fun <T> pressSpring(): FiniteAnimationSpec<T> = app.vibra.ui.motion.VibraMotion.press()
 }

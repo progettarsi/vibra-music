@@ -171,6 +171,7 @@ inline fun ListItem(
     isActive: Boolean = false,
     showActiveContainer: Boolean = true,
     bounceOnTap: Boolean = false,
+    background: app.vibra.ui.components.RowBackground = app.vibra.ui.components.RowBackground.Card,
 ) {
     app.vibra.ui.components.VibraRow(
         title = title,
@@ -178,12 +179,13 @@ inline fun ListItem(
         subtitle = subtitle,
         trailing = { trailingContent() },
         isActive = isActive && showActiveContainer,
+        background = background,
         bounceOnTap = bounceOnTap,
         interactionModifier = modifier.focusable(),
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 12.dp, vertical = if (background == app.vibra.ui.components.RowBackground.None) 1.dp else 4.dp),
     )
 }
 
@@ -198,12 +200,14 @@ fun ListItem(
     isActive: Boolean = false,
     showActiveContainer: Boolean = true,
     bounceOnTap: Boolean = false,
+    background: app.vibra.ui.components.RowBackground = app.vibra.ui.components.RowBackground.Card,
 ) = ListItem(
     title = title,
     modifier = modifier,
     isActive = isActive,
     showActiveContainer = showActiveContainer,
     bounceOnTap = bounceOnTap,
+    background = background,
     subtitle = {
         badges()
         if (!subtitle.isNullOrEmpty()) {
@@ -415,6 +419,7 @@ fun SongListItem(
             isActive = isActive,
             showActiveContainer = showActiveContainer,
             bounceOnTap = true,
+            background = app.vibra.ui.components.RowBackground.None,
         )
     }
 

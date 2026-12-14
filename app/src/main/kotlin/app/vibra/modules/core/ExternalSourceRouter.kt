@@ -6,8 +6,13 @@
 package app.vibra.modules.core
 
 import app.vibra.modules.security.ModuleUrlGuard
+import app.vibra.playback.ExternalPluginCircuitBreaker
+import app.vibra.playback.HedgedExternalOutcome
+import app.vibra.playback.HedgedExternalResolver
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -43,6 +48,16 @@ class ExternalSourceRouter @Inject constructor(
     private val registry: VibraModuleRegistry,
 ) {
     private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val circuitBreaker = ExternalPluginCircuitBreaker()
+
+    private data class CachedExternalStream(
+        val stream: ExternalAudioStream,
+        val cachedAtMs: Long,
+    )
+
+    private val cachedExternalStreams = ConcurrentHashMap<String, CachedExternalStream>()
+    private val stagedHotSwapStreams = ConcurrentHashMap<String, ExternalAudioStream>()
+    private val rollbackBlockedMediaIds = ConcurrentHashMap.newKeySet<String>()
 
     private val _activeStreamInfo = MutableStateFlow<Map<String, ActiveExternalStreamInfo>>(emptyMap())
     val activeStreamInfo: StateFlow<Map<String, ActiveExternalStreamInfo>> = _activeStreamInfo.asStateFlow()
@@ -56,9 +71,227 @@ class ExternalSourceRouter @Inject constructor(
         data object Exhausted : Route
     }
 
+    sealed interface HedgedRoute {
+        data class ImmediateExternal(val stream: ExternalAudioStream) : HedgedRoute
+        data object ImmediateYouTube : HedgedRoute
+        data object Exhausted : HedgedRoute
+        data class YouTubeWithBackgroundUpgrade(val upgrade: Deferred<ExternalAudioStream?>) : HedgedRoute
+    }
+
     fun hasActiveAudioSources(): Boolean = registry.hasActiveAudioModules()
 
     fun isYouTubeEnabled(): Boolean = registry.youtubeEnabled.value
+
+    fun stageHotSwapStream(mediaId: String, stream: ExternalAudioStream) {
+        stagedHotSwapStreams[mediaId] = stream
+        cacheExternalStream(mediaId, stream)
+    }
+
+    fun consumeHotSwapStream(mediaId: String): ExternalAudioStream? =
+        stagedHotSwapStreams.remove(mediaId)
+
+    fun cacheExternalStream(mediaId: String, stream: ExternalAudioStream) {
+        val now = System.currentTimeMillis()
+        cachedExternalStreams[mediaId] = CachedExternalStream(stream, now)
+        if (cachedExternalStreams.size > MAX_CACHED_EXTERNAL_STREAMS) {
+            cachedExternalStreams.entries.removeIf { now - it.value.cachedAtMs > EXTERNAL_STREAM_CACHE_TTL_MS }
+        }
+    }
+
+    fun peekCachedStream(mediaId: String, nowMs: Long = System.currentTimeMillis()): ExternalAudioStream? {
+        val entry = cachedExternalStreams[mediaId] ?: return null
+        if (nowMs - entry.cachedAtMs > EXTERNAL_STREAM_CACHE_TTL_MS) {
+            cachedExternalStreams.remove(mediaId, entry)
+            return null
+        }
+        return entry.stream
+    }
+
+    fun invalidateCachedStream(mediaId: String) {
+        cachedExternalStreams.remove(mediaId)
+        stagedHotSwapStreams.remove(mediaId)
+    }
+
+    fun markRollbackBlocked(mediaId: String) {
+        rollbackBlockedMediaIds.add(mediaId)
+        stagedHotSwapStreams.remove(mediaId)
+        cachedExternalStreams.remove(mediaId)
+        clearStreamInfo(mediaId)
+    }
+
+    fun clearRollbackBlock(mediaId: String) {
+        rollbackBlockedMediaIds.remove(mediaId)
+    }
+
+    fun isRollbackBlocked(mediaId: String): Boolean = mediaId in rollbackBlockedMediaIds
+
+    fun recordActiveExternalStream(mediaId: String, stream: ExternalAudioStream) {
+        recordStreamInfo(mediaId, stream)
+    }
+
+    fun reportExternalPlaybackFailure(sourceId: String) {
+        circuitBreaker.recordFailure(sourceId)
+    }
+
+    /**
+     * Time-bounded hedged routing for online playback:
+     * - Returns cached/prefetched high-quality external stream immediately when available.
+     * - Enforces a 3.5s soft deadline so audio always starts within 3–4s via YouTube fallback.
+     * - If an external plugin is still resolving past 3.5s, lets it continue up to 14s on
+     *   [backgroundScope] so [MusicService] can evaluate hot-swap guardrails.
+     */
+    suspend fun routePlaybackHedged(
+        mediaId: String,
+        query: ExternalTrackQuery,
+        backgroundScope: CoroutineScope,
+        skipIds: Set<String> = emptySet(),
+        isMetered: Boolean = false,
+        softTimeoutMs: Long = HedgedExternalResolver.DEFAULT_SOFT_TIMEOUT_MS,
+        hardTimeoutMs: Long = HedgedExternalResolver.DEFAULT_HARD_TIMEOUT_MS,
+    ): HedgedRoute {
+        peekCachedStream(mediaId)?.let { cached ->
+            if (cached.sourceId !in skipIds && DeviceDecoders.canPlay(cached)) {
+                recordStreamInfo(mediaId, cached)
+                return HedgedRoute.ImmediateExternal(cached)
+            }
+        }
+        val order = registry.playbackOrder.value
+        val activeCandidates = candidateExternalModuleIds(order, skipIds)
+        if (activeCandidates.isEmpty()) {
+            clearStreamInfo(mediaId)
+            return if (registry.youtubeEnabled.value && VibraModuleRegistry.YOUTUBE_ID !in skipIds) {
+                HedgedRoute.ImmediateYouTube
+            } else {
+                HedgedRoute.Exhausted
+            }
+        }
+
+        // If YouTube fallback is disabled, use the full hard budget directly (no fast fallback exists).
+        if (!registry.youtubeEnabled.value || VibraModuleRegistry.YOUTUBE_ID in skipIds) {
+            return when (
+                val route =
+                    walkOrder(
+                        order = order,
+                        query = query,
+                        skipIds = skipIds,
+                        isMetered = isMetered,
+                        timeoutMs = hardTimeoutMs,
+                        accept = { stream -> DeviceDecoders.canPlay(stream) },
+                    )
+            ) {
+                is Route.External -> {
+                    cacheExternalStream(mediaId, route.stream)
+                    recordStreamInfo(mediaId, route.stream)
+                    HedgedRoute.ImmediateExternal(route.stream)
+                }
+                Route.YouTube -> {
+                    clearStreamInfo(mediaId)
+                    HedgedRoute.ImmediateYouTube
+                }
+                Route.Exhausted -> {
+                    clearStreamInfo(mediaId)
+                    HedgedRoute.Exhausted
+                }
+            }
+        }
+
+        val outcome =
+            HedgedExternalResolver.resolveHedged(
+                backgroundScope = backgroundScope,
+                softTimeoutMs = softTimeoutMs,
+                hardTimeoutMs = hardTimeoutMs,
+            ) {
+                val route =
+                    walkOrder(
+                        order = order,
+                        query = query,
+                        skipIds = skipIds,
+                        isMetered = isMetered,
+                        timeoutMs = hardTimeoutMs,
+                        accept = { stream -> DeviceDecoders.canPlay(stream) },
+                    )
+                (route as? Route.External)?.stream?.also { resolved ->
+                    cacheExternalStream(mediaId, resolved)
+                }
+            }
+
+        return when (outcome) {
+            is HedgedExternalOutcome.ImmediateExternal -> {
+                recordStreamInfo(mediaId, outcome.value)
+                HedgedRoute.ImmediateExternal(outcome.value)
+            }
+            HedgedExternalOutcome.ImmediateFallback -> {
+                clearStreamInfo(mediaId)
+                HedgedRoute.ImmediateYouTube
+            }
+            is HedgedExternalOutcome.FallbackWithBackgroundUpgrade -> {
+                clearStreamInfo(mediaId)
+                HedgedRoute.YouTubeWithBackgroundUpgrade(outcome.backgroundUpgrade)
+            }
+        }
+    }
+
+    /** Background quality upgrade lookup (e.g. for locally downloaded tracks on unmetered Wi-Fi). */
+    suspend fun resolveBackgroundUpgrade(
+        mediaId: String,
+        query: ExternalTrackQuery,
+        isMetered: Boolean = false,
+        hardTimeoutMs: Long = HedgedExternalResolver.DEFAULT_HARD_TIMEOUT_MS,
+    ): ExternalAudioStream? {
+        peekCachedStream(mediaId)?.let { cached ->
+            if (DeviceDecoders.canPlay(cached)) return cached
+        }
+        val order = registry.playbackOrder.value
+        if (candidateExternalModuleIds(order, emptySet()).isEmpty()) return null
+        val route =
+            walkOrder(
+                order = order,
+                query = query,
+                skipIds = emptySet(),
+                isMetered = isMetered,
+                timeoutMs = hardTimeoutMs,
+                accept = { stream -> DeviceDecoders.canPlay(stream) },
+            )
+        return (route as? Route.External)?.stream?.also { resolved ->
+            cacheExternalStream(mediaId, resolved)
+        }
+    }
+
+    /** Pre-fetches the external high-quality stream for the upcoming queue track, honoring circuit-breaker and timeout. */
+    suspend fun prefetchPlayback(
+        mediaId: String,
+        query: ExternalTrackQuery,
+        isMetered: Boolean = false,
+    ): ExternalAudioStream? {
+        if (isRollbackBlocked(mediaId)) return null
+        return resolveBackgroundUpgrade(
+            mediaId = mediaId,
+            query = query,
+            isMetered = isMetered,
+            hardTimeoutMs = HedgedExternalResolver.DEFAULT_HARD_TIMEOUT_MS,
+        )
+    }
+
+    private fun candidateExternalModuleIds(
+        order: List<String>,
+        skipIds: Set<String>,
+    ): List<String> {
+        val entriesById = registry.entries.value.associateBy { it.id }
+        val candidates = mutableListOf<String>()
+        for (id in order) {
+            if (id in skipIds) continue
+            if (id == VibraModuleRegistry.YOUTUBE_ID) break
+            if (circuitBreaker.isOpen(id)) {
+                setRouteNote(id, "Cooldown: temporary circuit-breaker")
+                continue
+            }
+            val entry = entriesById[id]
+            if (entry != null && entry.isActiveAudio && entry.module is AudioSourceCapability) {
+                candidates += id
+            }
+        }
+        return candidates
+    }
 
     suspend fun routePlayback(
         mediaId: String,
@@ -203,6 +436,10 @@ class ExternalSourceRouter @Inject constructor(
             }
             val entry = entriesById[id]
             if (entry != null && entry.isActiveAudio && entry.module is AudioSourceCapability) {
+                if (circuitBreaker.isOpen(id)) {
+                    setRouteNote(id, "Cooldown: temporary circuit-breaker")
+                    continue
+                }
                 asked += id
             }
         }
@@ -232,8 +469,12 @@ class ExternalSourceRouter @Inject constructor(
                 val remaining = (timeoutMs - (System.currentTimeMillis() - startedAt)).coerceAtLeast(1L)
                 val result = withTimeoutOrNull(remaining) { deferred.await() }
                 when (result) {
-                    null -> setRouteNote(id, "Skipped: Timed out")
+                    null -> {
+                        circuitBreaker.recordFailure(id)
+                        setRouteNote(id, "Skipped: Timed out")
+                    }
                     is ExternalResolveResult.Found -> {
+                        circuitBreaker.recordSuccess(id)
                         val safe = ModuleUrlGuard.sanitizeStream(result.stream)
                         if (safe == null) {
                             setRouteNote(id, "Skipped: Stream blocked by security guard")
@@ -246,8 +487,14 @@ class ExternalSourceRouter @Inject constructor(
                         setRouteNote(id, "Playing · ${safe.qualityLabel}")
                         return@withContext Route.External(safe)
                     }
-                    is ExternalResolveResult.NotFound -> setRouteNote(id, "Skipped: ${result.reason}")
-                    is ExternalResolveResult.Unavailable -> setRouteNote(id, "Skipped: ${result.reason}")
+                    is ExternalResolveResult.NotFound -> {
+                        circuitBreaker.recordSuccess(id)
+                        setRouteNote(id, "Skipped: ${result.reason}")
+                    }
+                    is ExternalResolveResult.Unavailable -> {
+                        circuitBreaker.recordFailure(id)
+                        setRouteNote(id, "Skipped: ${result.reason}")
+                    }
                     ExternalResolveResult.BitChordAuthRequired -> setRouteNote(id, "Skipped: Requires official BitChord app")
                 }
             }
@@ -355,5 +602,7 @@ class ExternalSourceRouter @Inject constructor(
         private const val DOWNLOAD_BUDGET_MS = 20_000L
         private const val SEARCH_BUDGET_MS = 8_000L
         private const val METADATA_BUDGET_MS = 10_000L
+        private const val EXTERNAL_STREAM_CACHE_TTL_MS = 10 * 60 * 1_000L
+        private const val MAX_CACHED_EXTERNAL_STREAMS = 64
     }
 }

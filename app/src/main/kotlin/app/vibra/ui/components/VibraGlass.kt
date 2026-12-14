@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
@@ -49,6 +48,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -67,9 +68,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
-import app.vibra.ui.theme.ContinuousRoundedCornerShape
 import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.theme.LocalVibraShapes
+import app.vibra.ui.theme.SmoothCornerGeometry
+import app.vibra.ui.theme.SmoothCornerShape
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraShapes
 import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.extractCornerRadiiPx
 import dev.chrisbanes.haze.HazeInput
@@ -81,7 +85,7 @@ import dev.chrisbanes.haze.blur.hazeBlur
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /** App-wide Haze source state hoisted above VibraAppShell & VibraModalHost. */
 val LocalVibraHazeState = staticCompositionLocalOf<HazeState?> { null }
@@ -137,8 +141,8 @@ object VibraBlurTokens {
     /** Standard foreground glass surface blur (Figma "Superfici/Vetro"). */
     val SurfaceBlur: Dp = 20.dp
 
-    /** Stronger blur for the floating Dock so it separates cleanly and uniformly over scrolling content (15 + 29 = 44 dp). */
-    val DockBlur: Dp = 29.dp
+    /** Stronger standalone blur for the floating Dock over the bottom backColor gradient (32 dp). */
+    val DockBlur: Dp = 32.dp
 
     /** Infinite-scroll top & bottom edge blur (Figma "Superfici/Sfumatura bordi"). */
     val EdgeFadeBlur: Dp = 15.dp
@@ -151,6 +155,13 @@ object VibraBlurTokens {
 
     /** Full-screen Search overlay backdrop blur. */
     val SearchBackdropBlur: Dp = 20.dp
+
+    /**
+     * Stronger frosted blur for Search overlay surfaces (cards, category pills, result sections)
+     * so Search floats with crisp separation over the darkened backdrop while staying <= MaxStackedBlur
+     * and using 4x downscale (0.00 ms/frame on frozen searchBackdropBlur).
+     */
+    val SearchSurfaceBlur: Dp = 36.dp
 
     /** Upper cap for stacked surfaces so single-pass Skia hardware blur stays 120 Hz fast. */
     val MaxStackedBlur: Dp = 44.dp
@@ -440,7 +451,7 @@ fun VibraVirtualizedGlassGroupBackdrop(
             val bottomR = if (meta.roundBottom) cornerRadius else 0.dp
             val shape =
                 remember(topR, bottomR) {
-                    RoundedCornerShape(
+                    SmoothCornerShape(
                         topStart = topR,
                         topEnd = topR,
                         bottomStart = bottomR,
@@ -490,65 +501,109 @@ object VibraBlurPolicy {
     ): Boolean = sdkInt >= Build.VERSION_CODES.S && !reducedMotion && !isLowRamDevice && !powerSaveActive
 
     /**
-     * Pure JVM-testable tier classifier (`OFF` / `LOW` / `HIGH`).
+     * Pure JVM-testable binary render-mode resolver ([VibraRenderMode.FULL] vs [VibraRenderMode.LITE]).
      * Never reads `Build.*` directly so unit tests can exercise every device profile deterministically.
+     *
+     * - Hardware floor: API < 31 always resolves to [VibraRenderMode.LITE] (no native `RenderEffect`).
+     * - Explicit [VibraRenderModePreference.LITE] always resolves to [VibraRenderMode.LITE].
+     * - Explicit [VibraRenderModePreference.FULL] enables [VibraRenderMode.FULL] on API 31+ unless
+     *   [reducedMotion] is active.
+     * - [VibraRenderModePreference.AUTO] enables [VibraRenderMode.FULL] when hardware guards are clear
+     *   and [probeDowngraded] is `false`, otherwise drops cleanly to [VibraRenderMode.LITE].
+     */
+    fun resolveRenderMode(
+        sdkInt: Int,
+        reducedMotion: Boolean,
+        isLowRamDevice: Boolean,
+        powerSaveActive: Boolean,
+        probeDowngraded: Boolean = false,
+        preference: VibraRenderModePreference = VibraRenderModePreference.AUTO,
+    ): VibraRenderMode {
+        if (sdkInt < Build.VERSION_CODES.S || reducedMotion) {
+            return VibraRenderMode.LITE
+        }
+        return when (preference) {
+            VibraRenderModePreference.LITE -> VibraRenderMode.LITE
+            VibraRenderModePreference.FULL -> VibraRenderMode.FULL
+            VibraRenderModePreference.AUTO ->
+                if (!isLowRamDevice && !powerSaveActive && !probeDowngraded) {
+                    VibraRenderMode.FULL
+                } else {
+                    VibraRenderMode.LITE
+                }
+        }
+    }
+
+    /** Convenience resolver reading current Android SDK through guarded helpers. */
+    fun resolveDeviceRenderMode(
+        reducedMotion: Boolean,
+        isLowRamDevice: Boolean,
+        powerSaveActive: Boolean,
+        probeDowngraded: Boolean = false,
+        preference: VibraRenderModePreference = VibraRenderModePreference.AUTO,
+    ): VibraRenderMode =
+        resolveRenderMode(
+            sdkInt = Build.VERSION.SDK_INT,
+            reducedMotion = reducedMotion,
+            isLowRamDevice = isLowRamDevice,
+            powerSaveActive = powerSaveActive,
+            probeDowngraded = probeDowngraded,
+            preference = preference,
+        )
+
+    /**
+     * Legacy compatibility adapter mapping onto the binary [VibraRenderMode] boundary:
+     * returns [VibraBlurTier.HIGH] for [VibraRenderMode.FULL] and [VibraBlurTier.OFF] for [VibraRenderMode.LITE].
      */
     fun resolveTier(
         sdkInt: Int,
         reducedMotion: Boolean,
         isLowRamDevice: Boolean,
         powerSaveActive: Boolean,
-        mediaPerformanceClass: Int,
-        socModel: String,
+        @Suppress("UNUSED_PARAMETER") mediaPerformanceClass: Int = 0,
+        @Suppress("UNUSED_PARAMETER") socModel: String = "",
         probeDowngraded: Boolean = false,
-    ): VibraBlurTier {
-        if (!shouldUseRealBlur(sdkInt, reducedMotion, isLowRamDevice, powerSaveActive)) {
-            return VibraBlurTier.OFF
-        }
-        if (probeDowngraded) {
-            return VibraBlurTier.LOW
-        }
-        val isFlagship =
-            mediaPerformanceClass >= Build.VERSION_CODES.S || isFlagshipSocModel(socModel)
-        return if (isFlagship) VibraBlurTier.HIGH else VibraBlurTier.LOW
-    }
+    ): VibraBlurTier =
+        resolveRenderMode(
+            sdkInt = sdkInt,
+            reducedMotion = reducedMotion,
+            isLowRamDevice = isLowRamDevice,
+            powerSaveActive = powerSaveActive,
+            probeDowngraded = probeDowngraded,
+        ).toLegacyBlurTier()
 
-    /** Convenience resolver reading API 31+ device properties through guarded helpers. */
+    /** Legacy convenience resolver delegating to [resolveDeviceRenderMode]. */
     fun resolveDeviceTier(
         reducedMotion: Boolean,
         isLowRamDevice: Boolean,
         powerSaveActive: Boolean,
         probeDowngraded: Boolean = false,
     ): VibraBlurTier =
-        resolveTier(
-            sdkInt = Build.VERSION.SDK_INT,
+        resolveDeviceRenderMode(
             reducedMotion = reducedMotion,
             isLowRamDevice = isLowRamDevice,
             powerSaveActive = powerSaveActive,
-            mediaPerformanceClass = deviceMediaPerformanceClass(),
-            socModel = deviceSocModel(),
             probeDowngraded = probeDowngraded,
-        )
+        ).toLegacyBlurTier()
 }
 
 @Composable
-fun rememberVibraBlurTier(): VibraBlurTier {
+fun rememberVibraRenderMode(): VibraRenderMode {
     val chromeBlurEnabled = LocalChromeBlurEnabled.current
-    if (!chromeBlurEnabled) return VibraBlurTier.OFF
-    val providedTier = LocalVibraBlurTier.current
-    if (providedTier != null) return providedTier
-    val providedHardwareAllowed = LocalRealBlurHardwareAllowed.current
-    if (providedHardwareAllowed != null) {
-        return if (providedHardwareAllowed) VibraBlurTier.LOW else VibraBlurTier.OFF
+    if (!chromeBlurEnabled) return VibraRenderMode.LITE
+    LocalVibraRenderMode.current?.let { return it }
+    LocalVibraBlurTier.current?.let { return it.toRenderMode() }
+    LocalRealBlurHardwareAllowed.current?.let { allowed ->
+        return if (allowed) VibraRenderMode.FULL else VibraRenderMode.LITE
     }
     val context = LocalContext.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val powerSave by PowerSave.level.collectAsStateWithLifecycle()
     val isLowRam =
         remember(context) {
             (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
         }
-    return VibraBlurPolicy.resolveDeviceTier(
+    return VibraBlurPolicy.resolveDeviceRenderMode(
         reducedMotion = animationsDisabled,
         isLowRamDevice = isLowRam,
         powerSaveActive = powerSave != PowerSaveLevel.OFF,
@@ -556,7 +611,10 @@ fun rememberVibraBlurTier(): VibraBlurTier {
 }
 
 @Composable
-fun rememberRealBlurEnabled(): Boolean = rememberVibraBlurTier() != VibraBlurTier.OFF
+fun rememberVibraBlurTier(): VibraBlurTier = rememberVibraRenderMode().toLegacyBlurTier()
+
+@Composable
+fun rememberRealBlurEnabled(): Boolean = rememberVibraRenderMode() == VibraRenderMode.FULL
 
 /**
  * Unified real-time Haze 2.0.1 glass surface for foreground chrome elements
@@ -583,9 +641,9 @@ fun Modifier.vibraGlassSurface(
         val sharedBlur = LocalVibraSharedBlur.current
         val hazeState = LocalVibraHazeState.current
         val stack = LocalVibraBlurStack.current
-        val blurTier = rememberVibraBlurTier()
-        val realBlur = blurTier != VibraBlurTier.OFF && enabled && (sharedBlur != null || hazeState != null)
-        val grainAlpha = if (blurTier == VibraBlurTier.HIGH) VibraBlurTokens.SurfaceGrainAlpha else 0f
+        val renderMode = rememberVibraRenderMode()
+        val realBlur = renderMode == VibraRenderMode.FULL && enabled && (sharedBlur != null || hazeState != null)
+        val grainAlpha = if (renderMode == VibraRenderMode.FULL) VibraBlurTokens.SurfaceGrainAlpha else 0f
         val effectiveBlur = VibraBlurTokens.stackedBlur(stack.accumulatedBlur, blurRadius)
         val effectiveTint = compositeOverlayTint(stack.backdropTint, resolvedTint)
         val effectiveFallback = compositeOverlayTint(stack.backdropTint, resolvedFallback)
@@ -639,16 +697,17 @@ fun Modifier.vibraGlassCard(
     shape: Shape? = null,
     fill: Color = Color.Unspecified,
     stroke: Color = Color.Unspecified,
+    strokeWidth: Dp = 1.dp,
 ): Modifier =
     composed {
         val vibraColors = VibraTheme.colors
         val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
         val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
-        val resolvedShape = shape ?: LocalVibraRadii.current.glassCardShape
+        val resolvedShape = shape ?: LocalVibraShapes.current.large
         this
             .clip(resolvedShape)
             .background(resolvedFill, resolvedShape)
-            .border(1.dp, resolvedStroke, resolvedShape)
+            .border(strokeWidth, resolvedStroke, resolvedShape)
     }
 
 /**
@@ -657,7 +716,7 @@ fun Modifier.vibraGlassCard(
 @Composable
 fun VibraGlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = LocalVibraRadii.current.glassCardShape,
+    shape: Shape = VibraShapes.Large,
     fill: Color = VibraTheme.colors.surface,
     stroke: Color = VibraTheme.colors.surfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
@@ -668,9 +727,21 @@ fun VibraGlassCard(
     )
 }
 
+/** Shared smooth-corner shape for grouped list rows (`Single`/`First`/`Last`) and flat `Middle` rows. */
+fun vibraGroupedItemShape(
+    position: GroupedItemPosition,
+    radius: Dp,
+): Shape =
+    when (position) {
+        GroupedItemPosition.Single -> VibraShapes.adaptive(radius)
+        GroupedItemPosition.First -> SmoothCornerShape(topStart = radius, topEnd = radius)
+        GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
+        GroupedItemPosition.Last -> SmoothCornerShape(bottomStart = radius, bottomEnd = radius)
+    }
+
 /**
  * Virtualized grouped glass item for LazyColumn lists of arbitrary length (playlists, albums,
- * liked songs, search results). Preserves full LazyColumn recycling with 22 dp outer corners
+ * liked songs, search results). Preserves full LazyColumn recycling with smooth outer corners
  * on First/Last/Single and clean 1 dp perimeter stroke without double inner borders.
  */
 fun Modifier.vibraGroupedGlassItem(
@@ -687,15 +758,7 @@ fun Modifier.vibraGroupedGlassItem(
         val hairlineColor = vibraColors.hairlineDivider
         val backingActive = LocalVirtualizedGlassBackingActive.current
         val r = radius ?: LocalVibraRadii.current.glassCard
-        val itemShape =
-            remember(position, r) {
-                when (position) {
-                    GroupedItemPosition.Single -> RoundedCornerShape(r)
-                    GroupedItemPosition.First -> RoundedCornerShape(topStart = r, topEnd = r)
-                    GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
-                    GroupedItemPosition.Last -> RoundedCornerShape(bottomStart = r, bottomEnd = r)
-                }
-            }
+        val itemShape = remember(position, r) { vibraGroupedItemShape(position, r) }
         if (backingActive) {
             if (!showTopHairline) {
                 this.clip(itemShape)
@@ -724,49 +787,35 @@ fun Modifier.vibraGroupedGlassItem(
                 val half = strokePx / 2f
                 val rPx = r.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
                 val arcR = (rPx - half).coerceAtLeast(0f)
-                val d = arcR * 2f
                 val borderPath =
                     Path().apply {
                         when (position) {
                             GroupedItemPosition.Single -> {
-                                addRoundRect(
-                                    RoundRect(
-                                        left = half,
-                                        top = half,
-                                        right = size.width - half,
-                                        bottom = size.height - half,
-                                        cornerRadius = CornerRadius(arcR, arcR),
-                                    ),
+                                val geom =
+                                    SmoothCornerGeometry.compute(
+                                        width = (size.width - strokePx).coerceAtLeast(0f),
+                                        height = (size.height - strokePx).coerceAtLeast(0f),
+                                        topLeft = arcR,
+                                        topRight = arcR,
+                                        bottomRight = arcR,
+                                        bottomLeft = arcR,
+                                    )
+                                SmoothCornerGeometry.buildPath(
+                                    path = this,
+                                    geom = geom,
+                                    offsetX = half,
+                                    offsetY = half,
                                 )
                             }
 
                             GroupedItemPosition.First -> {
-                                moveTo(half, size.height)
-                                lineTo(half, half + arcR)
-                                if (arcR > 0f) {
-                                    arcTo(
-                                        rect = androidx.compose.ui.geometry.Rect(half, half, half + d, half + d),
-                                        startAngleDegrees = 180f,
-                                        sweepAngleDegrees = 90f,
-                                        forceMoveTo = false,
-                                    )
-                                }
-                                lineTo(size.width - half - arcR, half)
-                                if (arcR > 0f) {
-                                    arcTo(
-                                        rect =
-                                            androidx.compose.ui.geometry.Rect(
-                                                size.width - half - d,
-                                                half,
-                                                size.width - half,
-                                                half + d,
-                                            ),
-                                        startAngleDegrees = 270f,
-                                        sweepAngleDegrees = 90f,
-                                        forceMoveTo = false,
-                                    )
-                                }
-                                lineTo(size.width - half, size.height)
+                                SmoothCornerGeometry.buildTopCapBorderPath(
+                                    path = this,
+                                    width = size.width,
+                                    height = size.height,
+                                    inset = half,
+                                    radiusPx = arcR,
+                                )
                             }
 
                             GroupedItemPosition.Middle -> {
@@ -777,38 +826,13 @@ fun Modifier.vibraGroupedGlassItem(
                             }
 
                             GroupedItemPosition.Last -> {
-                                moveTo(size.width - half, 0f)
-                                lineTo(size.width - half, size.height - half - arcR)
-                                if (arcR > 0f) {
-                                    arcTo(
-                                        rect =
-                                            androidx.compose.ui.geometry.Rect(
-                                                size.width - half - d,
-                                                size.height - half - d,
-                                                size.width - half,
-                                                size.height - half,
-                                            ),
-                                        startAngleDegrees = 0f,
-                                        sweepAngleDegrees = 90f,
-                                        forceMoveTo = false,
-                                    )
-                                }
-                                lineTo(half + arcR, size.height - half)
-                                if (arcR > 0f) {
-                                    arcTo(
-                                        rect =
-                                            androidx.compose.ui.geometry.Rect(
-                                                half,
-                                                size.height - half - d,
-                                                half + d,
-                                                size.height - half,
-                                            ),
-                                        startAngleDegrees = 90f,
-                                        sweepAngleDegrees = 90f,
-                                        forceMoveTo = false,
-                                    )
-                                }
-                                lineTo(half, 0f)
+                                SmoothCornerGeometry.buildBottomCapBorderPath(
+                                    path = this,
+                                    width = size.width,
+                                    height = size.height,
+                                    inset = half,
+                                    radiusPx = arcR,
+                                )
                             }
                         }
                     }
@@ -885,7 +909,7 @@ private fun getOrBakeOuterShadowBitmap(
     contactAlpha: Float = 0f,
 ): Pair<Bitmap, android.graphics.RectF>? {
     if (widthPx < 2f || heightPx < 2f) return null
-    val isContinuous = shape is ContinuousRoundedCornerShape
+    val isContinuous = shape is SmoothCornerShape
     val cornerQ =
         when (outline) {
             is Outline.Rectangle -> 0
@@ -894,7 +918,9 @@ private fun getOrBakeOuterShadowBitmap(
         }
     val maxBlurPx = maxOf(blurPx, contactBlurPx)
     val maxOffsetYPx = maxOf(abs(offsetYPx), abs(contactOffsetYPx))
-    val padPx = ceil(maxBlurPx * 1.55f).toInt().coerceAtLeast(2)
+    // Skia BlurMaskFilter's 3-sigma tail extends ~1.8–2.0x radius; 2.1x pad guarantees 0% alpha
+    // strictly inside the cached shadow texture so edges never show a faint rectangular cutoff.
+    val padPx = ceil(maxBlurPx * 2.1f).toInt().coerceAtLeast(2)
     val padBottomPx = padPx + ceil(maxOffsetYPx).toInt()
     val dstRect =
         android.graphics.RectF(
@@ -981,22 +1007,129 @@ private fun getOrBakeOuterShadowBitmap(
 }
 
 /**
+ * Recommended transparent `RenderNode` bleed margin around a node drawing [vibraOuterShadow]
+ * or native `shadowElevation` when wrapped in an animated `graphicsLayer` (`alpha < 1f`,
+ * `scale`, or `AnimatedVisibility` fade). Prevents HWUI offscreen FBOs from hard-clipping
+ * shadows to the composable's tight rectangular layout bounds.
+ */
+fun shadowBleedFor(elevation: VibraElevation): Dp =
+    when (elevation) {
+        VibraElevation.None, VibraElevation.Level1 -> 0.dp
+        VibraElevation.Level2 -> 56.dp // 24 dp blur * 2.1 + 8 dp offsetY ≈ 58 dp -> 56 dp safe bleed
+        VibraElevation.Level3 -> 48.dp // 20 dp blur * 2.1 + 4 dp offsetY = 46 dp
+        VibraElevation.Level4 -> 68.dp // 30 dp blur * 2.1 + 12 dp offsetY ≈ 75 dp -> 68 dp safe bleed
+    }
+
+/**
+ * Zero-layout-shift unbounded shadow layer for moving, scaling, or fading elements that carry
+ * [vibraOuterShadow] or `shadowElevation`.
+ *
+ * On Android HWUI, whenever a `graphicsLayer` animates `alpha < 1f` (with default
+ * `CompositingStrategy.Auto`), HWUI promotes the `RenderNode` into an offscreen FBO sized
+ * strictly to its layout bounds `(W, H)`, hard-clipping any outer shadow extending past `(W, H)`.
+ * This modifier expands the `graphicsLayer`'s `RenderNode` by [bleed] on all 4 sides with
+ * `clip = false` while reporting the exact original `(W, H)` and window coordinates (`-b + b = 0`)
+ * to parent & child (zero layout jump, zero touch-target shift, zero extra FBO when `alpha == 1f`).
+ */
+fun Modifier.vibraUnboundedShadowLayer(
+    bleed: Dp,
+    block: androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit,
+): Modifier =
+    this
+        .layout { measurable, constraints ->
+            val b = bleed.roundToPx().coerceAtLeast(0)
+            if (b == 0) {
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            } else {
+                val pad = b * 2
+                val maxW =
+                    if (constraints.hasBoundedWidth) {
+                        (constraints.maxWidth.toLong() + pad.toLong())
+                            .coerceAtMost((Constraints.Infinity - 1).toLong())
+                            .toInt()
+                    } else {
+                        Constraints.Infinity
+                    }
+                val minW = (constraints.minWidth + pad).coerceAtMost(maxW)
+                val maxH =
+                    if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight.toLong() + pad.toLong())
+                            .coerceAtMost((Constraints.Infinity - 1).toLong())
+                            .toInt()
+                    } else {
+                        Constraints.Infinity
+                    }
+                val minH = (constraints.minHeight + pad).coerceAtMost(maxH)
+                val placeable = measurable.measure(Constraints(minW, maxW, minH, maxH))
+                val reportedW =
+                    (placeable.width - pad)
+                        .coerceIn(
+                            constraints.minWidth,
+                            if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE,
+                        )
+                val reportedH =
+                    (placeable.height - pad)
+                        .coerceIn(
+                            constraints.minHeight,
+                            if (constraints.hasBoundedHeight) constraints.maxHeight else Int.MAX_VALUE,
+                        )
+                layout(reportedW, reportedH) {
+                    placeable.place(-b, -b)
+                }
+            }
+        }.graphicsLayer {
+            clip = false
+            block()
+        }.layout { measurable, constraints ->
+            val b = bleed.roundToPx().coerceAtLeast(0)
+            if (b == 0) {
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            } else {
+                val pad = b * 2
+                val maxW =
+                    if (constraints.hasBoundedWidth) {
+                        (constraints.maxWidth - pad).coerceAtLeast(0)
+                    } else {
+                        Constraints.Infinity
+                    }
+                val minW = (constraints.minWidth - pad).coerceAtLeast(0).coerceAtMost(maxW)
+                val maxH =
+                    if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight - pad).coerceAtLeast(0)
+                    } else {
+                        Constraints.Infinity
+                    }
+                val minH = (constraints.minHeight - pad).coerceAtLeast(0).coerceAtMost(maxH)
+                val placeable = measurable.measure(Constraints(minW, maxW, minH, maxH))
+                layout(placeable.width + pad, placeable.height + pad) {
+                    placeable.place(b, b)
+                }
+            }
+        }
+
+/**
  * Hardware-safe OUTER shadow for translucent glass surfaces.
  * Never bleeds through semi-transparent glass fills!
  * Bakes the exact outer BlurMaskFilter + interior cutout ONCE into a cached half-res texture
  * (1 textured quad per frame, zero per-frame BlurMaskFilter or clipOutPath stencil passes).
+ *
+ * Pass [alphaProvider] when fading the shadow independently (e.g. morph reveal) to modulate the
+ * shadow paint directly with ZERO offscreen FBO allocation and ZERO rectangular shadow clipping.
  */
 fun Modifier.vibraOuterShadow(
     elevation: VibraElevation,
     shape: Shape,
     isMorphing: Boolean = false,
+    alphaProvider: (() -> Float)? = null,
 ): Modifier =
     composed {
         if (elevation == VibraElevation.None || elevation == VibraElevation.Level1) return@composed this
-        val powerSave by PowerSave.level.collectAsStateWithLifecycle()
+        val isFullRender = rememberVibraRenderMode() == VibraRenderMode.FULL
         val canUseBakedShadow =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                powerSave == PowerSaveLevel.OFF &&
+                isFullRender &&
                 !isMorphing
         val spec =
             remember(elevation) {
@@ -1015,8 +1148,20 @@ fun Modifier.vibraOuterShadow(
                     else -> ShadowSpec(0.dp, 0.dp, 0f)
                 }
             }
+        val modulatedPaint =
+            remember {
+                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+            }
         this.drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
+            val shadowClipPath =
+                Path().apply {
+                    when (outline) {
+                        is Outline.Rectangle -> addRect(outline.rect)
+                        is Outline.Rounded -> addRoundRect(outline.roundRect)
+                        is Outline.Generic -> addPath(outline.path)
+                    }
+                }
             val cornerSignatureQ =
                 extractCornerRadiiPx(shape, size, layoutDirection, this)?.let { c ->
                     var h = (c.topLeft / 2f).roundToInt()
@@ -1048,12 +1193,31 @@ fun Modifier.vibraOuterShadow(
                     null
                 }
             onDrawWithContent {
-                if (baked != null && !baked.first.isRecycled) {
-                    drawIntoCanvas { canvas ->
-                        canvas.nativeCanvas.drawBitmap(baked.first, null, baked.second, OuterShadowDrawPaint)
+                val shadowAlpha = (alphaProvider?.invoke() ?: 1f).coerceIn(0f, 1f)
+                if (shadowAlpha > 0.002f) {
+                    if (baked != null && !baked.first.isRecycled) {
+                        drawIntoCanvas { canvas ->
+                            val paint =
+                                if (shadowAlpha >= 0.998f) {
+                                    OuterShadowDrawPaint
+                                } else {
+                                    modulatedPaint.alpha = (shadowAlpha * 255f).roundToInt().coerceIn(0, 255)
+                                    modulatedPaint
+                                }
+                            canvas.nativeCanvas.drawBitmap(baked.first, null, baked.second, paint)
+                        }
+                    } else {
+                        drawSoftAmbientFallback(
+                            outline = outline,
+                            shapePath = shadowClipPath,
+                            offsetYPx = offsetYPx,
+                            blurPx = blurPx,
+                            alpha = spec.alpha * 0.55f * shadowAlpha,
+                            contactOffsetYPx = contactOffsetYPx,
+                            contactBlurPx = contactBlurPx,
+                            contactAlpha = spec.contactAlpha * shadowAlpha,
+                        )
                     }
-                } else {
-                    drawSoftAmbientFallback(outline, offsetYPx, blurPx, spec.alpha * 0.55f)
                 }
                 drawContent()
             }
@@ -1072,38 +1236,53 @@ private data class ShadowSpec(
 
 private fun DrawScope.drawSoftAmbientFallback(
     outline: Outline,
+    shapePath: Path,
     offsetYPx: Float,
     blurPx: Float,
     alpha: Float,
+    contactOffsetYPx: Float,
+    contactBlurPx: Float,
+    contactAlpha: Float,
 ) {
-    val rect =
-        when (outline) {
-            is Outline.Rectangle -> outline.rect
-            is Outline.Rounded -> androidx.compose.ui.geometry.Rect(outline.roundRect.left, outline.roundRect.top, outline.roundRect.right, outline.roundRect.bottom)
-            is Outline.Generic -> outline.path.getBounds()
-        }
-    val shadowHeight = offsetYPx + blurPx * 0.75f
-    val corner = (shadowHeight * 0.5f).coerceAtMost(rect.width * 0.5f)
-    drawRoundRect(
-        brush =
-            Brush.verticalGradient(
-                0.00f to Color.Black.copy(alpha = alpha),
-                0.45f to Color.Black.copy(alpha = alpha * 0.42f),
-                1.00f to Color.Transparent,
-                startY = rect.bottom - 4f,
-                endY = rect.bottom + shadowHeight,
-            ),
-        topLeft = Offset(rect.left + 4f, rect.bottom - 6f),
-        size = Size((rect.width - 8f).coerceAtLeast(0f), shadowHeight + 6f),
-        cornerRadius = CornerRadius(corner, corner),
+    // Keep the low-power shadow outside the glass silhouette. The old fallback painted a
+    // bottom-only gradient inside the component bounds, so it showed through the glass fill.
+    drawContext.canvas.save()
+    drawContext.canvas.clipPath(shapePath, ClipOp.Difference)
+
+    if (contactAlpha > 0f && contactBlurPx > 0f) {
+        drawContext.canvas.save()
+        drawContext.canvas.translate(0f, contactOffsetYPx)
+        drawOutline(
+            outline = outline,
+            color = Color.Black.copy(alpha = contactAlpha * 0.30f),
+            style = Stroke(width = contactBlurPx * 1.5f),
+        )
+        drawContext.canvas.restore()
+    }
+
+    drawContext.canvas.save()
+    drawContext.canvas.translate(0f, offsetYPx)
+    drawOutline(
+        outline = outline,
+        color = Color.Black.copy(alpha = alpha * 0.55f),
+        style = Stroke(width = blurPx * 0.45f),
     )
+    drawOutline(
+        outline = outline,
+        color = Color.Black.copy(alpha = alpha * 0.20f),
+        style = Stroke(width = blurPx),
+    )
+    drawContext.canvas.restore()
+    drawContext.canvas.restore()
 }
 
 /**
- * Masked 15 dp hardware edge blur + soft #171717 fade at top or bottom viewport edges.
- * Uses Skia's native downsampled RenderEffect blur + DstIn mask inside the RenderEffect chain
- * (5–10× faster than AGSL progressive RuntimeShader, zero extra Offscreen FBO), and completely
- * skips mounting Haze while [visibilityAlpha] is effectively invisible (0f).
+ * Viewport edge fade at top or bottom:
+ * - [EdgePosition.Top]: graduated 15 dp hardware blur (HIGH) / masked 15 dp blur (LOW) +
+ *   strengthened [backColor] readability gradient behind the TopBar.
+ * - [EdgePosition.Bottom]: pure [backColor] vertical gradient with **zero** blur, so the floating
+ *   Dock separates cleanly with its own glass blur while saving GPU work and keeping visual
+ *   parity across graphics tiers and Power Save.
  */
 @Composable
 fun VibraEdgeFade(
@@ -1112,6 +1291,12 @@ fun VibraEdgeFade(
     modifier: Modifier = Modifier,
     backColor: Color = VibraTheme.colors.back,
     visibilityAlpha: (() -> Float)? = null,
+    aggressiveTopScrim: Boolean = false,
+    topScrimAlphaScale: Float = 1f,
+    bottomScrimAlphaScale: Float = 1f,
+    bottomGlowTint: Color = Color.Transparent,
+    enableBlur: Boolean = (edge == EdgePosition.Top),
+    fadeOuterEdge: Boolean = false,
 ) {
     val isVisible by
         remember(visibilityAlpha) {
@@ -1121,73 +1306,144 @@ fun VibraEdgeFade(
 
     val sharedBlur = LocalVibraSharedBlur.current
     val hazeState = LocalVibraHazeState.current
-    val blurTier = rememberVibraBlurTier()
-    val realBlur = blurTier != VibraBlurTier.OFF && (sharedBlur != null || hazeState != null)
+    val renderMode = rememberVibraRenderMode()
+    val realBlur =
+        enableBlur &&
+            renderMode == VibraRenderMode.FULL &&
+            (sharedBlur != null || hazeState != null)
+    val clampedTopScale = topScrimAlphaScale.coerceIn(0f, 1f)
+    val clampedBottomScale = bottomScrimAlphaScale.coerceIn(0f, 1f)
     val gradient =
-        remember(edge, backColor) {
+        remember(edge, backColor, aggressiveTopScrim, clampedTopScale, clampedBottomScale, bottomGlowTint, realBlur, enableBlur) {
             when (edge) {
                 EdgePosition.Top ->
-                    Brush.verticalGradient(
-                        0.00f to backColor.copy(alpha = 0.68f),
-                        0.40f to backColor.copy(alpha = 0.38f),
-                        0.72f to backColor.copy(alpha = 0.10f),
-                        1.00f to Color.Transparent,
-                    )
+                    if (clampedTopScale <= 0.001f) {
+                        null
+                    } else if (aggressiveTopScrim) {
+                        Brush.verticalGradient(
+                            0.00f to backColor.copy(alpha = 0.96f * clampedTopScale),
+                            0.44f to backColor.copy(alpha = 0.78f * clampedTopScale),
+                            0.76f to backColor.copy(alpha = 0.28f * clampedTopScale),
+                            1.00f to Color.Transparent,
+                        )
+                    } else if (!realBlur && enableBlur) {
+                        // LITE mode top scrim: slightly deeper smooth dissolve for full TopBar contrast with zero blur & zero seam.
+                        Brush.verticalGradient(
+                            0.00f to backColor.copy(alpha = 0.94f * clampedTopScale),
+                            0.44f to backColor.copy(alpha = 0.72f * clampedTopScale),
+                            0.78f to backColor.copy(alpha = 0.24f * clampedTopScale),
+                            1.00f to Color.Transparent,
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            0.00f to backColor.copy(alpha = 0.84f * clampedTopScale),
+                            0.42f to backColor.copy(alpha = 0.54f * clampedTopScale),
+                            0.76f to backColor.copy(alpha = 0.16f * clampedTopScale),
+                            1.00f to Color.Transparent,
+                        )
+                    }
 
-                EdgePosition.Bottom ->
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.24f to Color.Black.copy(alpha = 0.16f),
-                        0.56f to Color.Black.copy(alpha = 0.54f),
-                        1.00f to Color.Black.copy(alpha = 0.88f),
-                    )
+                EdgePosition.Bottom -> {
+                    if (clampedBottomScale <= 0.001f) {
+                        null
+                    } else {
+                        val base =
+                            if (bottomGlowTint.alpha > 0.005f) {
+                                compositeOverlayTint(backColor, bottomGlowTint)
+                            } else {
+                                backColor
+                            }
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.20f to base.copy(alpha = 0.18f * clampedBottomScale),
+                            0.48f to base.copy(alpha = 0.54f * clampedBottomScale),
+                            0.76f to base.copy(alpha = 0.84f * clampedBottomScale),
+                            0.90f to base.copy(alpha = 0.94f * clampedBottomScale),
+                            1.00f to base.copy(alpha = 0.96f * clampedBottomScale),
+                        )
+                    }
+                }
             }
         }
-    // 6-stop alpha mask applied directly inside the hardware RenderEffect chain (API 31-32 / LOW):
-    // - Mirrored symmetrically between Top and Bottom so the dock edge fade matches the top bar's
-    //   graduated blur ramp and dissolves strictly to 0.0f before the Box edge.
+    // Alpha mask applied directly inside the hardware RenderEffect chain (API 31-32 / LOW / Haze):
+    // dissolves strictly to 0.0f before the inner feed edge (and outer boundary when fadeOuterEdge is true).
     val alphaMask =
-        remember(edge) {
-            when (edge) {
-                EdgePosition.Top ->
+        remember(edge, fadeOuterEdge, enableBlur) {
+            when {
+                !enableBlur ->
                     Brush.verticalGradient(
-                        0.00f to Color.White,
-                        0.46f to Color.White,
-                        0.62f to Color.White.copy(alpha = 0.72f),
-                        0.78f to Color.White.copy(alpha = 0.26f),
-                        0.90f to Color.White.copy(alpha = 0.04f),
+                        0.00f to Color.Transparent,
                         1.00f to Color.Transparent,
                     )
 
-                EdgePosition.Bottom ->
+                edge == EdgePosition.Top && fadeOuterEdge ->
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.10f to Color.White.copy(alpha = 0.04f),
-                        0.22f to Color.White.copy(alpha = 0.26f),
-                        0.38f to Color.White.copy(alpha = 0.72f),
-                        0.54f to Color.White,
+                        0.06f to Color.Transparent,
+                        0.16f to Color.White.copy(alpha = 0.34f),
+                        0.32f to Color.White.copy(alpha = 0.92f),
+                        0.56f to Color.White,
+                        0.74f to Color.White.copy(alpha = 0.56f),
+                        0.87f to Color.White.copy(alpha = 0.14f),
+                        0.95f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                    )
+
+                edge == EdgePosition.Top ->
+                    Brush.verticalGradient(
+                        0.00f to Color.White,
+                        0.44f to Color.White,
+                        0.60f to Color.White.copy(alpha = 0.72f),
+                        0.76f to Color.White.copy(alpha = 0.24f),
+                        0.88f to Color.White.copy(alpha = 0.04f),
+                        0.95f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                    )
+
+                fadeOuterEdge ->
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.06f to Color.Transparent,
+                        0.18f to Color.White.copy(alpha = 0.16f),
+                        0.38f to Color.White.copy(alpha = 0.68f),
+                        0.58f to Color.White,
+                        0.74f to Color.White.copy(alpha = 0.80f),
+                        0.87f to Color.White.copy(alpha = 0.18f),
+                        0.94f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                    )
+
+                else ->
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.05f to Color.Transparent,
+                        0.14f to Color.White.copy(alpha = 0.06f),
+                        0.26f to Color.White.copy(alpha = 0.30f),
+                        0.42f to Color.White.copy(alpha = 0.74f),
+                        0.58f to Color.White,
                         1.00f to Color.White,
                     )
             }
         }
+    val sharedBlurBg = if (fadeOuterEdge) Color.Transparent else backColor
     val blurMod =
         when {
             realBlur &&
-                blurTier == VibraBlurTier.HIGH &&
                 sharedBlur != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                 Modifier.vibraSharedGraduatedEdgeSample(
                     layer = sharedBlur,
                     edge = edge,
                     maxBlurRadius = VibraBlurTokens.EdgeFadeBlur,
-                    backgroundColor = backColor,
+                    backgroundColor = sharedBlurBg,
+                    fadeOuterEdge = fadeOuterEdge,
                 )
 
             realBlur && sharedBlur != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                 Modifier.vibraSharedMaskedEdgeSample(
                     layer = sharedBlur,
                     blurRadius = VibraBlurTokens.EdgeFadeBlur,
-                    backgroundColor = backColor,
+                    backgroundColor = sharedBlurBg,
                     alphaMask = alphaMask,
                 )
 
@@ -1228,7 +1484,7 @@ fun VibraEdgeFade(
                 .clearAndSetSemantics { }
                 .then(alphaMod)
                 .then(blurMod)
-                .background(gradient),
+                .then(if (gradient != null) Modifier.background(gradient) else Modifier),
     )
 }
 

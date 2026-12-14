@@ -11,10 +11,15 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateBounds
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import kotlin.math.roundToInt
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -34,7 +39,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
@@ -94,29 +98,128 @@ object Liquid {
         stiffness: Float = ContainerStiffness,
         visibilityThreshold: T? = null,
     ): FiniteAnimationSpec<T> {
-        if (LocalAnimationsDisabled.current) return snap()
+        if (rememberReducedMotion()) return snap()
         val scale = if (minimumDurationScale > 0f) {
             rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
         } else {
             1f
         }
-        // A spring's duration is proportional to the inverse square root of its stiffness.
-        // At scale zero Compose still snaps, including when Android disables animations.
-        val resolvedStiffness = if (scale > 0f && scale < minimumDurationScale) {
-            val ratio = scale / minimumDurationScale
-            stiffness * ratio * ratio
-        } else {
-            stiffness
-        }
+        val resolvedStiffness = compensateSpringStiffness(stiffness, scale, minimumDurationScale)
         return spring(
             dampingRatio = 1f,
             stiffness = resolvedStiffness,
             visibilityThreshold = visibilityThreshold,
         )
     }
+
+    /** Current Android Animator duration scale from the active Compose coroutine context. */
+    @Composable
+    fun systemMotionDurationScale(): Float =
+        rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+
+    /**
+     * Spatial spring with a minimum duration scale floor (default [LyricsMinimumDurationScale] = 0.85f)
+     * so Lyrics transitions stay legible and fluid when Android's Animator scale is set to `0.5x`,
+     * while still snapping instantly when [rememberReducedMotion] is active (`0x`).
+     */
+    @Composable
+    fun <T> lyricsSpatial(
+        speed: LiquidSpeed = LiquidSpeed.Default,
+        minimumDurationScale: Float = LyricsMinimumDurationScale,
+    ): FiniteAnimationSpec<T> {
+        if (rememberReducedMotion()) return snap()
+        val base = MaterialTheme.motionScheme.spatial<T>(speed)
+        return compensateSpringSpec(base, systemMotionDurationScale(), minimumDurationScale)
+    }
+
+    /**
+     * Effects spring with a minimum duration scale floor for Lyrics fades/blurs at `0.5x` scale.
+     */
+    @Composable
+    fun <T> lyricsEffects(
+        speed: LiquidSpeed = LiquidSpeed.Default,
+        minimumDurationScale: Float = LyricsMinimumDurationScale,
+    ): FiniteAnimationSpec<T> {
+        if (rememberReducedMotion()) return snap()
+        val base = MaterialTheme.motionScheme.effects<T>(speed)
+        return compensateSpringSpec(base, systemMotionDurationScale(), minimumDurationScale)
+    }
+
+    /**
+     * Timed tween with a minimum duration scale floor for Lyrics reveals/skeletons at `0.5x` scale.
+     */
+    @Composable
+    fun <T> lyricsTween(
+        durationMillis: Int,
+        easing: Easing = FastOutSlowInEasing,
+        minimumDurationScale: Float = LyricsMinimumDurationScale,
+    ): FiniteAnimationSpec<T> {
+        val reduced = rememberReducedMotion()
+        val resolved = compensateDurationMillis(durationMillis, systemMotionDurationScale(), reduced, minimumDurationScale)
+        return if (resolved <= 0) snap() else tween(durationMillis = resolved, easing = easing)
+    }
 }
 
 private const val ContainerStiffness = 300f
+
+/** Minimum effective duration scale floor applied to Lyrics choreography (smooth at 0.5x, snaps at 0x). */
+const val LyricsMinimumDurationScale: Float = 0.85f
+
+/**
+ * Pure effective duration scale after applying [minScale] floor.
+ * Returns `0f` when [reducedMotion] is active or [systemScale] <= 0f (instant snap).
+ */
+fun effectiveLyricsDurationScale(
+    systemScale: Float,
+    reducedMotion: Boolean,
+    minScale: Float = LyricsMinimumDurationScale,
+): Float {
+    if (reducedMotion || systemScale <= 0f) return 0f
+    return maxOf(systemScale, minScale)
+}
+
+/**
+ * Pure spring stiffness compensation: because spring duration is proportional to `1 / sqrt(stiffness)`,
+ * scaling stiffness by `(systemScale / minScale)^2` keeps effective wall-clock duration at `minScale`
+ * when Android's Animator duration scale is set below `minScale` (e.g. `0.5x`).
+ */
+fun compensateSpringStiffness(
+    stiffness: Float,
+    systemScale: Float,
+    minScale: Float = LyricsMinimumDurationScale,
+): Float {
+    if (minScale <= 0f || systemScale <= 0f || systemScale >= minScale) return stiffness
+    val ratio = systemScale / minScale
+    return stiffness * ratio * ratio
+}
+
+/**
+ * Pure tween duration compensation so wall-clock duration (`compensated * systemScale`) respects
+ * [minScale] when `0f < systemScale < minScale`, and returns `0` when [reducedMotion] or `systemScale <= 0f`.
+ */
+fun compensateDurationMillis(
+    baseDurationMs: Int,
+    systemScale: Float,
+    reducedMotion: Boolean,
+    minScale: Float = LyricsMinimumDurationScale,
+): Int {
+    if (reducedMotion || systemScale <= 0f || baseDurationMs <= 0) return 0
+    if (minScale <= 0f || systemScale >= minScale) return baseDurationMs
+    return (baseDurationMs * (minScale / systemScale)).roundToInt().coerceAtLeast(baseDurationMs)
+}
+
+private fun <T> compensateSpringSpec(
+    spec: FiniteAnimationSpec<T>,
+    systemScale: Float,
+    minScale: Float,
+): FiniteAnimationSpec<T> {
+    if (spec !is SpringSpec<T> || systemScale <= 0f || systemScale >= minScale) return spec
+    return spring(
+        dampingRatio = spec.dampingRatio,
+        stiffness = compensateSpringStiffness(spec.stiffness, systemScale, minScale),
+        visibilityThreshold = spec.visibilityThreshold,
+    )
+}
 
 fun <T> MotionScheme.spatial(speed: LiquidSpeed): FiniteAnimationSpec<T> =
     when (speed) {

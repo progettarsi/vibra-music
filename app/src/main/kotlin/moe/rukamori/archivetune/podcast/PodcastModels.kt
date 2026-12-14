@@ -46,7 +46,15 @@ data class PodcastUiState(
     val isFiltering: Boolean = false,
     val visibleEpisodes: ImmutableList<PodcastEpisodeUiModel> = episodes,
     @StringRes val paginationErrorResId: Int? = null,
-)
+) {
+    /** Most recently interrupted in-progress episode in this show, used for the Hero `Resume · mm:ss` CTA. */
+    val resumeTarget: PodcastEpisodeUiModel?
+        get() =
+            episodes
+                .asSequence()
+                .filter { it.isInProgress }
+                .maxByOrNull { it.progressUpdatedAtMs }
+}
 
 @Immutable
 data class PodcastEpisodeUiModel(
@@ -60,7 +68,34 @@ data class PodcastEpisodeUiModel(
     val playbackMetadata: MediaMetadata,
     val isInLibrary: Boolean,
     val isLibraryPending: Boolean,
-)
+    val savedPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isCompleted: Boolean = false,
+    val progressUpdatedAtMs: Long = 0L,
+) {
+    val resumablePositionMs: Long
+        get() =
+            if (isCompleted || savedPositionMs < PodcastProgressPolicy.MIN_SAVE_POSITION_MS) {
+                0L
+            } else {
+                savedPositionMs
+            }
+
+    val isInProgress: Boolean
+        get() = !isCompleted && resumablePositionMs > 0L
+
+    val progressFraction: Float
+        get() =
+            when {
+                isCompleted -> 1f
+                durationMs > 0L && resumablePositionMs > 0L ->
+                    (resumablePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+
+    val formattedResumeTime: String?
+        get() = if (isInProgress) PodcastProgressPolicy.formatResumeTime(resumablePositionMs) else null
+}
 
 @Immutable
 data class PodcastLibraryMembership(
@@ -73,6 +108,7 @@ data class PodcastPlaybackRequest(
     val title: String,
     val items: ImmutableList<MediaMetadata>,
     val startIndex: Int,
+    val startPositionMs: Long = 0L,
 )
 
 sealed interface PodcastAction {

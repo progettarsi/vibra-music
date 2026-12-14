@@ -155,6 +155,182 @@ internal fun studioAVeilOkLab(
     }
 }
 
+/**
+ * Pure WCAG 2.1 relative luminance in `[0f, 1f]` (no Android framework dependencies; JVM-testable).
+ */
+internal fun wcagRelativeLuminance(color: Color): Float =
+    (0.2126f * srgbToLinear(color.red) + 0.7152f * srgbToLinear(color.green) + 0.0722f * srgbToLinear(color.blue))
+        .coerceIn(0f, 1f)
+
+/** Pure Porter-Duff `SrcOver` compositing of [foreground] over an opaque [opaqueBackground]. */
+internal fun compositeOverOpaque(
+    foreground: Color,
+    opaqueBackground: Color,
+): Color {
+    val a = foreground.alpha.coerceIn(0f, 1f)
+    val inv = 1f - a
+    return Color(
+        red = (foreground.red * a + opaqueBackground.red * inv).coerceIn(0f, 1f),
+        green = (foreground.green * a + opaqueBackground.green * inv).coerceIn(0f, 1f),
+        blue = (foreground.blue * a + opaqueBackground.blue * inv).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+/** Pure WCAG 2.1 contrast ratio (`1f..21f`) between [foreground] and opaque [background]. */
+internal fun wcagContrastRatio(
+    foreground: Color,
+    background: Color,
+): Float {
+    val bgOpaque = background.copy(alpha = 1f)
+    val fgOpaque = if (foreground.alpha < 0.999f) compositeOverOpaque(foreground, bgOpaque) else foreground
+    val l1 = wcagRelativeLuminance(fgOpaque)
+    val l2 = wcagRelativeLuminance(bgOpaque)
+    val hi = maxOf(l1, l2)
+    val lo = minOf(l1, l2)
+    return (hi + 0.05f) / (lo + 0.05f)
+}
+
+/** Resolved high-contrast surface & icon colors for the Player's Favourite (heart) button. */
+internal data class FavouriteButtonColors(
+    val containerFill: Color,
+    val iconTint: Color,
+    val effectiveBackground: Color,
+)
+
+internal const val FAVOURITE_MIN_ICON_CONTRAST = 4.5f
+private const val FAVOURITE_TARGET_ICON_CONTRAST = 4.8f
+
+/**
+ * Pure, OKLCH-aware WCAG AA (`>= 4.5:1`) color resolver for the Player Favourite button.
+ *
+ * Guarantees that both inactive (white outline heart) and active (accent-tinted filled heart)
+ * achieve at least `4.5:1` contrast against the composited glass button fill over ANY track
+ * backdrop (pure black, saturated red, neon yellow, bright cyan, pure white, mid-grey), while
+ * preserving the cover's accent hue whenever possible via OKLab lightness adaptation.
+ */
+internal fun resolveFavouriteButtonColors(
+    accentColor: Color,
+    backdropColor: Color,
+    liked: Boolean,
+    baseSurface: Color = PlayerGlassTokens.Surface,
+): FavouriteButtonColors {
+    val opaqueBackdrop = backdropColor.copy(alpha = 1f)
+    var containerFill = baseSurface
+    var effectiveBg = compositeOverOpaque(containerFill, opaqueBackdrop)
+
+    // Over bright/pastel/white backdrops, deepen the dark Noir glass backing slightly so the button
+    // separates clearly from the backdrop and preserves high contrast for light & vivid icon tints.
+    if (wcagRelativeLuminance(effectiveBg) > 0.075f) {
+        val deepenedAlpha = maxOf(baseSurface.alpha, 0.84f)
+        containerFill = baseSurface.copy(alpha = deepenedAlpha)
+        effectiveBg = compositeOverOpaque(containerFill, opaqueBackdrop)
+        if (wcagRelativeLuminance(effectiveBg) > 0.075f) {
+            containerFill = Color(0xFF141418).copy(alpha = 0.88f)
+            effectiveBg = compositeOverOpaque(containerFill, opaqueBackdrop)
+        }
+    }
+
+    if (!liked) {
+        val inactiveInk =
+            if (wcagContrastRatio(Color.White, effectiveBg) >= FAVOURITE_MIN_ICON_CONTRAST) {
+                Color.White
+            } else {
+                Color(0xFF14141A)
+            }
+        return FavouriteButtonColors(
+            containerFill = containerFill,
+            iconTint = inactiveInk,
+            effectiveBackground = effectiveBg,
+        )
+    }
+
+    val rawAccent = accentColor.copy(alpha = 1f)
+    if (wcagContrastRatio(rawAccent, effectiveBg) >= FAVOURITE_MIN_ICON_CONTRAST) {
+        return FavouriteButtonColors(
+            containerFill = containerFill,
+            iconTint = rawAccent,
+            effectiveBackground = effectiveBg,
+        )
+    }
+
+    // Preserve hue via OKLab lightness adaptation: lift toward a luminous tint on dark glass, or
+    // deepen on an unusually bright surface, falling back to high-contrast ink if needed.
+    val lab = colorToOkLab(rawAccent)
+    val bgLum = wcagRelativeLuminance(effectiveBg)
+    val searchUpward = bgLum < 0.35f
+    var bestColor = rawAccent
+    var bestContrast = wcagContrastRatio(rawAccent, effectiveBg)
+
+    if (searchUpward) {
+        var candidateL = maxOf(lab.l, 0.56f)
+        while (candidateL <= 0.96f) {
+            val probe = okLabToColorSafe(candidateL, lab.a, lab.b)
+            val ratio = wcagContrastRatio(probe, effectiveBg)
+            if (ratio > bestContrast) {
+                bestContrast = ratio
+                bestColor = probe
+            }
+            if (ratio >= FAVOURITE_TARGET_ICON_CONTRAST) break
+            candidateL += 0.025f
+        }
+    } else {
+        var candidateL = minOf(lab.l, 0.45f)
+        while (candidateL >= 0.12f) {
+            val probe = okLabToColorSafe(candidateL, lab.a, lab.b)
+            val ratio = wcagContrastRatio(probe, effectiveBg)
+            if (ratio > bestContrast) {
+                bestContrast = ratio
+                bestColor = probe
+            }
+            if (ratio >= FAVOURITE_TARGET_ICON_CONTRAST) break
+            candidateL -= 0.025f
+        }
+    }
+
+    if (bestContrast < FAVOURITE_MIN_ICON_CONTRAST) {
+        val whiteRatio = wcagContrastRatio(Color.White, effectiveBg)
+        val darkRatio = wcagContrastRatio(Color(0xFF14141A), effectiveBg)
+        bestColor = if (whiteRatio >= darkRatio) Color.White else Color(0xFF14141A)
+    }
+
+    return FavouriteButtonColors(
+        containerFill = containerFill,
+        iconTint = bestColor,
+        effectiveBackground = effectiveBg,
+    )
+}
+
+/**
+ * Unified adaptive tint + dark scrim parameters for the Player backdrop behind BOTH Queue and
+ * Lyrics. Uses the track's dark OKLCH veil colour plus a calibrated black scrim so bright and
+ * dark Canvases/covers both stay lush and effortlessly readable (and degrade safely without blur).
+ */
+internal data class OverlayBackdropScrim(
+    val tintColor: Color,
+    val darkAlpha: Float,
+)
+
+internal fun resolveOverlayBackdropScrim(
+    sourceColor: Color,
+    coverDim: Float,
+    realBlurEnabled: Boolean,
+): OverlayBackdropScrim {
+    val dim = coverDim.coerceIn(0f, 1f)
+    val deepTint = studioAVeilColor(sourceColor, lightBottom = false)
+    return if (realBlurEnabled) {
+        OverlayBackdropScrim(
+            tintColor = deepTint.copy(alpha = 0.24f),
+            darkAlpha = (0.24f + dim * 0.24f).coerceIn(0.24f, 0.44f),
+        )
+    } else {
+        OverlayBackdropScrim(
+            tintColor = deepTint.copy(alpha = 0.40f),
+            darkAlpha = (0.48f + dim * 0.20f).coerceIn(0.48f, 0.68f),
+        )
+    }
+}
+
 /** sRGB preview of [studioAVeilOkLab], used for API 31–32 fallback and colour tests. */
 internal fun studioAVeilColor(
     source: Color,
@@ -196,7 +372,7 @@ internal fun DrawScope.drawFallbackStudioAVeil(
 ) {
     val veilColor = studioAVeilColor(source, lightBottom)
     if (fullField) {
-        drawRect(veilColor.copy(alpha = if (lightBottom) 0.48f else 0.55f), size = canvas)
+        drawRect(veilColor.copy(alpha = if (lightBottom) 0.30f else 0.30f), size = canvas)
         return
     }
     val h = canvas.height.coerceAtLeast(1f)
@@ -502,7 +678,7 @@ half4 main(float2 coord) {
     // 3. Bottom-up quasi-flat OKLab veil
     float veilMix = 0.0;
     if (fullField > 0.5) {
-        veilMix = veilAlpha * 0.72;
+        veilMix = veilAlpha * 0.30;
     } else if (veilAlpha > 0.001 && coord.y > veilY0) {
         float raw = clamp((coord.y - veilY0) / max(1.0, veilY1 - veilY0), 0.0, 1.0);
         float eased = smootherstep(raw);

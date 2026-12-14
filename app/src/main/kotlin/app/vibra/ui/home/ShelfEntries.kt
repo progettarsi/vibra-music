@@ -5,6 +5,7 @@
 
 package app.vibra.ui.home
 
+import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.ShelfEntry
 import app.vibra.ui.navigation.VibraItemActions
 import moe.rukamori.archivetune.db.entities.Album
@@ -19,6 +20,7 @@ import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.PodcastItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.innertube.pages.HomePage
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 
 /*
@@ -30,8 +32,14 @@ import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 fun YTItem.subtitleText(): String? =
     when (this) {
         is SongItem -> artists.joinToString { it.name }
-        is AlbumItem -> listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" · ")
-        is PlaylistItem -> author?.name ?: songCountText
+        is AlbumItem ->
+            listOfNotNull(
+                artists?.joinToString { it.name }?.takeIf { it.isNotBlank() },
+                year?.toString(),
+            ).joinToString(" · ").takeIf { it.isNotBlank() }
+        is PlaylistItem ->
+            HomePage.Section.sanitizeSubtitleText(author?.name)
+                ?: songCountText?.takeIf { it.isNotBlank() }
         is ArtistItem -> null
         is PodcastItem -> author?.name
         is EpisodeItem -> podcast?.name
@@ -45,6 +53,14 @@ fun YTItem.toShelfEntry(actions: VibraItemActions): ShelfEntry =
         thumbnailUrl = thumbnail,
         circular = this is ArtistItem,
         playable = this is SongItem || this is EpisodeItem,
+        kind =
+            when (this) {
+                is SongItem -> if (isPodcast) MediaCardKind.Podcast else MediaCardKind.Song
+                is AlbumItem -> MediaCardKind.Album
+                is PlaylistItem -> MediaCardKind.Playlist
+                is ArtistItem -> MediaCardKind.Artist
+                is PodcastItem, is EpisodeItem -> MediaCardKind.Podcast
+            },
         onClick = { actions.open(this) },
         onLongClick = { actions.showMenu(this) },
     )
@@ -73,6 +89,13 @@ fun LocalItem.toShelfEntry(actions: VibraItemActions): ShelfEntry =
         thumbnailUrl = coverUrl,
         circular = this is Artist,
         playable = this is Song,
+        kind =
+            when (this) {
+                is Song -> if (song.isPodcast) MediaCardKind.Podcast else MediaCardKind.Song
+                is Album -> MediaCardKind.Album
+                is Playlist -> MediaCardKind.Playlist
+                is Artist -> MediaCardKind.Artist
+            },
         onClick = { actions.open(this) },
         onLongClick = { actions.showMenu(this) },
     )
@@ -103,6 +126,7 @@ fun SpotifyHomeFeedItem.toShelfEntry(
                 thumbnailUrl = imageUrl,
                 circular = false,
                 playable = false,
+                kind = MediaCardKind.Playlist,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -114,6 +138,7 @@ fun SpotifyHomeFeedItem.toShelfEntry(
                 thumbnailUrl = imageUrl,
                 circular = false,
                 playable = false,
+                kind = MediaCardKind.Album,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -125,6 +150,7 @@ fun SpotifyHomeFeedItem.toShelfEntry(
                 thumbnailUrl = imageUrl,
                 circular = true,
                 playable = false,
+                kind = MediaCardKind.Artist,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )

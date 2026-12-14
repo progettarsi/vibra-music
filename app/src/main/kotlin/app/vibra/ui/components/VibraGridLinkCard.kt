@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -86,12 +85,6 @@ fun VibraGridLinkCard(
     val context = LocalContext.current
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "gridLinkScale",
-    )
 
     val cleanedUrls = remember(artworkUrls) { artworkUrls.filterNotNull().filter { it.isNotBlank() }.distinct().take(2) }
     val cacheKey = remember(cleanedUrls) { cleanedUrls.joinToString("|") }
@@ -146,7 +139,7 @@ fun VibraGridLinkCard(
         }
     }
 
-    val shape = remember(cornerRadius) { androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius) }
+    val shape = remember(cornerRadius) { app.vibra.ui.theme.VibraShapes.adaptive(cornerRadius) }
 
     Box(
         modifier =
@@ -160,10 +153,7 @@ fun VibraGridLinkCard(
                         haptics.press()
                         onClick()
                     },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.vibraGlassSurface(shape = shape, blurRadius = VibraBlurTokens.SurfaceBlur),
+                ).vibraGlassSurface(shape = shape, blurRadius = VibraBlurTokens.SurfaceBlur),
         contentAlignment = Alignment.Center,
     ) {
         // Two heavily diffused circular cover blooms matching Figma's blur-50 opacity-70 artwork layer

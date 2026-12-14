@@ -15,10 +15,23 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.vibra.search.SearchAllSnapshot
+import app.vibra.search.SearchStabilityCoordinator
+import app.vibra.search.buildSearchOverview
+import app.vibra.search.resolveTopResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
 import moe.rukamori.archivetune.constants.HideExplicitKey
@@ -67,6 +80,8 @@ class OnlineSearchViewModel
         // Vibra: external module catalog search.
         private val externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
         private val moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
+        // Vibra: hybrid album resolver for albums missing on YouTube Music (e.g. Casa Gospel).
+        private val hybridAlbumResolver: app.vibra.hybrid.HybridAlbumResolver,
     ) : ViewModel() {
         var query by mutableStateOf(
             decodeOnlineSearchQuery(
@@ -75,7 +90,22 @@ class OnlineSearchViewModel
         )
             private set
 
-        private var activeLoadJob: kotlinx.coroutines.Job? = null
+        private data class SearchLoadRequest(
+            val query: String,
+            val filter: YouTube.SearchFilter?,
+            val debounceMs: Long = 0L,
+            val nonce: Long = 0L,
+        )
+
+        private val stabilityCoordinator = SearchStabilityCoordinator()
+        private val _allSnapshot = MutableStateFlow(SearchAllSnapshot.EMPTY)
+        val allSnapshot: StateFlow<SearchAllSnapshot> = _allSnapshot.asStateFlow()
+        private val viewportBusy = AtomicBoolean(false)
+        private var requestNonce = 0L
+        private val loadRequests =
+            MutableStateFlow<SearchLoadRequest?>(
+                query.takeIf { it.isNotBlank() }?.let { SearchLoadRequest(query = it, filter = null, nonce = ++requestNonce) },
+            )
         val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
         var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
         val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
@@ -111,23 +141,42 @@ class OnlineSearchViewModel
 
         init {
             viewModelScope.launch {
-                filter.collect { selectedFilter ->
-                    activeLoadJob?.cancel()
-                    activeLoadJob = viewModelScope.launch { load(selectedFilter) }
+                combine(loadRequests, filter) { req, selectedFilter ->
+                    req?.copy(filter = selectedFilter)
+                }.collectLatest { req ->
+                    if (req == null || req.query.isBlank()) return@collectLatest
+                    if (req.debounceMs > 0L) {
+                        delay(req.debounceMs)
+                    }
+                    load(req.query, req.filter)
+                }
+            }
+        }
+
+        /** Updates whether the user is actively touching/scrolling or scrolled below index 0. */
+        fun setViewportBusy(busy: Boolean) {
+            viewportBusy.set(busy)
+            if (!busy) {
+                val flushed = stabilityCoordinator.flushDeferredIfIdle(userInteractingOrScrolled = false)
+                if (flushed != _allSnapshot.value) {
+                    _allSnapshot.value = flushed
                 }
             }
         }
 
         // Vibra: allows reusing the Search layer without pushing a new NavHost page.
-        fun submitQuery(rawQuery: String) {
+        fun submitQuery(
+            rawQuery: String,
+            seedSummary: SearchSummaryPage? = null,
+            debounceMs: Long = 0L,
+        ) {
             val trimmed = rawQuery.trim()
             if (trimmed.isEmpty()) return
-            if (trimmed == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty())) {
+            if (trimmed == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
                 return
             }
-            activeLoadJob?.cancel()
             query = trimmed
-            summaryPage = null
+            summaryPage = seedSummary
             viewStateMap.clear()
             failedLoads.clear()
             externalTracks = emptyList()
@@ -135,31 +184,132 @@ class OnlineSearchViewModel
             externalLoading = false
             isSummaryLoading = false
             loadingFilters.clear()
+
+            if (seedSummary != null) {
+                val top = resolveTopResult(trimmed, seedSummary, requireLiveConfidence = false)
+                val initialOverview = buildSearchOverview(topResult = top, summaryPage = seedSummary)
+                _allSnapshot.value = stabilityCoordinator.commitInitial(trimmed, initialOverview)
+            } else {
+                _allSnapshot.value = stabilityCoordinator.reset(trimmed)
+            }
+
             if (filter.value != null) {
+                loadRequests.value = SearchLoadRequest(query = trimmed, filter = null, debounceMs = debounceMs, nonce = ++requestNonce)
                 filter.value = null
             } else {
-                activeLoadJob = viewModelScope.launch { load(null) }
+                loadRequests.value = SearchLoadRequest(query = trimmed, filter = null, debounceMs = debounceMs, nonce = ++requestNonce)
             }
         }
 
-        private suspend fun load(selectedFilter: YouTube.SearchFilter?) {
-            if (query.isBlank()) return
+        private suspend fun load(
+            targetQuery: String,
+            selectedFilter: YouTube.SearchFilter?,
+        ) {
+            if (targetQuery.isBlank()) return
             if (selectedFilter?.value == EXTERNAL_FILTER_VALUE) {
-                loadExternalIfNeeded()
+                loadExternalIfNeeded(targetQuery)
                 return
             }
             if (selectedFilter == null) {
-                viewModelScope.launch {
-                    loadSummaryIfNeeded()
+                loadAllModeAtomically(targetQuery)
+            } else {
+                loadFilterIfNeeded(targetQuery, selectedFilter)
+            }
+        }
+
+        /**
+         * Runs `searchSummary` + category filters in structured concurrency so cancelling on a new
+         * query aborts ALL child network calls immediately, and commits the VERY FIRST visible
+         * snapshot atomically with Top Result already resolved (zero late Top Result layout shift).
+         */
+        private suspend fun loadAllModeAtomically(targetQuery: String) =
+            supervisorScope {
+                val summaryDeferred =
+                    async {
+                        loadSummaryIfNeeded(targetQuery)
+                    }
+                val filterJobs =
+                    allModeFilters.map { allModeFilter ->
+                        allModeFilter to
+                            async {
+                                loadFilterIfNeeded(targetQuery, allModeFilter)
+                            }
+                    }
+
+                // Wait for searchSummary first (bounded timeout) so Top Result is decided BEFORE
+                // emitting the first visible "All" snapshot.
+                withTimeoutOrNull(SUMMARY_ATOMIC_WAIT_MS) {
+                    summaryDeferred.await()
                 }
-                allModeFilters.forEach { allModeFilter ->
-                    viewModelScope.launch {
-                        loadFilterIfNeeded(allModeFilter)
+                if (query != targetQuery) return@supervisorScope
+
+                // Brief coalesce window for fast category filters already close to finishing.
+                withTimeoutOrNull(FILTER_COALESCE_WINDOW_MS) {
+                    filterJobs
+                        .filter { (f, _) -> f == FILTER_SONG || f == FILTER_ARTIST || f == FILTER_ALBUM }
+                        .forEach { (_, job) -> job.await() }
+                }
+                if (query != targetQuery) return@supervisorScope
+
+                // Commit the initial atomic snapshot (Top Result + initial sections together).
+                publishOverviewSnapshot(targetQuery, isInitialCommit = !_allSnapshot.value.hasInitialCommit)
+
+                // Let remaining slower filters finish in background; each appends strictly without
+                // shifting committed top items or injecting a late Top Result.
+                filterJobs.forEach { (_, job) ->
+                    launch {
+                        job.await()
+                        if (query == targetQuery) {
+                            publishOverviewSnapshot(targetQuery, isInitialCommit = false)
+                        }
                     }
                 }
-            } else {
-                loadFilterIfNeeded(selectedFilter)
+                launch {
+                    summaryDeferred.await()
+                    if (query == targetQuery) {
+                        publishOverviewSnapshot(targetQuery, isInitialCommit = false)
+                    }
+                }
             }
+
+        private fun publishOverviewSnapshot(
+            targetQuery: String,
+            isInitialCommit: Boolean,
+        ) {
+            if (query != targetQuery) return
+            val songs = viewStateMap[FILTER_SONG.value]?.items.orEmpty()
+            val artists = viewStateMap[FILTER_ARTIST.value]?.items.orEmpty()
+            val albums = viewStateMap[FILTER_ALBUM.value]?.items.orEmpty()
+            val community = viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty()
+            val featured = viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty()
+            val playlists =
+                if (community.isEmpty() && featured.isEmpty()) {
+                    emptyList()
+                } else {
+                    (community + featured).distinctBy { it.id }
+                }
+            val currentSummary = summaryPage
+            val topResult = resolveTopResult(targetQuery, currentSummary, requireLiveConfidence = false)
+            val incoming =
+                buildSearchOverview(
+                    topResult = topResult,
+                    summaryPage = currentSummary,
+                    songsFromFilter = songs,
+                    artistsFromFilter = artists,
+                    albumsFromFilter = albums,
+                    playlistsFromFilter = playlists,
+                )
+            if (!incoming.hasAnyResult) return
+            _allSnapshot.value =
+                if (isInitialCommit) {
+                    stabilityCoordinator.commitInitial(targetQuery, incoming)
+                } else {
+                    stabilityCoordinator.mergeLateUpdate(
+                        query = targetQuery,
+                        incoming = incoming,
+                        userInteractingOrScrolled = viewportBusy.get(),
+                    )
+                }
         }
 
         /** The message for a selected filter that failed to load, or null. */
@@ -181,15 +331,20 @@ class OnlineSearchViewModel
             if (filter.value?.value == EXTERNAL_FILTER_VALUE) {
                 externalLoaded = false
             }
-            viewModelScope.launch { load(filter.value) }
+            if (query.isNotBlank()) {
+                loadRequests.value = SearchLoadRequest(query = query, filter = filter.value, nonce = ++requestNonce)
+            }
         }
 
-        private suspend fun loadExternalIfNeeded() {
+        private suspend fun loadExternalIfNeeded(targetQuery: String) {
             if (externalLoaded || externalLoading) return
             externalLoading = true
             try {
-                externalTracks = externalSourceRouter.searchCatalogs(query)
-                externalLoaded = true
+                val results = externalSourceRouter.searchCatalogs(targetQuery)
+                if (query == targetQuery) {
+                    externalTracks = results
+                    externalLoaded = true
+                }
             } finally {
                 externalLoading = false
             }
@@ -197,6 +352,10 @@ class OnlineSearchViewModel
 
         companion object {
             const val EXTERNAL_FILTER_VALUE = "VIBRA_EXTERNAL"
+            private const val HYBRID_SEARCH_COALESCE_WINDOW_MS = 150L
+            private const val SUMMARY_ATOMIC_WAIT_MS = 1_400L
+            private const val FILTER_COALESCE_WINDOW_MS = 120L
+            const val LIVE_DEBOUNCE_MS = 260L
         }
 
         private fun recordFailure(
@@ -208,15 +367,16 @@ class OnlineSearchViewModel
             failedLoads[key] = if (error is IOException) R.string.error_no_internet else R.string.error_unknown
         }
 
-        private suspend fun loadSummaryIfNeeded() {
+        private suspend fun loadSummaryIfNeeded(targetQuery: String) {
             if (summaryPage != null || isSummaryLoading) return
 
             isSummaryLoading = true
             failedLoads.remove(SUMMARY_LOAD)
             try {
                 YouTube
-                    .searchSummary(query)
+                    .searchSummary(targetQuery)
                     .onSuccess {
+                        if (query != targetQuery) return@onSuccess
                         val aiContentFilterPolicy = loadAiContentFilterPolicy()
                         val contentFilteredPage =
                             it
@@ -232,25 +392,47 @@ class OnlineSearchViewModel
                                     },
                             )
                     }.onFailure {
-                        recordFailure(SUMMARY_LOAD, it)
+                        if (query == targetQuery) recordFailure(SUMMARY_LOAD, it)
                     }
             } finally {
                 isSummaryLoading = false
             }
         }
 
-        private suspend fun loadFilterIfNeeded(filter: YouTube.SearchFilter) {
+        private suspend fun loadFilterIfNeeded(
+            currentQuery: String,
+            filter: YouTube.SearchFilter,
+        ) {
             val filterKey = filter.value
             if (viewStateMap.containsKey(filterKey) || !loadingFilters.add(filterKey)) return
 
             failedLoads.remove(filterKey)
             try {
-                YouTube
-                    .search(query, filter)
-                    .onSuccess { result ->
-                        val aiContentFilterPolicy = loadAiContentFilterPolicy()
-                        viewStateMap[filterKey] =
-                            ItemsPage(
+                supervisorScope {
+                    // For Album search, run hybrid album discovery in parallel with YTM search.
+                    // Guardrail (Zero Layout Shift): if hybrid albums arrive within 150ms of YTM results,
+                    // commit them together; if they arrive later, ALWAYS append at the bottom of the Album
+                    // list and never insert above already-visible items.
+                    val hybridDeferred =
+                        if (filter == FILTER_ALBUM) {
+                            async {
+                                runCatching {
+                                    hybridAlbumResolver.findMissingSearchAlbums(
+                                        query = currentQuery,
+                                        existingYtmAlbums = emptyList(),
+                                    )
+                                }.getOrDefault(emptyList())
+                            }
+                        } else {
+                            null
+                        }
+
+                    YouTube
+                        .search(currentQuery, filter)
+                        .onSuccess { result ->
+                            if (query != currentQuery) return@onSuccess
+                            val aiContentFilterPolicy = loadAiContentFilterPolicy()
+                            val baseItems =
                                 filterAiContent(
                                     result.items
                                         .distinctBy { it.id }
@@ -261,12 +443,60 @@ class OnlineSearchViewModel
                                             ),
                                         ).filterVideo(context.dataStore.get(HideVideoKey, false)),
                                     aiContentFilterPolicy,
-                                ),
-                                result.continuation,
-                            )
-                    }.onFailure {
-                        recordFailure(filterKey, it)
-                    }
+                                )
+                            val existingYtmAlbums = baseItems.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
+                            val coalescedHybrid =
+                                if (hybridDeferred != null) {
+                                    withTimeoutOrNull(HYBRID_SEARCH_COALESCE_WINDOW_MS) {
+                                        hybridDeferred.await()
+                                    }
+                                } else {
+                                    null
+                                }
+
+                            val mergedInitial =
+                                if (!coalescedHybrid.isNullOrEmpty()) {
+                                    val missing =
+                                        coalescedHybrid.filter { cand ->
+                                            existingYtmAlbums.none { ytm ->
+                                                app.vibra.metadata.MetadataNormalization.titlesMatchSafely(cand.title, ytm.title)
+                                            }
+                                        }
+                                    (baseItems + missing).distinctBy { it.id }
+                                } else {
+                                    baseItems
+                                }
+
+                            if (query != currentQuery) return@onSuccess
+                            viewStateMap[filterKey] = ItemsPage(mergedInitial, result.continuation)
+
+                            // Late hybrid arrival after 150ms coalesce window: strictly APPEND at bottom (zero layout shift).
+                            if (hybridDeferred != null && coalescedHybrid == null) {
+                                launch {
+                                    val lateHybrid = runCatching { hybridDeferred.await() }.getOrDefault(emptyList())
+                                    if (lateHybrid.isEmpty() || query != currentQuery) return@launch
+                                    val latestPage = viewStateMap[filterKey] ?: return@launch
+                                    val currentAlbums = latestPage.items.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
+                                    val missing =
+                                        lateHybrid.filter { cand ->
+                                            currentAlbums.none { ytm ->
+                                                app.vibra.metadata.MetadataNormalization.titlesMatchSafely(cand.title, ytm.title)
+                                            }
+                                        }
+                                    if (missing.isNotEmpty()) {
+                                        viewStateMap[filterKey] =
+                                            latestPage.copy(
+                                                items = (latestPage.items + missing).distinctBy { it.id },
+                                            )
+                                        publishOverviewSnapshot(currentQuery, isInitialCommit = false)
+                                    }
+                                }
+                            }
+                        }.onFailure {
+                            hybridDeferred?.cancel()
+                            if (query == currentQuery) recordFailure(filterKey, it)
+                        }
+                }
             } finally {
                 loadingFilters.remove(filterKey)
             }

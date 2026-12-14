@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import app.vibra.domain.library.currentLibraryFacade
+import app.vibra.ui.components.VibraModalMorphOrigin
 import app.vibra.ui.haptics.rememberVibraHaptics
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
@@ -26,13 +27,18 @@ import moe.rukamori.archivetune.ui.menu.PlaylistPickerContext
  * Music playlists, duplicate detection, result toast).
  */
 @Composable
-fun rememberAddToPlaylistLauncher(metadata: MediaMetadata?): () -> Unit {
+fun rememberAddToPlaylistLauncher(
+  metadata: MediaMetadata?,
+  morphOriginProvider: (() -> VibraModalMorphOrigin?)? = null,
+): () -> Unit {
   val context = LocalContext.current
   // Resources from LocalResources follow configuration changes (locale, density).
   val resources = LocalResources.current
   val library = currentLibraryFacade()
   val haptics = rememberVibraHaptics()
+  val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
   var visible by remember { mutableStateOf(false) }
+  var activeMorphOrigin by remember { mutableStateOf<VibraModalMorphOrigin?>(null) }
 
   if (metadata != null) {
     AddToPlaylistDialog(
@@ -43,6 +49,7 @@ fun rememberAddToPlaylistLauncher(metadata: MediaMetadata?): () -> Unit {
           metadata.thumbnailUrl,
         ),
       isVisible = visible,
+      morphOrigin = activeMorphOrigin,
       onGetSong = {
         // The playlist map references the song row, so make sure it exists.
         library.ensureSongInserted(metadata)
@@ -57,9 +64,20 @@ fun rememberAddToPlaylistLauncher(metadata: MediaMetadata?): () -> Unit {
           } else {
             resources.getString(R.string.added_to_n_playlists, playlistNames.size)
           }
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        if (toastHost != null) {
+          toastHost.show(text = message, iconRes = app.vibra.ui.theme.VibraIcons.AddCircle)
+        } else {
+          Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
       },
     )
   }
-  return remember(metadata) { { if (metadata != null) visible = true } }
+  return remember(metadata, morphOriginProvider) {
+    {
+      if (metadata != null) {
+        activeMorphOrigin = morphOriginProvider?.invoke()
+        visible = true
+      }
+    }
+  }
 }

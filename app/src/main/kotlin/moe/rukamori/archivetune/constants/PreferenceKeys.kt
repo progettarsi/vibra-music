@@ -170,6 +170,7 @@ enum class PlayerStreamClient {
 }
 
 val PreloadNextSongKey = booleanPreferencesKey("preloadNextSong")
+val UpgradeDownloadedQualityOnWifiKey = booleanPreferencesKey("upgradeDownloadedQualityOnWifi")
 val SkipSilenceKey = booleanPreferencesKey("skipSilence")
 val AudioNormalizationKey = booleanPreferencesKey("audioNormalization")
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")

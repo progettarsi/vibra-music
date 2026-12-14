@@ -76,6 +76,12 @@ data class ShelfEntry(
     val circular: Boolean = false,
     /** A song or episode: tapping it starts playback, so its tile bounces. */
     val playable: Boolean = false,
+    val kind: MediaCardKind =
+        when {
+            circular -> MediaCardKind.Artist
+            playable -> MediaCardKind.Song
+            else -> MediaCardKind.Album
+        },
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
 )

@@ -29,6 +29,10 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import app.vibra.hybrid.HybridTrackPayload
+import app.vibra.hybrid.HybridTrackPlaybackResolver
+import app.vibra.hybrid.isHybridAlbumId
+import app.vibra.hybrid.isHybridTrackId
 import app.vibra.modules.core.ExternalAudioStream
 import app.vibra.modules.core.ExternalResolveResult
 import app.vibra.modules.core.ExternalSourceRouter
@@ -61,6 +65,16 @@ class ExternalAwareMediaSourceFactory(
     private val database: MusicDatabase,
     private val baseOkHttpClient: OkHttpClient,
     private val isMetered: () -> Boolean,
+    private val isLocallyAvailable: (String) -> Boolean = { false },
+    private val backgroundUpgradeScope: () -> CoroutineScope = {
+        CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.IO +
+                app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("ExternalResolvingMediaSource"),
+        )
+    },
+    private val onLateExternalStreamReady: (mediaId: String, stream: ExternalAudioStream) -> Unit = { _, _ -> },
+    private val hybridTrackResolver: HybridTrackPlaybackResolver? = null,
+    private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit = { _, _ -> },
 ) : MediaSource.Factory {
 
     override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory =
@@ -74,8 +88,24 @@ class ExternalAwareMediaSourceFactory(
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val scheme = mediaItem.localConfiguration?.uri?.scheme?.lowercase(Locale.US)
         val isLocal = scheme == "content" || scheme == "file" || scheme == "android.resource"
+        val cacheKey = mediaItem.localConfiguration?.customCacheKey ?: mediaItem.mediaId
         val isPinnedExternal = mediaItem.mediaId.startsWith(EXT_PREFIX)
-        if (isLocal || (!isPinnedExternal && !router.hasActiveAudioSources())) {
+        val isHybridTrack = mediaItem.mediaId.isHybridTrackId()
+        if (isLocal) {
+            return baseFactory.createMediaSource(mediaItem)
+        }
+        // Seamless hot-swap: if MusicService staged a validated higher-quality external stream, use it directly.
+        if (cacheKey.isNotBlank()) {
+            router.consumeHotSwapStream(cacheKey)?.let { staged ->
+                return buildDirectExternalMediaSource(mediaItem, cacheKey, staged)
+            }
+        }
+        // Rollback or local-first fast path: 0ms network wait for downloaded/cached or rolled-back tracks.
+        // Hybrid tracks (`hybridtrk:`) MUST always pass through ExternalResolvingMediaSource for lazy resolution.
+        if (!isHybridTrack &&
+            ((!isPinnedExternal && cacheKey.isNotBlank() && (router.isRollbackBlocked(cacheKey) || isLocallyAvailable(cacheKey))) ||
+                (!isPinnedExternal && !router.hasActiveAudioSources()))
+        ) {
             return baseFactory.createMediaSource(mediaItem)
         }
         return ExternalResolvingMediaSource(
@@ -85,7 +115,31 @@ class ExternalAwareMediaSourceFactory(
             router = router,
             database = database,
             isMetered = isMetered,
+            backgroundUpgradeScope = backgroundUpgradeScope,
+            onLateExternalStreamReady = onLateExternalStreamReady,
+            hybridTrackResolver = hybridTrackResolver,
+            onHybridTrackResolved = onHybridTrackResolved,
         )
+    }
+
+    private fun buildDirectExternalMediaSource(
+        originalMediaItem: MediaItem,
+        mediaId: String,
+        stream: ExternalAudioStream,
+    ): MediaSource {
+        val builder = originalMediaItem.buildUpon()
+            .setUri(Uri.parse(stream.url))
+            .setCustomCacheKey("ext:${stream.sourceId}:$mediaId")
+        val cleanUrl = stream.url.substringBefore('?')
+        when {
+            stream.format == ExternalStreamFormat.DASH || cleanUrl.endsWith(".mpd", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            stream.format == ExternalStreamFormat.HLS || cleanUrl.endsWith(".m3u8", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        val drmManager = (stream.drm as? ExternalStreamDrm.Widevine)?.let(::buildWidevineManagerStatic)
+        val factory = buildExternalFactory(stream.headers, drmManager)
+        return factory.createMediaSource(builder.build())
     }
 
     private fun buildExternalFactory(
@@ -118,6 +172,10 @@ private class ExternalResolvingMediaSource(
     private val router: ExternalSourceRouter,
     private val database: MusicDatabase,
     private val isMetered: () -> Boolean,
+    private val backgroundUpgradeScope: () -> CoroutineScope,
+    private val onLateExternalStreamReady: (mediaId: String, stream: ExternalAudioStream) -> Unit,
+    private val hybridTrackResolver: HybridTrackPlaybackResolver?,
+    private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit,
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
@@ -141,6 +199,10 @@ private class ExternalResolvingMediaSource(
                 resolvePinned(gen, mediaId)
                 return@launch
             }
+            if (mediaId.isHybridTrackId()) {
+                resolveHybridTrack(gen, mediaId)
+                return@launch
+            }
 
             val query = buildQuery(mediaId)
             if (query == null) {
@@ -148,19 +210,104 @@ private class ExternalResolvingMediaSource(
                 return@launch
             }
 
-            val route = runCatching {
-                router.routePlayback(mediaId = mediaId, query = query, isMetered = isMetered())
+            val upgradeScope = backgroundUpgradeScope()
+            val hedged = runCatching {
+                router.routePlaybackHedged(
+                    mediaId = mediaId,
+                    query = query,
+                    backgroundScope = upgradeScope,
+                    isMetered = isMetered(),
+                )
             }.getOrElse {
                 Timber.w(it, "External route failed for %s", mediaId)
-                if (router.isYouTubeEnabled()) ExternalSourceRouter.Route.YouTube else ExternalSourceRouter.Route.Exhausted
+                if (router.isYouTubeEnabled()) ExternalSourceRouter.HedgedRoute.ImmediateYouTube else ExternalSourceRouter.HedgedRoute.Exhausted
             }
 
-            when (route) {
-                is ExternalSourceRouter.Route.External -> prepareExternalStream(gen, mediaId, route.stream)
-                ExternalSourceRouter.Route.YouTube -> prepareInner(gen, baseFactory, originalMediaItem)
-                ExternalSourceRouter.Route.Exhausted -> {
+            when (hedged) {
+                is ExternalSourceRouter.HedgedRoute.ImmediateExternal -> prepareExternalStream(gen, mediaId, hedged.stream)
+                ExternalSourceRouter.HedgedRoute.ImmediateYouTube -> prepareInner(gen, baseFactory, originalMediaItem)
+                is ExternalSourceRouter.HedgedRoute.YouTubeWithBackgroundUpgrade -> {
+                    // Soft deadline elapsed: start fast YouTube fallback immediately while plugin continues up to 14s.
+                    prepareInner(gen, baseFactory, originalMediaItem)
+                    upgradeScope.launch {
+                        val lateStream = runCatching { hedged.upgrade.await() }.getOrNull() ?: return@launch
+                        onLateExternalStreamReady(mediaId, lateStream)
+                    }
+                }
+                ExternalSourceRouter.HedgedRoute.Exhausted -> {
                     fetchError = IOException("No external or YouTube source available")
                 }
+            }
+        }
+    }
+
+    private suspend fun resolveHybridTrack(gen: Int, mediaId: String) {
+        val meta = originalMediaItem.metadata
+        val query = buildQuery(mediaId)
+
+        // 1. If external audio plugins are active, try hedged routing first (e.g. lossless plugins).
+        var pendingUpgradeScope: CoroutineScope? = null
+        var pendingUpgrade: kotlinx.coroutines.Deferred<ExternalAudioStream?>? = null
+        if (query != null && router.hasActiveAudioSources()) {
+            val upgradeScope = backgroundUpgradeScope()
+            val hedged =
+                runCatching {
+                    router.routePlaybackHedged(
+                        mediaId = mediaId,
+                        query = query,
+                        backgroundScope = upgradeScope,
+                        isMetered = isMetered(),
+                    )
+                }.getOrNull()
+            when (hedged) {
+                is ExternalSourceRouter.HedgedRoute.ImmediateExternal -> {
+                    prepareExternalStream(gen, mediaId, hedged.stream)
+                    return
+                }
+                is ExternalSourceRouter.HedgedRoute.YouTubeWithBackgroundUpgrade -> {
+                    pendingUpgradeScope = upgradeScope
+                    pendingUpgrade = hedged.upgrade
+                }
+                else -> Unit
+            }
+        }
+
+        // 2. Lazy fail-closed YouTube resolution (FILTER_SONG -> FILTER_VIDEO fallback) ONLY on play.
+        val resolver = hybridTrackResolver
+        val match = if (resolver != null && meta != null) resolver.resolve(meta) else null
+        if (match == null || match.videoId.isBlank()) {
+            // Fail-closed on YTM: if an external lossless plugin is still resolving, await it before failing.
+            val fallbackStream = pendingUpgrade?.let { runCatching { it.await() }.getOrNull() }
+            if (fallbackStream != null) {
+                prepareExternalStream(gen, mediaId, fallbackStream)
+                return
+            }
+            fetchError =
+                IOException(
+                    if (resolver == null || meta == null) {
+                        "Hybrid track resolver unavailable"
+                    } else {
+                        "No matching YouTube Music stream for hybrid track"
+                    },
+                )
+            return
+        }
+        onHybridTrackResolved(mediaId, match.videoId)
+        val resolvedItem =
+            originalMediaItem
+                .buildUpon()
+                .setUri(match.videoId)
+                .setCustomCacheKey(match.videoId)
+                .build()
+        prepareInner(gen, baseFactory, resolvedItem)
+
+        // Only launch late hot-swap AFTER YouTube playback has been prepared cleanly.
+        val lateUpgrade = pendingUpgrade
+        val lateScope = pendingUpgradeScope
+        if (lateUpgrade != null && lateScope != null) {
+            lateScope.launch {
+                val lateStream = runCatching { lateUpgrade.await() }.getOrNull() ?: return@launch
+                onLateExternalStreamReady(mediaId, lateStream)
             }
         }
     }
@@ -219,41 +366,43 @@ private class ExternalResolvingMediaSource(
     }
 
     private fun buildWidevineManager(widevine: ExternalStreamDrm.Widevine): DrmSessionManager? =
-        runCatching {
-            val callback = object : MediaDrmCallback {
-                override fun executeProvisionRequest(
-                    uuid: UUID,
-                    request: ExoMediaDrm.ProvisionRequest,
-                ): MediaDrmCallback.Response = throw UnsupportedOperationException("Widevine provisioning not supported")
+        buildWidevineManagerStatic(widevine)
 
-                override fun executeKeyRequest(
-                    uuid: UUID,
-                    request: ExoMediaDrm.KeyRequest,
-                ): MediaDrmCallback.Response =
-                    MediaDrmCallback.Response(widevine.acquireLicense(request.data))
-            }
-            DefaultDrmSessionManager.Builder()
-                .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
-                .build(callback)
-        }.onFailure {
-            Timber.w(it, "Failed to initialize Widevine DrmSessionManager")
-        }.getOrNull()
-
-    private fun buildQuery(mediaId: String): ExternalTrackQuery? {
+    private suspend fun buildQuery(mediaId: String): ExternalTrackQuery? {
+        val isHybrid = mediaId.isHybridTrackId()
+        val effectiveVideoId = mediaId.takeUnless { isHybrid }
         originalMediaItem.metadata?.let { itemMeta ->
             val title = itemMeta.title.trim()
             if (title.isNotEmpty()) {
+                val hybridPayload =
+                    if (isHybrid) {
+                        lookupHybridTrackPayload(
+                            hybridTrackId = mediaId,
+                            hybridAlbumId = itemMeta.album?.id,
+                        )
+                    } else {
+                        null
+                    }
+                val cleanArtists =
+                    itemMeta.artists
+                        .map { it.name.trim() }
+                        .filter { it.isNotEmpty() }
+                        .ifEmpty { hybridPayload?.artists.orEmpty().map { it.trim() }.filter { it.isNotEmpty() } }
+                val durationMs =
+                    itemMeta.duration.takeIf { it > 0 }?.times(1_000L)
+                        ?: hybridPayload?.durationSec?.takeIf { it > 0 }?.times(1_000L)
                 return ExternalTrackQuery(
                     title = title,
-                    artists = itemMeta.artists.map { it.name.trim() }.filter { it.isNotEmpty() },
-                    album = itemMeta.album?.title,
-                    durationMs = itemMeta.duration.takeIf { it > 0 }?.times(1000L),
-                    videoId = mediaId,
+                    artists = cleanArtists,
+                    album = itemMeta.album?.title?.takeIf { it.isNotBlank() },
+                    durationMs = durationMs,
+                    isrc = hybridPayload?.isrc?.takeIf { it.isNotBlank() },
+                    videoId = effectiveVideoId,
                 )
             }
         }
         val meta = originalMediaItem.mediaMetadata
-        val metaTitle = meta.title?.toString()?.takeIf { it.isNotBlank() }
+        val metaTitle = meta.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         val metaArtist = meta.artist?.toString()?.takeIf { it.isNotBlank() }
         if (metaTitle != null) {
             val artists = metaArtist
@@ -264,10 +413,11 @@ private class ExternalResolvingMediaSource(
             return ExternalTrackQuery(
                 title = metaTitle,
                 artists = artists,
-                album = meta.albumTitle?.toString(),
-                videoId = mediaId,
+                album = meta.albumTitle?.toString()?.takeIf { it.isNotBlank() },
+                videoId = effectiveVideoId,
             )
         }
+        if (isHybrid) return null
         val dbSong = runCatching { database.getSongByIdBlocking(mediaId) }.getOrNull() ?: return null
         return ExternalTrackQuery(
             title = dbSong.song.title,
@@ -276,6 +426,21 @@ private class ExternalResolvingMediaSource(
             durationMs = dbSong.song.duration.takeIf { it > 0 }?.times(1000L),
             videoId = mediaId,
         )
+    }
+
+    private suspend fun lookupHybridTrackPayload(
+        hybridTrackId: String,
+        hybridAlbumId: String?,
+    ): HybridTrackPayload? {
+        if (!hybridAlbumId.isHybridAlbumId()) return null
+        val entity =
+            runCatching { database.metadataEnrichment.getHybridAlbum(hybridAlbumId!!) }.getOrNull()
+                ?: return null
+        val tracks =
+            runCatching { HYBRID_JSON.decodeFromString<List<HybridTrackPayload>>(entity.tracksJson) }
+                .getOrNull()
+                ?: return null
+        return tracks.firstOrNull { it.hybridTrackId == hybridTrackId }
     }
 
     override fun maybeThrowSourceInfoRefreshError() {
@@ -308,4 +473,30 @@ private class ExternalResolvingMediaSource(
     }
 
     override fun getMediaItem(): MediaItem = originalMediaItem
+
+    private companion object {
+        val HYBRID_JSON = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+    }
 }
+
+@UnstableApi
+private fun buildWidevineManagerStatic(widevine: ExternalStreamDrm.Widevine): DrmSessionManager? =
+    runCatching {
+        val callback = object : MediaDrmCallback {
+            override fun executeProvisionRequest(
+                uuid: UUID,
+                request: ExoMediaDrm.ProvisionRequest,
+            ): MediaDrmCallback.Response = throw UnsupportedOperationException("Widevine provisioning not supported")
+
+            override fun executeKeyRequest(
+                uuid: UUID,
+                request: ExoMediaDrm.KeyRequest,
+            ): MediaDrmCallback.Response =
+                MediaDrmCallback.Response(widevine.acquireLicense(request.data))
+        }
+        DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+            .build(callback)
+    }.onFailure {
+        Timber.w(it, "Failed to initialize Widevine DrmSessionManager")
+    }.getOrNull()

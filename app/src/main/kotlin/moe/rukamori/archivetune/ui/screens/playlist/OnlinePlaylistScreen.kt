@@ -45,6 +45,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -76,10 +77,12 @@ import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
 import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.mediaDetailDownloadHeroAction
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.LocalSyncUtils
@@ -99,9 +102,14 @@ import moe.rukamori.archivetune.ui.component.MediaDetailStatePanel
 import moe.rukamori.archivetune.ui.menu.SelectionMediaMetadataMenu
 import moe.rukamori.archivetune.ui.menu.YouTubePlaylistMenu
 import moe.rukamori.archivetune.ui.menu.YouTubeSongMenu
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
+import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
+import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.OnlinePlaylistViewModel
 
@@ -112,8 +120,11 @@ fun OnlinePlaylistScreen(
     @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: OnlinePlaylistViewModel = hiltViewModel(),
 ) {
+    val context = LocalContext.current
     val menuState = LocalMenuState.current
     val libraryActions = LocalSyncUtils.current.libraryActions
+    val downloadUtil = LocalDownloadUtil.current
+    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
@@ -230,49 +241,79 @@ fun OnlinePlaylistScreen(
         }
 
     val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
-    val saveLabel = stringResource(if (isBookmarked) R.string.vibra_detail_saved else R.string.save)
+    val playlistSongIds = remember(songs) { songs.map { it.id } }
+    val downloadState =
+        remember(playlistSongIds, downloads) {
+            headerDownloadState(songIds = playlistSongIds, downloads = downloads)
+        }
+    val saveLabel = stringResource(R.string.save)
     val trailingAction =
-        headerPlaylist?.takeUnless { it.id == "LM" }?.let { loaded ->
-            MediaDetailHeroAction(
-                label = saveLabel,
-                icon = if (isBookmarked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                onClick = {
-                    if (isBookmarked) {
-                        menuState.showDialog {
-                            DefaultDialog(
-                                onDismiss = menuState::dismissDialog,
-                                title = { Text(text = stringResource(R.string.remove_from_library)) },
-                                buttons = {
-                                    VibraDialogButton(
-                                        onClick = menuState::dismissDialog,
-                                        shapes = ButtonDefaults.shapes(),
-                                    ) {
-                                        Text(text = stringResource(android.R.string.cancel))
-                                    }
-                                    VibraDialogButton(
-                                        primary = true,
-                                        destructive = true,
-                                        onClick = {
-                                            menuState.dismissDialog()
-                                            libraryActions.togglePlaylist(loaded, songs)
+        headerPlaylist?.let { loaded ->
+            if (!isBookmarked && loaded.id != "LM") {
+                MediaDetailHeroAction(
+                    label = saveLabel,
+                    icon = VibraIcons.Heart,
+                    onClick = { libraryActions.togglePlaylist(loaded, songs) },
+                )
+            } else if (songs.isNotEmpty()) {
+                mediaDetailDownloadHeroAction(
+                    downloadState = downloadState,
+                    onClick = {
+                        when (downloadState) {
+                            HeaderDownloadState.Completed -> {
+                                menuState.showDialog {
+                                    DefaultDialog(
+                                        onDismiss = menuState::dismissDialog,
+                                        title = { Text(text = stringResource(R.string.remove_download)) },
+                                        buttons = {
+                                            VibraDialogButton(
+                                                onClick = menuState::dismissDialog,
+                                                shapes = ButtonDefaults.shapes(),
+                                            ) {
+                                                Text(text = stringResource(android.R.string.cancel))
+                                            }
+                                            VibraDialogButton(
+                                                primary = true,
+                                                destructive = true,
+                                                onClick = {
+                                                    menuState.dismissDialog()
+                                                    sendRemoveDownloads(context = context, songIds = playlistSongIds)
+                                                },
+                                                shapes = ButtonDefaults.shapes(),
+                                            ) {
+                                                Text(text = stringResource(R.string.remove_download))
+                                            }
                                         },
-                                        shapes = ButtonDefaults.shapes(),
                                     ) {
-                                        Text(text = stringResource(R.string.remove_from_library))
+                                        Text(
+                                            text = stringResource(R.string.remove_download_playlist_confirm, loaded.title),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
                                     }
-                                },
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.remove_from_library_confirm, loaded.title),
-                                    style = MaterialTheme.typography.bodyLarge,
+                                }
+                            }
+
+                            is HeaderDownloadState.Partial -> {
+                                sendRemoveDownloads(
+                                    context = context,
+                                    songIds = playlistSongIds,
+                                    downloads = downloads,
+                                )
+                            }
+
+                            HeaderDownloadState.None -> {
+                                sendAddMissingDownloads(
+                                    context = context,
+                                    songs = songs.map { HeaderDownloadItem(id = it.id, title = it.title) },
+                                    downloads = downloads,
                                 )
                             }
                         }
-                    } else {
-                        libraryActions.togglePlaylist(loaded, songs)
-                    }
-                },
-            )
+                    },
+                )
+            } else {
+                null
+            }
         }
 
     val totalDurationSec = remember(songs) { songs.sumOf { (it.duration ?: 0).toLong() } }
@@ -411,115 +452,59 @@ fun OnlinePlaylistScreen(
                     )
                 }
             } else {
-                if (wrappedSongs.size <= UnifiedGlassTracklistThreshold) {
-                    item(key = "online_playlist_card") {
-                        VibraTracklistGlassCard {
-                            wrappedSongs.forEach { songWrapper ->
-                                val songItem = songWrapper.item.second
-                                VibraDetailTrackRowContent(
-                                    title = songItem.title,
-                                    subtitle = songItem.artists.joinToString { it.name },
-                                    leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
-                                    songId = songItem.id,
-                                    durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
-                                    isExplicit = songItem.explicit,
-                                    isActive = mediaMetadata?.id == songItem.id,
-                                    isPlaying = isPlaying,
-                                    isSelectionMode = selection,
-                                    isSelected = songWrapper.isSelected && selection,
-                                    enabled = !hideExplicit || !songItem.explicit,
-                                    onClick = {
-                                        if (!selection) {
-                                            if (songItem.id == mediaMetadata?.id) {
-                                                playerConnection.player.togglePlayPause()
-                                            } else {
-                                                playerConnection.playQueue(
-                                                    YouTubeQueue.playlist(
-                                                        endpoint =
-                                                            songItem.toPlaylistPlaybackEndpoint(
-                                                                playlistId = loaded.id,
-                                                                playlistPlayParams = loaded.playEndpoint?.params,
-                                                            ),
-                                                        preloadItem = songItem.toMediaMetadata(),
-                                                    ),
-                                                )
-                                            }
-                                        } else {
-                                            songWrapper.isSelected = !songWrapper.isSelected
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (selection) {
-                                            songWrapper.isSelected = !songWrapper.isSelected
-                                        } else {
-                                            menuState.show {
-                                                YouTubeSongMenu(
-                                                    song = songItem,
-                                                    navController = navController,
-                                                    onDismiss = menuState::dismiss,
-                                                )
-                                            }
-                                        }
-                                    },
-                                )
+                vibraGlassItems(
+                    items = wrappedSongs,
+                    key = { _, song -> song.item.second.setVideoId ?: "${song.item.second.id}-${song.item.first}" },
+                    contentType = { _, _ -> "online_playlist_song" },
+                ) { _, songWrapper, position ->
+                    val songItem = songWrapper.item.second
+                    VibraDetailTrackRow(
+                        title = songItem.title,
+                        subtitle = songItem.artists.joinToString { it.name },
+                        leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
+                        position = position,
+                        songId = songItem.id,
+                        durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
+                        isExplicit = songItem.explicit,
+                        isActive = mediaMetadata?.id == songItem.id,
+                        isPlaying = isPlaying,
+                        isSelectionMode = selection,
+                        isSelected = songWrapper.isSelected && selection,
+                        enabled = !hideExplicit || !songItem.explicit,
+                        onClick = {
+                            if (!selection) {
+                                if (songItem.id == mediaMetadata?.id) {
+                                    playerConnection.player.togglePlayPause()
+                                } else {
+                                    playerConnection.playQueue(
+                                        YouTubeQueue.playlist(
+                                            endpoint =
+                                                songItem.toPlaylistPlaybackEndpoint(
+                                                    playlistId = loaded.id,
+                                                    playlistPlayParams = loaded.playEndpoint?.params,
+                                                ),
+                                            preloadItem = songItem.toMediaMetadata(),
+                                        ),
+                                    )
+                                }
+                            } else {
+                                songWrapper.isSelected = !songWrapper.isSelected
                             }
-                        }
-                    }
-                } else {
-                    vibraGlassItems(
-                        items = wrappedSongs,
-                        key = { _, song -> song.item.second.setVideoId ?: "${song.item.second.id}-${song.item.first}" },
-                        contentType = { _, _ -> "online_playlist_song" },
-                    ) { _, songWrapper, position ->
-                        val songItem = songWrapper.item.second
-                        VibraDetailTrackRow(
-                            title = songItem.title,
-                            subtitle = songItem.artists.joinToString { it.name },
-                            leading = DetailTrackLeading.Thumbnail(songItem.thumbnail),
-                            position = position,
-                            songId = songItem.id,
-                            durationText = VibraMediaDetailFormat.formatTrackDuration(songItem.duration),
-                            isExplicit = songItem.explicit,
-                            isActive = mediaMetadata?.id == songItem.id,
-                            isPlaying = isPlaying,
-                            isSelectionMode = selection,
-                            isSelected = songWrapper.isSelected && selection,
-                            enabled = !hideExplicit || !songItem.explicit,
-                            onClick = {
-                                if (!selection) {
-                                    if (songItem.id == mediaMetadata?.id) {
-                                        playerConnection.player.togglePlayPause()
-                                    } else {
-                                        playerConnection.playQueue(
-                                            YouTubeQueue.playlist(
-                                                endpoint =
-                                                    songItem.toPlaylistPlaybackEndpoint(
-                                                        playlistId = loaded.id,
-                                                        playlistPlayParams = loaded.playEndpoint?.params,
-                                                    ),
-                                                preloadItem = songItem.toMediaMetadata(),
-                                            ),
-                                        )
-                                    }
-                                } else {
-                                    songWrapper.isSelected = !songWrapper.isSelected
+                        },
+                        onLongClick = {
+                            if (selection) {
+                                songWrapper.isSelected = !songWrapper.isSelected
+                            } else {
+                                menuState.show {
+                                    YouTubeSongMenu(
+                                        song = songItem,
+                                        navController = navController,
+                                        onDismiss = menuState::dismiss,
+                                    )
                                 }
-                            },
-                            onLongClick = {
-                                if (selection) {
-                                    songWrapper.isSelected = !songWrapper.isSelected
-                                } else {
-                                    menuState.show {
-                                        YouTubeSongMenu(
-                                            song = songItem,
-                                            navController = navController,
-                                            onDismiss = menuState::dismiss,
-                                        )
-                                    }
-                                }
-                            },
-                        )
-                    }
+                            }
+                        },
+                    )
                 }
 
                 if (viewModel.continuation != null && songs.isNotEmpty() && isLoadingMore) {

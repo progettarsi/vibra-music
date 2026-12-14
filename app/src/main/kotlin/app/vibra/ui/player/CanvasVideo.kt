@@ -10,8 +10,7 @@ import android.os.Build
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import app.vibra.ui.motion.VibraMotion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -34,9 +33,15 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.detail.cachedClampedBlurEffect
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -63,7 +68,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import app.vibra.domain.settings.rememberVibraSetting
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.models.MediaMetadata
 
 /*
@@ -259,19 +264,22 @@ internal class CanvasPlayback(
         video.release()
     }
 
-    private val listener =
+    private fun listenerFor(owner: ExoPlayer) =
         object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                if (player !== owner) return
                 if (presentation.firstFrame()) stage = presentation.stage
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (player !== owner) return
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     aspectRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (player !== owner) return
                 val video = player ?: return
                 if (presentation.failed()) {
                     stage = presentation.stage
@@ -302,7 +310,7 @@ internal class CanvasPlayback(
                     trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
                 repeatMode = Player.REPEAT_MODE_ONE
                 playWhenReady = false
-                addListener(listener)
+                addListener(listenerFor(this))
                 setMediaItem(MediaItem.fromUri(presentation.url))
                 prepare()
             }
@@ -324,10 +332,25 @@ internal fun CanvasSurface(
     visibility: () -> Float,
     modifier: Modifier = Modifier,
     portrait: Boolean = false,
+    overlayProgress: () -> Float = { 0f },
+    displayed: Boolean = true,
+    onLoading: () -> Unit = {},
+    onFirstFrame: () -> Unit = {},
+    onFailed: () -> Unit = {},
+    onParked: () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
     val playback = remember(canvas, portrait) { CanvasPlayback(context, canvas, portrait) }
-    DisposableEffect(playback) { onDispose(playback::release) }
+    val latestOnLoading by rememberUpdatedState(onLoading)
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
+    val latestOnFailed by rememberUpdatedState(onFailed)
+    val latestOnParked by rememberUpdatedState(onParked)
+    DisposableEffect(playback) {
+        onDispose {
+            playback.release()
+            latestOnParked()
+        }
+    }
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
@@ -349,26 +372,47 @@ internal fun CanvasSurface(
             playback.player?.playWhenReady = running
         }
     }
-    val shown = playback.stage == CanvasStage.Ready || playback.stage == CanvasStage.Visible
-    val animationsDisabled = LocalAnimationsDisabled.current
+    LaunchedEffect(playback, playback.stage) {
+        when (playback.stage) {
+            CanvasStage.Preparing -> latestOnLoading()
+            CanvasStage.Ready, CanvasStage.Visible -> latestOnFirstFrame()
+            CanvasStage.Failed -> latestOnFailed()
+            CanvasStage.Idle -> latestOnParked()
+        }
+    }
+    val shown = displayed && (playback.stage == CanvasStage.Ready || playback.stage == CanvasStage.Visible)
+    val animationsDisabled = rememberReducedMotion()
     LaunchedEffect(playback, shown) {
         val target = if (shown) 1f else 0f
         if (revealSnaps(animationsDisabled, target, currentVisibility())) {
             playback.reveal.snapTo(target)
         } else {
-            playback.reveal.animateTo(target, tween(RevealMillis, easing = FastOutSlowInEasing))
+            playback.reveal.animateTo(target, VibraMotion.dissolveSpec(reducedMotion = false))
         }
         if (shown) playback.revealed()
     }
     val video = playback.player ?: return
+    val realBlurEnabled = rememberRealBlurEnabled()
     key(video) {
-        // The video, recorded once so the blurred copy below can draw the very same frames.
+        // The video, recorded once so both the lower-half portrait blur and the unified Queue/Lyrics
+        // 1/4-res live overlay blur draw the very same TextureView frames (0 extra decoding).
         val frames = rememberGraphicsLayer()
-        val blurPx = with(LocalDensity.current) { PortraitBlur.toPx() }
+        val overlayBlurredLayer = rememberGraphicsLayer()
+        val density = LocalDensity.current
+        val blurPx = with(density) { PortraitBlur.toPx() }
+        val overlayBlurSmallPx = with(density) { OverlayCanvasBlur.toPx() * OverlayCanvasBlurScale }
         val portraitBlurEffect =
-            remember(blurPx) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    BlurEffect(blurPx, blurPx)
+            remember(blurPx, realBlurEnabled) {
+                if (realBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    cachedClampedBlurEffect(blurPx)
+                } else {
+                    null
+                }
+            }
+        val overlayBlurEffect =
+            remember(overlayBlurSmallPx, realBlurEnabled) {
+                if (realBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    cachedClampedBlurEffect(overlayBlurSmallPx)
                 } else {
                     null
                 }
@@ -389,13 +433,16 @@ internal fun CanvasSurface(
             if (portrait) {
                 // The lower part carries the title and the controls. The picture there blurs
                 // progressively (from nothing, higher up, to PortraitBlur) and darkens a little,
-                // as the cover's own backdrop does behind them.
+                // as the cover's own backdrop does behind them. Skipped once full overlay blur takes over.
                 if (portraitBlurEffect != null) {
                     Box(
                         Modifier.fillMaxSize()
                             .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                                renderEffect = portraitBlurEffect
+                                val restAlpha = (1f - overlayProgress().coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                                alpha = restAlpha
+                                compositingStrategy =
+                                    if (restAlpha > 0.005f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                renderEffect = if (restAlpha > 0.005f) portraitBlurEffect else null
                             }.drawWithCache {
                                 val maskBrush =
                                     Brush.verticalGradient(
@@ -403,6 +450,7 @@ internal fun CanvasSurface(
                                         PortraitBlurFull to Color.Black,
                                     )
                                 onDrawWithContent {
+                                    if (overlayProgress() >= 0.995f) return@onDrawWithContent
                                     drawLayer(frames)
                                     drawRect(
                                         brush = maskBrush,
@@ -413,18 +461,46 @@ internal fun CanvasSurface(
                     )
                 }
                 Box(
-                    Modifier.fillMaxSize().drawWithCache {
-                        val scrimBrush =
-                            Brush.verticalGradient(
-                                PortraitBlurStart to Color.Transparent,
-                                PortraitBlurFull to Color.Black.copy(alpha = PortraitScrimAlpha),
-                                1f to Color.Black.copy(alpha = PortraitScrimAlpha),
-                            )
-                        onDrawBehind {
-                            drawRect(brush = scrimBrush)
-                        }
-                    },
+                    Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (1f - overlayProgress().coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                        }.drawWithCache {
+                            val scrimBrush =
+                                Brush.verticalGradient(
+                                    PortraitBlurStart to Color.Transparent,
+                                    PortraitBlurFull to Color.Black.copy(alpha = PortraitScrimAlpha),
+                                    1f to Color.Black.copy(alpha = PortraitScrimAlpha),
+                                )
+                            onDrawBehind {
+                                drawRect(brush = scrimBrush)
+                            }
+                        },
                 )
+                // Unified live 1/4-res GPU blur behind Queue & Lyrics (6.25% pixels, single cached
+                // RenderEffect, smooth 0->1 crossfade with zero per-frame radius reallocations).
+                if (overlayBlurEffect != null) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                alpha = smootherstep(overlayProgress().coerceIn(0f, 1f))
+                            }.drawWithContent {
+                                if (overlayProgress() <= 0.001f || size.width <= 1f || size.height <= 1f) {
+                                    return@drawWithContent
+                                }
+                                val smallW = (size.width * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
+                                val smallH = (size.height * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
+                                overlayBlurredLayer.renderEffect = overlayBlurEffect
+                                overlayBlurredLayer.record(IntSize(smallW, smallH)) {
+                                    scale(OverlayCanvasBlurScale, Offset.Zero) {
+                                        drawLayer(frames)
+                                    }
+                                }
+                                scale(1f / OverlayCanvasBlurScale, Offset.Zero) {
+                                    drawLayer(overlayBlurredLayer)
+                                }
+                            },
+                    )
+                }
             }
         }
     }
@@ -452,6 +528,10 @@ private const val RevealMillis = 450
 private const val PortraitBlurStart = 0.52f
 private const val PortraitBlurFull = 0.80f
 private val PortraitBlur = 14.dp
+
+/** Live blur radius and 1/4-res downscale behind Queue & Lyrics on portrait Canvas. */
+private val OverlayCanvasBlur = 34.dp
+private const val OverlayCanvasBlurScale = 0.25f
 
 /** A light darkening for the controls; the blur does most of the work. */
 private const val PortraitScrimAlpha = 0.32f

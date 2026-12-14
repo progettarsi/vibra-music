@@ -59,6 +59,8 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.filterExplicit
 import moe.rukamori.archivetune.innertube.models.filterVideo
 import moe.rukamori.archivetune.innertube.pages.ArtistPage
+import moe.rukamori.archivetune.innertube.pages.ArtistSection
+import moe.rukamori.archivetune.innertube.pages.ArtistSectionLayout
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.utils.reportException
@@ -113,28 +115,93 @@ class ArtistViewModel
         private val database: MusicDatabase,
         observeArtistBlocked: ObserveArtistBlockedUseCase,
         private val setArtistBlocked: SetArtistBlockedUseCase,
+        private val detailPageCache: app.vibra.cache.DetailPageCache,
+        private val enrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry,
+        private val hybridAlbumResolver: app.vibra.hybrid.HybridAlbumResolver,
         savedStateHandle: SavedStateHandle,
     ) : ViewModel() {
         val artistId = savedStateHandle.get<String>("artistId")!!
-        private val _artistPage = MutableStateFlow<ArtistPage?>(null)
+
+        // Synchronous frame-0 cache peek (0ms reopen, zero skeleton flash)
+        private val initialCacheLookup = detailPageCache.peekArtist(artistId)
+        private val initialCached = initialCacheLookup.valueOrNull()
+        private val initialCachedName: String? = initialCached?.artistPage?.artist?.title
+        private val initialPersistedArt: AppleArtistArt? =
+            AppleArtistArtRepository.shared.cached(artistId)
+                ?: enrichmentRegistry
+                    .peek(
+                        entityKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(artistId),
+                        lookupAlias = initialCachedName?.let { app.vibra.metadata.MetadataNormalization.artistLookupAlias(it) },
+                    )?.takeIf { it.source != app.vibra.metadata.EnrichmentSource.NEGATIVE && !it.imageUrl.isNullOrBlank() }
+                    ?.let { entry ->
+                        AppleArtistArt(
+                            appleArtistId = entry.externalId?.toLongOrNull() ?: 0L,
+                            heroUrl = entry.imageUrl!!,
+                            logoUrl = entry.logoUrl,
+                            logoAspect = entry.logoAspect ?: 2.5f,
+                            videoUrl = entry.animatedArtworkUrl,
+                            background = entry.bgColor,
+                            accent = entry.accentColor,
+                        )
+                    }
+        private val initialCachedLogo: TitleLogo? =
+            initialCachedName?.takeIf { it.isNotBlank() }?.let { ArtistLogoRepository.shared.cached(artistId, it) }
+
+        private val _artistPage =
+            MutableStateFlow<ArtistPage?>(
+                initialCached?.let { mergeHybridAlbumsIntoPage(it.artistPage, it.hybridAlbums) },
+            )
         val artistPage = _artistPage.asStateFlow()
 
         private val _isRefreshing = MutableStateFlow(false)
         val isRefreshing = _isRefreshing.asStateFlow()
 
-        private val _appleArt = MutableStateFlow(AppleArtistArtRepository.shared.cached(artistId))
-        val appleArt: StateFlow<AppleArtistArt?> = _appleArt.asStateFlow()
+        private val _remoteFetchFailed = MutableStateFlow(false)
 
-        private val _artistLogo = MutableStateFlow<TitleLogo?>(null)
-        val artistLogo: StateFlow<TitleLogo?> = _artistLogo.asStateFlow()
+        private val secondaryCoalescer =
+            app.vibra.ui.state.UiUpdateCoalescer(
+                initialValue =
+                    ArtistSecondaryUi(
+                        appleArt = initialPersistedArt,
+                        artistLogo = initialCachedLogo,
+                        upcomingRelease = ArtistUpcomingReleaseRepository.shared.cached(artistId),
+                        popularTrackDurations = initialCached?.popularTrackDurations.orEmpty(),
+                    ),
+                scope = viewModelScope,
+            )
+
+        val appleArt: StateFlow<AppleArtistArt?> =
+            secondaryCoalescer.state
+                .map { it.appleArt }
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.appleArt)
+
+        val artistLogo: StateFlow<TitleLogo?> =
+            secondaryCoalescer.state
+                .map { it.artistLogo }
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.artistLogo)
 
         // Vibra: upcoming announced release (iTunes pre-order + MusicBrainz fallback)
-        private val _upcomingRelease = MutableStateFlow(ArtistUpcomingReleaseRepository.shared.cached(artistId))
-        val upcomingRelease: StateFlow<UpcomingRelease?> = _upcomingRelease.asStateFlow()
+        val upcomingRelease: StateFlow<UpcomingRelease?> =
+            secondaryCoalescer.state
+                .map { it.upcomingRelease }
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.upcomingRelease)
+
+        val popularTrackDurations: StateFlow<Map<String, Int>> =
+            secondaryCoalescer.state
+                .map { it.popularTrackDurations }
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.popularTrackDurations)
 
         private var fetchJob: Job? = null
         private var enrichmentJob: Job? = null
+        private var popularDurationsJob: Job? = null
+        private var hybridDiscoveryJob: Job? = null
         private var lastEnrichedKey: String? = null
+        private var lastHybridDiscoveryKey: String? = null
+        private var lastObservedFilters: Pair<Boolean, Boolean>? = null
         private val eventChannel = Channel<ArtistEvent>(capacity = Channel.BUFFERED)
         val events = eventChannel.receiveAsFlow()
         private var blockJob: Job? = null
@@ -173,9 +240,12 @@ class ArtistViewModel
                     database.artistAlbumsPreview(artistId).map { it.filterExplicitAlbums(hideExplicit) }
                 }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+        // Anti-flicker fix: never trigger a transient Loading -> Local -> Remote flip while
+        // the remote YouTube fetch is still in flight. Show local layout ONLY for truly local
+        // artists OR as an offline/error fallback once remote fetch fails.
         val showLocal: StateFlow<Boolean> =
-            combine(libraryArtist, librarySongs, artistPage) { artist, songs, page ->
-                artist?.artist?.isLocal == true || (page == null && songs.isNotEmpty())
+            combine(libraryArtist, librarySongs, artistPage, _remoteFetchFailed) { artist, songs, page, failed ->
+                artist?.artist?.isLocal == true || (failed && page == null && songs.isNotEmpty())
             }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
         init {
@@ -185,8 +255,39 @@ class ArtistViewModel
                         (preferences[HideExplicitKey] ?: false) to (preferences[HideVideoKey] ?: false)
                     }
                     .distinctUntilChanged()
-                    .collect {
-                        fetchArtistsFromYTM()
+                    .collect { currentFilters ->
+                        val isFirstEmission = lastObservedFilters == null
+                        lastObservedFilters = currentFilters
+                        if (isFirstEmission) {
+                            when (initialCacheLookup) {
+                                is app.vibra.cache.CacheLookup.HitFresh -> {
+                                    val cached = initialCacheLookup.value
+                                    val filtersMatch =
+                                        cached.hideExplicitSnapshot == currentFilters.first &&
+                                            cached.hideVideoSnapshot == currentFilters.second
+                                    if (!filtersMatch) {
+                                        fetchArtistsFromYTM(userInitiated = false, silentSwr = true)
+                                    } else {
+                                        if (cached.popularTrackDurations.isEmpty()) {
+                                            enrichPopularTrackDurations(cached.artistPage.sections)
+                                        }
+                                        if (cached.hybridAlbums.isEmpty()) {
+                                            launchHybridDiscographyDiscovery(cached.artistPage)
+                                        }
+                                    }
+                                }
+                                is app.vibra.cache.CacheLookup.HitStale -> {
+                                    fetchArtistsFromYTM(userInitiated = false, silentSwr = true)
+                                }
+                                app.vibra.cache.CacheLookup.Miss -> {
+                                    fetchArtistsFromYTM(userInitiated = false, silentSwr = false)
+                                }
+                            }
+                        } else {
+                            // Direct user filter change: immediate refresh (0ms latency)
+                            detailPageCache.invalidateArtist(artistId)
+                            fetchArtistsFromYTM(userInitiated = false, silentSwr = false)
+                        }
                     }
             }
 
@@ -225,14 +326,15 @@ class ArtistViewModel
                 }.distinctUntilChanged().collect { input ->
                     if (input.artistName.isBlank()) return@collect
                     // Instant memory-cache hits avoid any flicker on revisit
-                    ArtistLogoRepository.shared.cached(artistId, input.artistName)?.let {
-                        _artistLogo.value = it
+                    ArtistLogoRepository.shared.cached(artistId, input.artistName)?.let { cachedLogo ->
+                        secondaryCoalescer.commitBackground { it.copy(artistLogo = cachedLogo) }
                     }
-                    AppleArtistArtRepository.shared.cached(artistId)?.let {
-                        _appleArt.value = it
+                    AppleArtistArtRepository.shared.cached(artistId)?.let { cachedArt ->
+                        secondaryCoalescer.commitBackground { it.copy(appleArt = cachedArt) }
+                        enrichmentRegistry.recordAppleArtistArt(artistId, input.artistName, cachedArt)
                     }
-                    ArtistUpcomingReleaseRepository.shared.cached(artistId)?.let {
-                        _upcomingRelease.value = it
+                    ArtistUpcomingReleaseRepository.shared.cached(artistId)?.let { cachedUpcoming ->
+                        secondaryCoalescer.commitBackground { it.copy(upcomingRelease = cachedUpcoming) }
                     }
                     val key = "${input.artistName}|${input.catalogueTitles.size}|${input.channelIds.size}"
                     if (key == lastEnrichedKey) return@collect
@@ -252,10 +354,41 @@ class ArtistViewModel
                                 browseId = artistId,
                                 artistName = input.artistName,
                                 catalogueTitles = input.catalogueTitles,
-                            )?.also { _appleArt.value = it }
+                            )?.also { resolvedArt ->
+                                secondaryCoalescer.commitBackground { it.copy(appleArt = resolvedArt) }
+                                // Persist in global MetadataEnrichmentRegistry so Home/Search/Library/Stats update immediately.
+                                enrichmentRegistry.recordAppleArtistArt(artistId, input.artistName, resolvedArt)
+                            }
                         } else {
-                            _appleArt.value
+                            secondaryCoalescer.state.value.appleArt
                         }
+
+                    // Fallback to Spotify via MetadataEnrichmentRegistry if Apple Music didn't match
+                    if (art == null && secondaryCoalescer.state.value.appleArt == null) {
+                        val enriched =
+                            enrichmentRegistry.enrichArtist(
+                                browseId = artistId,
+                                artistName = input.artistName,
+                                catalogueTitles = input.catalogueTitles,
+                            )
+                        val heroUrl = enriched?.imageUrl?.takeIf { it.isNotBlank() }
+                        if (heroUrl != null) {
+                            secondaryCoalescer.commitBackground {
+                                it.copy(
+                                    appleArt =
+                                        AppleArtistArt(
+                                            appleArtistId = enriched.externalId?.toLongOrNull() ?: 0L,
+                                            heroUrl = heroUrl,
+                                            logoUrl = enriched.logoUrl,
+                                            logoAspect = enriched.logoAspect ?: 2.5f,
+                                            videoUrl = enriched.animatedArtworkUrl,
+                                            background = enriched.bgColor,
+                                            accent = enriched.accentColor,
+                                        ),
+                                )
+                            }
+                        }
+                    }
 
                     // Vibra: fetch upcoming release in parallel so it never delays logo reveal
                     launch {
@@ -265,7 +398,7 @@ class ArtistViewModel
                                 artistName = input.artistName,
                                 appleArtistId = art?.appleArtistId,
                             )
-                        _upcomingRelease.value = upcoming
+                        secondaryCoalescer.commitBackground { it.copy(upcomingRelease = upcoming) }
                     }
 
                     val logo =
@@ -278,20 +411,105 @@ class ArtistViewModel
                             appleArtistId = art?.appleArtistId,
                         )
                     if (logo != null) {
-                        _artistLogo.value = logo
+                        secondaryCoalescer.commitBackground { it.copy(artistLogo = logo) }
+                    }
+                }
+        }
+
+        private fun launchHybridDiscographyDiscovery(basePage: ArtistPage) {
+            val artistName = basePage.artist.title
+            if (artistName.isBlank()) return
+            val existingAlbums =
+                basePage.sections
+                    .flatMap { it.items }
+                    .filterIsInstance<AlbumItem>()
+                    .filterNot { app.vibra.hybrid.HybridIds.isHybridAlbumId(it.browseId) }
+            val key = "$artistId|$artistName|${existingAlbums.size}"
+            if (key == lastHybridDiscoveryKey) return
+            lastHybridDiscoveryKey = key
+
+            val catalogueTitles =
+                basePage.sections
+                    .flatMap { it.items }
+                    .mapNotNull { item ->
+                        when (item) {
+                            is SongItem -> item.title
+                            is AlbumItem -> item.title
+                            else -> null
+                        }
+                    }
+
+            hybridDiscoveryJob?.cancel()
+            hybridDiscoveryJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    val missingHybridAlbums =
+                        runCatching {
+                            hybridAlbumResolver.findMissingArtistReleases(
+                                artistBrowseId = artistId,
+                                artistName = artistName,
+                                existingYtmAlbums = existingAlbums,
+                                knownCatalogueTitles = catalogueTitles,
+                            )
+                        }.getOrDefault(emptyList())
+
+                    if (missingHybridAlbums.isNotEmpty()) {
+                        val currentPage = _artistPage.value ?: basePage
+                        _artistPage.value = mergeHybridAlbumsIntoPage(currentPage, missingHybridAlbums)
+                        detailPageCache.updateArtistIfPresent(artistId) { cached ->
+                            cached.copy(hybridAlbums = missingHybridAlbums)
+                        }
                     }
                 }
         }
 
         fun refresh() {
-            fetchArtistsFromYTM(userInitiated = true)
+            detailPageCache.invalidateArtist(artistId)
+            lastHybridDiscoveryKey = null
+            fetchArtistsFromYTM(userInitiated = true, silentSwr = false)
         }
 
-        fun fetchArtistsFromYTM(userInitiated: Boolean = false) {
+        private fun enrichPopularTrackDurations(sections: List<ArtistSection>) {
+            val topSongsSection =
+                sections.firstOrNull { section ->
+                    section.layout == ArtistSectionLayout.LIST && section.items.any { it is SongItem }
+                } ?: return
+            val topSongs =
+                topSongsSection.items
+                    .filterIsInstance<SongItem>()
+                    .distinctBy { it.id }
+                    .take(4)
+            if (topSongs.none { (it.duration ?: 0) <= 0 }) return
+            val endpoint = topSongsSection.moreEndpoint ?: return
+
+            popularDurationsJob?.cancel()
+            popularDurationsJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    val itemsPage = YouTube.artistItems(endpoint).getOrNull() ?: return@launch
+                    val durations =
+                        itemsPage.items
+                            .filterIsInstance<SongItem>()
+                            .mapNotNull { item ->
+                                val secs = item.duration?.takeIf { it > 0 } ?: return@mapNotNull null
+                                item.id to secs
+                            }.toMap()
+                    if (durations.isNotEmpty()) {
+                        secondaryCoalescer.commitBackground { it.copy(popularTrackDurations = durations) }
+                        detailPageCache.updateArtistIfPresent(artistId) { cached ->
+                            cached.copy(popularTrackDurations = durations)
+                        }
+                    }
+                }
+        }
+
+        fun fetchArtistsFromYTM(
+            userInitiated: Boolean = false,
+            silentSwr: Boolean = false,
+        ) {
             fetchJob?.cancel()
             fetchJob =
                 viewModelScope.launch(Dispatchers.IO) {
                     if (userInitiated) _isRefreshing.value = true
+                    if (!silentSwr) _remoteFetchFailed.value = false
                     try {
                         val storedArtist = database.artist(artistId).firstOrNull()?.artist
                         if (storedArtist?.isLocal == true || storedArtist?.isYouTubeArtist == false) return@launch
@@ -310,7 +528,21 @@ class ArtistViewModel
                                 )
                             }
                         currentCoroutineContext().ensureActive()
-                        _artistPage.value = page.copy(sections = filteredSections)
+                        val filteredPage = page.copy(sections = filteredSections)
+                        val existingHybrid = detailPageCache.peekArtist(artistId).valueOrNull()?.hybridAlbums.orEmpty()
+                        _artistPage.value = mergeHybridAlbumsIntoPage(filteredPage, existingHybrid)
+                        detailPageCache.putArtist(
+                            app.vibra.cache.CachedArtistDetail(
+                                artistId = artistId,
+                                artistPage = filteredPage,
+                                popularTrackDurations = secondaryCoalescer.state.value.popularTrackDurations,
+                                hybridAlbums = existingHybrid,
+                                hideExplicitSnapshot = hideExplicit,
+                                hideVideoSnapshot = hideVideo,
+                            ),
+                        )
+                        enrichPopularTrackDurations(filteredSections)
+                        launchHybridDiscographyDiscovery(filteredPage)
                         database.artist(artistId).firstOrNull()?.artist?.let { artistEntity ->
                             database.update(artistEntity, page)
                         }
@@ -318,7 +550,13 @@ class ArtistViewModel
                         throw cancelled
                     } catch (throwable: Throwable) {
                         reportException(throwable)
-                        eventChannel.send(ArtistEvent.ShowMessage(R.string.error_unknown))
+                        // SWR guarantee: never wipe cached artist page on background refresh error.
+                        if (_artistPage.value == null) {
+                            _remoteFetchFailed.value = true
+                        }
+                        if (!silentSwr) {
+                            eventChannel.send(ArtistEvent.ShowMessage(R.string.error_unknown))
+                        }
                     } finally {
                         if (userInitiated) _isRefreshing.value = false
                     }
@@ -367,6 +605,51 @@ class ArtistViewModel
             if (artist?.isLocal == true || artist?.isYouTubeArtist == false) return null
             return artistPage.value?.artist?.shareLink ?: "https://music.youtube.com/channel/${artist?.id ?: artistId}"
         }
+
+        private fun mergeHybridAlbumsIntoPage(
+            page: ArtistPage,
+            hybridAlbums: List<AlbumItem>,
+        ): ArtistPage {
+            if (hybridAlbums.isEmpty()) return page
+            val firstAlbumSectionIndex =
+                page.sections.indexOfFirst { section ->
+                    section.items.isNotEmpty() && section.items.all { it is AlbumItem }
+                }
+            if (firstAlbumSectionIndex < 0) {
+                val syntheticSection =
+                    moe.rukamori.archivetune.innertube.pages.ArtistSection(
+                        title = "Albums",
+                        items = hybridAlbums,
+                        moreEndpoint = null,
+                        layout = ArtistSectionLayout.GRID,
+                    )
+                return page.copy(sections = page.sections + syntheticSection)
+            }
+            val updatedSections =
+                page.sections.mapIndexed { idx, section ->
+                    if (idx != firstAlbumSectionIndex) {
+                        section
+                    } else {
+                        val existingIds = section.items.mapTo(HashSet()) { it.id }
+                        val toAdd = hybridAlbums.filter { it.id !in existingIds }
+                        if (toAdd.isEmpty()) {
+                            section
+                        } else {
+                            // Append hybrid albums cleanly without shifting existing top YTM albums,
+                            // while still making them discoverable in the discography & Latest Release.
+                            section.copy(items = section.items + toAdd)
+                        }
+                    }
+                }
+            return page.copy(sections = updatedSections)
+        }
+
+        private data class ArtistSecondaryUi(
+            val appleArt: AppleArtistArt? = null,
+            val artistLogo: TitleLogo? = null,
+            val upcomingRelease: UpcomingRelease? = null,
+            val popularTrackDurations: Map<String, Int> = emptyMap(),
+        )
 
         private data class ArtistEnrichmentInput(
             val artistName: String,

@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.ui.theme.VibraShapes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -385,7 +385,7 @@ private fun InstalledModuleRow(
             modifier =
                 Modifier
                     .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(VibraShapes.Small)
                     .background(colors.badgeFill),
             contentAlignment = Alignment.Center,
         ) {
@@ -655,7 +655,7 @@ fun ExternalCatalogTrackRow(
             modifier =
                 Modifier
                     .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(VibraShapes.Small)
                     .background(colors.badgeFill),
             contentAlignment = Alignment.Center,
         ) {

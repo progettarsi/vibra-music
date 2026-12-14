@@ -5,10 +5,13 @@
 
 package app.vibra.ui.player
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +35,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -65,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -87,23 +87,18 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.playback.QueueEntry
+import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraBlurStack
-import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
-import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
-import app.vibra.ui.components.vibraSharedMaskedEdgeSample
 import app.vibra.ui.haptics.rememberVibraHaptics
-import dev.chrisbanes.haze.HazeInput
-import dev.chrisbanes.haze.HazePerformanceMode
-import dev.chrisbanes.haze.blur.HazeBlurStyle
-import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.hazeSource
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
@@ -146,8 +141,7 @@ fun VibraQueuePanel(
 ) {
     val resources = LocalResources.current
     val haptics = rememberVibraHaptics()
-    val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
     val queueWindows by connection.queueRows.collectAsStateWithLifecycle()
     val currentIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
     val queueTitle by connection.queueTitle.collectAsStateWithLifecycle()
@@ -209,22 +203,16 @@ fun VibraQueuePanel(
         val removal = connection.removeQueueEntries(listOf(window))
         if (removal != null) {
             haptics.confirm()
-            scope.launch {
-                var restored = false
-                try {
-                    val result =
-                        snackbarHostState.showSnackbar(
-                            message = resources.getString(R.string.vibra_removed_from_queue, window.metadata.title),
-                            actionLabel = resources.getString(R.string.undo),
-                            duration = SnackbarDuration.Short,
-                        )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        restored = true
-                        connection.restoreQueueItems(removal)
-                    }
-                } finally {
-                    if (!restored) connection.discardQueueRemoval(removal)
-                }
+            if (toastHost != null) {
+                toastHost.show(
+                    text = resources.getString(R.string.vibra_removed_from_queue, window.metadata.title),
+                    iconRes = VibraIcons.Trash,
+                    actionLabel = resources.getString(R.string.undo),
+                    onAction = { connection.restoreQueueItems(removal) },
+                    onDismissed = { connection.discardQueueRemoval(removal) },
+                )
+            } else {
+                connection.discardQueueRemoval(removal)
             }
         }
     }
@@ -235,22 +223,16 @@ fun VibraQueuePanel(
             val removal = connection.removeQueueEntries(entriesToRemove)
             if (removal != null) {
                 haptics.confirm()
-                scope.launch {
-                    var restored = false
-                    try {
-                        val result =
-                            snackbarHostState.showSnackbar(
-                                message = resources.getString(R.string.vibra_queue_cleared),
-                                actionLabel = resources.getString(R.string.undo),
-                                duration = SnackbarDuration.Short,
-                            )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            restored = true
-                            connection.restoreQueueItems(removal)
-                        }
-                    } finally {
-                        if (!restored) connection.discardQueueRemoval(removal)
-                    }
+                if (toastHost != null) {
+                    toastHost.show(
+                        text = resources.getString(R.string.vibra_queue_cleared),
+                        iconRes = VibraIcons.Trash,
+                        actionLabel = resources.getString(R.string.undo),
+                        onAction = { connection.restoreQueueItems(removal) },
+                        onDismissed = { connection.discardQueueRemoval(removal) },
+                    )
+                } else {
+                    connection.discardQueueRemoval(removal)
                 }
             }
         }
@@ -262,9 +244,12 @@ fun VibraQueuePanel(
     val topFadeEnd = topBarInset + QueueTopFadeExtra
     val topZeroEnd = maxOf(statusTop + 14.dp, 18.dp)
     val topFadeRampPx = with(density) { 28.dp.toPx() }
+    val bottomFadePxTarget = with(density) { QueueBottomFadeHeight.toPx() }
+    val bottomFadeRampPx = with(density) { 28.dp.toPx() }
     val actionRisePx = with(density) { 28.dp.toPx() }
 
-    // Continuous scroll-driven top edge fade & blur (zero recompositions during scroll).
+    // Continuous scroll-driven top & bottom edge fades & blurs (zero recompositions during scroll,
+    // zero GPU work at rest when items don't enter either edge zone).
     val topEdgeFractionState =
         remember(listState, topFadeRampPx) {
             derivedStateOf {
@@ -275,9 +260,18 @@ fun VibraQueuePanel(
                 }
             }
         }
-    val topEdgeVisible by
-        remember(listState) {
-            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    val bottomEdgeFractionState =
+        remember(listState, bottomFadePxTarget, bottomFadeRampPx) {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf 0f
+                if (listState.canScrollForward) return@derivedStateOf 1f
+                val viewportH = info.viewportSize.height.toFloat()
+                if (viewportH <= 0f) return@derivedStateOf 0f
+                val lastBottom = (last.offset - info.viewportStartOffset + last.size).toFloat()
+                val fadeZoneStart = viewportH - minOf(bottomFadePxTarget, viewportH * 0.48f)
+                ((lastBottom - fadeZoneStart) / bottomFadeRampPx).coerceIn(0f, 1f)
+            }
         }
     val latestOnTopEdgeChange by rememberUpdatedState(onTopEdgeFractionChange)
     LaunchedEffect(topEdgeFractionState) {
@@ -287,13 +281,10 @@ fun VibraQueuePanel(
         onDispose { latestOnTopEdgeChange(0f) }
     }
 
-    val playerHazeState = LocalVibraHazeState.current
-    val queueSharedBlur = rememberVibraSharedBlurLayer("PlayerQueue")
+    val queueSharedBlur = rememberVibraSharedBlurLayer("PlayerQueue", minCaptureIntervalMs = 32L)
     val blurStack = LocalVibraBlurStack.current
-    val realBlur = rememberRealBlurEnabled()
-    val overlayEdgeAlpha = { ((openProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f) }
-    val latestOverlayEdgeAlpha by rememberUpdatedState(overlayEdgeAlpha)
-    val showBottomEdge by remember { derivedStateOf { latestOverlayEdgeAlpha() > 0.01f } }
+    val isClosingQueue = { !queueSheet.isDragging && queueSheet.target < 0.5f }
+    val overlayEdgeAlpha = { QueueTransitionMath.listContentAlpha(openProgress(), isClosingQueue()) }
 
     Box(
         modifier =
@@ -302,14 +293,26 @@ fun VibraQueuePanel(
                 .navigationBarsPadding()
                 .padding(bottom = bottomControlsInset),
     ) {
-        // Scrollable queue list captured ONCE into queueSharedBlur so top/bottom edge fades and
-        // Shuffle · Repeat · Sleep Timer buttons share 1 downscaled blurred pass.
+        // Outer edge-dissolve fades ONLY the sharp drawn copy while the inner vibraSharedBlurSource
+        // captures 100% full-opacity rows into queueSharedBlur for top/bottom VibraEdgeFade & buttons.
+        // CRITICAL: CompositingStrategy.Offscreen and BlendMode.DstIn share the EXACT same gate
+        // (`QueueTransitionMath.shouldApplyEdgeMask`) so DstIn can NEVER execute on CompositingStrategy.Auto
+        // and punch dark bands through the underlying Player backdrop during opening/closing.
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .vibraSharedBlurSource(queueSharedBlur)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .graphicsLayer {
+                        val needsFade =
+                            QueueTransitionMath.shouldApplyEdgeMask(
+                                openProgress = openProgress(),
+                                isClosing = isClosingQueue(),
+                                topEdgeFraction = topEdgeFractionState.value,
+                                bottomEdgeFraction = bottomEdgeFractionState.value,
+                            )
+                        compositingStrategy =
+                            if (needsFade) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                    }
                     .drawWithCache {
                         val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f)
                         val zeroStop = (topZeroEnd.toPx() / topEndPx).coerceIn(0.08f, 0.50f)
@@ -331,13 +334,13 @@ fun VibraQueuePanel(
                         var lastTopAlpha = Float.NaN
                         var cachedRampTopBrush: Brush? = null
 
-                        // Deep bottom fade across the floating-buttons zone with a 21 dp zero-alpha
-                        // buffer before the bottom boundary so clipped rows can never peek through.
+                        // Deep bottom fade across the floating-buttons zone with a zero-alpha buffer
+                        // before the bottom boundary so clipped rows can never peek through.
                         val bottomFadePx = minOf(QueueBottomFadeHeight.toPx(), size.height * 0.48f).coerceAtLeast(1f)
                         val bottomStartY = (size.height - bottomFadePx).coerceAtLeast(0f)
                         val bottomTopLeft = Offset(0f, bottomStartY)
                         val bottomFadeSize = Size(size.width, size.height - bottomStartY)
-                        val bottomFadeBrush =
+                        val fullBottomFadeBrush =
                             Brush.verticalGradient(
                                 0.00f to Color.White,
                                 0.22f to Color.White.copy(alpha = 0.90f),
@@ -349,10 +352,22 @@ fun VibraQueuePanel(
                                 startY = bottomStartY,
                                 endY = size.height,
                             )
+                        var lastBottomAlpha = Float.NaN
+                        var cachedRampBottomBrush: Brush? = null
 
                         onDrawWithContent {
                             drawContent()
                             val topAlpha = topEdgeFractionState.value
+                            val bottomAlpha = bottomEdgeFractionState.value
+                            if (!QueueTransitionMath.shouldApplyEdgeMask(
+                                    openProgress = openProgress(),
+                                    isClosing = isClosingQueue(),
+                                    topEdgeFraction = topAlpha,
+                                    bottomEdgeFraction = bottomAlpha,
+                                )
+                            ) {
+                                return@onDrawWithContent
+                            }
                             if (topAlpha > 0.005f) {
                                 val topBrush =
                                     if (topAlpha >= 0.999f) {
@@ -381,18 +396,48 @@ fun VibraQueuePanel(
                                     blendMode = BlendMode.DstIn,
                                 )
                             }
-                            drawRect(
-                                brush = bottomFadeBrush,
-                                topLeft = bottomTopLeft,
-                                size = bottomFadeSize,
-                                blendMode = BlendMode.DstIn,
-                            )
+                            if (bottomAlpha > 0.005f) {
+                                val bottomBrush =
+                                    if (bottomAlpha >= 0.999f) {
+                                        fullBottomFadeBrush
+                                    } else if (cachedRampBottomBrush != null && bottomAlpha == lastBottomAlpha) {
+                                        cachedRampBottomBrush!!
+                                    } else {
+                                        Brush.verticalGradient(
+                                            0.00f to Color.White,
+                                            0.22f to Color.White.copy(alpha = 1f - bottomAlpha * 0.10f),
+                                            0.44f to Color.White.copy(alpha = 1f - bottomAlpha * 0.38f),
+                                            0.62f to Color.White.copy(alpha = 1f - bottomAlpha * 0.70f),
+                                            0.76f to Color.White.copy(alpha = 1f - bottomAlpha * 0.91f),
+                                            0.86f to Color.White.copy(alpha = 1f - bottomAlpha),
+                                            1.00f to Color.White.copy(alpha = 1f - bottomAlpha),
+                                            startY = bottomStartY,
+                                            endY = size.height,
+                                        ).also {
+                                            lastBottomAlpha = bottomAlpha
+                                            cachedRampBottomBrush = it
+                                        }
+                                    }
+                                drawRect(
+                                    brush = bottomBrush,
+                                    topLeft = bottomTopLeft,
+                                    size = bottomFadeSize,
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
                         }
                     },
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().nestedScroll(pullToClose),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraSharedBlurSource(
+                            layer = queueSharedBlur,
+                            enabled = { openProgress() > 0.001f },
+                            frozen = { openProgress() < 0.995f || queueSheet.isDragging },
+                        ).nestedScroll(pullToClose),
                 contentPadding =
                     PaddingValues(
                         start = VibraDimens.Gutter,
@@ -406,13 +451,14 @@ fun VibraQueuePanel(
                         QueueSectionHeader(
                             title = stringResource(R.string.vibra_now_playing),
                             topPadding = 2.dp,
-                            modifier = Modifier.queueCascade(openProgress, rank = 0),
+                            modifier = Modifier.queueCascade(openProgress, isClosingQueue, rank = 0),
                         )
                     }
                     item(key = "now_playing_card_${currentEntry.uid}", contentType = "now_playing") {
                         NowPlayingGlassCard(
                             entry = currentEntry,
                             openProgress = openProgress,
+                            isClosing = isClosingQueue,
                         )
                     }
                 }
@@ -424,7 +470,7 @@ fun VibraQueuePanel(
                             actionLabel = stringResource(R.string.vibra_clear),
                             onActionClick = onClearUserQueue,
                             topPadding = 20.dp,
-                            modifier = Modifier.queueCascade(openProgress, rank = 1),
+                            modifier = Modifier.queueCascade(openProgress, isClosingQueue, rank = 1),
                         )
                     }
                     items(
@@ -439,9 +485,9 @@ fun VibraQueuePanel(
                                 isDragging = isDragging,
                                 modifier =
                                     Modifier
-                                        .padding(vertical = 3.dp)
+                                        .padding(vertical = 1.dp)
                                         .zIndex(if (isDragging) 10f else 0f)
-                                        .queueCascade(openProgress, rank = (idx + 2).coerceAtMost(8))
+                                        .queueCascade(openProgress, isClosingQueue, rank = (idx + 2).coerceAtMost(8))
                                         .reorderWobble(
                                             active = reorderState.isAnyItemDragging && !isDragging,
                                             seed = idx,
@@ -471,7 +517,7 @@ fun VibraQueuePanel(
                         QueueSectionHeader(
                             title = label,
                             topPadding = 20.dp,
-                            modifier = Modifier.queueCascade(openProgress, rank = baseRank),
+                            modifier = Modifier.queueCascade(openProgress, isClosingQueue, rank = baseRank),
                         )
                     }
                     items(
@@ -486,9 +532,9 @@ fun VibraQueuePanel(
                                 isDragging = isDragging,
                                 modifier =
                                     Modifier
-                                        .padding(vertical = 3.dp)
+                                        .padding(vertical = 1.dp)
                                         .zIndex(if (isDragging) 10f else 0f)
-                                        .queueCascade(openProgress, rank = (baseRank + 1 + idx).coerceAtMost(9))
+                                        .queueCascade(openProgress, isClosingQueue, rank = (baseRank + 1 + idx).coerceAtMost(9))
                                         .reorderWobble(
                                             active = reorderState.isAnyItemDragging && !isDragging,
                                             seed = idx + 100,
@@ -509,114 +555,33 @@ fun VibraQueuePanel(
             }
         }
 
-        // Masked hardware edge blur strips sampling queueSharedBlur (1 downscaled pass shared
-        // across both strips and the floating action pills below).
-        if (realBlur) {
-            val edgeBg = blurStack.backgroundColor
-            val topMask =
-                remember {
-                    Brush.verticalGradient(
-                        0.00f to Color.White,
-                        0.55f to Color.White,
-                        0.74f to Color.White.copy(alpha = 0.65f),
-                        0.88f to Color.White.copy(alpha = 0.20f),
-                        1.00f to Color.Transparent,
-                    )
-                }
-            val bottomMask =
-                remember {
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.18f to Color.White.copy(alpha = 0.14f),
-                        0.42f to Color.White.copy(alpha = 0.65f),
-                        0.62f to Color.White,
-                        0.80f to Color.White.copy(alpha = 0.85f),
-                        0.92f to Color.White.copy(alpha = 0.22f),
-                        1.00f to Color.Transparent,
-                    )
-                }
-            if (topEdgeVisible) {
-                val topBlurMod =
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        Modifier.vibraSharedMaskedEdgeSample(
-                            layer = queueSharedBlur,
-                            blurRadius = VibraBlurTokens.EdgeFadeBlur,
-                            backgroundColor = Color.Transparent,
-                            alphaMask = topMask,
-                        )
-                    } else if (playerHazeState != null) {
-                        val topBlurStyle =
-                            remember(edgeBg, topMask) {
-                                HazeBlurStyle {
-                                    blurEnabled(true)
-                                    blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                                    noiseFactor(0f)
-                                    backgroundColor(edgeBg)
-                                    mask(topMask)
-                                }
-                            }
-                        Modifier.hazeBlur(
-                            input = HazeInput.Sources(playerHazeState),
-                            style = topBlurStyle,
-                            performanceMode = HazePerformanceMode.Performance,
-                        )
-                    } else {
-                        Modifier
-                    }
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(topFadeEnd)
-                            .graphicsLayer { alpha = topEdgeFractionState.value * overlayEdgeAlpha() }
-                            .then(topBlurMod),
-                )
-            }
-            if (showBottomEdge) {
-                val bottomBlurMod =
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        Modifier.vibraSharedMaskedEdgeSample(
-                            layer = queueSharedBlur,
-                            blurRadius = VibraBlurTokens.EdgeFadeBlur,
-                            backgroundColor = Color.Transparent,
-                            alphaMask = bottomMask,
-                        )
-                    } else if (playerHazeState != null) {
-                        val bottomBlurStyle =
-                            remember(edgeBg, bottomMask) {
-                                HazeBlurStyle {
-                                    blurEnabled(true)
-                                    blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                                    noiseFactor(0f)
-                                    backgroundColor(edgeBg)
-                                    mask(bottomMask)
-                                }
-                            }
-                        Modifier.hazeBlur(
-                            input = HazeInput.Sources(playerHazeState),
-                            style = bottomBlurStyle,
-                            performanceMode = HazePerformanceMode.Performance,
-                        )
-                    } else {
-                        Modifier
-                    }
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(QueueBottomBlurHeight)
-                            .graphicsLayer { alpha = overlayEdgeAlpha() }
-                            .then(bottomBlurMod),
-                )
-            }
-        }
-
-        // Floating Shuffle · Repeat · Sleep Timer buttons overlaid on top of the queue + bottom
-        // fade, stacking their 20 dp glass blur with the 15 dp bottom edge fade (35 dp total, 1 pass).
+        // Unified VIBRA v2 top & bottom progressive scroll blur sampling queueSharedBlur
+        // (2-band graduated optical blur on API 33+ HIGH, downscaled masked blur on LOW, Haze fallback on API < 31)
+        // plus floating Shuffle · Repeat · Sleep Timer buttons sharing the exact same blur pass.
         androidx.compose.runtime.CompositionLocalProvider(LocalVibraSharedBlur provides queueSharedBlur) {
-            ProvideVibraBlurStack(addedBlur = VibraBlurTokens.EdgeFadeBlur) {
+            VibraEdgeFade(
+                edge = EdgePosition.Top,
+                height = topFadeEnd,
+                backColor = blurStack.backgroundColor,
+                visibilityAlpha = { topEdgeFractionState.value * overlayEdgeAlpha() },
+                topScrimAlphaScale = 0f,
+                enableBlur = true,
+                fadeOuterEdge = true,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            VibraEdgeFade(
+                edge = EdgePosition.Bottom,
+                height = QueueBottomBlurHeight,
+                backColor = blurStack.backgroundColor,
+                visibilityAlpha = { bottomEdgeFractionState.value * overlayEdgeAlpha() },
+                bottomScrimAlphaScale = 0f,
+                enableBlur = true,
+                fadeOuterEdge = true,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+            val bottomEdgeBlur =
+                rememberQuantizedEdgeBlur { bottomEdgeFractionState.value * overlayEdgeAlpha() }
+            ProvideVibraBlurStack(addedBlur = bottomEdgeBlur) {
                 QueueActionRow(
                     nowPlaying = nowPlaying,
                     connection = connection,
@@ -625,39 +590,102 @@ fun VibraQueuePanel(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .offset {
-                                val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
-                                val eased = smootherstep(t)
-                                IntOffset(0, ((1f - eased) * actionRisePx).roundToInt())
-                            }.graphicsLayer {
-                                val t = ((openProgress() - 0.20f) / 0.64f).coerceIn(0f, 1f)
-                                alpha = smootherstep(t)
+                            .graphicsLayer {
+                                val eased = QueueTransitionMath.actionRowAlpha(openProgress(), isClosingQueue())
+                                alpha = eased
+                                translationY = (1f - eased) * actionRisePx * 0.5f
                             }.padding(bottom = 14.dp),
                 )
             }
         }
-
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier =
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = VibraDimens.Gutter, vertical = 78.dp),
-        )
     }
 }
 
-/** Smooth staggered cascade entrance for Queue rows as the overlay opens. */
+/**
+ * Pure, JVM-testable choreography for the Queue overlay so list rows & headers never double up
+ * against the Player's flying cover/title/artist during open or close:
+ * - Opening (`0f -> 1f`): list stays strictly invisible (`0f`) while `openProgress <= 0.78f`
+ *   (cover/title translation phase), then fades in cleanly over `0.78f..1.00f`.
+ * - Closing (`1f -> 0f`): list fades out FIRST over `1.00f -> 0.72f` before the Player's
+ *   cover/title glide back to center.
+ */
+internal object QueueTransitionMath {
+    const val OPEN_REVEAL_START: Float = 0.78f
+    const val CLOSE_HIDE_END: Float = 0.72f
+    const val FLYING_TITLE_FADE_START: Float = 0.54f
+    const val FLYING_TITLE_FADE_END: Float = 0.76f
+
+    fun listContentAlpha(
+        openProgress: Float,
+        isClosing: Boolean,
+    ): Float {
+        val p = openProgress.coerceIn(0f, 1f)
+        val threshold = if (isClosing) CLOSE_HIDE_END else OPEN_REVEAL_START
+        if (p <= threshold) return 0f
+        val normalized = ((p - threshold) / (1f - threshold)).coerceIn(0f, 1f)
+        return smootherstep(normalized)
+    }
+
+    fun rowAlpha(
+        openProgress: Float,
+        isClosing: Boolean,
+        rank: Int,
+    ): Float {
+        val p = openProgress.coerceIn(0f, 1f)
+        if (isClosing) {
+            return listContentAlpha(p, isClosing = true)
+        }
+        val stagger = (rank.coerceIn(0, 8) * 0.012f)
+        val start = (OPEN_REVEAL_START + stagger).coerceAtMost(0.88f)
+        if (p <= start) return 0f
+        val normalized = ((p - start) / (1f - start)).coerceIn(0f, 1f)
+        return smootherstep(normalized)
+    }
+
+    fun actionRowAlpha(
+        openProgress: Float,
+        isClosing: Boolean,
+    ): Float {
+        val p = openProgress.coerceIn(0f, 1f)
+        val threshold = if (isClosing) CLOSE_HIDE_END else 0.76f
+        if (p <= threshold) return 0f
+        return smootherstep(((p - threshold) / (1f - threshold)).coerceIn(0f, 1f))
+    }
+
+    /** Opacity of the Player's flying title/artist during Queue open/close (strictly 0 by 0.76f). */
+    fun flyingPlayerTitleAlpha(openProgress: Float): Float {
+        val p = openProgress.coerceIn(0f, 1f)
+        if (p <= FLYING_TITLE_FADE_START) return 1f
+        if (p >= FLYING_TITLE_FADE_END) return 0f
+        val t = (p - FLYING_TITLE_FADE_START) / (FLYING_TITLE_FADE_END - FLYING_TITLE_FADE_START)
+        return 1f - smootherstep(t)
+    }
+
+    /**
+     * Single source of truth gating BOTH `CompositingStrategy.Offscreen` and `BlendMode.DstIn`
+     * edge fade draws so `DstIn` never executes directly against the parent Player backdrop while
+     * the Queue list is still hidden during opening/closing.
+     */
+    fun shouldApplyEdgeMask(
+        openProgress: Float,
+        isClosing: Boolean,
+        topEdgeFraction: Float,
+        bottomEdgeFraction: Float,
+    ): Boolean =
+        listContentAlpha(openProgress, isClosing) > 0.005f &&
+            (topEdgeFraction > 0.005f || bottomEdgeFraction > 0.005f)
+}
+
+/** Layer-phase entrance/exit for Queue headers & rows synchronized after cover/title flight (zero recomposition). */
 private fun Modifier.queueCascade(
     openProgress: () -> Float,
+    isClosing: () -> Boolean,
     rank: Int,
 ): Modifier =
     graphicsLayer {
-        val start = (0.10f + rank * 0.045f).coerceAtMost(0.46f)
-        val raw = ((openProgress() - start) / 0.52f).coerceIn(0f, 1f)
-        val eased = smootherstep(raw)
+        val eased = QueueTransitionMath.rowAlpha(openProgress(), isClosing(), rank)
         alpha = eased
-        translationY = (1f - eased) * 24.dp.toPx()
+        translationY = (1f - eased) * 10.dp.toPx()
     }
 
 @Composable
@@ -707,6 +735,7 @@ private fun QueueSectionHeader(
 private fun NowPlayingGlassCard(
     entry: QueueEntry,
     openProgress: () -> Float,
+    isClosing: () -> Boolean,
 ) {
     val metadata = entry.metadata
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
@@ -716,9 +745,9 @@ private fun NowPlayingGlassCard(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val t = smootherstep(((openProgress() - 0.12f) / 0.60f).coerceIn(0f, 1f))
+                    val t = QueueTransitionMath.listContentAlpha(openProgress(), isClosing())
                     alpha = t
-                    translationY = (1f - t) * 20.dp.toPx()
+                    translationY = (1f - t) * 8.dp.toPx()
                 }.clip(shape)
                 .background(PlayerGlassTokens.CardSurface, shape)
                 .border(1.dp, PlayerGlassTokens.Stroke, shape)
@@ -732,15 +761,7 @@ private fun NowPlayingGlassCard(
             modifier = Modifier.size(44.dp),
         )
         Spacer(Modifier.width(12.dp))
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        // Cross-fade smoothly as the flying player title lands in this slot.
-                        alpha = smootherstep(((openProgress() - 0.52f) / 0.34f).coerceIn(0f, 1f))
-                    },
-        ) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = metadata.title,
                 style = MaterialTheme.typography.titleSmall,
@@ -787,6 +808,8 @@ private fun QueueGlassRow(
             },
         )
     val reorderLabel = stringResource(R.string.vibra_reorder)
+    val interactionSource = remember(window.uid) { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     val lift by
         animateFloatAsState(
             targetValue = if (isDragging) 1f else 0f,
@@ -795,24 +818,56 @@ private fun QueueGlassRow(
         )
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val rowShape = radii.glassRowShape
-    val rowBg =
-        if (isDragging) {
-            Color(0xFF26262E).copy(alpha = 0.88f)
-        } else {
-            PlayerGlassTokens.CardSurface
-        }
-    val rowStroke =
-        if (isDragging) {
-            Color.White.copy(alpha = 0.24f)
-        } else {
-            PlayerGlassTokens.Stroke
-        }
+    val rowBg by animateColorAsState(
+        targetValue =
+            when {
+                isDragging -> Color(0xFF26262E).copy(alpha = 0.90f)
+                pressed -> Color.White.copy(alpha = 0.08f)
+                else -> Color.Transparent
+            },
+        animationSpec = Liquid.effects(),
+        label = "queueRowBg",
+    )
+    val rowStroke by animateColorAsState(
+        targetValue = if (isDragging) Color.White.copy(alpha = 0.24f) else Color.Transparent,
+        animationSpec = Liquid.effects(),
+        label = "queueRowStroke",
+    )
+    val highlightBleed = 10.dp
 
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
         enableDismissFromEndToStart = true,
-        modifier = modifier,
+        modifier =
+            modifier.layout { measurable, constraints ->
+                val bleedPx = highlightBleed.roundToPx()
+                val widenedMax =
+                    if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth + bleedPx * 2
+                    } else {
+                        constraints.maxWidth
+                    }
+                val widenedMin =
+                    if (constraints.hasBoundedWidth) {
+                        (constraints.minWidth + bleedPx * 2).coerceAtMost(widenedMax)
+                    } else {
+                        constraints.minWidth
+                    }
+                val placeable =
+                    measurable.measure(
+                        constraints.copy(minWidth = widenedMin, maxWidth = widenedMax),
+                    )
+                val reportedWidth =
+                    if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth
+                    } else {
+                        (placeable.width - bleedPx * 2).coerceAtLeast(0)
+                    }
+                layout(reportedWidth, placeable.height) {
+                    placeable.place(-bleedPx, 0)
+                }
+            },
         backgroundContent = {
             if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
                 Box(
@@ -844,11 +899,20 @@ private fun QueueGlassRow(
                         scaleY = scale
                         shadowElevation = 14.dp.toPx() * lift
                         shape = rowShape
+                        clip = false
                     }.clip(rowShape)
                     .background(rowBg, rowShape)
-                    .border(if (isDragging) 1.2.dp else 1.dp, rowStroke, rowShape)
-                    .combinedClickable(onClick = onClick)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .then(
+                        if (rowStroke.alpha > 0.001f) {
+                            Modifier.border(1.2.dp, rowStroke, rowShape)
+                        } else {
+                            Modifier
+                        },
+                    ).combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    ).padding(horizontal = highlightBleed, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             VibraArtwork(
@@ -971,6 +1035,14 @@ private class PullToCloseConnection(private val sheet: LiquidSheetState) : Neste
         sheet.settle(available.y)
         return available
     }
+
+    override suspend fun onPostFling(
+        consumed: Velocity,
+        available: Velocity,
+    ): Velocity {
+        sheet.settleIfDragged(0f)
+        return Velocity.Zero
+    }
 }
 
 private const val PullResistance = 0.6f
@@ -978,5 +1050,5 @@ private val QueueCardRadius = 22.dp
 private val QueueRowRadius = 18.dp
 private val QueueTopFadeExtra = 44.dp
 private val QueueBottomFadeHeight = 148.dp
-private val QueueBottomBlurHeight = 136.dp
-private val QueueBottomContentPadding = 104.dp
+private val QueueBottomBlurHeight = 148.dp
+private val QueueBottomContentPadding = 124.dp

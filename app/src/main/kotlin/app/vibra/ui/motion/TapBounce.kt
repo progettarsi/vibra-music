@@ -103,6 +103,7 @@ fun Modifier.tapBounceInput(bounce: TapBounce): Modifier =
                 }
             } finally {
                 if (tapOwners[down.id] === bounce) tapOwners.remove(down.id)
+                if (bounce.claimedPointer == down.id) bounce.claimedPointer = null
             }
         }
     }

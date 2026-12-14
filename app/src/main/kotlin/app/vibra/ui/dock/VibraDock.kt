@@ -13,6 +13,7 @@ import android.graphics.Shader
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
@@ -27,13 +28,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -71,12 +73,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -87,14 +91,18 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -102,12 +110,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -122,19 +132,21 @@ import app.vibra.ui.components.VibraPlayButton
 import app.vibra.ui.components.rememberArtworkColors
 import app.vibra.ui.components.vibraDamageBoundary
 import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.components.shadowBleedFor
 import app.vibra.ui.components.vibraOuterShadow
+import app.vibra.ui.components.vibraUnboundedShadowLayer
 import app.vibra.ui.haptics.VibraHaptics
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
-import app.vibra.ui.motion.LiquidScope
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.VibraPressScale
+import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.artworkInMiniPlayer
-import app.vibra.ui.shell.DockAvatarSize
 import app.vibra.ui.shell.LocalAvatarFlight
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
@@ -157,6 +169,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.withFrameNanos
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.resolvedArtistLine
 import moe.rukamori.archivetune.ui.utils.resize
 
 enum class DockMode { Browse, Search }
@@ -198,6 +211,9 @@ class VibraDockState {
     internal var impactNonce by mutableIntStateOf(0)
         private set
 
+    internal var searchImpactNonce by mutableIntStateOf(0)
+        private set
+
     private var confirmationCounter = 0
 
     fun openSearch(initialQuery: String = "") {
@@ -230,6 +246,10 @@ class VibraDockState {
 
     fun triggerLandingImpact() {
         impactNonce += 1
+    }
+
+    fun triggerSearchLandingImpact() {
+        searchImpactNonce += 1
     }
 
     fun showUndoConfirmation(
@@ -296,7 +316,7 @@ fun MiniPlayerTrackText(
             home = scrollHome,
         )
         Text(
-            text = track.artists.joinToString { it.name },
+            text = track.resolvedArtistLine(),
             style = MaterialTheme.typography.labelSmall,
             color = VibraNoir.Secondary,
             maxLines = 1,
@@ -329,6 +349,9 @@ fun VibraDock(
     onMiniPlayerBounds: (Rect) -> Unit,
     miniTitleScroll: MarqueeScroll,
     modifier: Modifier = Modifier,
+    onLeadingButtonBounds: (Rect?) -> Unit = {},
+    onSearchButtonBounds: (Rect?) -> Unit = {},
+    miniPlayerOnly: Boolean = false,
     playbackProgress: () -> Float = { 0f },
     canSeek: Boolean = false,
     onSeekToFraction: (Float) -> Unit = {},
@@ -342,6 +365,7 @@ fun VibraDock(
     val swipe = remember { MiniPlayerSwipe() }
     val scrub = remember { MiniPlayerScrub() }
     val scrubbing = scrub.active && !searching && !confirming
+    val hideSidePills = scrubbing || (miniPlayerOnly && !searching)
 
     LaunchedEffect(searching, confirming, nowPlaying.hasMedia) {
         if ((searching || confirming || !nowPlaying.hasMedia) && scrub.active) {
@@ -355,12 +379,38 @@ fun VibraDock(
             animationSpec = Liquid.spatial(LiquidSpeed.Default),
             label = "dockScrubExpand",
         )
-    val sideAlphaState =
+    // Critically damped, zero-bounce progress states driving the single-pass Dock Layout.
+    val dockLayoutSpec = VibraMotion.dockSearch<Float>()
+    val searchProgressState =
         animateFloatAsState(
-            targetValue = if (scrubbing) 0f else 1f,
-            animationSpec = Liquid.effects(LiquidSpeed.Fast),
-            label = "dockSideAlpha",
+            targetValue = if (searching) 1f else 0f,
+            animationSpec = dockLayoutSpec,
+            label = "dockSearchProgress",
         )
+    val confirmProgressState =
+        animateFloatAsState(
+            targetValue = if (confirming) 1f else 0f,
+            animationSpec = dockLayoutSpec,
+            label = "dockConfirmProgress",
+        )
+    val sideHiddenProgressState =
+        animateFloatAsState(
+            targetValue = if (hideSidePills) 1f else 0f,
+            animationSpec = dockLayoutSpec,
+            label = "dockSideHiddenProgress",
+        )
+    val searchProgress: () -> Float = { searchProgressState.value }
+
+    // Conditional glass rim on Leading pill: hidden when showing a profile photo in Browse so the
+    // avatar fills 100% of the circle, smoothly restored for Settings, missing photo, or Search `X`.
+    val hasProfilePhoto = leading is DockLeading.Profile && !leading.avatarUrl.isNullOrBlank()
+    val browseBorderAlphaState =
+        animateFloatAsState(
+            targetValue = if (hasProfilePhoto) 0f else 1f,
+            animationSpec = Liquid.effects(LiquidSpeed.Fast),
+            label = "dockLeadingBorderAlpha",
+        )
+    val surfaceStrokeColor = VibraTheme.colors.surfaceStroke
 
     // Impact squash (0.93 -> 1) + 5 dp outward nudge on siblings (read only in graphicsLayer)
     val impactAnim = remember { Animatable(0f) }
@@ -368,6 +418,15 @@ fun VibraDock(
         if (state.impactNonce > 0 && !reducedMotion) {
             impactAnim.snapTo(1f)
             impactAnim.animateTo(0f, VibraMotion.landSpec(false))
+        }
+    }
+
+    // Search pill elastic bounce on Mood return flight landing (read only in graphicsLayer)
+    val searchImpactAnim = remember { Animatable(0f) }
+    LaunchedEffect(state.searchImpactNonce) {
+        if (state.searchImpactNonce > 0 && !reducedMotion) {
+            searchImpactAnim.snapTo(1f)
+            searchImpactAnim.animateTo(0f, VibraMotion.landSpec(false))
         }
     }
 
@@ -388,123 +447,185 @@ fun VibraDock(
         state.clearConfirmation(conf.id)
     }
 
-    var searchMorphing by remember { mutableStateOf(false) }
-    var previousSearching by remember { mutableStateOf(searching) }
-    LaunchedEffect(searching) {
-        if (searching != previousSearching) {
-            previousSearching = searching
-            searchMorphing = true
-            delay(380L)
-            searchMorphing = false
-        }
-    }
-
+    val isSearchMorphing by remember { derivedStateOf { searchProgressState.value in 0.005f..0.995f } }
+    val isConfirmMorphing by remember { derivedStateOf { confirmProgressState.value in 0.005f..0.995f } }
+    val isSideHiddenMorphing by remember { derivedStateOf { sideHiddenProgressState.value in 0.005f..0.995f } }
     val isScrubExpanded by remember { derivedStateOf { scrubExpandState.value > 0.01f } }
     val isImpactActive by remember { derivedStateOf { impactAnim.value > 0.01f } }
-    val isMorphing = searchMorphing || confirming || scrubbing || isScrubExpanded || isImpactActive
+    val isSearchImpactActive by remember { derivedStateOf { searchImpactAnim.value > 0.01f } }
+    val isMorphing =
+        isSearchMorphing ||
+            isConfirmMorphing ||
+            isSideHiddenMorphing ||
+            confirming ||
+            scrubbing ||
+            isScrubExpanded ||
+            isImpactActive ||
+            isSearchImpactActive
+
+    val showLeadingBrowse by remember { derivedStateOf { searchProgressState.value < 0.99f } }
+    val showLeadingClose by remember { derivedStateOf { searchProgressState.value > 0.01f } }
+    val searchPillHidden = confirming || hideSidePills
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val dockWidthPx = with(density) { maxWidth.toPx() }
-        val openSearchWidthPx =
-            with(density) { (maxWidth - (VibraDimens.DockHeight + VibraDimens.DockGap) * 2).toPx() }
-        val closedSearchWidthPx = with(density) { VibraDimens.DockHeight.toPx() }
+        val sideExitSlidePx = with(density) { (VibraDimens.DockHeight + VibraDimens.DockGap + VibraDimens.Gutter).toPx() }
         var miniPlayerOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-        LiquidScope {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(VibraDimens.DockHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // ── Leading pill: Profile / Settings in Browse, × in Search ───────────
-                // Slides smoothly out to the left while the mini-player expands for scrubbing.
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxHeight()
-                            .layout { measurable, constraints ->
-                                val pillSizePx = VibraDimens.DockHeight.roundToPx()
-                                val gapPx = VibraDimens.DockGap.roundToPx()
-                                val placeable =
-                                    measurable.measure(
-                                        constraints.copy(minWidth = pillSizePx, maxWidth = pillSizePx),
-                                    )
-                                val reportedWidth = if (scrubbing) 0 else pillSizePx + gapPx
-                                layout(reportedWidth, placeable.height) {
-                                    val x = if (scrubbing) -(pillSizePx + gapPx) else 0
-                                    placeable.placeRelative(x, 0)
-                                }
-                            },
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .liquid(LiquidSpeed.Default)
-                                .graphicsLayer {
-                                    translationX = -5.dp.toPx() * impactAnim.value
-                                    alpha = sideAlphaState.value
-                                }.fillMaxSize()
-                                .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                                .vibraGlassSurface(
-                                    shape = CircleShape,
-                                    blurRadius = VibraBlurTokens.DockBlur,
-                                    tint = VibraTheme.colors.floatingSurface,
-                                    fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
-                                ),
-                    ) {
-                        if (searching) {
-                            val closeSearchDesc = stringResource(R.string.vibra_close_search)
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxSize()
-                                        .interactiveSurface(CircleShape) {
-                                            haptics.press()
-                                            state.closeSearch()
-                                        }.semantics { contentDescription = closeSearchDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(VibraIcons.Close),
-                                    contentDescription = null,
-                                    tint = VibraNoir.Accent,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                        } else {
-                            DockLeadingButton(leading = leading, haptics = haptics, onClick = onLeadingClick)
-                        }
-                    }
-                }
+        DisposableEffect(hideSidePills, searching) {
+            if (hideSidePills || searching) {
+                onLeadingButtonBounds(null)
+                onSearchButtonBounds(null)
+            }
+            onDispose {
+                onLeadingButtonBounds(null)
+                onSearchButtonBounds(null)
+            }
+        }
+        DisposableEffect(confirming) {
+            if (confirming) onSearchButtonBounds(null)
+            onDispose {}
+        }
 
-                // ── Mini-player pill (expands over Search during Undo confirmation,
-                //    or across the full dock during hold-and-slide scrubbing) ──────────
+        val dockShadowBleed = shadowBleedFor(VibraElevation.Level2)
+
+        // Single-pass zero-Lookahead Layout: computes exact 3-pill bounds from critically damped
+        // progress states with zero double-measure, zero overshoot, and zero per-frame recomposition.
+        Layout(
+            modifier = Modifier.fillMaxWidth().height(VibraDimens.DockHeight),
+            content = {
+                // ── Leading pill: Profile / Settings in Browse, morphs smoothly into × in Search ──
+                val closeSearchDesc = stringResource(R.string.vibra_close_search)
+                val browseLeadingDesc =
+                    stringResource(if (leading is DockLeading.Settings) R.string.settings else R.string.account)
+                val leadingInteractionSource = remember { MutableInteractionSource() }
                 Box(
                     modifier =
                         Modifier
-                            .zIndex(if (scrubbing || isScrubExpanded) 1f else 0f)
-                            .liquid(LiquidSpeed.Default)
-                            .graphicsLayer {
-                                val impactScale = 1f - 0.07f * impactAnim.value
-                                scaleX = impactScale
-                                scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpandState.value)
-                            }.offset { IntOffset(swipe.offsetPx.roundToInt(), 0) }
-                            .fillMaxHeight()
-                            .then(
-                                when {
-                                    searching -> Modifier.width(VibraDimens.DockHeight)
-                                    else -> Modifier.weight(1f)
-                                },
-                            ).vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            .layoutId("leading")
+                            .then(if (hideSidePills) Modifier.clearAndSetSemantics {} else Modifier)
+                            .vibraUnboundedShadowLayer(bleed = dockShadowBleed) {
+                                val layoutAlpha =
+                                    DockTransitionMath.leadingLayoutAlpha(
+                                        sideHiddenProgress = sideHiddenProgressState.value,
+                                        searchProgress = searchProgressState.value,
+                                    )
+                                val exitPose =
+                                    DockTransitionMath.dockSideExitPose(
+                                        playerProgress = playerProgress(),
+                                        slideDistancePx = sideExitSlidePx,
+                                        isLeading = true,
+                                    )
+                                translationX = -5.dp.toPx() * impactAnim.value + exitPose.translationXPx
+                                scaleX = exitPose.scale
+                                scaleY = exitPose.scale
+                                alpha = layoutAlpha * exitPose.alpha
+                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
                             .vibraGlassSurface(
                                 shape = CircleShape,
                                 blurRadius = VibraBlurTokens.DockBlur,
                                 tint = VibraTheme.colors.floatingSurface,
                                 fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
-                            )
-                            .onPlaced { coords ->
+                                strokeColor = Color.Transparent,
+                            ).drawWithContent {
+                                drawContent()
+                                val borderAlpha = maxOf(browseBorderAlphaState.value, searchProgressState.value).coerceIn(0f, 1f)
+                                if (borderAlpha > 0.001f) {
+                                    val strokeWidthPx = 1.dp.toPx()
+                                    drawCircle(
+                                        color = surfaceStrokeColor.copy(alpha = surfaceStrokeColor.alpha * borderAlpha),
+                                        radius = (size.minDimension - strokeWidthPx).coerceAtLeast(0f) * 0.5f,
+                                        style = Stroke(width = strokeWidthPx),
+                                    )
+                                }
+                            }.onPlaced { coords ->
+                                if (!searching && !hideSidePills && searchProgressState.value < 0.01f && coords.isAttached) {
+                                    onLeadingButtonBounds(coords.boundsInWindow())
+                                }
+                            }.interactiveSurface(
+                                shape = CircleShape,
+                                enabled = !hideSidePills,
+                                interactionSource = leadingInteractionSource,
+                            ) {
+                                haptics.press()
+                                if (searching) state.closeSearch() else onLeadingClick()
+                            }.semantics {
+                                contentDescription = if (searching) closeSearchDesc else browseLeadingDesc
+                            },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (showLeadingBrowse) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val morph =
+                                            DockTransitionMath.leadingMorphPose(
+                                                searchProgress = searchProgressState.value,
+                                                rotateBrowseIcon = !hasProfilePhoto,
+                                            )
+                                        alpha = morph.browseAlpha
+                                        scaleX = morph.browseScale
+                                        scaleY = morph.browseScale
+                                        rotationZ = morph.browseRotationDeg
+                                    },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DockLeadingContent(leading = leading)
+                        }
+                    }
+                    if (showLeadingClose) {
+                        Icon(
+                            painter = painterResource(VibraIcons.Close),
+                            contentDescription = null,
+                            tint = VibraNoir.Accent,
+                            modifier =
+                                Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer {
+                                        val morph =
+                                            DockTransitionMath.leadingMorphPose(
+                                                searchProgress = searchProgressState.value,
+                                                rotateBrowseIcon = false,
+                                            )
+                                        alpha = morph.closeAlpha
+                                        scaleX = morph.closeScale
+                                        scaleY = morph.closeScale
+                                        rotationZ = morph.closeRotationDeg
+                                    },
+                        )
+                    }
+                }
+
+                // ── Mini-player pill (retracts into 60 dp Play/Pause circle during Search,
+                //    expands rightward over Search for Undo confirmation, or full width for Scrub) ──
+                Box(
+                    modifier =
+                        Modifier
+                            .layoutId("mini")
+                            .zIndex(if (scrubbing || isScrubExpanded || confirming || isConfirmMorphing) 1f else 0f)
+                            .vibraUnboundedShadowLayer(bleed = dockShadowBleed) {
+                                val impactScale = 1f - 0.07f * impactAnim.value
+                                scaleX = impactScale
+                                scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpandState.value)
+                                alpha = DockTransitionMath.dockMiniPlayerShellAlpha(playerProgress())
+                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            .vibraGlassSurface(
+                                shape = CircleShape,
+                                blurRadius = VibraBlurTokens.DockBlur,
+                                tint = VibraTheme.colors.floatingSurface,
+                                fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                            ).onPlaced { coords ->
                                 miniPlayerOriginInRoot = coords.positionInRoot()
-                                if (!scrubbing && scrubExpandState.value < 0.01f) {
+                                if (!scrubbing &&
+                                    scrubExpandState.value < 0.01f &&
+                                    !searching &&
+                                    searchProgressState.value < 0.01f &&
+                                    !confirming &&
+                                    confirmProgressState.value < 0.01f
+                                ) {
                                     onMiniPlayerBounds(coords.boundsInRoot())
                                 }
                             },
@@ -521,6 +642,7 @@ fun VibraDock(
                         MiniPlayer(
                             nowPlaying = nowPlaying,
                             compact = searching,
+                            searchProgress = searchProgress,
                             swipe = swipe,
                             scrub = scrub,
                             canSeek = canSeek,
@@ -541,62 +663,76 @@ fun VibraDock(
                     }
                 }
 
-                // ── Search pill (hidden while Undo confirmation widens miniplayer;
-                //    slides smoothly out to the right while scrubbing) ────────────────
-                if (!confirming) {
-                    var searchWidthPx by remember { mutableIntStateOf(0) }
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxHeight()
-                                .then(
-                                    if (searching) {
-                                        Modifier.weight(1f).padding(start = VibraDimens.DockGap)
-                                    } else {
-                                        Modifier.layout { measurable, constraints ->
-                                            val pillSizePx = VibraDimens.DockHeight.roundToPx()
-                                            val gapPx = VibraDimens.DockGap.roundToPx()
-                                            val placeable =
-                                                measurable.measure(
-                                                    constraints.copy(minWidth = pillSizePx, maxWidth = pillSizePx),
-                                                )
-                                            val reportedWidth = if (scrubbing) 0 else pillSizePx + gapPx
-                                            layout(reportedWidth, placeable.height) {
-                                                placeable.placeRelative(gapPx, 0)
-                                            }
-                                        }
-                                    },
-                                ),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .liquid(LiquidSpeed.Default)
-                                    .graphicsLayer {
-                                        translationX = 5.dp.toPx() * impactAnim.value
-                                        alpha = if (searching) 1f else sideAlphaState.value
-                                    }.fillMaxSize()
-                                    .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
-                                    .vibraGlassSurface(
-                                        shape = CircleShape,
-                                        blurRadius = VibraBlurTokens.DockBlur,
-                                        tint = VibraTheme.colors.floatingSurface,
-                                        fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                // ── Search pill (expands leftward cleanly on searchProgress 0 -> 1;
+                //    slides smoothly off right at fixed 60 dp width during Undo / Scrub / Settings) ──
+                Box(
+                    modifier =
+                        Modifier
+                            .layoutId("search")
+                            .then(if (searchPillHidden) Modifier.clearAndSetSemantics {} else Modifier)
+                            .vibraUnboundedShadowLayer(bleed = dockShadowBleed) {
+                                val layoutAlpha =
+                                    DockTransitionMath.searchLayoutAlpha(
+                                        confirmProgress = confirmProgressState.value,
+                                        sideHiddenProgress = sideHiddenProgressState.value,
+                                        searchProgress = searchProgressState.value,
                                     )
-                                    .onSizeChanged { searchWidthPx = it.width },
-                        ) {
-                            DockSearch(
-                                state = state,
-                                haptics = haptics,
-                                onSearch = onSearch,
-                                reveal = {
-                                    ((searchWidthPx - closedSearchWidthPx) / (openSearchWidthPx - closedSearchWidthPx).coerceAtLeast(1f))
-                                        .coerceIn(0f, 1f)
-                                },
-                            )
-                        }
-                    }
+                                val exitPose =
+                                    DockTransitionMath.dockSideExitPose(
+                                        playerProgress = playerProgress(),
+                                        slideDistancePx = sideExitSlidePx,
+                                        isLeading = false,
+                                    )
+                                val bounce = searchImpactAnim.value
+                                val searchScale = (1f - 0.10f * bounce) * exitPose.scale
+                                translationX = 5.dp.toPx() * impactAnim.value + exitPose.translationXPx
+                                scaleX = searchScale
+                                scaleY = searchScale
+                                alpha = layoutAlpha * exitPose.alpha
+                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            .vibraGlassSurface(
+                                shape = CircleShape,
+                                blurRadius = VibraBlurTokens.DockBlur,
+                                tint = VibraTheme.colors.floatingSurface,
+                                fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
+                            ).onPlaced { coords ->
+                                if (!searching && !searchPillHidden && searchProgressState.value < 0.01f && coords.isAttached) {
+                                    onSearchButtonBounds(coords.boundsInWindow())
+                                }
+                            },
+                ) {
+                    DockSearch(
+                        state = state,
+                        haptics = haptics,
+                        onSearch = onSearch,
+                        searchProgress = searchProgress,
+                        enabled = !searchPillHidden,
+                    )
                 }
+            },
+        ) { measurables, constraints ->
+            val pillSizePx = VibraDimens.DockHeight.roundToPx()
+            val gapPx = VibraDimens.DockGap.roundToPx()
+            val totalW = constraints.maxWidth.coerceAtLeast(pillSizePx)
+            val geom =
+                DockTransitionMath.computeLayout(
+                    totalWidthPx = totalW,
+                    pillSizePx = pillSizePx,
+                    gapPx = gapPx,
+                    searchProgress = searchProgressState.value,
+                    confirmProgress = confirmProgressState.value,
+                    sideHiddenProgress = sideHiddenProgressState.value,
+                )
+            val leadingPlaceable =
+                measurables.first { it.layoutId == "leading" }.measure(Constraints.fixed(geom.leadingWidth, pillSizePx))
+            val miniPlaceable =
+                measurables.first { it.layoutId == "mini" }.measure(Constraints.fixed(geom.miniWidth, pillSizePx))
+            val searchPlaceable =
+                measurables.first { it.layoutId == "search" }.measure(Constraints.fixed(geom.searchWidth, pillSizePx))
+            layout(totalW, pillSizePx) {
+                leadingPlaceable.placeRelative(geom.leadingX, 0)
+                searchPlaceable.placeRelative(geom.searchX, 0)
+                miniPlaceable.placeRelative(geom.miniX, 0)
             }
         }
     }
@@ -621,6 +757,9 @@ private fun DockUndoPillContent(
             modifier = Modifier.weight(1f),
         )
         if (confirmation.undoLabel != null && confirmation.onUndo != null) {
+            val haptics = rememberVibraHaptics()
+            val undoInteraction = remember { MutableInteractionSource() }
+            val undoPressed by undoInteraction.collectIsPressedAsState()
             Text(
                 text = confirmation.undoLabel,
                 style = MaterialTheme.typography.titleSmall,
@@ -628,8 +767,17 @@ private fun DockUndoPillContent(
                 color = VibraNoir.Accent,
                 modifier =
                     Modifier
+                        .vibraPressScale(undoPressed, VibraPressScale.Card)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onUndo)
+                        .clickable(
+                            interactionSource = undoInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.press()
+                                onUndo()
+                            },
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
@@ -637,66 +785,48 @@ private fun DockUndoPillContent(
 }
 
 @Composable
-private fun DockLeadingButton(
-    leading: DockLeading,
-    haptics: VibraHaptics,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
+private fun DockLeadingContent(leading: DockLeading) {
     val avatarFlight = LocalAvatarFlight.current
-    val description =
-        stringResource(if (leading is DockLeading.Settings) R.string.settings else R.string.account)
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .interactiveSurface(CircleShape, interactionSource = interactionSource) {
-                    haptics.press()
-                    onClick()
-                }.semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        AnimatedContent(
-            targetState = leading,
-            contentKey = { it is DockLeading.Settings },
-            transitionSpec = {
-                fadeIn(tween(150)) togetherWith fadeOut(tween(150))
-            },
-            label = "dockLeading",
-        ) { slot ->
-            when (slot) {
-                is DockLeading.Profile ->
-                    if (slot.avatarUrl != null) {
-                        VibraArtwork(
-                            url = slot.avatarUrl,
-                            shape = CircleShape,
-                            sizePx = 180,
-                            fallbackIcon = R.drawable.person,
-                            modifier =
-                                Modifier
-                                    .size(DockAvatarSize)
-                                    .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
-                                    .graphicsLayer {
-                                        alpha = if (avatarFlight?.flying() == true) 0f else 1f
-                                    },
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.person),
-                            contentDescription = null,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-
-                DockLeading.Settings ->
+    val leadingFadeSpec = VibraMotion.fadeFast<Float>()
+    AnimatedContent(
+        targetState = leading,
+        contentKey = { it is DockLeading.Settings },
+        transitionSpec = {
+            (fadeIn(leadingFadeSpec) togetherWith fadeOut(leadingFadeSpec)).using(SizeTransform(clip = false))
+        },
+        label = "dockLeading",
+    ) { slot ->
+        when (slot) {
+            is DockLeading.Profile ->
+                if (!slot.avatarUrl.isNullOrBlank()) {
+                    VibraArtwork(
+                        url = slot.avatarUrl,
+                        shape = CircleShape,
+                        sizePx = 180,
+                        fallbackIcon = R.drawable.person,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = if (avatarFlight?.flying() == true) 0f else 1f
+                                },
+                    )
+                } else {
                     Icon(
-                        painter = painterResource(VibraIcons.Settings),
+                        painter = painterResource(R.drawable.person),
                         contentDescription = null,
                         tint = VibraNoir.Accent,
                         modifier = Modifier.size(26.dp),
                     )
-            }
+                }
+
+            DockLeading.Settings ->
+                Icon(
+                    painter = painterResource(VibraIcons.Settings),
+                    contentDescription = null,
+                    tint = VibraNoir.Accent,
+                    modifier = Modifier.size(26.dp),
+                )
         }
     }
 }
@@ -775,6 +905,7 @@ private class MiniPlayerScrub {
 private fun MiniPlayer(
     nowPlaying: MiniNowPlaying,
     compact: Boolean,
+    searchProgress: () -> Float,
     swipe: MiniPlayerSwipe,
     scrub: MiniPlayerScrub,
     canSeek: Boolean,
@@ -814,11 +945,13 @@ private fun MiniPlayer(
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val maxPullPx = with(density) { MaxPull.toPx() }
     val cancelVerticalPx = with(density) { ScrubCancelDistance.toPx() }
     val swipeSpring = Liquid.spatial<Float>(LiquidSpeed.Default)
+    var pillWidthPx by remember { mutableFloatStateOf(0f) }
     val latestOnSkipNext by androidx.compose.runtime.rememberUpdatedState(onSkipNext)
     val latestOnSkipPrevious by androidx.compose.runtime.rememberUpdatedState(onSkipPrevious)
+    val latestCanSkipNext by androidx.compose.runtime.rememberUpdatedState(nowPlaying.canSkipNext)
+    val latestCanSkipPrevious by androidx.compose.runtime.rememberUpdatedState(nowPlaying.canSkipPrevious)
     val latestOnSeekToFraction by androidx.compose.runtime.rememberUpdatedState(onSeekToFraction)
     val latestPlaybackProgress by androidx.compose.runtime.rememberUpdatedState(playbackProgress)
     val latestDockWidthPx by androidx.compose.runtime.rememberUpdatedState(dockWidthPx)
@@ -827,12 +960,17 @@ private fun MiniPlayer(
     LaunchedEffect(compact) {
         if (compact && swipe.offsetPx != 0f) swipe.reset()
     }
+    androidx.compose.runtime.DisposableEffect(swipe, scrub, playerSheet) {
+        onDispose {
+            if (swipe.offsetPx != 0f) swipe.reset()
+            if (scrub.active) scrub.end()
+            playerSheet.settleIfDragged(0f)
+        }
+    }
 
-    val detailsAlpha by animateFloatAsState(
-        targetValue = if (compact) 0f else 1f,
-        animationSpec = Liquid.effects(LiquidSpeed.Fast),
-        label = "miniPlayerDetails",
-    )
+    val showProgressBar by remember(searchProgress) {
+        derivedStateOf { DockTransitionMath.miniPlayerDetailsAlpha(searchProgress()) > 0.01f }
+    }
 
     val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
     val platformContext = LocalPlatformContext.current
@@ -852,6 +990,7 @@ private fun MiniPlayer(
         when {
             !hasMedia -> stringResource(R.string.vibra_tap_to_play)
             nowPlaying.hasError -> stringResource(R.string.vibra_tap_to_retry)
+            compact -> stringResource(if (nowPlaying.isPlaying) R.string.pause else R.string.play)
             else -> stringResource(R.string.vibra_open_player)
         }
 
@@ -859,6 +998,7 @@ private fun MiniPlayer(
         modifier =
             Modifier
                 .fillMaxSize()
+                .onSizeChanged { pillWidthPx = it.width.toFloat() }
                 .clip(CircleShape)
                 .interactiveSurface(CircleShape) {
                     if (scrub.active) return@interactiveSurface
@@ -866,6 +1006,7 @@ private fun MiniPlayer(
                     when {
                         !hasMedia -> onStartForYouMix()
                         nowPlaying.hasError -> onRetryPlayback()
+                        compact -> onPlayPause()
                         else -> playerSheet.expand()
                     }
                 }.semantics { contentDescription = openDescription }
@@ -874,7 +1015,7 @@ private fun MiniPlayer(
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        var horizontal = false
+                        var lockedAxis = MiniPlayerDragAxis.NONE
                         var enteredScrub = false
                         var slop: PointerInputChange? = null
 
@@ -882,7 +1023,7 @@ private fun MiniPlayer(
                             val result =
                                 withTimeoutOrNull(ScrubHoldTimeoutMs) {
                                     awaitTouchSlopOrCancellation(down.id) { change, over ->
-                                        horizontal = abs(over.x) > abs(over.y)
+                                        lockedAxis = MiniPlayerGestureMath.lockAxisAfterSlop(over.x, over.y)
                                         change.consume()
                                     }
                                 }
@@ -896,7 +1037,7 @@ private fun MiniPlayer(
                         } else {
                             slop =
                                 awaitTouchSlopOrCancellation(down.id) { change, over ->
-                                    horizontal = abs(over.x) > abs(over.y)
+                                    lockedAxis = MiniPlayerGestureMath.lockAxisAfterSlop(over.x, over.y)
                                     change.consume()
                                 } ?: return@awaitEachGesture
                         }
@@ -962,50 +1103,89 @@ private fun MiniPlayer(
                         val dragStart = slop ?: return@awaitEachGesture
                         val tracker = VelocityTracker()
                         var crossed = false
+                        var verticalTickFired = false
                         swipe.raw = 0f
-                        if (horizontal) swipe.startDrag()
-                        drag(dragStart.id) { change ->
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            val delta = change.positionChange()
-                            change.consume()
-                            if (horizontal) {
-                                swipe.raw += delta.x
-                                val pulled = sign(swipe.raw) * maxPullPx * (1f - exp(-abs(swipe.raw) / maxPullPx))
-                                swipe.dragTo(pulled)
-                                val beyond = abs(pulled) > maxPullPx * CommitFraction
-                                if (beyond != crossed) {
-                                    crossed = beyond
-                                    if (beyond) haptics.threshold()
+                        if (lockedAxis == MiniPlayerDragAxis.HORIZONTAL) swipe.startDrag()
+                        var completed = false
+                        try {
+                            drag(dragStart.id) { change ->
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                val delta = change.positionChange()
+                                change.consume()
+                                if (lockedAxis == MiniPlayerDragAxis.HORIZONTAL) {
+                                    swipe.raw += delta.x
+                                    val effectiveWidth = pillWidthPx.takeIf { it > 0f } ?: latestDockWidthPx().coerceAtLeast(1f)
+                                    val hasTarget = if (swipe.raw < 0f) latestCanSkipNext else latestCanSkipPrevious
+                                    val pulled =
+                                        MiniPlayerGestureMath.computeHorizontalPull(
+                                            rawDeltaPx = swipe.raw,
+                                            pillWidthPx = effectiveWidth,
+                                            hasTargetInDirection = hasTarget,
+                                        )
+                                    swipe.dragTo(pulled)
+                                    val beyond =
+                                        MiniPlayerGestureMath.isBeyondCommitThreshold(
+                                            offsetPx = pulled,
+                                            pillWidthPx = effectiveWidth,
+                                            hasTargetInDirection = hasTarget,
+                                        )
+                                    if (beyond != crossed) {
+                                        crossed = beyond
+                                        if (beyond) haptics.tick()
+                                    }
+                                } else {
+                                    playerSheet.dragBy(delta.y)
+                                    if (!verticalTickFired &&
+                                        playerSheet.progress >= MiniPlayerGestureMath.VERTICAL_EXPAND_HAPTIC_PROGRESS
+                                    ) {
+                                        verticalTickFired = true
+                                        haptics.tick()
+                                    }
+                                }
+                            }
+                            completed = true
+                        } finally {
+                            if (lockedAxis == MiniPlayerDragAxis.HORIZONTAL) {
+                                if (completed) {
+                                    val velocity = tracker.calculateVelocity().x
+                                    val effectiveWidth = pillWidthPx.takeIf { it > 0f } ?: latestDockWidthPx().coerceAtLeast(1f)
+                                    val forward = swipe.offsetPx < 0f
+                                    val hasTarget = if (forward) latestCanSkipNext else latestCanSkipPrevious
+                                    val committed =
+                                        MiniPlayerGestureMath.shouldCommitHorizontalSwipe(
+                                            offsetPx = swipe.offsetPx,
+                                            velocityPxPerSec = velocity,
+                                            pillWidthPx = effectiveWidth,
+                                            hasTargetInDirection = hasTarget,
+                                        )
+                                    if (committed) {
+                                        if (!crossed) haptics.tick()
+                                        swipe.lastDirection = if (forward) -1 else 1
+                                        if (forward) latestOnSkipNext() else latestOnSkipPrevious()
+                                    }
+                                    swipe.settleToRest(scope, swipeSpring, initialVelocity = velocity * 0.25f)
+                                } else {
+                                    swipe.settleToRest(scope, swipeSpring, initialVelocity = 0f)
                                 }
                             } else {
-                                playerSheet.dragBy(delta.y)
+                                val velocityY = if (completed) tracker.calculateVelocity().y else 0f
+                                playerSheet.settleIfDragged(velocityY)
                             }
-                        }
-                        if (horizontal) {
-                            val velocity = tracker.calculateVelocity().x
-                            val committed =
-                                crossed || (abs(velocity) > SkipFlingVelocity && abs(swipe.offsetPx) > maxPullPx * 0.25f)
-                            if (committed) {
-                                haptics.gestureEnd()
-                                val forward = swipe.offsetPx < 0
-                                swipe.lastDirection = if (forward) -1 else 1
-                                if (forward) latestOnSkipNext() else latestOnSkipPrevious()
-                            }
-                            swipe.settleToRest(scope, swipeSpring, initialVelocity = velocity * 0.2f)
-                        } else {
-                            playerSheet.settle(tracker.calculateVelocity().y)
                         }
                     }
                 },
     ) {
-        if (hasMedia && metadata != null && detailsAlpha > 0.01f) {
+        if (hasMedia && metadata != null && showProgressBar) {
             val showingScrub = scrub.active && !scrub.cancelled
             MiniPlayerProgressBar(
                 trackId = metadata.id,
                 artworkUrl = metadata.thumbnailUrl,
                 progress = { if (showingScrub) scrub.fraction else playbackProgress() },
                 scrubbing = showingScrub,
-                alpha = { if (playerProgress() > 0.001f) 0f else detailsAlpha },
+                alpha = {
+                    DockTransitionMath.miniPlayerDetailsAlpha(searchProgress()) *
+                        DockTransitionMath.miniPlayerProgressLandingAlpha(playerProgress())
+                },
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1013,150 +1193,146 @@ private fun MiniPlayer(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = MiniPlayerGeometry.CookieInset),
+                    .graphicsLayer {
+                        val offset = swipe.offsetPx
+                        translationX = offset
+                        alpha = MiniPlayerGestureMath.computeDragAlpha(offset, pillWidthPx)
+                    }.padding(horizontal = MiniPlayerGeometry.CookieInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-        if (!hasMedia || metadata == null) {
-            // Empty state: #1F1F21 circle + Vibra wave logo
-            Box(
-                modifier =
-                    Modifier
-                        .size(MiniPlayerGeometry.CookieSize)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1F1F21)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(VibraIcons.VibraLogo),
-                    contentDescription = null,
-                    tint = VibraNoir.Accent,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-            if (detailsAlpha > 0.01f) {
-                Column(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .padding(start = MiniPlayerGeometry.TextStart, end = MiniPlayerGeometry.TextEnd)
-                            .graphicsLayer { alpha = detailsAlpha },
-                ) {
-                    Text(
-                        text = stringResource(R.string.vibra_tap_to_play),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = VibraNoir.Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = stringResource(R.string.vibra_start_for_you_mix),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VibraNoir.Secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            return@Row
-        }
-
-        // Active media cover: keeps VibraPlayButton (Cookie12Sided) so untouched ArtworkFlightScene has 0 snap!
         Box(
             modifier =
                 Modifier
                     .size(MiniPlayerGeometry.CookieSize)
-                    .graphicsLayer { alpha = if (artworkInMiniPlayer(playerProgress())) 1f else 0f },
+                    .graphicsLayer {
+                        alpha =
+                            if (!hasMedia || metadata == null || artworkInMiniPlayer(playerProgress())) {
+                                1f
+                            } else {
+                                0f
+                            }
+                    },
             contentAlignment = Alignment.Center,
         ) {
-            VibraPlayButton(
-                isPlaying = nowPlaying.isPlaying,
-                isBuffering = showBuffering,
-                onClick = {
-                    if (!scrub.active) {
-                        if (nowPlaying.hasError) onRetryPlayback() else onPlayPause()
+            if (!hasMedia || metadata == null) {
+                // Empty state: #1F1F21 circle + Vibra wave logo
+                Box(
+                    modifier =
+                        Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .background(Color(0xFF1F1F21)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(VibraIcons.VibraLogo),
+                        contentDescription = null,
+                        tint = VibraNoir.Accent,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            } else {
+                // Active media cover: keeps VibraPlayButton (Cookie12Sided) so untouched ArtworkFlightScene has 0 snap!
+                VibraPlayButton(
+                    isPlaying = nowPlaying.isPlaying,
+                    isBuffering = showBuffering,
+                    onClick = {
+                        if (!scrub.active) {
+                            if (nowPlaying.hasError) onRetryPlayback() else onPlayPause()
+                        }
+                    },
+                    artworkUrl = metadata.thumbnailUrl,
+                    size = MiniPlayerGeometry.CookieSize,
+                    spinActive = { artworkInMiniPlayer(playerProgress()) },
+                    modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
+                )
+                when {
+                    nowPlaying.hasError -> {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .matchParentSize()
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "!",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VibraNoir.Accent,
+                            )
+                        }
                     }
-                },
-                artworkUrl = metadata.thumbnailUrl,
-                size = MiniPlayerGeometry.CookieSize,
-                spinActive = { artworkInMiniPlayer(playerProgress()) },
-                modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
-            )
-            when {
-                nowPlaying.hasError -> {
-                    Box(
-                        modifier = Modifier.matchParentSize().clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "!",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VibraNoir.Accent,
+
+                    nowPlaying.isOfflineUnavailable -> {
+                        Icon(
+                            painter = painterResource(VibraIcons.Offline),
+                            contentDescription = null,
+                            tint = VibraNoir.Accent,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-
-                nowPlaying.isOfflineUnavailable -> {
-                    Icon(
-                        painter = painterResource(VibraIcons.Offline),
-                        contentDescription = null,
-                        tint = VibraNoir.Accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             }
         }
 
-        if (detailsAlpha > 0.01f) {
-            val slide = Liquid.spatial<IntOffset>()
-            val fadeInSpec = Liquid.effects<Float>()
-            val fadeOutSpec = Liquid.effects<Float>(LiquidSpeed.Fast)
-            AnimatedContent(
-                targetState = metadata,
-                contentKey = { it.id },
-                transitionSpec = {
-                    val from = swipe.lastDirection
-                    (slideInHorizontally(slide) { -from * it / 3 } + fadeIn(fadeInSpec)) togetherWith
-                        (slideOutHorizontally(slide) { from * it / 3 } + fadeOut(fadeOutSpec))
-                },
-                label = "miniPlayerTrack",
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .padding(start = MiniPlayerGeometry.TextStart, end = MiniPlayerGeometry.TextEnd)
-                        .graphicsLayer {
-                            alpha = if (playerProgress() > 0.001f) 0f else detailsAlpha
-                        },
-            ) { track ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    VibraMarquee(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = VibraNoir.Accent.copy(alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f),
-                        modifier = Modifier.fillMaxWidth(),
-                        scroll = titleScroll.takeIf { track.id == metadata.id },
-                        paused = { playerSheet.isOpenOrOpening },
-                        home = { MiniPlayerGeometry.titleHome(playerProgress()) },
-                    )
-                    val subtitle =
-                        when {
-                            nowPlaying.hasError -> stringResource(R.string.vibra_tap_to_retry)
-                            nowPlaying.isOfflineUnavailable -> stringResource(R.string.vibra_not_available_offline)
-                            showBuffering -> stringResource(R.string.vibra_loading)
-                            else -> track.artists.joinToString { it.name }
-                        }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VibraNoir.Secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        val slide = Liquid.spatial<IntOffset>()
+        val fadeInSpec = Liquid.effects<Float>()
+        val fadeOutSpec = Liquid.effects<Float>(LiquidSpeed.Fast)
+        AnimatedContent(
+            targetState = metadata.takeIf { hasMedia },
+            contentKey = { it?.id },
+            transitionSpec = {
+                val from = swipe.lastDirection
+                (slideInHorizontally(slide) { -from * it / 3 } + fadeIn(fadeInSpec)) togetherWith
+                    (slideOutHorizontally(slide) { from * it / 3 } + fadeOut(fadeOutSpec))
+            },
+            label = "miniPlayerTrack",
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(start = MiniPlayerGeometry.TextStart, end = MiniPlayerGeometry.TextEnd)
+                    .graphicsLayer {
+                        alpha =
+                            if (playerProgress() > 0.001f) {
+                                0f
+                            } else {
+                                DockTransitionMath.miniPlayerDetailsAlpha(searchProgress())
+                            }
+                    }.semantics {
+                        if (compact) hideFromAccessibility()
+                    },
+        ) { track ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                VibraMarquee(
+                    text = track?.title ?: stringResource(R.string.vibra_tap_to_play),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = VibraNoir.Accent.copy(alpha = if (track != null && nowPlaying.isOfflineUnavailable) 0.45f else 1f),
+                    modifier = Modifier.fillMaxWidth(),
+                    scroll = track?.let { current -> titleScroll.takeIf { current.id == metadata?.id } },
+                    paused = { playerSheet.isOpenOrOpening || searchProgress() > 0.01f },
+                    home = { MiniPlayerGeometry.titleHome(playerProgress()) },
+                )
+                val subtitle =
+                    when {
+                        track == null -> stringResource(R.string.vibra_start_for_you_mix)
+                        nowPlaying.hasError -> stringResource(R.string.vibra_tap_to_retry)
+                        nowPlaying.isOfflineUnavailable -> stringResource(R.string.vibra_not_available_offline)
+                        showBuffering -> stringResource(R.string.vibra_loading)
+                        else -> track.resolvedArtistLine()
+                    }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VibraNoir.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
         }
     }
+}
 }
 
 /**
@@ -1195,7 +1371,8 @@ private fun MiniPlayerProgressBar(
             label = "miniProgressScrubEmphasis",
         )
     val density = LocalDensity.current
-    val blurPx = with(density) { ProgressGlowBlur.toPx() }
+    val glowReachPx = with(density) { ProgressGlowBlur.toPx() }
+    val tipSpanPx = with(density) { ProgressTipSpan.toPx() }
     val baseBarHeightPx = with(density) { ProgressGlowThickness.toPx() }
     val scrubBarHeightPx = with(density) { ScrubProgressGlowThickness.toPx() }
     val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
@@ -1220,12 +1397,12 @@ private fun MiniPlayerProgressBar(
                 0f,
                 intArrayOf(
                     0xFFFFFFFF.toInt(),
-                    0xF2FFFFFF.toInt(),
-                    0x99FFFFFF.toInt(),
-                    0x2EFFFFFF,
+                    0xEBFFFFFF.toInt(),
+                    0x8CFFFFFF.toInt(),
+                    0x24FFFFFF,
                     0x00FFFFFF,
                 ),
-                floatArrayOf(0f, 0.25f, 0.55f, 0.80f, 1f),
+                floatArrayOf(0f, 0.30f, 0.62f, 0.85f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
@@ -1238,12 +1415,12 @@ private fun MiniPlayerProgressBar(
                 1f,
                 intArrayOf(
                     0x00FFFFFF,
-                    0x1FFFFFFF,
-                    0x66FFFFFF,
-                    0xCCFFFFFF.toInt(),
+                    0x1AFFFFFF,
+                    0x73FFFFFF,
+                    0xE0FFFFFF.toInt(),
                     0xFFFFFFFF.toInt(),
                 ),
-                floatArrayOf(0f, 0.28f, 0.56f, 0.82f, 1f),
+                floatArrayOf(0f, 0.35f, 0.62f, 0.80f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
@@ -1286,14 +1463,19 @@ private fun MiniPlayerProgressBar(
 
         val emphasis = scrubEmphasisState.value.coerceIn(0f, 1.15f)
         val barHeightPx = baseBarHeightPx + (scrubBarHeightPx - baseBarHeightPx) * emphasis
-        val glowBandHeight = barHeightPx + blurPx * 1.45f
+        val glowBandHeight = barHeightPx + glowReachPx * (1f + 0.45f * emphasis)
         val topY = (size.height - glowBandHeight).coerceAtLeast(0f)
-        val progressWidth = size.width * fraction
-        val tipSpan = (blurPx * 1.55f).coerceAtLeast(1f)
+        val progressWidth =
+            DockTransitionMath.miniPlayerProgressWidthPx(
+                fraction = fraction,
+                pillWidthPx = size.width,
+                pillHeightPx = size.height,
+            )
+        val tipSpan = (tipSpanPx * (1f + 0.35f * emphasis)).coerceAtLeast(1f)
         val tipStart = (progressWidth - tipSpan * 0.45f).coerceAtLeast(0f)
         val tipEnd = (progressWidth + tipSpan * 0.55f).coerceAtMost(size.width)
-        val edgeAlpha = (fraction / 0.02f).coerceIn(0f, 1f)
-        val peakAlpha = (0.85f + 0.15f * emphasis).coerceIn(0f, 1f)
+        val edgeAlpha = DockTransitionMath.miniPlayerProgressEdgeAlpha(fraction)
+        val peakAlpha = (0.88f + 0.12f * emphasis).coerceIn(0f, 1f)
 
         paint.alpha = (255f * peakAlpha * edgeAlpha).roundToInt().coerceIn(0, 255)
         colorMatrix.setScale(progressWidth.coerceAtLeast(1f), 1f)
@@ -1335,33 +1517,41 @@ private fun DockSearch(
     state: VibraDockState,
     haptics: VibraHaptics,
     onSearch: (String) -> Unit,
-    reveal: () -> Float,
+    searchProgress: () -> Float,
+    enabled: Boolean = true,
 ) {
     val searching = state.mode == DockMode.Search
     val reducedMotion = rememberReducedMotion()
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val showTextField by remember(searching, searchProgress) {
+        derivedStateOf { searching || searchProgress() > 0.05f }
+    }
 
     LaunchedEffect(searching) {
         if (searching) {
             if (!reducedMotion) {
-                withTimeoutOrNull(220L) {
-                    snapshotFlow { reveal() }.first { it > KeyboardAfterReveal }
+                withTimeoutOrNull(260L) {
+                    snapshotFlow { searchProgress() }.first { it >= KeyboardAfterReveal }
                 }
             }
             withFrameNanos {}
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
         } else {
+            focusManager.clearFocus(force = true)
             keyboard?.hide()
         }
     }
 
     Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        if (searching) {
+        if (showTextField) {
             BasicTextField(
                 value = state.query,
-                onValueChange = { if (it.text.length <= MaxQueryLength) state.onQueryChanged(it) },
+                onValueChange = { if (searching && it.text.length <= MaxQueryLength) state.onQueryChanged(it) },
+                enabled = searching && enabled,
+                readOnly = !searching,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium.copy(color = VibraNoir.Accent),
                 cursorBrush = SolidColor(VibraNoir.Accent),
@@ -1378,7 +1568,12 @@ private fun DockSearch(
                         .weight(1f)
                         .padding(start = 20.dp, end = 4.dp)
                         .graphicsLayer {
-                            alpha = if (reducedMotion) 1f else ((reveal() - 0.50f) / 0.50f).coerceIn(0f, 1f)
+                            alpha =
+                                if (reducedMotion) {
+                                    if (searching) 1f else 0f
+                                } else {
+                                    DockTransitionMath.searchFieldRevealAlpha(searchProgress())
+                                }
                         }.focusRequester(focusRequester),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
@@ -1407,6 +1602,7 @@ private fun DockSearch(
             haptics = haptics,
             width = if (searching) 58.dp else VibraDimens.DockHeight,
             height = VibraDimens.DockHeight,
+            enabled = enabled,
             onClick = {
                 when {
                     !searching -> {
@@ -1439,6 +1635,7 @@ private fun DockIcon(
     modifier: Modifier = Modifier,
     width: Dp = 44.dp,
     height: Dp = width,
+    enabled: Boolean = true,
     hapticOnClick: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1446,7 +1643,7 @@ private fun DockIcon(
         modifier =
             modifier
                 .size(width = width, height = height)
-                .interactiveSurface(CircleShape, interactionSource = interactionSource) {
+                .interactiveSurface(CircleShape, enabled = enabled, interactionSource = interactionSource) {
                     if (hapticOnClick) haptics.press()
                     onClick()
                 }.semantics { contentDescription = description },
@@ -1455,7 +1652,7 @@ private fun DockIcon(
         val swap = rememberGlyphSwapSpecs()
         AnimatedContent(
             targetState = icon,
-            transitionSpec = { swap.transform(0.5f) },
+            transitionSpec = { swap.transform(0.5f).using(SizeTransform(clip = false)) },
             label = "dockIcon",
         ) { glyph ->
             Icon(
@@ -1490,14 +1687,12 @@ private fun rememberGlyphSwapSpecs(): GlyphSwapSpecs {
     }
 }
 
-private val MaxPull = 40.dp
-private const val CommitFraction = 0.62f
-private const val SkipFlingVelocity = 1400f
-private const val KeyboardAfterReveal = 0.55f
+private const val KeyboardAfterReveal = 0.85f
 private const val MaxQueryLength = 200
-private val ProgressGlowBlur = 7.dp
-private val ProgressGlowThickness = 3.dp
-private val ScrubProgressGlowThickness = 6.dp
+private val ProgressGlowBlur = 2.5.dp
+private val ProgressTipSpan = 6.dp
+private val ProgressGlowThickness = 2.dp
+private val ScrubProgressGlowThickness = 3.5.dp
 private const val ScrubHoldTimeoutMs = 280L
 private const val ScrubHapticSteps = 40
 private const val ScrubVerticalScaleBoost = 0.06f

@@ -9,6 +9,7 @@ package app.vibra.ui.detail
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,15 +43,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.GroupedItemPosition
-import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
@@ -59,9 +62,9 @@ import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraTrackSubtitleRow
 import app.vibra.ui.components.rememberSkeletonAlphaState
 import app.vibra.ui.components.vibraGlassSurface
-import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -69,6 +72,12 @@ import moe.rukamori.archivetune.R
 
 /** Max item count rendered inside a single unified real-blur [VibraTracklistGlassCard]. */
 const val UnifiedGlassTracklistThreshold = 8
+
+/**
+ * Optical horizontal inset compensating for the semicircular caps (`r = 25 dp`) of the 50 dp
+ * `CircleShape` hero action pills so track thumbnails and durations align visually with them.
+ */
+val DetailTrackOpticalInset: Dp = 6.dp
 
 /** Leading slot of a track row inside Album & Playlist grouped glass cards. */
 @Immutable
@@ -114,8 +123,9 @@ fun VibraTracklistGlassCard(
 }
 
 /**
- * Naked track row content designed to live inside [VibraTracklistGlassCard] (or wrapped by
- * [VibraDetailTrackRow] for virtualized long lists).
+ * Track row content used both inside short grouped cards ([VibraTracklistGlassCard], e.g.
+ * suggestions) and as container-free rows via [VibraDetailTrackRow] in Album / Playlist / Artist
+ * tracklists.
  */
 @Composable
 fun VibraDetailTrackRowContent(
@@ -133,7 +143,11 @@ fun VibraDetailTrackRowContent(
     isPlaying: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
+    isDragging: Boolean = false,
     enabled: Boolean = true,
+    horizontalPadding: Dp = 10.dp,
+    startPadding: Dp = horizontalPadding,
+    endPadding: Dp = horizontalPadding,
     onLongClick: (() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -144,9 +158,15 @@ fun VibraDetailTrackRowContent(
     val innerShape = radii.glassRowShape
     val thumbShape = radii.glassThumbShape
 
+    val lift by animateFloatAsState(
+        targetValue = if (isDragging) 1f else 0f,
+        animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+        label = "detailTrackRowLift",
+    )
     val innerBg by animateColorAsState(
         targetValue =
             when {
+                isDragging -> Color(0xFF26262E).copy(alpha = 0.92f)
                 isSelected -> Color.White.copy(alpha = 0.14f)
                 pressed -> VibraNoir.TappedSurface
                 isActive -> Color.White.copy(alpha = 0.08f)
@@ -155,15 +175,35 @@ fun VibraDetailTrackRowContent(
         animationSpec = Liquid.effects(),
         label = "detailTrackRowBg",
     )
+    val dragStroke by animateColorAsState(
+        targetValue = if (isDragging) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = Liquid.effects(),
+        label = "detailTrackRowStroke",
+    )
 
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .heightIn(min = VibraDimens.RowHeight)
-                .clip(innerShape)
+                .graphicsLayer {
+                    if (lift > 0.001f) {
+                        val s = 1f + 0.025f * lift
+                        scaleX = s
+                        scaleY = s
+                        shadowElevation = 14.dp.toPx() * lift
+                        shape = innerShape
+                        clip = false
+                    }
+                }.clip(innerShape)
                 .background(innerBg)
-                .combinedClickable(
+                .then(
+                    if (dragStroke.alpha > 0.001f) {
+                        Modifier.border(1.dp, dragStroke, innerShape)
+                    } else {
+                        Modifier
+                    },
+                ).combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
@@ -179,7 +219,7 @@ fun VibraDetailTrackRowContent(
                                 long()
                             }
                         },
-                ).padding(horizontal = 10.dp),
+                ).padding(start = startPadding, end = endPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -201,18 +241,18 @@ fun VibraDetailTrackRowContent(
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (isActive) {
+                        val activeColor = app.vibra.ui.components.vibraNowPlayingAccentColor()
                         Box(
                             modifier =
                                 Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.48f)),
+                                    .background(Color.Black.copy(alpha = 0.52f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                painter = painterResource(if (isPlaying) VibraIcons.Pause else VibraIcons.Play),
-                                contentDescription = null,
-                                tint = VibraNoir.Accent,
-                                modifier = Modifier.size(18.dp),
+                            app.vibra.ui.components.VibraNowPlayingEqualizer(
+                                isPlaying = isPlaying,
+                                color = activeColor,
+                                size = 16.dp,
                             )
                         }
                     }
@@ -225,11 +265,10 @@ fun VibraDetailTrackRowContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isActive) {
-                        Icon(
-                            painter = painterResource(if (isPlaying) VibraIcons.Pause else VibraIcons.Play),
-                            contentDescription = null,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(15.dp),
+                        app.vibra.ui.components.VibraNowPlayingEqualizer(
+                            isPlaying = isPlaying,
+                            color = app.vibra.ui.components.vibraNowPlayingAccentColor(),
+                            size = 15.dp,
                         )
                     } else {
                         Text(
@@ -253,6 +292,12 @@ fun VibraDetailTrackRowContent(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val titleColor =
+                when {
+                    !enabled -> VibraNoir.Secondary
+                    isActive -> app.vibra.ui.components.vibraNowPlayingAccentColor()
+                    else -> VibraNoir.Accent
+                }
             Text(
                 text = title,
                 style =
@@ -261,7 +306,7 @@ fun VibraDetailTrackRowContent(
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
-                color = if (enabled) VibraNoir.Accent else VibraNoir.Secondary,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -302,9 +347,10 @@ fun VibraDetailTrackRowContent(
 }
 
 /**
- * Virtualized Noir glass track row for long lists (> [UnifiedGlassTracklistThreshold] tracks)
- * and drag-to-reorder playlists. Uses exact `arcTo` grouped perimeter strokes ([vibraGroupedGlassItem])
- * over the diffused cover atmosphere at zero per-row live blur cost.
+ * Container-free Noir track row for dedicated song lists (Playlists, Albums, Artist "All songs").
+ *
+ * Aligns artwork/track numbers flush with the page [VibraDimens.Gutter] while letting active,
+ * pressed, selected, and dragged pill highlights bleed 8 dp outward for balanced visual breathing.
  */
 @Composable
 fun VibraDetailTrackRow(
@@ -323,34 +369,53 @@ fun VibraDetailTrackRow(
     isPlaying: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
+    isDragging: Boolean = false,
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val topOuterPad = if (position == GroupedItemPosition.First || position == GroupedItemPosition.Single) 7.dp else 0.dp
-    val bottomOuterPad = if (position == GroupedItemPosition.Last || position == GroupedItemPosition.Single) 7.dp else 0.dp
-    val hasVirtualizedBacking = LocalVirtualizedGlassBackingActive.current
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredPosition = position
+    val highlightBleed = 8.dp
+    val opticalStartInset =
+        when (leading) {
+            is DetailTrackLeading.Thumbnail -> DetailTrackOpticalInset
+            is DetailTrackLeading.Number -> 0.dp
+        }
+    val opticalEndInset = DetailTrackOpticalInset
 
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .then(
-                    if (hasVirtualizedBacking) {
-                        Modifier
-                    } else {
-                        Modifier.vibraGroupedGlassItem(
-                            position = position,
-                            radius = VibraDimens.GlassRadius,
-                            showTopHairline = false,
+                .layout { measurable, constraints ->
+                    val bleedPx = highlightBleed.roundToPx()
+                    val widenedMax =
+                        if (constraints.hasBoundedWidth) {
+                            constraints.maxWidth + bleedPx * 2
+                        } else {
+                            constraints.maxWidth
+                        }
+                    val widenedMin =
+                        if (constraints.hasBoundedWidth) {
+                            (constraints.minWidth + bleedPx * 2).coerceAtMost(widenedMax)
+                        } else {
+                            constraints.minWidth
+                        }
+                    val placeable =
+                        measurable.measure(
+                            constraints.copy(minWidth = widenedMin, maxWidth = widenedMax),
                         )
-                    },
-                ).padding(
-                    start = 7.dp,
-                    end = 7.dp,
-                    top = topOuterPad,
-                    bottom = bottomOuterPad,
-                ),
+                    val reportedWidth =
+                        if (constraints.hasBoundedWidth) {
+                            constraints.maxWidth
+                        } else {
+                            (placeable.width - bleedPx * 2).coerceAtLeast(0)
+                        }
+                    layout(reportedWidth, placeable.height) {
+                        placeable.place(-bleedPx, 0)
+                    }
+                },
     ) {
         VibraDetailTrackRowContent(
             title = title,
@@ -366,7 +431,10 @@ fun VibraDetailTrackRow(
             isPlaying = isPlaying,
             isSelectionMode = isSelectionMode,
             isSelected = isSelected,
+            isDragging = isDragging,
             enabled = enabled,
+            startPadding = highlightBleed + opticalStartInset,
+            endPadding = highlightBleed + opticalEndInset,
             onLongClick = onLongClick,
             trailingContent = trailingContent,
         )
@@ -426,13 +494,8 @@ fun VibraMediaDetailSkeleton(
             Spacer(Modifier.height(4.dp))
         }
 
-        val cardShape = radii.glassCardShape
         Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
-                    .padding(7.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             repeat(7) {
                 Row(
@@ -440,12 +503,20 @@ fun VibraMediaDetailSkeleton(
                         Modifier
                             .fillMaxWidth()
                             .height(VibraDimens.RowHeight)
-                            .padding(horizontal = 10.dp),
+                            .padding(
+                                start = if (isAlbum) 0.dp else DetailTrackOpticalInset,
+                                end = DetailTrackOpticalInset,
+                            ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (isAlbum) {
-                        VibraSkeletonBox(alphaProvider, Modifier.width(20.dp).height(14.dp), CircleShape)
+                        Box(
+                            modifier = Modifier.width(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VibraSkeletonBox(alphaProvider, Modifier.width(18.dp).height(14.dp), CircleShape)
+                        }
                     } else {
                         VibraSkeletonBox(alphaProvider, Modifier.size(44.dp), radii.glassThumbShape)
                     }

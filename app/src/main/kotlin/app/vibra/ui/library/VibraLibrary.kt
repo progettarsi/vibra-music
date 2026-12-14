@@ -5,9 +5,15 @@
 
 package app.vibra.ui.library
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import app.vibra.spotify.LibraryPlaylistEntry
+import app.vibra.spotify.SpotifySyncState
+import app.vibra.spotify.buildLibraryPlaylistEntries
+import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -32,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -176,6 +183,29 @@ fun rememberLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()): Lib
         playlists = remember(playlists, pinned) { playlists.asReversed().pinnedFirst(pinned) { it.id } },
         likedSongs = liked,
         likedCount = likedCount,
+        onRepeat = onRepeat,
+        albums = albums,
+        artists = artists,
+        isLoaded = isLoaded,
+    )
+}
+
+/** Full (untruncated) library snapshot used by the integrated Profile screen. */
+@Composable
+fun rememberFullLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()): LibraryData {
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val liked by viewModel.allLikedSongs.collectAsStateWithLifecycle()
+    val likedCount by viewModel.likedCount.collectAsStateWithLifecycle()
+    val onRepeat by viewModel.onRepeat.collectAsStateWithLifecycle()
+    val albums by viewModel.allAlbums.collectAsStateWithLifecycle()
+    val artists by viewModel.allArtists.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.loaded.collectAsStateWithLifecycle()
+    val pinnedRaw by rememberVibraSetting(app.vibra.library.PinnedPlaylistsKey, "")
+    val pinned = remember(pinnedRaw) { app.vibra.library.decodePinnedPlaylists(pinnedRaw) }
+    return LibraryData(
+        playlists = remember(playlists, pinned) { playlists.asReversed().pinnedFirst(pinned) { it.id } },
+        likedSongs = liked,
+        likedCount = maxOf(likedCount, liked.size),
         onRepeat = onRepeat,
         albums = albums,
         artists = artists,
@@ -330,7 +360,8 @@ fun VibraLibraryScreen(
     homeViewModel: moe.rukamori.archivetune.viewmodels.HomeViewModel = hiltViewModel(),
 ) {
     val actions = rememberVibraItemActions(navController)
-    val data = rememberLibraryData()
+    val pageData: VibraLibraryViewModel = hiltViewModel()
+    val data = rememberLibraryData(pageData)
     val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -356,6 +387,22 @@ fun VibraLibraryScreen(
     }
 
     val totalItems = data.playlists.size + data.albums.size + data.artists.size + data.likedCount
+    val spotifySyncState by pageData.spotifySyncState.collectAsStateWithLifecycle()
+    val spotifyFolders by pageData.spotifyFolders.collectAsStateWithLifecycle()
+    var expandedFolderUris by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(spotifySyncState.lastCompleted) {
+        if (spotifySyncState.lastCompleted > 0L) {
+            pageData.refreshSpotifyFolders()
+        }
+    }
+    val playlistEntries =
+        remember(data.playlists, spotifyFolders, expandedFolderUris) {
+            buildLibraryPlaylistEntries(
+                playlists = data.playlists,
+                folders = spotifyFolders,
+                expandedFolderUris = expandedFolderUris,
+            )
+        }
     val displayName = accountName.ifBlank { stringResource(R.string.vibra_guest) }
     val headerUrls =
         remember(data.playlists, data.likedSongs, data.albums) {
@@ -536,6 +583,24 @@ fun VibraLibraryScreen(
                             )
                         }
 
+                        if (spotifySyncState.running) {
+                            item(key = "lib_spotify_import_progress", contentType = "spotify_import_card") {
+                                Spacer(Modifier.height(6.dp))
+                                SpotifyImportProgressCard(
+                                    state = spotifySyncState,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                )
+                            }
+                        } else if (spotifySyncState.sessionExpired) {
+                            item(key = "lib_spotify_session_expired", contentType = "spotify_expired_card") {
+                                Spacer(Modifier.height(6.dp))
+                                SpotifySessionExpiredCard(
+                                    onReconnect = { navController.navigate("settings/library_sources") },
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                )
+                            }
+                        }
+
                         if (data.isEmpty) {
                             item(key = "lib_empty", contentType = "empty") {
                                 Spacer(Modifier.size(16.dp))
@@ -611,7 +676,7 @@ fun VibraLibraryScreen(
                                 }
                             }
 
-                            if ((selectedTab == null || selectedTab == LibraryFilter.PLAYLISTS) && data.playlists.isNotEmpty()) {
+                            if ((selectedTab == null || selectedTab == LibraryFilter.PLAYLISTS) && playlistEntries.isNotEmpty()) {
                                 item(key = "lib_pl_hdr", contentType = "section_header") {
                                     Spacer(Modifier.height(if (selectedTab == LibraryFilter.PLAYLISTS) 8.dp else 22.dp))
                                     app.vibra.ui.components.VibraSectionHeader(
@@ -620,35 +685,141 @@ fun VibraLibraryScreen(
                                     )
                                 }
                                 vibraGlassItems(
-                                    items = data.playlists,
-                                    key = { _, p -> "lib_pl_${p.id}" },
-                                    contentType = { _, _ -> "lib_pl_row" },
-                                ) { _, playlist, pos ->
-                                    app.vibra.ui.components.VibraRow(
-                                        title = playlist.playlist.name,
-                                        background = app.vibra.ui.components.RowBackground.None,
-                                        thumbnail = {
-                                            app.vibra.ui.components.VibraArtwork(
-                                                url = playlist.thumbnails.firstOrNull(),
-                                                shape = radii.glassThumbShape,
-                                                sizePx = app.vibra.ui.components.SmallArtworkPx,
-                                                fallbackIcon = R.drawable.queue_music,
-                                                modifier = Modifier.fillMaxSize(),
+                                    items = playlistEntries,
+                                    key = { _, entry -> entry.stableKey },
+                                    contentType = { _, entry ->
+                                        when (entry) {
+                                            is LibraryPlaylistEntry.FolderHeader -> "lib_folder_row"
+                                            is LibraryPlaylistEntry.FolderChildPlaylist -> "lib_fpl_row"
+                                            is LibraryPlaylistEntry.RootPlaylist -> "lib_pl_row"
+                                        }
+                                    },
+                                ) { _, entry, pos ->
+                                    when (entry) {
+                                        is LibraryPlaylistEntry.FolderHeader -> {
+                                            val chevronAngle by animateFloatAsState(
+                                                targetValue = if (entry.expanded) 90f else 0f,
+                                                animationSpec = VibraMotion.screen(),
+                                                label = "folderChevron",
                                             )
-                                        },
-                                        subtitle = {
-                                            app.vibra.ui.components.RowSubtitleText(
-                                                pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
+                                            app.vibra.ui.components.VibraRow(
+                                                title = entry.folder.name,
+                                                background = app.vibra.ui.components.RowBackground.None,
+                                                thumbnail = {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier =
+                                                            Modifier
+                                                                .fillMaxSize()
+                                                                .clip(radii.glassThumbShape)
+                                                                .background(VibraTheme.colors.badgeFill),
+                                                    ) {
+                                                        Icon(
+                                                            painter = painterResource(VibraIcons.Folder),
+                                                            contentDescription = null,
+                                                            tint = VibraTheme.colors.accent,
+                                                            modifier = Modifier.size(22.dp),
+                                                        )
+                                                    }
+                                                },
+                                                subtitle = {
+                                                    app.vibra.ui.components.RowSubtitleText(
+                                                        pluralStringResource(
+                                                            R.plurals.vibra_folder_playlist_count,
+                                                            entry.children.size,
+                                                            entry.children.size,
+                                                        ),
+                                                    )
+                                                },
+                                                trailing = {
+                                                    Icon(
+                                                        painter = painterResource(VibraIcons.ChevronRight),
+                                                        contentDescription = null,
+                                                        tint = VibraTheme.colors.muted,
+                                                        modifier =
+                                                            Modifier
+                                                                .size(18.dp)
+                                                                .graphicsLayer { rotationZ = chevronAngle },
+                                                    )
+                                                },
+                                                interactionModifier =
+                                                    Modifier.clickable(
+                                                        expansionShape = groupedGlassShape(pos, radii.glassCard),
+                                                    ) {
+                                                        val uri = entry.folder.uri
+                                                        expandedFolderUris =
+                                                            if (uri in expandedFolderUris) {
+                                                                expandedFolderUris - uri
+                                                            } else {
+                                                                expandedFolderUris + uri
+                                                            }
+                                                    },
+                                                modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
                                             )
-                                        },
-                                        interactionModifier =
-                                            Modifier.combinedClickable(
-                                                expansionShape = groupedGlassShape(pos, radii.glassCard),
-                                                onClick = { navController.navigate("local_playlist/${playlist.id}") },
-                                                onLongClick = { actions.showMenu(playlist) },
-                                            ),
-                                        modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
-                                    )
+                                        }
+
+                                        is LibraryPlaylistEntry.FolderChildPlaylist -> {
+                                            val playlist = entry.playlist
+                                            app.vibra.ui.components.VibraRow(
+                                                title = playlist.playlist.name,
+                                                background = app.vibra.ui.components.RowBackground.None,
+                                                thumbnail = {
+                                                    app.vibra.ui.components.VibraArtwork(
+                                                        url = playlist.thumbnails.firstOrNull(),
+                                                        shape = radii.glassThumbShape,
+                                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                                        fallbackIcon = R.drawable.queue_music,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                },
+                                                subtitle = {
+                                                    app.vibra.ui.components.RowSubtitleText(
+                                                        pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
+                                                    )
+                                                },
+                                                interactionModifier =
+                                                    Modifier.combinedClickable(
+                                                        expansionShape = groupedGlassShape(pos, radii.glassCard),
+                                                        onClick = { navController.navigate("local_playlist/${playlist.id}") },
+                                                        onLongClick = { actions.showMenu(playlist) },
+                                                    ),
+                                                modifier =
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .vibraGroupedGlassItem(pos)
+                                                        .padding(start = 16.dp),
+                                            )
+                                        }
+
+                                        is LibraryPlaylistEntry.RootPlaylist -> {
+                                            val playlist = entry.playlist
+                                            app.vibra.ui.components.VibraRow(
+                                                title = playlist.playlist.name,
+                                                background = app.vibra.ui.components.RowBackground.None,
+                                                thumbnail = {
+                                                    app.vibra.ui.components.VibraArtwork(
+                                                        url = playlist.thumbnails.firstOrNull(),
+                                                        shape = radii.glassThumbShape,
+                                                        sizePx = app.vibra.ui.components.SmallArtworkPx,
+                                                        fallbackIcon = R.drawable.queue_music,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                },
+                                                subtitle = {
+                                                    app.vibra.ui.components.RowSubtitleText(
+                                                        pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
+                                                    )
+                                                },
+                                                interactionModifier =
+                                                    Modifier.combinedClickable(
+                                                        expansionShape = groupedGlassShape(pos, radii.glassCard),
+                                                        onClick = { navController.navigate("local_playlist/${playlist.id}") },
+                                                        onLongClick = { actions.showMenu(playlist) },
+                                                    ),
+                                                modifier = Modifier.fillMaxWidth().vibraGroupedGlassItem(pos),
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -669,8 +840,18 @@ fun VibraLibraryScreen(
                                         title = album.album.title,
                                         background = app.vibra.ui.components.RowBackground.None,
                                         thumbnail = {
+                                            val resolvedAlbumThumb =
+                                                app.vibra.ui.components.rememberEnrichedArtworkUrl(
+                                                    entityKey = app.vibra.metadata.MetadataNormalization.albumEntityKey(album.id),
+                                                    fallbackUrl = album.album.thumbnailUrl,
+                                                    lookupAlias =
+                                                        app.vibra.metadata.MetadataNormalization.albumLookupAlias(
+                                                            album.artists.firstOrNull()?.name.orEmpty(),
+                                                            album.album.title,
+                                                        ),
+                                                )
                                             app.vibra.ui.components.VibraArtwork(
-                                                url = album.album.thumbnailUrl,
+                                                url = resolvedAlbumThumb,
                                                 shape = radii.glassThumbShape,
                                                 sizePx = app.vibra.ui.components.SmallArtworkPx,
                                                 fallbackIcon = R.drawable.album,
@@ -710,8 +891,14 @@ fun VibraLibraryScreen(
                                         title = artist.artist.name,
                                         background = app.vibra.ui.components.RowBackground.None,
                                         thumbnail = {
+                                            val resolvedArtistThumb =
+                                                app.vibra.ui.components.rememberEnrichedArtworkUrl(
+                                                    entityKey = app.vibra.metadata.MetadataNormalization.artistEntityKey(artist.id),
+                                                    fallbackUrl = artist.artist.thumbnailUrl,
+                                                    lookupAlias = app.vibra.metadata.MetadataNormalization.artistLookupAlias(artist.artist.name),
+                                                )
                                             app.vibra.ui.components.VibraArtwork(
-                                                url = artist.artist.thumbnailUrl,
+                                                url = resolvedArtistThumb,
                                                 shape = androidx.compose.foundation.shape.CircleShape,
                                                 sizePx = app.vibra.ui.components.SmallArtworkPx,
                                                 fallbackIcon = R.drawable.person,
@@ -1037,12 +1224,7 @@ private fun groupedGlassShape(
     position: app.vibra.ui.components.GroupedItemPosition,
     radius: Dp,
 ): androidx.compose.ui.graphics.Shape =
-    when (position) {
-        app.vibra.ui.components.GroupedItemPosition.Single -> androidx.compose.foundation.shape.RoundedCornerShape(radius)
-        app.vibra.ui.components.GroupedItemPosition.First -> androidx.compose.foundation.shape.RoundedCornerShape(topStart = radius, topEnd = radius)
-        app.vibra.ui.components.GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
-        app.vibra.ui.components.GroupedItemPosition.Last -> androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
-    }
+    app.vibra.ui.components.vibraGroupedItemShape(position, radius)
 
 @Composable
 private fun LibraryCollectionTile(
@@ -1156,9 +1338,123 @@ private fun ShortcutTile(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
+            // Two lines before ellipsis: long localized labels ("Musica del dispositivo") were cut.
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 10.dp),
+        )
+    }
+}
+
+/** Computes a monotonic 0..1 progress fraction across Spotify sync phases. */
+internal fun spotifySyncProgressFraction(state: SpotifySyncState): Float {
+    val withinPhase =
+        if (state.total > 0) (state.processed.toFloat() / state.total.toFloat()).coerceIn(0f, 1f) else 0.5f
+    return when (state.phase) {
+        "pushing" -> 0.06f
+        "playlists" -> 0.08f + withinPhase * 0.27f
+        "artists" -> 0.35f + withinPhase * 0.15f
+        "albums" -> 0.50f + withinPhase * 0.15f
+        "songs" -> 0.65f + withinPhase * 0.33f
+        "complete" -> 1f
+        else -> 0.04f
+    }.coerceIn(0.02f, 0.99f)
+}
+
+@Composable
+private fun SpotifyImportProgressCard(
+    state: SpotifySyncState,
+    modifier: Modifier = Modifier,
+) {
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    val targetFraction = remember(state.phase, state.processed, state.total) { spotifySyncProgressFraction(state) }
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = VibraMotion.screen(),
+        label = "spotifyImportProgress",
+    )
+    val percent = (targetFraction * 100f).roundToInt().coerceIn(1, 99)
+    val barShape = remember { RoundedCornerShape(2.dp) }
+
+    Column(
+        modifier =
+            modifier
+                .vibraGlassCard(radii.glassCardShape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.vibra_spotify_import_in_progress),
+                style = MaterialTheme.typography.labelLarge,
+                color = VibraTheme.colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+            )
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.labelMedium,
+                color = VibraTheme.colors.muted,
+                maxLines = 1,
+            )
+        }
+        // Neutral continuous bar with no vertical thumb indicator; animated strictly on graphicsLayer.
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(barShape)
+                    .background(VibraTheme.colors.badgeFill)
+                    .clearAndSetSemantics {},
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = animatedFraction.coerceIn(0.02f, 1f)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }.clip(barShape)
+                        .background(VibraTheme.colors.accent.copy(alpha = 0.78f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpotifySessionExpiredCard(
+    onReconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val radii = app.vibra.ui.theme.LocalVibraRadii.current
+    Row(
+        modifier =
+            modifier
+                .vibraGlassCard(radii.glassCardShape)
+                .clickable(expansionShape = radii.glassCardShape, onClick = onReconnect)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = stringResource(R.string.vibra_spotify_session_expired_banner),
+            style = MaterialTheme.typography.labelLarge,
+            color = VibraTheme.colors.accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 10.dp),
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+        )
+        Text(
+            text = stringResource(R.string.vibra_spotify_reconnect_action),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = VibraTheme.colors.muted,
+            maxLines = 1,
         )
     }
 }

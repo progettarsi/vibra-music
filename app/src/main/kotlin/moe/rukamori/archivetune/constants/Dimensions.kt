@@ -39,20 +39,8 @@ val AlbumThumbnailSize = 144.dp
 val ThumbnailCornerRadius = 10.dp
 val GridThumbnailCornerRadius = 8.dp
 
-val NavigationBarAnimationSpec =
-    spring<Dp>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessLow,
-    )
+val NavigationBarAnimationSpec = app.vibra.ui.motion.VibraMotion.dockSearchSpec<Dp>()
 
-val BottomSheetAnimationSpec =
-    spring<Dp>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow,
-    )
+val BottomSheetAnimationSpec = app.vibra.ui.motion.VibraMotion.sheetSpec<Dp>()
 
-val BottomSheetSoftAnimationSpec =
-    spring<Dp>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessLow,
-    )
+val BottomSheetSoftAnimationSpec = app.vibra.ui.motion.VibraMotion.expandSpec<Dp>()

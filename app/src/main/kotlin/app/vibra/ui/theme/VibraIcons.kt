@@ -30,6 +30,7 @@ object VibraIcons {
     @DrawableRes val Heart: Int = R.drawable.ic_solar_heart
     @DrawableRes val HeartFilled: Int = R.drawable.ic_solar_heart_bold
     @DrawableRes val LyricsBubble: Int = R.drawable.ic_solar_chat_round
+    @DrawableRes val Add: Int = R.drawable.ic_solar_add
     @DrawableRes val AddCircle: Int = R.drawable.ic_solar_add_circle
     @DrawableRes val AddSquare: Int = R.drawable.ic_solar_add_square_bold
     @DrawableRes val PlayNext: Int = R.drawable.ic_solar_arrow_right
@@ -51,6 +52,8 @@ object VibraIcons {
     @DrawableRes val Headphones: Int = R.drawable.ic_solar_headphones
     @DrawableRes val MusicNote: Int = R.drawable.ic_solar_music_note
     @DrawableRes val MusicNoteBold: Int = R.drawable.ic_solar_music_note_bold
+    @DrawableRes val Album: Int = R.drawable.album
+    @DrawableRes val Playlist: Int = R.drawable.ic_solar_list
     @DrawableRes val Folder: Int = R.drawable.ic_solar_folder_files
     @DrawableRes val History: Int = R.drawable.ic_solar_history
     @DrawableRes val Stopwatch: Int = R.drawable.ic_solar_stopwatch

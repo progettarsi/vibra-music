@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 import kotlinx.coroutines.delay
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.Liquid
+import app.vibra.ui.motion.compensateDurationMillis
+import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.R
 
 internal const val LyricsSkeletonDelayMillis = 250L
@@ -106,25 +108,27 @@ internal fun rememberLyricsEntrance(
     loading: Boolean,
     hasLyrics: Boolean,
 ): LyricsEntrance {
-    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
-    val reduced = LocalAnimationsDisabled.current || motionScale?.scaleFactor == 0f
+    val reduced = rememberReducedMotion()
+    val systemScale = Liquid.systemMotionDurationScale()
     val latestReduced = rememberUpdatedState(reduced)
     val entrance = remember(mediaId, active) { LyricsEntrance(latestReduced) }
     LaunchedEffect(entrance, loading) {
         if (active && loading) entrance.showAfterDelay()
     }
-    LaunchedEffect(entrance, loading, entrance.shown, reduced) {
+    LaunchedEffect(entrance, loading, entrance.shown, reduced, systemScale) {
         if (loading && entrance.shown) {
             val target = IntroDuration.toFloat()
-            if (reduced) {
+            val remaining = (target - entrance.intro.value).toInt().coerceAtLeast(0)
+            val resolvedMs = compensateDurationMillis(remaining, systemScale, reduced)
+            if (resolvedMs <= 0) {
                 entrance.intro.snapTo(target)
             } else {
-                entrance.intro.animateTo(target, tween((target - entrance.intro.value).toInt(), easing = LinearEasing))
+                entrance.intro.animateTo(target, tween(resolvedMs, easing = LinearEasing))
             }
         }
     }
     val ranks = entrance.rowRanks
-    LaunchedEffect(entrance, loading, hasLyrics, entrance.shown, ranks, reduced) {
+    LaunchedEffect(entrance, loading, hasLyrics, entrance.shown, ranks, reduced, systemScale) {
         if (!loading && entrance.shown) {
             if (!hasLyrics || reduced) {
                 entrance.shown = false
@@ -133,7 +137,12 @@ internal fun rememberLyricsEntrance(
                     SkeletonExitDuration + BarWidths.lastIndex * RevealStagger,
                     VerseEnterDuration + (ranks.size - 1).coerceAtLeast(0) * RevealStagger,
                 )
-                entrance.reveal.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing))
+                val resolvedMs = compensateDurationMillis(duration, systemScale, reduced)
+                if (resolvedMs <= 0) {
+                    entrance.reveal.snapTo(duration.toFloat())
+                } else {
+                    entrance.reveal.animateTo(duration.toFloat(), tween(resolvedMs, easing = LinearEasing))
+                }
                 entrance.shown = false
             }
         }

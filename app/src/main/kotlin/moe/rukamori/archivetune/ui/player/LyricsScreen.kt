@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -140,6 +141,7 @@ fun LyricsScreen(
     openProgress: () -> Float = { 1f },
     showTopBar: Boolean = true,
     onRegisterMoreAction: (((() -> Unit)?) -> Unit)? = null,
+    onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val player = playerConnection.player
@@ -168,15 +170,11 @@ fun LyricsScreen(
             rememberPlayerAccent(mediaMetadata.thumbnailUrl)
         }
 
+    val haptics = app.vibra.ui.haptics.rememberVibraHaptics()
     val hapticClick =
-        remember(enableHapticFeedback, view) {
+        remember(haptics) {
             {
-                if (enableHapticFeedback) {
-                    view.performHapticFeedback(
-                        HapticFeedbackConstants.CONTEXT_CLICK,
-                        HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
-                    )
-                }
+                haptics.press()
             }
         }
     val lyricsHelper =
@@ -318,6 +316,9 @@ fun LyricsScreen(
     BackHandler(enabled = showLiveSyncOffset) { showLiveSyncOffset = false }
     BackHandler(enabled = backHandlerEnabled && !showLiveSyncOffset, onBack = onBackClick)
 
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topBarInset = statusTop + PlayerTopBarTotalHeight
+
     Box(
         modifier =
             if (embedded) {
@@ -338,65 +339,15 @@ fun LyricsScreen(
                     .consumeUnhandledPointerInput(),
         )
 
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
-        ) {
-            if (showTopBar) {
-                PlayerSubScreenTopBar(
-                    onBack = onBackClick,
-                    title = mediaMetadata.title,
-                    artworkUrl = mediaMetadata.thumbnailUrl,
-                    onMoreClick = showLyricsMenu,
-                    moreContentDescription = stringResource(R.string.more_options),
-                    modifier =
-                        Modifier.graphicsLayer {
-                            val p = ((openProgress() - 0.50f) / 0.45f).coerceIn(0f, 1f)
-                            alpha = p
-                        },
-                )
-            } else {
-                Spacer(
-                    modifier =
-                        Modifier
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .height(PlayerTopBarTotalHeight),
-                )
-            }
-
-            if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                Row(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 36.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LyricsPane(
-                        lyricsMode = lyricsMode,
-                        saveLegacy = saveLegacy,
-                        exportTint = accent.color,
-                        lyricsState = lyricsRenderState,
-                        paneActive = paneActive,
-                        openProgress = openProgress,
-                        sliderPositionProvider = { sliderPosition },
-                        lyricsSyncOffset = lyricsSyncOffset,
-                        modifier =
-                            Modifier
-                                .weight(1.15f)
-                                .fillMaxHeight()
-                                .padding(end = 32.dp),
-                    )
-                    controls(
-                        Modifier
-                            .weight(0.85f)
-                            .widthIn(max = 420.dp),
-                    )
-                }
-            } else {
+        if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+                        .padding(horizontal = 36.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 LyricsPane(
                     lyricsMode = lyricsMode,
                     saveLegacy = saveLegacy,
@@ -406,19 +357,84 @@ fun LyricsScreen(
                     openProgress = openProgress,
                     sliderPositionProvider = { sliderPosition },
                     lyricsSyncOffset = lyricsSyncOffset,
+                    topInset = topBarInset,
+                    horizontalPadding = 0.dp,
+                    onTopEdgeFractionChange = onTopEdgeFractionChange,
+                    modifier =
+                        Modifier
+                            .weight(1.15f)
+                            .fillMaxHeight()
+                            .padding(end = 32.dp),
+                )
+                controls(
+                    Modifier
+                        .weight(0.85f)
+                        .widthIn(max = 420.dp),
+                )
+            }
+        } else if (embedded) {
+            // Full-bleed lyrics behind PlayerUnifiedTopBar (identical to VibraQueuePanel).
+            LyricsPane(
+                lyricsMode = lyricsMode,
+                saveLegacy = saveLegacy,
+                exportTint = accent.color,
+                lyricsState = lyricsRenderState,
+                paneActive = paneActive,
+                openProgress = openProgress,
+                sliderPositionProvider = { sliderPosition },
+                lyricsSyncOffset = lyricsSyncOffset,
+                topInset = topBarInset,
+                horizontalPadding = VibraDimens.Gutter,
+                onTopEdgeFractionChange = onTopEdgeFractionChange,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+            ) {
+                LyricsPane(
+                    lyricsMode = lyricsMode,
+                    saveLegacy = saveLegacy,
+                    exportTint = accent.color,
+                    lyricsState = lyricsRenderState,
+                    paneActive = paneActive,
+                    openProgress = openProgress,
+                    sliderPositionProvider = { sliderPosition },
+                    lyricsSyncOffset = lyricsSyncOffset,
+                    topInset = if (showTopBar) topBarInset else 0.dp,
+                    horizontalPadding = VibraDimens.Gutter,
+                    onTopEdgeFractionChange = onTopEdgeFractionChange,
                     modifier =
                         Modifier
                             .weight(1f)
                             .fillMaxWidth(),
                 )
-                if (!embedded) {
-                    controls(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = VibraDimens.Gutter, vertical = 16.dp),
-                    )
-                }
+                controls(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = VibraDimens.Gutter, vertical = 16.dp),
+                )
             }
+        }
+
+        if (showTopBar) {
+            PlayerSubScreenTopBar(
+                onBack = onBackClick,
+                title = mediaMetadata.title,
+                artworkUrl = mediaMetadata.thumbnailUrl,
+                onMoreClick = showLyricsMenu,
+                moreContentDescription = stringResource(R.string.more_options),
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            val p = ((openProgress() - 0.50f) / 0.45f).coerceIn(0f, 1f)
+                            alpha = p
+                        },
+            )
         }
 
         AnimatedVisibility(
@@ -440,7 +456,7 @@ fun LyricsScreen(
     }
 }
 
-/** The lyrics themselves; lines fade out towards both edges so they never end on a cut. */
+/** The lyrics themselves; unified VIBRA v2 top/bottom progressive blur & dissolve live in [LyricsEnhanced]. */
 @Composable
 private fun LyricsPane(
     lyricsMode: LyricsMode,
@@ -451,19 +467,13 @@ private fun LyricsPane(
     lyricsSyncOffset: Int,
     paneActive: Boolean,
     openProgress: () -> Float = { 1f },
+    topInset: Dp = 0.dp,
+    horizontalPadding: Dp = VibraDimens.Gutter,
+    onTopEdgeFractionChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    LyricsContent(
-        lyricsMode = lyricsMode,
-        saveLegacy = saveLegacy,
-        exportTint = exportTint,
-        lyricsState = lyricsState,
-        sliderPositionProvider = sliderPositionProvider,
-        lyricsSyncOffset = lyricsSyncOffset,
-        paneActive = paneActive,
-        openProgress = openProgress,
-        modifier = modifier,
-        lyricsListModifier =
+    val legacyV2EdgeModifier =
+        if (lyricsMode == LyricsMode.V2) {
             Modifier
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithCache {
@@ -481,7 +491,24 @@ private fun LyricsPane(
                             blendMode = BlendMode.DstIn,
                         )
                     }
-                }.padding(horizontal = VibraDimens.Gutter),
+                }.padding(horizontal = horizontalPadding)
+        } else {
+            Modifier
+        }
+    LyricsContent(
+        lyricsMode = lyricsMode,
+        saveLegacy = saveLegacy,
+        exportTint = exportTint,
+        lyricsState = lyricsState,
+        sliderPositionProvider = sliderPositionProvider,
+        lyricsSyncOffset = lyricsSyncOffset,
+        paneActive = paneActive,
+        openProgress = openProgress,
+        topInset = topInset,
+        horizontalPadding = horizontalPadding,
+        onTopEdgeFractionChange = onTopEdgeFractionChange,
+        modifier = modifier,
+        lyricsListModifier = legacyV2EdgeModifier,
         textColor = Color.White,
     )
 }
@@ -605,6 +632,9 @@ private fun LyricsContent(
     textColor: Color,
     paneActive: Boolean,
     openProgress: () -> Float = { 1f },
+    topInset: Dp = 0.dp,
+    horizontalPadding: Dp = VibraDimens.Gutter,
+    onTopEdgeFractionChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
     lyricsListModifier: Modifier = Modifier,
 ) {
@@ -631,6 +661,9 @@ private fun LyricsContent(
                 textColorOverride = textColor,
                 paneActive = paneActive,
                 openProgress = openProgress,
+                topInset = topInset,
+                horizontalPadding = horizontalPadding,
+                onTopEdgeFractionChange = onTopEdgeFractionChange,
             )
         }
     }

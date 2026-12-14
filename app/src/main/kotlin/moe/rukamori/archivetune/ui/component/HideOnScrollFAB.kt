@@ -151,18 +151,12 @@ private fun HideOnScrollFabButton(
     label: String,
     onClick: () -> Unit,
 ) {
-    val view = LocalView.current
-    val (enableHapticFeedback) = rememberPreference(EnableHapticFeedbackKey, true)
+    val haptics = app.vibra.ui.haptics.rememberVibraHaptics()
 
     ExtendedFloatingActionButton(
         modifier = Modifier.padding(16.dp),
         onClick = {
-            if (enableHapticFeedback) {
-                view.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.CONTEXT_CLICK,
-                    android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
-                )
-            }
+            haptics.press()
             onClick()
         },
         icon = {

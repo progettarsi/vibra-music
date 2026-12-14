@@ -19,30 +19,47 @@ import moe.rukamori.archivetune.constants.HomeStyle
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
- *  ONBOARDING v2 — continuous single-stage setup (UI in VibraOnboarding.kt)
+ *  ONBOARDING v2 — Option B (5-step Noir Moderno flow, UI in VibraOnboarding.kt)
  * ─────────────────────────────────────────────────────────────────────────────────────
  *
- *  Welcome → Import → [PickArtists] → Permissions → HowItWorks → ChooseHome
- *
- *   • Import: YouTube Music, Spotify, or Restore from backup.
- *   • PickArtists: shown ONLY when the user skipped accounts and backup.
- *   • Permissions: optional Notifications + Local music switches.
- *   • HowItWorks: live miniature For You + Floating Glass Dock preview.
- *   • ChooseHome: vibra editorial vs Classic layout selector.
+ *  1. Welcome     → Logo + atmospheric video/fallback + "→ Continue"
+ *  2. Import      → YouTube Music, Spotify, Restore from backup; adaptive CTA
+ *                   (text-only "Skip" when 0 sources -> "→ Continue" pill once active)
+ *  3. Permissions → Optional Notifications + Music on this phone switches
+ *  4. ChooseHome  → Side-by-side "vibra" vs "Classic" wireframes (persists HomeStyle)
+ *  5. HowItWorks  → Dynamic Card 1 (adapts to Step 4 HomeStyle) + Card 2 (3-module Dock)
+ *                   + "▶ Let's go" morph launch into Hero Play or Dock Miniplayer
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
-/** The onboarding's screens, in order. */
+/** Exact 5-step Option B onboarding sequence. */
 enum class OnboardingStep {
     Welcome,
     Import,
-    PickArtists,
     Permissions,
-    HowItWorks,
     ChooseHome,
+    HowItWorks,
 }
 
-/** An artist offered in the PickArtists step. */
+/** Step 2 adaptive bottom CTA mode. */
+enum class OnboardingImportCtaMode {
+    /** Zero sources connected/importing: text-only Skip with no pill background. */
+    SKIP_TEXT,
+
+    /** At least one source connected, importing, or restored: full primary Continue pill. */
+    CONTINUE_PILL,
+}
+
+/** Destination anchor for the Step 5 "▶ Let's go" morph flight into Home. */
+enum class OnboardingMorphTarget {
+    /** Hero "For You" circular glass Play button (`HomeStyle.VIBRA`). */
+    HERO_PLAY,
+
+    /** Floating Dock Miniplayer / Play pill (`HomeStyle.CLASSIC`). */
+    DOCK_PLAY,
+}
+
+/** An artist imported from a connected account (kept for [OnboardingAccount] compatibility). */
 @Immutable
 data class OnboardingArtist(
     val id: String,
@@ -53,28 +70,49 @@ data class OnboardingArtist(
 @Immutable
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.Welcome,
-    /** True when the last move went backwards (the screens slide the other way). */
+    /** True when the last move went backwards (the scenes slide in reverse). */
     val back: Boolean = false,
     val youTubeConnected: Boolean = false,
     val spotifyConnected: Boolean = false,
     val backupRestored: Boolean = false,
     val loadingYouTube: Boolean = false,
     val loadingSpotify: Boolean = false,
-    val loadingDiscoverArtists: Boolean = false,
-    val discoverLoaded: Boolean = false,
     val accountName: String? = null,
     val accountAvatarUrl: String? = null,
-    val artists: List<OnboardingArtist> = emptyList(),
-    val selectedArtists: Set<String> = emptySet(),
     val selectedHomeStyle: HomeStyle = HomeStyle.VIBRA,
+    /**
+     * Monotonically incremented whenever onboarding advances past Welcome or connects/imports a
+     * source, prompting silent background `For You` session preloading before Step 5.
+     */
+    val forYouPreloadEpoch: Int = 0,
 ) {
+    /** Fixed 5-step Option B order. */
+    val steps: List<OnboardingStep> get() = OnboardingStep.entries
+
     val anyConnected: Boolean get() = youTubeConnected || spotifyConnected
+
+    /** True once any source is connected, actively importing, or restored from backup. */
+    val anySourceActive: Boolean
+        get() = youTubeConnected || spotifyConnected || backupRestored || loadingYouTube || loadingSpotify
 
     val loadingAccount: Boolean get() = loadingYouTube || loadingSpotify
 
-    /** PickArtists is shown only when the user skipped both accounts and backup restore. */
-    val steps: List<OnboardingStep>
-        get() = OnboardingStep.entries.filter { it != OnboardingStep.PickArtists || (!anyConnected && !backupRestored) }
+    /** Step 2 anti-friction CTA state. */
+    val importCtaMode: OnboardingImportCtaMode
+        get() =
+            if (anySourceActive) {
+                OnboardingImportCtaMode.CONTINUE_PILL
+            } else {
+                OnboardingImportCtaMode.SKIP_TEXT
+            }
+
+    /** Step 5 morph landing target derived directly from the Step 4 [selectedHomeStyle]. */
+    val launchMorphTarget: OnboardingMorphTarget
+        get() =
+            when (selectedHomeStyle) {
+                HomeStyle.VIBRA -> OnboardingMorphTarget.HERO_PLAY
+                HomeStyle.CLASSIC -> OnboardingMorphTarget.DOCK_PLAY
+            }
 }
 
 /**
@@ -86,6 +124,9 @@ interface OnboardingAccount {
 
     /** Name and picture of the signed-in YouTube Music account (null if not available). */
     suspend fun youTubeProfile(): Pair<String?, String?>
+
+    /** Name and picture of the signed-in Spotify account (null if not available). */
+    suspend fun spotifyProfile(): Pair<String?, String?> = null to null
 
     suspend fun youTubeArtists(): List<OnboardingArtist>
 
@@ -111,8 +152,8 @@ class VibraOnboardingViewModel
         init {
             viewModelScope.launch {
                 val connections = runCatching { account.connections() }.getOrDefault(false to false)
-                if (connections.first) onYouTubeSignedIn()
-                if (connections.second) onSpotifySignedIn()
+                if (connections.first) onYouTubeSignedIn(navigateToImport = false)
+                if (connections.second) onSpotifySignedIn(navigateToImport = false)
             }
         }
 
@@ -121,102 +162,89 @@ class VibraOnboardingViewModel
         fun back() = move(-1)
 
         private fun move(delta: Int) {
-            var enteredPickArtists = false
             mutableState.update { s ->
                 val steps = s.steps
                 val currentIdx = steps.indexOf(s.step).let { if (it >= 0) it else 0 }
                 val index = (currentIdx + delta).coerceIn(0, steps.lastIndex)
                 val target = steps[index]
-                enteredPickArtists = target == OnboardingStep.PickArtists
-                s.copy(step = target, back = delta < 0)
-            }
-            if (enteredPickArtists) ensureDiscoverArtistsLoaded()
-        }
-
-        private fun ensureDiscoverArtistsLoaded() {
-            val s = mutableState.value
-            if (s.discoverLoaded || s.loadingDiscoverArtists || s.artists.isNotEmpty()) return
-            mutableState.update { it.copy(loadingDiscoverArtists = true) }
-            viewModelScope.launch {
-                val found = runCatching { account.discoverArtists() }.getOrDefault(emptyList())
-                mutableState.update { cur ->
-                    val fresh = found.filter { a -> cur.artists.none { it.id == a.id } }
-                    cur.copy(
-                        loadingDiscoverArtists = false,
-                        discoverLoaded = true,
-                        artists = cur.artists + fresh,
-                    )
-                }
+                val shouldTriggerPreload = delta > 0 && target != OnboardingStep.Welcome && s.forYouPreloadEpoch == 0
+                s.copy(
+                    step = target,
+                    back = delta < 0,
+                    forYouPreloadEpoch = if (shouldTriggerPreload) s.forYouPreloadEpoch + 1 else s.forYouPreloadEpoch,
+                )
             }
         }
 
-        /** The YouTube Music sign-in finished: load the profile and the library's artists. */
-        fun onYouTubeSignedIn() {
+        /** The YouTube Music sign-in finished: load profile/artists and refresh silent For You preload. */
+        fun onYouTubeSignedIn(navigateToImport: Boolean = true) {
             if (mutableState.value.youTubeConnected) return
             mutableState.update {
                 it.copy(
                     youTubeConnected = true,
                     loadingYouTube = true,
-                    step = OnboardingStep.Import,
+                    step = if (navigateToImport) OnboardingStep.Import else it.step,
                     back = false,
+                    forYouPreloadEpoch = it.forYouPreloadEpoch + 1,
                 )
             }
             viewModelScope.launch {
                 val profile = runCatching { account.youTubeProfile() }.getOrNull()
                 val artists = runCatching { account.youTubeArtists() }.getOrDefault(emptyList())
+                if (artists.isNotEmpty()) {
+                    runCatching { account.follow(artists) }
+                }
                 mutableState.update {
                     it.copy(
                         loadingYouTube = false,
                         accountName = profile?.first ?: it.accountName,
                         accountAvatarUrl = profile?.second ?: it.accountAvatarUrl,
-                    ).withArtists(artists)
+                        forYouPreloadEpoch = it.forYouPreloadEpoch + 1,
+                    )
                 }
             }
         }
 
-        /** The Spotify sign-in finished: import its followed artists and copy its playlists. */
-        fun onSpotifySignedIn() {
+        /** The Spotify sign-in finished: import followed artists, sync playlists, and trigger For You preload. */
+        fun onSpotifySignedIn(navigateToImport: Boolean = true) {
             if (mutableState.value.spotifyConnected) return
             mutableState.update {
                 it.copy(
                     spotifyConnected = true,
                     loadingSpotify = true,
-                    step = OnboardingStep.Import,
+                    step = if (navigateToImport) OnboardingStep.Import else it.step,
                     back = false,
+                    forYouPreloadEpoch = it.forYouPreloadEpoch + 1,
                 )
             }
             account.importSpotifyPlaylists()
             viewModelScope.launch {
+                val profile = runCatching { account.spotifyProfile() }.getOrNull()
                 val artists = runCatching { account.spotifyArtists() }.getOrDefault(emptyList())
-                mutableState.update { it.copy(loadingSpotify = false).withArtists(artists) }
+                if (artists.isNotEmpty()) {
+                    runCatching { account.follow(artists) }
+                }
+                mutableState.update {
+                    it.copy(
+                        loadingSpotify = false,
+                        accountName = it.accountName ?: profile?.first?.takeIf { n -> n.isNotBlank() },
+                        accountAvatarUrl = it.accountAvatarUrl ?: profile?.second?.takeIf { u -> u.isNotBlank() },
+                        forYouPreloadEpoch = it.forYouPreloadEpoch + 1,
+                    )
+                }
             }
         }
 
         fun onBackupRestoreStarted() {
-            mutableState.update { it.copy(backupRestored = true) }
+            mutableState.update {
+                it.copy(
+                    backupRestored = true,
+                    forYouPreloadEpoch = it.forYouPreloadEpoch + 1,
+                )
+            }
         }
 
         fun setHomeStyle(style: HomeStyle) {
             mutableState.update { it.copy(selectedHomeStyle = style) }
-        }
-
-        /** Adds [found] to the artists on offer; everything found is preselected (the account already says you like them). */
-        private fun OnboardingUiState.withArtists(found: List<OnboardingArtist>): OnboardingUiState {
-            val fresh = found.filter { a -> artists.none { it.id == a.id } }
-            return copy(artists = artists + fresh, selectedArtists = selectedArtists + fresh.map { it.id })
-        }
-
-        fun toggleArtist(id: String) {
-            mutableState.update { s ->
-                s.copy(selectedArtists = if (id in s.selectedArtists) s.selectedArtists - id else s.selectedArtists + id)
-            }
-        }
-
-        /** Follows the selected artists (in the background) and moves on. */
-        fun followSelected() {
-            val s = mutableState.value
-            val chosen = s.artists.filter { it.id in s.selectedArtists }
-            if (chosen.isNotEmpty()) viewModelScope.launch { runCatching { account.follow(chosen) } }
-            next()
         }
     }

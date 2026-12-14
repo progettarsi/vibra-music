@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withPermit
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.QuickPicks
 import moe.rukamori.archivetune.constants.QuickPicksDisplayMode
+import moe.rukamori.archivetune.innertube.models.BrowseEndpoint
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
@@ -105,12 +106,15 @@ class PrepareCommunityHomePageUseCase
                             id = playlist.id,
                             title = playlist.title,
                             subtitle =
-                                listOfNotNull(playlist.author?.name, playlist.songCountText)
+                                listOfNotNull(
+                                    HomePage.Section.sanitizeSubtitleText(playlist.author?.name),
+                                    playlist.songCountText?.takeIf(String::isNotBlank),
+                                )
                                     .distinct()
-                                    .joinToString(separator = " • ")
+                                    .joinToString(separator = " · ")
                                     .takeIf(String::isNotBlank),
                             thumbnail = playlist.thumbnail,
-                            endpoint = null,
+                            endpoint = BrowseEndpoint(browseId = "VL${playlist.id.removePrefix("VL")}"),
                             playEndpoint = playlist.playEndpoint,
                             shuffleEndpoint = playlist.shuffleEndpoint,
                             radioEndpoint = playlist.radioEndpoint,

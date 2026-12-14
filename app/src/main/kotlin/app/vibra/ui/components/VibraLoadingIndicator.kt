@@ -20,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /** Material 3 Expressive feedback for an operation with no measurable progress. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -31,7 +31,7 @@ fun VibraLoadingIndicator(
     color: Color = if (contained) LoadingIndicatorDefaults.containedIndicatorColor else LoadingIndicatorDefaults.indicatorColor,
 ) {
     when {
-        LocalAnimationsDisabled.current -> {
+        rememberReducedMotion() -> {
             val shape = MaterialShapes.Cookie9Sided.toShape()
             val container =
                 if (contained) {

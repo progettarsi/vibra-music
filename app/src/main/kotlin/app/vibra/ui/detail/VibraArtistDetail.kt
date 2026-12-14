@@ -131,7 +131,6 @@ import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraMarquee
-import app.vibra.ui.components.VibraPullToRefresh
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberRealBlurEnabled
@@ -148,7 +147,9 @@ import app.vibra.ui.motion.VibraHeroZoom
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
+import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
@@ -158,7 +159,6 @@ import coil3.compose.AsyncImage
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
@@ -333,11 +333,11 @@ fun VibraArtistDetailScaffold(
         val morphDistance = (baseHeroHeight - compactHeight).coerceAtLeast(160.dp)
         // With an artist logo, the hero caption stack (logo, caption, actions) sits slightly lower so the
         // logo lands mid-way through the portrait fade. The portrait itself and the feed gap are unchanged.
-        val animationsDisabledForLogo = LocalAnimationsDisabled.current
+        val animationsDisabledForLogo = rememberReducedMotion()
         val logoHeroDropState =
             animateFloatAsState(
                 targetValue = if (artistLogo?.bitmap != null) 26f else 0f,
-                animationSpec = tween(durationMillis = if (animationsDisabledForLogo) 0 else 480, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = if (animationsDisabledForLogo) 0 else VibraRevealTokens.CrossfadeDurationMs, easing = FastOutSlowInEasing),
                 label = "artistLogoHeroDrop",
             )
         val logoHeroDropDp: () -> Float = { logoHeroDropState.value }
@@ -352,19 +352,12 @@ fun VibraArtistDetailScaffold(
             rememberVibraElasticOverscrollState(
                 listState = listState,
                 isHeroExpanded = { headerState.progress <= 0.001f },
-                enabled = onRefresh == null,
+                enabled = true,
                 reducedMotion = reducedMotion,
             )
-        val refreshPullHolder = remember { mutableStateOf<(() -> Float)?>(null) }
         val heroPullProgress: () -> Float =
-            remember(onRefresh, elasticOverscroll) {
-                {
-                    if (onRefresh != null) {
-                        refreshPullHolder.value?.invoke() ?: 0f
-                    } else {
-                        elasticOverscroll.pull
-                    }
-                }
+            remember(elasticOverscroll) {
+                { elasticOverscroll.pull }
             }
 
         val heroAboveFeed by remember(headerState) {
@@ -487,30 +480,17 @@ fun VibraArtistDetailScaffold(
                             .fillMaxSize()
                             .zIndex(1f),
                 ) {
-                    if (onRefresh != null) {
-                        VibraPullToRefresh(
-                            isRefreshing = isRefreshing,
-                            onRefresh = onRefresh,
-                        ) { travel, logoState ->
-                            SideEffect {
-                                if (refreshPullHolder.value !== logoState.pull) {
-                                    refreshPullHolder.value = logoState.pull
+                    // Pull-to-refresh is exclusive to Home; artist detail uses elastic overscroll only.
+                    val elasticTravel =
+                        Modifier
+                            .nestedScroll(elasticOverscroll.nestedScrollConnection)
+                            .graphicsLayer {
+                                val pull = elasticOverscroll.pull
+                                if (pull > 0f) {
+                                    translationY = pull * VibraHeroZoom.ElasticOverscrollTravel.toPx()
                                 }
                             }
-                            feedList(travel)
-                        }
-                    } else {
-                        val elasticTravel =
-                            Modifier
-                                .nestedScroll(elasticOverscroll.nestedScrollConnection)
-                                .graphicsLayer {
-                                    val pull = elasticOverscroll.pull
-                                    if (pull > 0f) {
-                                        translationY = pull * VibraHeroZoom.ElasticOverscrollTravel.toPx()
-                                    }
-                                }
-                        feedList(elasticTravel)
-                    }
+                    feedList(elasticTravel)
                 }
                 }
                 }
@@ -572,8 +552,8 @@ private fun ArtistHeroBackdrop(
     val retainedArtwork = remember { mutableStateOf(openingPreview?.painter) }
     val artworkSizePx = ArtistHeroPx
     val realBlur = rememberRealBlurEnabled()
-    val animationsDisabled = LocalAnimationsDisabled.current
-    val reducedMotion = rememberReducedMotion()
+    val animationsDisabled = rememberReducedMotion()
+    val reducedMotion = animationsDisabled
     val density = LocalDensity.current
     val swapBlurPx = with(density) { 12.dp.toPx() }
     val enterBlurPx = with(density) { 8.dp.toPx() }
@@ -592,7 +572,7 @@ private fun ArtistHeroBackdrop(
             if (animationsDisabled) {
                 initialReveal.snapTo(1f)
             } else {
-                initialReveal.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+                initialReveal.animateTo(1f, tween(durationMillis = VibraRevealTokens.RevealDurationMs, easing = FastOutSlowInEasing))
             }
         }
     }
@@ -627,7 +607,7 @@ private fun ArtistHeroBackdrop(
         if (animationsDisabled) {
             portraitSwap.snapTo(1f)
         } else {
-            portraitSwap.animateTo(1f, tween(durationMillis = 540, easing = FastOutSlowInEasing))
+            portraitSwap.animateTo(1f, tween(durationMillis = VibraRevealTokens.CrossfadeDurationMs, easing = FastOutSlowInEasing))
         }
         previousPortrait = null
         pendingSwapUrl = null
@@ -711,8 +691,9 @@ private fun ArtistHeroBackdrop(
                     }.drawWithCache {
                         val legibilityScrim =
                             Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.24f),
-                                0.18f to Color.Transparent,
+                                0.00f to Color.Black.copy(alpha = 0.34f),
+                                0.14f to Color.Black.copy(alpha = 0.14f),
+                                0.28f to Color.Transparent,
                                 0.52f to Color.Transparent,
                                 0.74f to tintedBackColor.copy(alpha = 0.48f),
                                 0.90f to tintedBackColor.copy(alpha = 0.80f),
@@ -754,7 +735,7 @@ private fun ArtistHeroBackdrop(
                                 .graphicsLayer {
                                     val t = portraitSwap.value
                                     alpha = (1f - t).coerceIn(0f, 1f)
-                                    renderEffect = cachedDetailBlurEffect(t * swapBlurPx)
+                                    renderEffect = if (realBlur) cachedClampedBlurEffect(t * swapBlurPx) else null
                                 },
                     )
                 }
@@ -783,12 +764,14 @@ private fun ArtistHeroBackdrop(
                                 val s = 1.02f - 0.02f * swapT
                                 scaleX = s
                                 scaleY = s
-                                renderEffect = cachedDetailBlurEffect((1f - swapT) * swapBlurPx)
+                                renderEffect = if (realBlur) cachedClampedBlurEffect((1f - swapT) * swapBlurPx) else null
                             } else if (enterT < 0.995f) {
                                 val s = 1.025f - 0.025f * enterT
                                 scaleX = s
                                 scaleY = s
-                                renderEffect = cachedDetailBlurEffect((1f - enterT) * enterBlurPx)
+                                renderEffect = if (realBlur) cachedClampedBlurEffect((1f - enterT) * enterBlurPx) else null
+                            } else {
+                                renderEffect = null
                             }
                         },
             )
@@ -877,9 +860,9 @@ private fun ArtistBehindHeroContent(
                 targetState = captionKey,
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.CenterStart,
-                maxBlur = 7.dp,
-                drift = 6.dp,
-                durationMs = 420,
+                maxBlur = VibraRevealTokens.RevealBlur,
+                drift = VibraRevealTokens.SubtleDrift,
+                durationMs = VibraRevealTokens.RevealDurationMs,
             ) { state ->
                 when (state) {
                     HeroCaptionState.Loading -> {
@@ -946,9 +929,9 @@ private fun ArtistBehindHeroContent(
             VibraAutoDjBlurCrossfade(
                 targetState = isLoading,
                 modifier = Modifier.fillMaxWidth(),
-                maxBlur = 7.dp,
-                drift = 6.dp,
-                durationMs = 380,
+                maxBlur = VibraRevealTokens.RevealBlur,
+                drift = VibraRevealTokens.SubtleDrift,
+                durationMs = VibraRevealTokens.RevealDurationMs,
             ) { loading ->
                 if (loading) {
                     Row(
@@ -1048,7 +1031,7 @@ private fun MorphingArtistHeader(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     val gutterPx = with(density) { VibraDimens.Gutter.toPx() }
     val viewportWidthPx = with(density) { viewportWidth.toPx() }
     val statusTopPx = with(density) { topPadding.toPx() }
@@ -1073,7 +1056,7 @@ private fun MorphingArtistHeader(
     val logoRevealState =
         animateFloatAsState(
             targetValue = if (hasLogo) 1f else 0f,
-            animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 480, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = if (animationsDisabled) 0 else VibraRevealTokens.CrossfadeDurationMs, easing = FastOutSlowInEasing),
             label = "artistLogoBlend",
         )
     val showLogoLayer by remember(logoRevealState) {
@@ -1158,7 +1141,7 @@ private fun MorphingArtistHeader(
             val moreAlphaState =
                 animateFloatAsState(
                     targetValue = if (isLoading) 0.55f else 1f,
-                    animationSpec = tween(durationMillis = if (animationsDisabled) 0 else 280),
+                    animationSpec = VibraMotion.fadeDefault(),
                     label = "artistMoreAlpha",
                 )
             Box(
@@ -1220,6 +1203,9 @@ private fun MorphingArtistHeader(
             }
         }
 
+        val realBlur = rememberRealBlurEnabled()
+        val titleBlurBleed = if (realBlur) blurBleedFor(10.dp) else 0.dp
+
         // Hero Artist Logo — centered above caption, enters with Auto DJ blur-dissolve
         if (logoBitmap != null && showLogoLayer) {
             val aspect = artistLogo.aspect.coerceIn(0.45f, 6f)
@@ -1239,7 +1225,7 @@ private fun MorphingArtistHeader(
                         .layout { measurable, _ ->
                             val placeable = measurable.measure(Constraints.fixed(logoW, logoH))
                             layout(logoW, logoH) { placeable.place(0, 0) }
-                        }.graphicsLayer {
+                        }.vibraUnboundedBlurLayer(bleed = titleBlurBleed) {
                             val t = scrollProgress()
                             val scrollFade = (1f - t * 3.4f).coerceIn(0f, 1f)
                             val enter = logoRevealState.value
@@ -1252,7 +1238,7 @@ private fun MorphingArtistHeader(
                             scaleY = s
                             alpha = enter * scrollFade
                             renderEffect =
-                                if (enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
+                                if (realBlur && enter < 0.995f) cachedDetailBlurEffect((1f - enter) * titleBlurPx) else null
                         },
             )
         }
@@ -1268,6 +1254,7 @@ private fun MorphingArtistHeader(
                         .onSizeChanged {
                             if (heroTitleWidthPx != it.width) heroTitleWidthPx = it.width
                         }.graphicsLayer {
+                            clip = false
                             val t = scrollProgress()
                             val outFactor = logoRevealState.value * (1f - t)
                             val dropPx = logoHeroDropDp().dp.toPx()
@@ -1287,8 +1274,6 @@ private fun MorphingArtistHeader(
                             scaleX = s
                             scaleY = s
                             alpha = (1f - outFactor).coerceIn(0f, 1f)
-                            renderEffect =
-                                if (outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
                         }.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -1296,12 +1281,20 @@ private fun MorphingArtistHeader(
                             onClick = onExpandToHero,
                         ),
             ) {
+                Box(
+                    modifier =
+                        Modifier.vibraUnboundedBlurLayer(bleed = titleBlurBleed) {
+                            val outFactor = logoRevealState.value * (1f - scrollProgress())
+                            renderEffect =
+                                if (realBlur && outFactor > 0.005f) cachedDetailBlurEffect(outFactor * titleBlurPx) else null
+                        },
+                ) {
                 VibraAutoDjBlurCrossfade(
                     targetState = artistName.ifBlank { null },
                     contentAlignment = Alignment.CenterStart,
-                    maxBlur = 8.dp,
-                    drift = 7.dp,
-                    durationMs = 420,
+                    maxBlur = VibraRevealTokens.RevealBlur,
+                    drift = VibraRevealTokens.SubtleDrift,
+                    durationMs = VibraRevealTokens.RevealDurationMs,
                 ) { resolvedTitle ->
                     if (resolvedTitle == null) {
                         val skeletonAlpha = rememberSkeletonAlphaState()
@@ -1324,6 +1317,7 @@ private fun MorphingArtistHeader(
                             modifier = Modifier.semantics { heading() },
                         )
                     }
+                }
                 }
             }
         }
@@ -1543,11 +1537,6 @@ fun ArtistUpcomingReleaseCard(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) 0.975f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "upcomingReleaseScale",
-    )
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val cardShape = radii.glassCardShape
     val coverShape = remember(cardShape) { app.vibra.ui.theme.insetRoundedShape(cardShape, 8.dp) }
@@ -1616,10 +1605,8 @@ fun ArtistUpcomingReleaseCard(
                     } else {
                         Modifier
                     },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.artistGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+                ).vibraPressScale(pressed && onClick != null, VibraPressScale.Card)
+                .artistGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
                 .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1797,11 +1784,6 @@ fun ArtistLatestReleaseCard(
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "latestReleaseScale",
-    )
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val cardShape = radii.glassCardShape
     val coverShape = remember(cardShape) { app.vibra.ui.theme.insetRoundedShape(cardShape, 8.dp) }
@@ -1834,10 +1816,7 @@ fun ArtistLatestReleaseCard(
                                 long()
                             }
                         },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.artistGlassSurface(shape = cardShape, blurRadius = 24.dp, tint = fill)
+                ).artistGlassSurface(shape = cardShape, blurRadius = 24.dp, tint = fill)
                 .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1861,7 +1840,7 @@ fun ArtistLatestReleaseCard(
 
         Column(
             modifier = Modifier.weight(1f).padding(end = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = release.title,
@@ -1877,20 +1856,6 @@ fun ArtistLatestReleaseCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.expansionElement(release.title, "title"),
             )
-            if (release.artistName.isNotBlank()) {
-                Text(
-                    text = release.artistName,
-                    style =
-                        MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                    color = VibraNoir.Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             if (metaLine.isNotBlank()) {
                 Text(
                     text = metaLine,
@@ -2044,28 +2009,6 @@ fun ArtistPopularGlassCard(
                         color = VibraNoir.Accent.copy(alpha = 0.84f),
                         maxLines = 1,
                     )
-                } else {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = {
-                                        haptics.press()
-                                        track.onLongClick()
-                                    },
-                                ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.MenuDots),
-                            contentDescription = stringResource(R.string.vibra_more),
-                            tint = VibraNoir.Secondary.copy(alpha = 0.72f),
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
                 }
             }
         }
@@ -2270,12 +2213,6 @@ private fun ArtistDiscographyPrimaryCover(
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "discographyPrimaryScale",
-    )
     val shape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape
 
     Box(
@@ -2298,10 +2235,7 @@ private fun ArtistDiscographyPrimaryCover(
                                 long()
                             }
                         },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clip(shape)
+                ).clip(shape)
                 .background(Color(0xFF202024), shape),
     ) {
         VibraArtwork(
@@ -2374,8 +2308,7 @@ fun VibraArtistFeedSkeleton(modifier: Modifier = Modifier) {
             VibraSkeletonBox(softAlphaProvider, Modifier.size(96.dp), coverShape)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 VibraSkeletonBox(softAlphaProvider, Modifier.fillMaxWidth(0.76f).height(19.dp), CircleShape)
-                VibraSkeletonBox(softAlphaProvider, Modifier.fillMaxWidth(0.46f).height(12.dp), CircleShape)
-                VibraSkeletonBox(softAlphaProvider, Modifier.width(36.dp).height(10.dp), CircleShape)
+                VibraSkeletonBox(softAlphaProvider, Modifier.width(68.dp).height(11.dp), CircleShape)
             }
         }
 

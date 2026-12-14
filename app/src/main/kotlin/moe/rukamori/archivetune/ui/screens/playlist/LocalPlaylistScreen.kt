@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastSumBy
+import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -79,6 +80,7 @@ import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraGlassCard
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
+import app.vibra.ui.detail.DetailTrackOpticalInset
 import app.vibra.ui.detail.MediaDetailHeroAction
 import app.vibra.ui.detail.MediaDetailTopBarMode
 import app.vibra.ui.detail.MediaHeroBackdropMode
@@ -91,6 +93,7 @@ import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
 import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.mediaDetailDownloadHeroAction
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.clickable
@@ -103,6 +106,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
+import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.LocalSyncUtils
@@ -117,14 +121,18 @@ import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.playlistimport.replaceSongSource
 import moe.rukamori.archivetune.ui.component.AssignTagsDialog
 import moe.rukamori.archivetune.ui.component.DefaultDialog
-import moe.rukamori.archivetune.ui.component.EditPlaylistDialog
 import moe.rukamori.archivetune.ui.component.EmptyPlaceholder
 import moe.rukamori.archivetune.ui.component.LocalMenuState
 import moe.rukamori.archivetune.ui.menu.PlaylistMenu
 import moe.rukamori.archivetune.ui.menu.SelectionSongMenu
 import moe.rukamori.archivetune.ui.menu.SongMenu
 import moe.rukamori.archivetune.ui.menu.SongSourceReplacementDialog
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.backToMain
+import moe.rukamori.archivetune.ui.utils.headerDownloadState
+import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
+import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.LocalPlaylistViewModel
 import moe.rukamori.archivetune.viewmodels.PlaylistCoverEvent
@@ -145,6 +153,8 @@ fun LocalPlaylistScreen(
     val resources = LocalResources.current
     val menuState = LocalMenuState.current
     val database = LocalDatabase.current
+    val downloadUtil = LocalDownloadUtil.current
+    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val libraryActions = LocalSyncUtils.current.libraryActions
     val syncState by
@@ -169,7 +179,7 @@ fun LocalPlaylistScreen(
     val songs by viewModel.playlistSongs.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val coverState by viewModel.coverState.collectAsStateWithLifecycle()
-    val mutableSongs = remember { mutableStateListOf<PlaylistSong>() }
+    val mutableSongs = remember { mutableStateListOf<PlaylistSong>().apply { addAll(songs) } }
     val playlistLength = remember(songs) { songs.fastSumBy { it.song.song.duration } }
     val sortType by viewModel.sortType.collectAsStateWithLifecycle()
     val sortDescending by viewModel.sortDescending.collectAsStateWithLifecycle()
@@ -363,43 +373,6 @@ fun LocalPlaylistScreen(
         )
     }
 
-    var showEditDialog by remember { mutableStateOf(false) }
-    if (showEditDialog) {
-        playlist?.let { playlistData ->
-            EditPlaylistDialog(
-                playlistId = playlistData.id,
-                initialCoverUri = playlistData.thumbnails.firstOrNull(),
-                initialName = playlistData.playlist.name,
-                onChangeCover =
-                    if (playlistData.playlist.isEditable == true && coverState !is PlaylistCoverState.Loading) {
-                        {
-                            showEditDialog = false
-                            pickCoverLauncher.launch(arrayOf("image/*"))
-                        }
-                    } else {
-                        null
-                    },
-                onRemoveCover =
-                    if (playlistData.playlist.hasCustomCover && coverState !is PlaylistCoverState.Loading) {
-                        {
-                            showEditDialog = false
-                            viewModel.removeCover()
-                        }
-                    } else {
-                        null
-                    },
-                onDismiss = { showEditDialog = false },
-                onSave = { name ->
-                    viewModel.viewModelScope.launch {
-                        libraryActions.renamePlaylist(playlistData.id, name).onFailure {
-                            snackbarHostState.showSnackbar(resources.getString(R.string.error_unknown))
-                        }
-                    }
-                },
-            )
-        }
-    }
-
     val hasSyncBanner =
         !isSearching &&
             syncState?.let {
@@ -452,7 +425,8 @@ fun LocalPlaylistScreen(
 
     val openingPreview = LocalPageFlight.current?.openingMediaPreview()
     val currentPlaylist = playlist
-    val isLoading = currentPlaylist == null
+    val rawIsLoading = currentPlaylist == null
+    val isLoading = app.vibra.ui.state.rememberSkeletonVisible(rawIsLoading)
     val isLikedPlaylist = app.vibra.ui.components.isLikedSongsPlaylistId(currentPlaylist?.playlist?.browseId)
     val title =
         if (isLikedPlaylist) {
@@ -498,58 +472,81 @@ fun LocalPlaylistScreen(
 
     val footerSummary = rememberDetailSummaryText(songCount = effectiveSongCount, totalDurationSeconds = playlistLength.toLong())
     val isBookmarked = currentPlaylist?.playlist?.bookmarkedAt != null
+    val playlistSongIds = remember(songs) { songs.map { it.song.id } }
+    val downloadState =
+        remember(playlistSongIds, downloads) {
+            headerDownloadState(songIds = playlistSongIds, downloads = downloads)
+        }
 
-    val editLabel = stringResource(R.string.edit)
-    val saveLabel = stringResource(if (isBookmarked) R.string.vibra_detail_saved else R.string.save)
+    val saveLabel = stringResource(R.string.save)
     val trailingAction =
         currentPlaylist?.let { loaded ->
-            if (editable) {
-                MediaDetailHeroAction(
-                    label = editLabel,
-                    icon = VibraIcons.GalleryEdit,
-                    onClick = { showEditDialog = true },
-                )
-            } else {
-                MediaDetailHeroAction(
-                    label = saveLabel,
-                    icon = if (isBookmarked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                    onClick = {
-                        if (isBookmarked) {
-                            menuState.showDialog {
-                                DefaultDialog(
-                                    onDismiss = menuState::dismissDialog,
-                                    title = { Text(text = stringResource(R.string.remove_from_library)) },
-                                    buttons = {
-                                        VibraDialogButton(
-                                            onClick = menuState::dismissDialog,
-                                            shapes = ButtonDefaults.shapes(),
-                                        ) {
-                                            Text(text = stringResource(android.R.string.cancel))
-                                        }
-                                        VibraDialogButton(
-                                            primary = true,
-                                            destructive = true,
-                                            onClick = {
-                                                menuState.dismissDialog()
-                                                libraryActions.togglePlaylist(loaded.playlist)
+            when {
+                !editable && !isBookmarked ->
+                    MediaDetailHeroAction(
+                        label = saveLabel,
+                        icon = VibraIcons.Heart,
+                        onClick = { libraryActions.togglePlaylist(loaded.playlist) },
+                    )
+
+                songs.isNotEmpty() ->
+                    mediaDetailDownloadHeroAction(
+                        downloadState = downloadState,
+                        onClick = {
+                            when (downloadState) {
+                                HeaderDownloadState.Completed -> {
+                                    menuState.showDialog {
+                                        DefaultDialog(
+                                            onDismiss = menuState::dismissDialog,
+                                            title = { Text(text = stringResource(R.string.remove_download)) },
+                                            buttons = {
+                                                VibraDialogButton(
+                                                    onClick = menuState::dismissDialog,
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) {
+                                                    Text(text = stringResource(android.R.string.cancel))
+                                                }
+                                                VibraDialogButton(
+                                                    primary = true,
+                                                    destructive = true,
+                                                    onClick = {
+                                                        menuState.dismissDialog()
+                                                        sendRemoveDownloads(context = context, songIds = playlistSongIds)
+                                                    },
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) {
+                                                    Text(text = stringResource(R.string.remove_download))
+                                                }
                                             },
-                                            shapes = ButtonDefaults.shapes(),
                                         ) {
-                                            Text(text = stringResource(R.string.remove_from_library))
+                                            Text(
+                                                text = stringResource(R.string.remove_download_playlist_confirm, loaded.playlist.name),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                            )
                                         }
-                                    },
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.remove_from_library_confirm, loaded.playlist.name),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                    }
+                                }
+
+                                is HeaderDownloadState.Partial -> {
+                                    sendRemoveDownloads(
+                                        context = context,
+                                        songIds = playlistSongIds,
+                                        downloads = downloads,
+                                    )
+                                }
+
+                                HeaderDownloadState.None -> {
+                                    sendAddMissingDownloads(
+                                        context = context,
+                                        songs = songs.map { HeaderDownloadItem(id = it.song.id, title = it.song.song.title) },
+                                        downloads = downloads,
                                     )
                                 }
                             }
-                        } else {
-                            libraryActions.togglePlaylist(loaded.playlist)
-                        }
-                    },
-                )
+                        },
+                    )
+
+                else -> null
             }
         }
 
@@ -735,82 +732,6 @@ fun LocalPlaylistScreen(
                         text = stringResource(R.string.no_results_found),
                     )
                 }
-            } else if (!isReorderingEnabled && !isSwipeToDeleteEnabled && count <= UnifiedGlassTracklistThreshold) {
-                item(key = "local_playlist_card") {
-                    VibraTracklistGlassCard {
-                        activeList.forEach { song ->
-                            VibraDetailTrackRowContent(
-                                title = song.song.song.title,
-                                subtitle = song.song.artists.joinToString { it.name },
-                                leading = DetailTrackLeading.Thumbnail(song.song.song.thumbnailUrl),
-                                songId = song.song.id,
-                                durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.song.duration),
-                                isExplicit = song.song.song.explicit,
-                                isActive = song.song.id == mediaMetadata?.id,
-                                isPlaying = isPlaying,
-                                isSelectionMode = selection,
-                                isSelected = song.map.id in selectedSongMapIds,
-                                onClick = {
-                                    if (!selection) {
-                                        if (song.song.id == mediaMetadata?.id) {
-                                            playerConnection.player.togglePlayPause()
-                                        } else {
-                                            playerConnection.playQueue(
-                                                ListQueue(
-                                                    title = currentPlaylist.playlist.name,
-                                                    items = songs.lazyMediaItems { metadataOf(it.song) },
-                                                    startIndex = songs.indexOfFirst { it.map.id == song.map.id }.coerceAtLeast(0),
-                                                ),
-                                            )
-                                        }
-                                    } else {
-                                        selectedSongMapIds =
-                                            if (song.map.id in selectedSongMapIds) {
-                                                selectedSongMapIds - song.map.id
-                                            } else {
-                                                selectedSongMapIds + song.map.id
-                                            }
-                                    }
-                                },
-                                onLongClick = {
-                                    if (selection) {
-                                        selectedSongMapIds =
-                                            if (song.map.id in selectedSongMapIds) {
-                                                selectedSongMapIds - song.map.id
-                                            } else {
-                                                selectedSongMapIds + song.map.id
-                                            }
-                                    } else {
-                                        menuState.show {
-                                            SongMenu(
-                                                originalSong = song.song,
-                                                playlistSong = song,
-                                                playlistBrowseId = currentPlaylist.playlist.browseId,
-                                                onChangeSource =
-                                                    if (canChangeSongSource) {
-                                                        {
-                                                            sourceChangeTarget = song
-                                                            sourceChangeSaving = false
-                                                        }
-                                                    } else {
-                                                        null
-                                                    },
-                                                navController = navController,
-                                                onDismiss = menuState::dismiss,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-
-                if (!isSearching && footerSummary.isNotBlank()) {
-                    item(key = "playlist_footer") {
-                        VibraMediaDetailFooter(text = footerSummary)
-                    }
-                }
             } else {
                 vibraGlassItems(
                     items = activeList,
@@ -850,10 +771,12 @@ fun LocalPlaylistScreen(
 
                         val rowContent: @Composable () -> Unit = {
                             Box(
-                                Modifier.reorderWobble(
-                                    active = reorderableState.isAnyItemDragging && !isDragging,
-                                    seed = index,
-                                ),
+                                Modifier
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .reorderWobble(
+                                        active = reorderableState.isAnyItemDragging && !isDragging,
+                                        seed = index,
+                                    ),
                             ) {
                                 VibraDetailTrackRow(
                                     title = song.song.song.title,
@@ -867,6 +790,7 @@ fun LocalPlaylistScreen(
                                     isPlaying = isPlaying,
                                     isSelectionMode = selection,
                                     isSelected = song.map.id in selectedSongMapIds,
+                                    isDragging = isDragging,
                                     onClick = {
                                         if (!selection) {
                                             playSong()
@@ -910,12 +834,12 @@ fun LocalPlaylistScreen(
                                     },
                                 )
 
-                                // Drag handle sits over the 44 dp thumbnail (7 dp outer + 10 dp inner inset)
+                                // Drag handle sits directly over the 44 dp thumbnail (matching VibraDetailTrackRow optical inset)
                                 if (isReorderingEnabled) {
                                     Box(
                                         Modifier
                                             .align(Alignment.CenterStart)
-                                            .padding(start = 17.dp)
+                                            .padding(start = DetailTrackOpticalInset)
                                             .size(44.dp)
                                             .clickable(onClick = playSong)
                                             .longPressDraggableHandle(onDragStarted = { reorderHaptics.longPress() }),

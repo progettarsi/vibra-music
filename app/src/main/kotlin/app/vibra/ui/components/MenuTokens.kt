@@ -2,8 +2,10 @@
 package app.vibra.ui.components
 
 import androidx.compose.runtime.Composable
-import app.vibra.ui.theme.ContinuousRoundedCornerShape
+import androidx.compose.runtime.remember
 import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.theme.SmoothCornerShape
+import app.vibra.ui.theme.concentricRadius
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,7 +27,11 @@ object MenuTokens {
   /** Inset of a list of rows inside its card. */
   val CardInset = 8.dp
   /** A row's press shape inside its card. */
-  val RowShape: androidx.compose.ui.graphics.Shape @Composable get() = ContinuousRoundedCornerShape(concentric(CardRadius, CardInset))
+  val RowShape: androidx.compose.ui.graphics.Shape
+    @Composable get() {
+      val radius = concentric(CardRadius, CardInset)
+      return remember(radius) { SmoothCornerShape(radius) }
+    }
   /** Inner margin of a header card, all four sides. */
   val ExpandedHeaderInset = 16.dp
   val CompactHeaderInset = 12.dp
@@ -45,7 +51,7 @@ object MenuTokens {
 }
 
 /** The radius of a corner [inset] inside one of radius [outer] (outer = inner + gap). */
-fun concentric(outer: Dp, inset: Dp): Dp = (outer - inset).coerceAtLeast(0.dp)
+fun concentric(outer: Dp, inset: Dp): Dp = concentricRadius(outer, inset, min = 0.dp)
 
 /** Measurement at the opening limit means more content may be below the initial viewport. */
 internal fun sheetOpeningLimitReached(measuredHeightPx: Int, windowHeightPx: Int): Boolean =

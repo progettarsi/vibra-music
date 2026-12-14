@@ -42,9 +42,10 @@ import app.vibra.ui.detail.VibraArtistGridSubScreenScaffold
 import app.vibra.ui.detail.VibraArtistGridTileSkeleton
 import app.vibra.ui.detail.VibraArtistListSubScreenScaffold
 import app.vibra.ui.detail.VibraArtistSubListSkeleton
-import app.vibra.ui.detail.VibraBlurReveal
 import app.vibra.ui.detail.VibraDetailTrackRow
 import app.vibra.ui.detail.VibraMediaDetailFormat
+import app.vibra.ui.motion.rememberVibraRevealSession
+import app.vibra.ui.motion.vibraRevealOnEnter
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.theme.VibraDimens
 import moe.rukamori.archivetune.LocalPlayerConnection
@@ -114,6 +115,8 @@ fun ArtistItemsScreen(
                 null
             }
 
+        val listRevealSession = rememberVibraRevealSession("artist_items_list_$resolvedTitle")
+
         VibraArtistListSubScreenScaffold(
             title = resolvedTitle,
             subtitle = subtitle,
@@ -155,38 +158,39 @@ fun ArtistItemsScreen(
                     items = songs,
                     key = { _, song -> "artist_items_song_${song.id}" },
                 ) { index, song, position ->
-                    VibraBlurReveal(
-                        delayMs = (index * 16).coerceAtMost(120),
-                        maxBlur = 6.dp,
-                        drift = 6.dp,
-                        durationMs = 280,
-                    ) {
-                        VibraDetailTrackRow(
-                            title = song.title,
-                            subtitle = song.artists.joinToString { it.name },
-                            leading = DetailTrackLeading.Thumbnail(song.thumbnail),
-                            position = position,
-                            songId = song.id,
-                            durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration),
-                            isExplicit = song.explicit,
-                            isActive = song.id == mediaMetadata?.id,
-                            isPlaying = isPlaying,
-                            onClick = {
-                                if (song.id == mediaMetadata?.id) {
-                                    playerConnection.player.togglePlayPause()
-                                } else {
-                                    playerConnection.playQueue(
-                                        ListQueue(
-                                            title = title,
-                                            items = songs.lazyMediaItems { metadataOf(it) },
-                                            startIndex = index,
-                                        ),
-                                    )
-                                }
-                            },
-                            onLongClick = { itemActions.showMenu(song) },
-                        )
-                    }
+                    VibraDetailTrackRow(
+                        title = song.title,
+                        subtitle = song.artists.joinToString { it.name },
+                        leading = DetailTrackLeading.Thumbnail(song.thumbnail),
+                        position = position,
+                        songId = song.id,
+                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.duration),
+                        isExplicit = song.explicit,
+                        isActive = song.id == mediaMetadata?.id,
+                        isPlaying = isPlaying,
+                        onClick = {
+                            if (song.id == mediaMetadata?.id) {
+                                playerConnection.player.togglePlayPause()
+                            } else {
+                                playerConnection.playQueue(
+                                    ListQueue(
+                                        title = title,
+                                        items = songs.lazyMediaItems { metadataOf(it) },
+                                        startIndex = index,
+                                    ),
+                                )
+                            }
+                        },
+                        onLongClick = { itemActions.showMenu(song) },
+                        modifier =
+                            Modifier.vibraRevealOnEnter(
+                                itemKey = "artist_items_song_${song.id}",
+                                session = listRevealSession,
+                                drift = 10.dp,
+                                durationMs = 280,
+                                delayMs = (index * 16).coerceAtMost(96),
+                            ),
+                    )
                 }
 
                 if (itemsPage?.continuation != null) {
@@ -215,6 +219,8 @@ fun ArtistItemsScreen(
                 else -> null
             }
 
+        val gridRevealSession = rememberVibraRevealSession("artist_items_grid_$resolvedTitle")
+
         VibraArtistGridSubScreenScaffold(
             title = resolvedTitle,
             subtitle = subtitle,
@@ -242,18 +248,24 @@ fun ArtistItemsScreen(
                         is SongItem -> item.artists.joinToString { it.name }.takeIf { it.isNotBlank() }
                         else -> null
                     }
-                VibraBlurReveal(maxBlur = 6.dp, drift = 8.dp, durationMs = 300) {
-                    VibraAlbumCover(
-                        title = item.title,
-                        subtitle = itemSubtitle,
-                        artworkUrl = item.thumbnail,
-                        kind = kind,
-                        cornerRadius = VibraDimens.GlassRadius,
-                        onClick = { itemActions.open(item) },
-                        onLongClick = { itemActions.showMenu(item) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                VibraAlbumCover(
+                    title = item.title,
+                    subtitle = itemSubtitle,
+                    artworkUrl = item.thumbnail,
+                    kind = kind,
+                    cornerRadius = VibraDimens.GlassRadius,
+                    onClick = { itemActions.open(item) },
+                    onLongClick = { itemActions.showMenu(item) },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .vibraRevealOnEnter(
+                                itemKey = "artist_items_grid_${item.id}",
+                                session = gridRevealSession,
+                                drift = 12.dp,
+                                durationMs = 300,
+                            ),
+                )
             }
 
             if (itemsPage?.continuation != null) {

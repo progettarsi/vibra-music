@@ -16,6 +16,7 @@ import com.google.common.collect.ImmutableList
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
@@ -42,6 +45,8 @@ import moe.rukamori.archivetune.constants.QuickPicks
 import moe.rukamori.archivetune.constants.QuickPicksKey
 import moe.rukamori.archivetune.constants.SpeedDialSongIdsKey
 import moe.rukamori.archivetune.constants.VisitorDataKey
+import moe.rukamori.archivetune.constants.SpotifyAccountAvatarUrlKey
+import moe.rukamori.archivetune.constants.SpotifyAccountNameKey
 import moe.rukamori.archivetune.constants.YtmSyncKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.*
@@ -217,8 +222,16 @@ class HomeViewModel
         private val prepareCommunityHomePageUseCase: PrepareCommunityHomePageUseCase,
         private val loadCommunityPlaylistPreviewsUseCase: LoadCommunityPlaylistPreviewsUseCase,
         private val networkMonitor: moe.rukamori.archivetune.network.NetworkMonitor,
+        private val networkStateMonitor: app.vibra.network.NetworkStateMonitor,
+        private val downloadUtil: moe.rukamori.archivetune.playback.DownloadUtil,
         private val snapshots: app.vibra.home.HomeSnapshotRepository,
+        private val moodRepository: app.vibra.mood.MoodRepository,
+        private val spotifyHomeRepository: app.vibra.home.SpotifyHomeRepository,
     ) : ViewModel() {
+        val networkStatus: StateFlow<app.vibra.network.NetworkStatus> = networkStateMonitor.status
+        val completedDownloadIds: StateFlow<Set<String>> = downloadUtil.completedDownloadIds
+        private val autoRefreshGate = app.vibra.home.HomeAutoRefreshGate()
+        @Volatile private var lastFreshLoadAtMs: Long? = null
         private val isRefreshing = MutableStateFlow(false)
         private val isLoading = MutableStateFlow(false)
         private val isInitialLoadComplete = MutableStateFlow(false)
@@ -228,9 +241,23 @@ class HomeViewModel
         private val feedPolicies = java.util.concurrent.ConcurrentHashMap<String, moe.rukamori.archivetune.home.HomeFeedExposure>()
         @Volatile
         private var feedExhausted = false
+        @Volatile
+        private var consecutiveEmptyContinuations = 0
+        @Volatile
+        private var lastContinuationFailureAtMs = 0L
+        @Volatile
+        private var loadedContinuationPages = 0
         private val homeLoadMutex = Mutex()
         private val homeLoads = app.vibra.home.HomeLoadCoordinator(kotlinx.coroutines.CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO))
+        private val activeLoadGeneration = AtomicLong(0L)
+        private val chipLoadGeneration = AtomicLong(0L)
+        private val refreshGeneration = AtomicLong(0L)
         @Volatile private var activeHomeContext: String? = null
+        @Volatile private var activeHomeCookie: String? = null
+        @Volatile private var refreshStartedAtMs: Long = 0L
+        @Volatile private var activeRefreshJob: Job? = null
+        @Volatile private var activeRefreshChip: HomePage.Chip? = null
+        @Volatile private var continuationPrefetchJob: Job? = null
         private val _showingCachedHome = MutableStateFlow(false)
         val showingCachedHome = _showingCachedHome.asStateFlow()
         private val cachedQuickPicks = app.vibra.home.CachedPlaceholder<HomePage.Section>()
@@ -255,9 +282,26 @@ class HomeViewModel
             .map { it?.sections.orEmpty() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-        private fun feedAccountKey(): String = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(context.dataStore.get(DataSyncIdKey, "").toByteArray())
-            .joinToString("") { "%02x".format(it) }.take(24)
+        @Volatile private var cachedFeedSyncId: String? = null
+        @Volatile private var cachedFeedAccountKey: String? = null
+
+        private fun feedAccountKey(): String {
+            val syncId = context.dataStore.get(DataSyncIdKey, "")
+            val cached = cachedFeedAccountKey
+            if (cached != null && syncId == cachedFeedSyncId) return cached
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(syncId.toByteArray())
+            val hexChars = "0123456789abcdef"
+            val out = CharArray(24)
+            for (i in 0 until 12) {
+                val v = digest[i].toInt() and 0xFF
+                out[i * 2] = hexChars[v ushr 4]
+                out[i * 2 + 1] = hexChars[v and 0x0F]
+            }
+            val key = String(out)
+            cachedFeedSyncId = syncId
+            cachedFeedAccountKey = key
+            return key
+        }
 
         private fun feedPolicy(account: String): moe.rukamori.archivetune.home.HomeFeedExposure = feedPolicies.getOrPut(account) {
             moe.rukamori.archivetune.home.HomeFeedExposure()
@@ -265,11 +309,13 @@ class HomeViewModel
 
         /** Called by the home UI when an item actually becomes visible, not on prefetch. */
         fun markHomeItemsShown(items: Collection<YTItem>) {
-            val account = feedAccountKey()
-            val keys = items.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) }
+            if (items.isEmpty()) return
+            val snapshot = items.toList()
             val now = System.currentTimeMillis()
-            feedPolicy(account).markShown(keys, now)
             viewModelScope.launch(Dispatchers.IO) {
+                val account = feedAccountKey()
+                val keys = snapshot.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) }
+                feedPolicy(account).markShown(keys, now)
                 val key = androidx.datastore.preferences.core.stringSetPreferencesKey("vibraHomeShownAt_$account")
                 context.dataStore.edit { preferences ->
                     val history = preferences[key].orEmpty().mapNotNull { entry ->
@@ -302,9 +348,20 @@ class HomeViewModel
         val events = eventChannel.receiveAsFlow()
 
         private val _accountName = MutableStateFlow("")
-        val accountName: StateFlow<String> = _accountName.asStateFlow()
+        private val spotifyAccountProfile =
+            context.dataStore.data
+                .map { prefs ->
+                    prefs[SpotifyAccountNameKey].orEmpty() to prefs[SpotifyAccountAvatarUrlKey]
+                }.distinctUntilChanged()
+        val accountName: StateFlow<String> =
+            combine(_accountName, spotifyAccountProfile) { ytName, (spName, _) ->
+                ytName.ifBlank { spName }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
         private val _accountImageUrl = MutableStateFlow<String?>(null)
-        val accountImageUrl: StateFlow<String?> = _accountImageUrl.asStateFlow()
+        val accountImageUrl: StateFlow<String?> =
+            combine(_accountImageUrl, spotifyAccountProfile) { ytAvatar, (_, spAvatar) ->
+                ytAvatar?.takeIf { it.isNotBlank() } ?: spAvatar?.takeIf { it.isNotBlank() }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
         private val _accountChannelsState = MutableStateFlow<AccountChannelsState>(AccountChannelsState.Empty)
         val accountChannelsState: StateFlow<AccountChannelsState> = _accountChannelsState.asStateFlow()
 
@@ -418,10 +475,17 @@ class HomeViewModel
                     homePage = page,
                     allowStructuralFallback = replaceCommunitySection || communitySection.value == null,
                 )
-            feedPolicy(feedAccountKey()).reserve(
+            val policy = feedPolicy(feedAccountKey())
+            if (replaceCommunitySection) {
+                policy.resetSession()
+                feedExhausted = false
+                consecutiveEmptyContinuations = 0
+                lastContinuationFailureAtMs = 0L
+                loadedContinuationPages = 0
+            }
+            policy.reserve(
                 prepared.homePage.sections.flatMap { it.items }.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) },
             )
-            if (replaceCommunitySection) feedExhausted = false
             homePage.value = prepared.homePage
             val newCommunitySection = prepared.communitySection
             if (newCommunitySection != null) {
@@ -674,13 +738,22 @@ class HomeViewModel
                     }
         }
 
-        private suspend fun load() {
+        private suspend fun load(
+            forceRestart: Boolean = false,
+            allowUnvalidatedRetry: Boolean = false,
+        ) {
             if (app.vibra.startup.StartupOptions.progressive) {
                 val key = activeHomeContext ?: return
-                homeLoads.run(key) { app.vibra.startup.StartupWork.trace("home_load") { loadInternal(key) } }
+                homeLoads.run(key, forceRestart = forceRestart) {
+                    app.vibra.startup.StartupWork.trace("home_load") {
+                        loadInternal(requestKey = key, allowUnvalidatedRetry = allowUnvalidatedRetry)
+                    }
+                }
             } else {
                 homeLoadMutex.withLock {
-                    app.vibra.startup.StartupWork.trace("home_load") { loadInternal() }
+                    app.vibra.startup.StartupWork.trace("home_load") {
+                        loadInternal(allowUnvalidatedRetry = allowUnvalidatedRetry)
+                    }
                 }
             }
         }
@@ -689,7 +762,11 @@ class HomeViewModel
 
         private suspend fun restoreHome(key: String) {
             if (!app.vibra.startup.StartupOptions.cache) return
-            val snapshot = app.vibra.startup.StartupWork.trace("home_cache") { snapshots.read(key) } ?: return
+            val allowExpired = !networkStateMonitor.isCurrentlyOnline()
+            val snapshot =
+                app.vibra.startup.StartupWork.trace("home_cache") {
+                    snapshots.read(key, allowExpired = allowExpired)
+                } ?: return
             val prefs = context.dataStore.data.first()
             val blocked = database.getBlockedArtistIds().toSet()
             val policy = loadAiContentFilterPolicy(refresh = false)
@@ -715,7 +792,13 @@ class HomeViewModel
             }
         }
 
-        private suspend fun loadInternal(requestKey: String? = null) {
+        private suspend fun loadInternal(
+            requestKey: String? = null,
+            allowUnvalidatedRetry: Boolean = false,
+        ) {
+            val loadGen = activeLoadGeneration.incrementAndGet()
+            continuationPrefetchJob?.cancel()
+            continuationPrefetchJob = null
             isLoading.value = true
             loadError.value = null
 
@@ -729,7 +812,17 @@ class HomeViewModel
                     val fromTimeStamp = System.currentTimeMillis() - 86400000 * 7 * 2
 
                     launch { loadSpeedDialItems() }
-                    val personalizedQuickPicks = async { app.vibra.startup.StartupWork.trace("personalized_picks") { loadPersonalizedQuickPicks(requestKey) } }
+                    // Run personalized quick picks asynchronously on progressive startup / manual refresh so
+                    // 6 speculative YouTube.next/related calls NEVER stall Home refresh completion.
+                    val personalizedQuickPicks =
+                        if (!app.vibra.startup.StartupOptions.progressive) {
+                            async { app.vibra.startup.StartupWork.trace("personalized_picks") { loadPersonalizedQuickPicks(requestKey) } }
+                        } else {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                app.vibra.startup.StartupWork.trace("personalized_picks") { loadPersonalizedQuickPicks(requestKey) }
+                            }
+                            null
+                        }
                     launch {
                         forgottenFavorites.value =
                             database
@@ -769,24 +862,50 @@ class HomeViewModel
                     }
 
                     launch {
-                        // A failure in this child would otherwise escape the supervisor and close the app.
-                        val aiContentFilterPolicy =
+                        // Offline cold-start: keep any restored cache intact and skip network calls cleanly.
+                        // Explicit manual pull-to-refresh may bypass OS VALIDATED lag if active transport is usable.
+                        val canAttemptRemote =
+                            if (allowUnvalidatedRetry) {
+                                networkStateMonitor.hasUsableTransportForManualRetry()
+                            } else {
+                                networkStateMonitor.isCurrentlyOnline()
+                            }
+                        if (!canAttemptRemote) return@launch
+                        val remoteTimeoutMs =
+                            if (allowUnvalidatedRetry) HOME_MANUAL_REFRESH_TIMEOUT_MS else HOME_REMOTE_TIMEOUT_MS
+                        // Bounded timeout inside loadInternal() ensures hung sockets/DNS cancel the coordinator job cleanly.
+                        val (aiContentFilterPolicy, page) =
                             try {
-                                initialPolicy ?: loadAiContentFilterPolicy()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                reportException(e)
-                                if (isCurrentHome(requestKey)) loadError.value = R.string.error_unknown
+                                withTimeout(remoteTimeoutMs) {
+                                    val policy = initialPolicy ?: loadAiContentFilterPolicy()
+                                    ensureVisitorData()
+                                    val remotePage =
+                                        app.vibra.startup.StartupWork.trace("home_request") { YouTube.home() }.getOrThrow()
+                                    policy to remotePage
+                                }
+                            } catch (timeout: TimeoutCancellationException) {
+                                app.vibra.diagnostics.VibraHealthLogger.warn(
+                                    "HOME",
+                                    "home remote fetch timed out after ${remoteTimeoutMs}ms",
+                                )
+                                if (activeLoadGeneration.get() == loadGen && isCurrentHome(requestKey) && homePage.value == null) {
+                                    loadError.value = R.string.error_unknown
+                                }
                                 return@launch
-                            }
-                        ensureVisitorData()
-                        val page =
-                            app.vibra.startup.StartupWork.trace("home_request") { YouTube.home() }.getOrElse { throwable ->
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (throwable: Throwable) {
                                 reportException(throwable)
-                                if (isCurrentHome(requestKey)) loadError.value = R.string.error_unknown
+                                app.vibra.diagnostics.VibraHealthLogger.warn(
+                                    "HOME",
+                                    "home remote fetch failed: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+                                )
+                                if (activeLoadGeneration.get() == loadGen && isCurrentHome(requestKey) && homePage.value == null) {
+                                    loadError.value = R.string.error_unknown
+                                }
                                 return@launch
                             }
+                        moodRepository.updateHomeChips(page.chips)
                         val filteredPage =
                             page.copy(
                                 chips = page.chips,
@@ -805,11 +924,22 @@ class HomeViewModel
                                     }.filter(HomePage.Section::hasVisibleContent),
                             )
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (!isCurrentHome(requestKey)) return@launch
+                        if (activeLoadGeneration.get() != loadGen || !isCurrentHome(requestKey)) return@launch
                         val (pageWithoutQuickPicks, remoteQuickPicksFallback) = filteredPage.extractQuickPicks()
+                        val hasNewRemoteContent =
+                            pageWithoutQuickPicks.sections.isNotEmpty() ||
+                                remoteQuickPicksFallback?.items?.isNotEmpty() == true
+                        val hasExistingRemoteContent = homePage.value?.sections?.isNotEmpty() == true
+                        if (!hasNewRemoteContent && hasExistingRemoteContent) {
+                            app.vibra.diagnostics.VibraHealthLogger.warn(
+                                "HOME",
+                                "anti-wipe: ignored empty remote HomePage to preserve existing valid sections",
+                            )
+                            return@launch
+                        }
                         if (
                             quickPicksMode.first() == QuickPicks.QUICK_PICKS &&
-                            (if (app.vibra.startup.StartupOptions.progressive) cachedQuickPicks.fresh(remoteQuickPicks.value)?.items.isNullOrEmpty() else !personalizedQuickPicks.await())
+                            (if (personalizedQuickPicks == null) cachedQuickPicks.fresh(remoteQuickPicks.value)?.items.isNullOrEmpty() else !personalizedQuickPicks.await())
                         ) {
                             remoteQuickPicksFallback?.takeIf { it.items.isNotEmpty() }?.let { fallback ->
                                 remoteQuickPicks.value = fallback
@@ -819,22 +949,45 @@ class HomeViewModel
                             page = pageWithoutQuickPicks,
                             replaceCommunitySection = true,
                         )
+                        Timber.tag("VibraHomePipeline").d(
+                            "page=1 rawYtm=%d afterFilters=%d published=%d hasCont=%b anonFallback=%b",
+                            page.sections.size,
+                            filteredPage.sections.size,
+                            homePage.value?.sections?.size ?: 0,
+                            homePage.value?.continuation != null,
+                            page.isAnonymousFallback,
+                        )
                         updateAllYtItems()
                         _showingCachedHome.value = false
+                        lastFreshLoadAtMs = System.currentTimeMillis()
                         app.vibra.startup.StartupWork.mark("home_fresh_published")
                         pageToCache = filteredPage
                         if (paginationAwaitingFreshPage) {
                             paginationAwaitingFreshPage = false
-                            homePage.value?.continuation?.let(::loadMoreYouTubeItems)
+                        }
+                        // Eagerly prefetch 2 additional InnerTube continuation pages in background
+                        // (3 pages total) without blocking the initial frame or manual refresh completion.
+                        if (homePage.value?.continuation != null && selectedChip.value == null) {
+                            launchInitialContinuationsPrefetch(
+                                loadGen = loadGen,
+                                requestKey = requestKey,
+                            )
                         }
                     }
                 }
 
-                if (!isCurrentHome(requestKey)) return
+                if (activeLoadGeneration.get() != loadGen || !isCurrentHome(requestKey)) return
                 // Saved once personalized picks have finished, and without any picks that came from the cache:
                 // resaving those with a new date would keep them alive past the 24 hour limit.
+                // Never persist an anonymous fallback or empty shell under an authenticated context key.
                 val freshPage = pageToCache
-                if (freshPage != null && app.vibra.startup.StartupOptions.cache && requestKey != null) {
+                if (
+                    freshPage != null &&
+                    !freshPage.isAnonymousFallback &&
+                    freshPage.sections.isNotEmpty() &&
+                    app.vibra.startup.StartupOptions.cache &&
+                    requestKey != null
+                ) {
                     snapshots.write(requestKey, freshPage, cachedQuickPicks.fresh(remoteQuickPicks.value)?.items.orEmpty())
                 }
                 updateAllLocalItems()
@@ -852,9 +1005,11 @@ class HomeViewModel
                 throw e
             } catch (e: Exception) {
                 reportException(e)
-                if (isCurrentHome(requestKey)) loadError.value = R.string.error_unknown
+                if (activeLoadGeneration.get() == loadGen && isCurrentHome(requestKey) && homePage.value == null) {
+                    loadError.value = R.string.error_unknown
+                }
             } finally {
-                if (isCurrentHome(requestKey)) {
+                if (activeLoadGeneration.get() == loadGen) {
                     isInitialLoadComplete.value = true
                     isLoading.value = false
                     app.vibra.startup.StartupWork.mark("home_refresh_complete")
@@ -909,10 +1064,10 @@ class HomeViewModel
                                     }
                                 }
                             }
-                            // Preserve trailing similar/featured sections as related recommendations.
-                            if (relatedItems.isEmpty()) {
-                                relatedItems += sections.getOrNull(sections.size - 2)?.items.orEmpty()
+                            // Preserve trailing similar/featured sections only when a full artist page exists.
+                            if (relatedItems.isEmpty() && sections.size >= 3) {
                                 relatedItems += sections.lastOrNull()?.items.orEmpty()
+                                    .filterNot { it is PodcastItem || it is EpisodeItem }
                             }
                         }
                         val filteredOwn =
@@ -1005,9 +1160,11 @@ class HomeViewModel
 
         private suspend fun refreshAccountIdentity(refreshGeneration: Long) {
             if (!isCurrentAccountRefresh(refreshGeneration)) return
-            _accountName.value = ""
-            _accountImageUrl.value = null
-            _accountChannelsState.value = AccountChannelsState.Loading
+            // Preserve existing _accountName / _accountImageUrl until fresh data arrives so transient offline
+            // failures never revert the user's profile header to "Guest".
+            if (_accountChannelsState.value is AccountChannelsState.Empty) {
+                _accountChannelsState.value = AccountChannelsState.Loading
+            }
 
             try {
                 YouTube
@@ -1092,89 +1249,208 @@ class HomeViewModel
             }
         }
 
+        /**
+         * Progressively prefetches up to [EAGER_CONTINUATION_PAGES] additional InnerTube Home
+         * continuation pages right after page 1 publishes so the Home feed is rich (2–3 pages deep)
+         * without blocking first paint or manual refresh completion.
+         */
+        private fun launchInitialContinuationsPrefetch(
+            loadGen: Long,
+            requestKey: String?,
+        ) {
+            continuationPrefetchJob?.cancel()
+            continuationPrefetchJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    repeat(EAGER_CONTINUATION_PAGES) {
+                        if (activeLoadGeneration.get() != loadGen || !isCurrentHome(requestKey) || selectedChip.value != null) {
+                            return@launch
+                        }
+                        val nextToken = homePage.value?.continuation ?: return@launch
+                        if (feedExhausted) return@launch
+                        val advanced =
+                            try {
+                                withTimeout(CONTINUATION_PAGE_TIMEOUT_MS) {
+                                    fetchAndAppendContinuation(nextToken, requestKey)
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        if (!advanced) return@launch
+                    }
+                }
+        }
+
         private fun loadMoreYouTubeItems(continuation: String?) {
             if (_showingCachedHome.value) {
                 paginationAwaitingFreshPage = true
                 return
             }
-            if (feedExhausted || homePage.value == null || !_isLoadingMore.compareAndSet(false, true)) return
-            val account = feedAccountKey()
+            if (feedExhausted || homePage.value == null || continuation == null) return
+            if (!networkStateMonitor.isCurrentlyOnline()) return
+            val now = System.currentTimeMillis()
+            if (now - lastContinuationFailureAtMs in 0L until CONTINUATION_RETRY_COOLDOWN_MS) return
             val requestContext = activeHomeContext
             viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    homeLoadMutex.withLock {
-                        val original = homePage.value ?: return@withLock
-                        if (feedAccountKey() != account || continuation != original.continuation) return@withLock
-                        val exposure = feedPolicy(account)
-                        exposure.reserve((
-                            original.sections.flatMap { it.items } + remoteQuickPicks.value?.items.orEmpty() +
-                                similarRecommendations.value.orEmpty().flatMap { it.items } + accountPlaylists.value.orEmpty()
-                            ).map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) })
-                        val historyKey = androidx.datastore.preferences.core.stringSetPreferencesKey("vibraHomeShownAt_$account")
-                        val history = context.dataStore.data.first()[historyKey].orEmpty().mapNotNull { entry ->
-                            entry.substringBefore('|').toLongOrNull()?.let { entry.substringAfter('|') to it }
-                        }.toMap()
-                        exposure.restore(history)
-                        val next = YouTube.home(continuation).getOrElse { error ->
-                            if (error is CancellationException) throw error
-                            return@withLock
-                        }
-                        if (homePage.value !== original || feedAccountKey() != account || !isCurrentHome(requestContext)) return@withLock
-                        val blocked = database.getBlockedArtistIds().toSet()
-                        val aiPolicy = loadAiContentFilterPolicy()
-                        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                        val hideVideo = context.dataStore.get(HideVideoKey, false)
-                        val candidates = next.sections.map { section ->
-                            section.copy(items = filterAiContent(
-                                section.items.filterExplicit(hideExplicit).filterVideo(hideVideo).filterBlockedArtists(blocked),
-                                aiPolicy,
-                            ))
-                        }
-                        val allowed = exposure.accept(
-                            candidates.flatMap { it.items }.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) },
-                            System.currentTimeMillis(),
-                        ).toMutableSet()
-                        val additions = candidates.map { section ->
-                            section.copy(
-                                items = section.items.filter { allowed.remove(moe.rukamori.archivetune.home.HomeFeedExposure.key(it)) },
-                                featuredCards = emptyList(),
-                            )
-                        }.filter { it.items.isNotEmpty() }
-                        val repeatedToken = continuation != null && continuation == next.continuation
-                        feedExhausted = repeatedToken || (additions.isEmpty() && next.continuation == null)
-                        val merged = next.copy(
-                            chips = original.chips,
-                            sections = original.sections + additions,
-                            continuation = if (repeatedToken) null else next.continuation,
-                        )
-                        if (!isCurrentHome(requestContext) || homePage.value !== original) return@withLock
-                        applyRemoteHomePage(merged, replaceCommunitySection = false)
-                        updateAllYtItems()
+                fetchAndAppendContinuation(continuation, requestContext)
+            }
+        }
+
+        private suspend fun fetchAndAppendContinuation(
+            continuation: String?,
+            requestContext: String?,
+        ): Boolean {
+            if (feedExhausted || homePage.value == null || !_isLoadingMore.compareAndSet(false, true)) return false
+            val account = feedAccountKey()
+            return try {
+                homeLoadMutex.withLock {
+                    val original = homePage.value ?: return@withLock false
+                    if (feedAccountKey() != account || continuation != original.continuation) return@withLock false
+                    val exposure = feedPolicy(account)
+                    exposure.reserve((
+                        original.sections.flatMap { it.items } + remoteQuickPicks.value?.items.orEmpty() +
+                            similarRecommendations.value.orEmpty().flatMap { it.items } + accountPlaylists.value.orEmpty()
+                        ).map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) })
+                    val next =
+                        YouTube
+                            .home(
+                                continuation = continuation,
+                                useAccountContext = !original.isAnonymousFallback,
+                            ).getOrElse { error ->
+                                if (error is CancellationException) throw error
+                                lastContinuationFailureAtMs = System.currentTimeMillis()
+                                Timber.tag("VibraHomePipeline").d(
+                                    "cont failed (%s): %s",
+                                    error.javaClass.simpleName,
+                                    error.message.orEmpty(),
+                                )
+                                return@withLock false
+                            }
+                    if (homePage.value !== original || feedAccountKey() != account || !isCurrentHome(requestContext)) return@withLock false
+                    lastContinuationFailureAtMs = 0L
+                    val blocked = database.getBlockedArtistIds().toSet()
+                    val aiPolicy = loadAiContentFilterPolicy()
+                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                    val hideVideo = context.dataStore.get(HideVideoKey, false)
+                    val candidates = next.sections.map { section ->
+                        section.copy(items = filterAiContent(
+                            section.items.filterExplicit(hideExplicit).filterVideo(hideVideo).filterBlockedArtists(blocked),
+                            aiPolicy,
+                        ))
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Timber.w("Home continuation unavailable (%s)", error.javaClass.simpleName)
-                } finally {
-                    _isLoadingMore.value = false
+                    // Deduplicate within the active session so continuations are never starved by 14-day history cooldown.
+                    val allowed = exposure.acceptInSession(
+                        candidates.flatMap { it.items }.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) },
+                    ).toMutableSet()
+                    val additions = candidates.map { section ->
+                        section.copy(
+                            items = section.items.filter { allowed.remove(moe.rukamori.archivetune.home.HomeFeedExposure.key(it)) },
+                            featuredCards = emptyList(),
+                        )
+                    }.filter { it.items.isNotEmpty() }
+                    val repeatedToken = continuation != null && continuation == next.continuation
+                    if (additions.isEmpty()) {
+                        consecutiveEmptyContinuations++
+                    } else {
+                        consecutiveEmptyContinuations = 0
+                    }
+                    val nextToken = if (repeatedToken) null else next.continuation
+                    feedExhausted =
+                        repeatedToken ||
+                            nextToken == null ||
+                            consecutiveEmptyContinuations >= MAX_EMPTY_CONTINUATIONS
+                    val merged = next.copy(
+                        chips = original.chips,
+                        sections = original.sections + additions,
+                        continuation = if (feedExhausted) null else nextToken,
+                        isAnonymousFallback = original.isAnonymousFallback,
+                    )
+                    if (!isCurrentHome(requestContext) || homePage.value !== original) return@withLock false
+                    loadedContinuationPages++
+                    applyRemoteHomePage(merged, replaceCommunitySection = false)
+                    Timber.tag("VibraHomePipeline").d(
+                        "cont=#%d rawYtm=%d appended=%d totalYtm=%d emptyStreak=%d hasNextCont=%b",
+                        loadedContinuationPages,
+                        next.sections.size,
+                        additions.size,
+                        homePage.value?.sections?.size ?: 0,
+                        consecutiveEmptyContinuations,
+                        merged.continuation != null,
+                    )
+                    updateAllYtItems()
+                    !feedExhausted && merged.continuation != null
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lastContinuationFailureAtMs = System.currentTimeMillis()
+                Timber.w("Home continuation unavailable (%s)", error.javaClass.simpleName)
+                false
+            } finally {
+                _isLoadingMore.value = false
             }
         }
         private fun toggleChip(chip: HomePage.Chip?) {
+            val gen = chipLoadGeneration.incrementAndGet()
             chipLoadJob?.cancel()
-            if (chip == null || chip == selectedChip.value && previousHomePage.value != null) {
-                homePage.value = previousHomePage.value
-                remoteQuickPicks.value = previousRemoteQuickPicks.value
-                updateCommunitySection(previousCommunitySection.value)
+            chipLoadJob = null
+            continuationPrefetchJob?.cancel()
+            continuationPrefetchJob = null
+
+            val isDeselect = chip == null || (chip == selectedChip.value && previousHomePage.value != null)
+            if (isDeselect) {
+                val hadSelectedChip = selectedChip.value != null
+                val restoredPage = previousHomePage.value
+                val restoredQuickPicks = previousRemoteQuickPicks.value
+                val restoredCommunity = previousCommunitySection.value
+                if (!hadSelectedChip && restoredPage == null) return
+
+                // If a chip-scoped manual refresh is in flight when switching back to Music/VIBRA,
+                // cancel it cleanly so isRefreshing releases immediately without trapping the UI.
+                if (activeRefreshChip != null) {
+                    activeRefreshJob?.cancel()
+                    activeRefreshJob = null
+                    activeRefreshChip = null
+                    isRefreshing.value = false
+                }
+
+                feedExhausted = false
+                consecutiveEmptyContinuations = 0
+                lastContinuationFailureAtMs = 0L
                 previousHomePage.value = null
                 previousRemoteQuickPicks.value = null
                 previousCommunitySection.value = null
                 selectedChip.value = null
-                updateAllYtItems()
+
+                if (restoredPage != null) {
+                    homePage.value = restoredPage
+                    remoteQuickPicks.value = restoredQuickPicks
+                    updateCommunitySection(restoredCommunity)
+                }
+
+                // Run exposure accounting, combined YT list rebuild, and fallback reload strictly off-main-thread.
+                chipLoadJob =
+                    viewModelScope.launch(Dispatchers.Default) {
+                        if (chipLoadGeneration.get() != gen) return@launch
+                        val policy = feedPolicy(feedAccountKey())
+                        policy.resetSession()
+                        restoredPage?.sections?.let { restoredSections ->
+                            policy.reserve(
+                                restoredSections.flatMap { it.items }.map { moe.rukamori.archivetune.home.HomeFeedExposure.key(it) },
+                            )
+                        }
+                        updateAllYtItems()
+                        if (restoredPage == null) {
+                            withContext(Dispatchers.IO) {
+                                load(forceRestart = true, allowUnvalidatedRetry = false)
+                            }
+                        }
+                    }
                 return
             }
 
-            if (selectedChip.value == null) {
+            if (selectedChip.value == null && homePage.value != null) {
                 previousHomePage.value = homePage.value
                 previousRemoteQuickPicks.value = remoteQuickPicks.value
                 previousCommunitySection.value = communitySection.value
@@ -1182,42 +1458,73 @@ class HomeViewModel
 
             chipLoadJob =
                 viewModelScope.launch(Dispatchers.IO) {
-                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                    val hideVideo = context.dataStore.get(HideVideoKey, false)
-                    val blockedArtistIds = database.getBlockedArtistIds().toSet()
-                    val aiContentFilterPolicy = loadAiContentFilterPolicy()
-                    val nextSections =
-                        YouTube.home(params = chip?.endpoint?.params).getOrElse { throwable ->
-                            if (throwable is CancellationException) throw throwable
-                            reportException(throwable)
-                            return@launch
-                        }
-                    val filteredPage =
-                        nextSections.copy(
-                            chips = homePage.value?.chips,
-                            sections =
-                                nextSections.sections.map { section ->
-                                    section.copy(
-                                        items =
-                                            filterAiContent(
-                                                section.items
-                                                    .filterExplicit(hideExplicit)
-                                                    .filterVideo(hideVideo)
-                                                    .filterBlockedArtists(blockedArtistIds),
-                                                aiContentFilterPolicy,
-                                            ),
-                                    )
-                                }.filter(HomePage.Section::hasVisibleContent),
-                        )
-                    val (pageWithoutQuickPicks, selectedQuickPicks) = filteredPage.extractQuickPicks()
-                    remoteQuickPicks.value = selectedQuickPicks?.takeIf { it.items.isNotEmpty() }
-                    applyRemoteHomePage(
-                        page = pageWithoutQuickPicks,
-                        replaceCommunitySection = true,
+                    fetchChipPage(
+                        chip = chip,
+                        chipGen = gen,
+                        timeoutMs = HOME_MANUAL_REFRESH_TIMEOUT_MS,
                     )
-                    selectedChip.value = chip
-                    updateAllYtItems()
                 }
+        }
+
+        private suspend fun fetchChipPage(
+            chip: HomePage.Chip,
+            chipGen: Long,
+            timeoutMs: Long,
+        ): Boolean {
+            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+            val hideVideo = context.dataStore.get(HideVideoKey, false)
+            val blockedArtistIds = database.getBlockedArtistIds().toSet()
+            val aiContentFilterPolicy = loadAiContentFilterPolicy()
+            val nextSections =
+                try {
+                    withTimeout(timeoutMs) {
+                        YouTube.home(params = chip.endpoint?.params).getOrThrow()
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    app.vibra.diagnostics.VibraHealthLogger.warn(
+                        "HOME",
+                        "chip '${chip.title}' fetch timed out after ${timeoutMs}ms",
+                    )
+                    return false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (throwable: Throwable) {
+                    reportException(throwable)
+                    return false
+                }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (chipLoadGeneration.get() != chipGen) return false
+
+            val preservedChips = homePage.value?.chips ?: previousHomePage.value?.chips ?: nextSections.chips
+            val filteredPage =
+                nextSections.copy(
+                    chips = preservedChips,
+                    sections =
+                        nextSections.sections.map { section ->
+                            section.copy(
+                                items =
+                                    filterAiContent(
+                                        section.items
+                                            .filterExplicit(hideExplicit)
+                                            .filterVideo(hideVideo)
+                                            .filterBlockedArtists(blockedArtistIds),
+                                        aiContentFilterPolicy,
+                                    ),
+                            )
+                        }.filter(HomePage.Section::hasVisibleContent),
+                )
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (chipLoadGeneration.get() != chipGen) return false
+
+            val (pageWithoutQuickPicks, selectedQuickPicks) = filteredPage.extractQuickPicks()
+            remoteQuickPicks.value = selectedQuickPicks?.takeIf { it.items.isNotEmpty() }
+            applyRemoteHomePage(
+                page = pageWithoutQuickPicks,
+                replaceCommunitySection = true,
+            )
+            selectedChip.value = chip
+            updateAllYtItems()
+            return true
         }
 
         private fun openRemoteItem(itemId: String) {
@@ -1249,21 +1556,71 @@ class HomeViewModel
         }
 
         private fun refresh() {
-            if (isRefreshing.value) return
-            viewModelScope.launch(Dispatchers.IO) {
-                isRefreshing.value = true
-                try {
-                    supervisorScope {
-                        launch { load() }
-                        launch { refreshQuickPicks() }
+            val now = System.currentTimeMillis()
+            val chipAtStart = selectedChip.value
+            if (isRefreshing.value && activeRefreshJob?.isActive == true && activeRefreshChip == chipAtStart) {
+                val elapsed = now - refreshStartedAtMs
+                if (elapsed < HOME_REFRESH_STUCK_THRESHOLD_MS) return
+                app.vibra.diagnostics.VibraHealthLogger.warn(
+                    "HOME",
+                    "refresh() was stuck for ${elapsed}ms; cancelling hung job and restarting",
+                )
+            }
+            activeRefreshJob?.cancel()
+            chipLoadJob?.cancel()
+            chipLoadJob = null
+            continuationPrefetchJob?.cancel()
+            continuationPrefetchJob = null
+
+            val myRefreshGen = refreshGeneration.incrementAndGet()
+            activeRefreshChip = chipAtStart
+            refreshStartedAtMs = now
+            feedExhausted = false
+            activeRefreshJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    isRefreshing.value = true
+                    try {
+                        networkStateMonitor.recheckNow("home_manual_refresh")
+                        // Run YTM Home (or active chip feed), Spotify Home (bounded timeout), and local Quick Picks
+                        // IN PARALLEL so a slow/unavailable Spotify never stalls YouTube Home refresh and an
+                        // active Podcast/mood chip never desyncs from homePage or previousHomePage.
+                        supervisorScope {
+                            if (chipAtStart != null) {
+                                val chipGen = chipLoadGeneration.incrementAndGet()
+                                launch {
+                                    fetchChipPage(
+                                        chip = chipAtStart,
+                                        chipGen = chipGen,
+                                        timeoutMs = HOME_MANUAL_REFRESH_TIMEOUT_MS,
+                                    )
+                                }
+                            } else {
+                                launch { load(forceRestart = true, allowUnvalidatedRetry = true) }
+                            }
+                            launch { spotifyHomeRepository.refreshAndAwait(force = true, timeoutMs = SPOTIFY_REFRESH_WAIT_TIMEOUT_MS) }
+                            launch { refreshQuickPicks() }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        reportException(e)
+                    } finally {
+                        if (refreshGeneration.get() == myRefreshGen) {
+                            isRefreshing.value = false
+                            activeRefreshChip = null
+                        }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    reportException(e)
-                } finally {
-                    isRefreshing.value = false
                 }
+        }
+
+        /**
+         * Background/reconnect silent revalidation that NEVER mutates [isRefreshing], preventing
+         * involuntary Pull-to-Refresh visual blur/fade animations in VibraHomeScreen.
+         */
+        private suspend fun revalidateSilently() {
+            supervisorScope {
+                launch { load(forceRestart = false, allowUnvalidatedRetry = false) }
+                launch { refreshQuickPicks() }
             }
         }
 
@@ -1366,23 +1723,61 @@ class HomeViewModel
                 }
             }
 
-            // Started offline: the feed never arrived. Load it again as soon as the connection is back.
+            // Auto-recovery on Offline -> Online transition (asymmetric debounce + deduplication gate).
+            // Never touches active playback or isRefreshing; revalidates silently when stale (>15m), cached, or previously failed.
             viewModelScope.launch(Dispatchers.IO) {
-                networkMonitor.isOnline
-                    .drop(1)
-                    .filter { it }
-                    .collect {
-                        val needsFeed = app.vibra.home.needsFreshFeed(homePage.value != null, _showingCachedHome.value)
-                        if (needsFeed || accountPlaylists.value == null) {
+                var wasOffline = networkStateMonitor.status.value.isOffline
+                networkStateMonitor.status.collect { currentStatus ->
+                    if (currentStatus.isOffline) {
+                        wasOffline = true
+                        return@collect
+                    }
+                    if (!wasOffline) return@collect
+                    wasOffline = false
+                    val shouldRefresh =
+                        app.vibra.home.HomeCacheSwrPolicy.shouldAutoRefreshOnReconnect(
+                            hasPage = homePage.value != null,
+                            showingCachedHome = _showingCachedHome.value,
+                            hasError = loadError.value != null,
+                            lastFreshLoadAtMs = lastFreshLoadAtMs,
+                        )
+                    if (shouldRefresh || accountPlaylists.value == null) {
+                        autoRefreshGate.runIfAllowed {
                             val cookie = context.dataStore.get(InnerTubeCookieKey, "")
-                            if (hasYouTubeLoginCookie(cookie)) {
-                                val refreshGeneration = beginAccountRefresh()
-                                launch { refreshAccountIdentity(refreshGeneration) }
-                                launch { refreshAccountPlaylistsInternal(refreshGeneration) }
+                            supervisorScope {
+                                if (hasYouTubeLoginCookie(cookie)) {
+                                    val refreshGeneration = beginAccountRefresh()
+                                    launch { refreshAccountIdentity(refreshGeneration) }
+                                    launch { refreshAccountPlaylistsInternal(refreshGeneration) }
+                                }
+                                if (shouldRefresh) {
+                                    loadError.value = null
+                                    launch { revalidateSilently() }
+                                }
                             }
-                            if (needsFeed) refresh()
                         }
                     }
+                }
+            }
+
+            // Silent revalidation after returning from background/Doze when Home is stale, cached, or errored.
+            viewModelScope.launch(Dispatchers.IO) {
+                networkStateMonitor.foregroundResumes.collect {
+                    if (!networkStateMonitor.isCurrentlyOnline()) return@collect
+                    val shouldRefresh =
+                        app.vibra.home.HomeCacheSwrPolicy.shouldAutoRefreshOnReconnect(
+                            hasPage = homePage.value != null,
+                            showingCachedHome = _showingCachedHome.value,
+                            hasError = loadError.value != null,
+                            lastFreshLoadAtMs = lastFreshLoadAtMs,
+                        )
+                    if (shouldRefresh) {
+                        autoRefreshGate.runIfAllowed {
+                            loadError.value = null
+                            revalidateSilently()
+                        }
+                    }
+                }
             }
 
             viewModelScope.launch(Dispatchers.IO) {
@@ -1402,29 +1797,45 @@ class HomeViewModel
                         try {
                             if (app.vibra.startup.StartupOptions.progressive) {
                                 val previous = activeHomeContext
+                                val previousCookie = activeHomeCookie
+                                val sameAccount = previousCookie == cookie
+                                val preserveOfflineHome =
+                                    previous != null &&
+                                        previous != key &&
+                                        sameAccount &&
+                                        !networkStateMonitor.isCurrentlyOnline() &&
+                                        homePage.value != null
                                 activeHomeContext = key
+                                activeHomeCookie = cookie
                                 YouTube.authState = auth
-                                if (previous != null && previous != key) {
-                                    chipLoadJob?.cancel()
-                                    paginationAwaitingFreshPage = false
-                                    clearAccountData()
-                                    homePage.value = null
-                                    remoteQuickPicks.value = null
-                                    similarRecommendations.value = null
-                                    updateCommunitySection(null)
-                                    selectedChip.value = null
-                                    previousHomePage.value = null
-                                    previousRemoteQuickPicks.value = null
-                                    previousCommunitySection.value = null
-                                    isInitialLoadComplete.value = false
-                                    _showingCachedHome.value = false
-                                    updateAllYtItems()
+                                if (preserveOfflineHome) {
+                                    app.vibra.diagnostics.VibraHealthLogger.info(
+                                        "HOME",
+                                        "contextKey changed offline for same account; preserving visible Home & disk cache",
+                                    )
+                                } else {
+                                    if (previous != null && previous != key) {
+                                        chipLoadJob?.cancel()
+                                        paginationAwaitingFreshPage = false
+                                        if (!sameAccount) clearAccountData()
+                                        homePage.value = null
+                                        remoteQuickPicks.value = null
+                                        similarRecommendations.value = null
+                                        updateCommunitySection(null)
+                                        selectedChip.value = null
+                                        previousHomePage.value = null
+                                        previousRemoteQuickPicks.value = null
+                                        previousCommunitySection.value = null
+                                        isInitialLoadComplete.value = false
+                                        _showingCachedHome.value = false
+                                        updateAllYtItems()
+                                    }
+                                    // The cache is optional: if it breaks, the real load below must still run.
+                                    app.vibra.home.optionalStep({ failure ->
+                                        reportException(failure)
+                                        _showingCachedHome.value = false
+                                    }) { restoreHome(key) }
                                 }
-                                // The cache is optional: if it breaks, the real load below must still run.
-                                app.vibra.home.optionalStep({ failure ->
-                                    reportException(failure)
-                                    _showingCachedHome.value = false
-                                }) { restoreHome(key) }
                             }
                             val isLoggedIn = hasYouTubeLoginCookie(cookie)
                             val shouldSynchronize =
@@ -1469,10 +1880,23 @@ class HomeViewModel
                             throw e
                         } catch (e: Exception) {
                             Timber.e(e, "Error processing cookie change")
-                            clearAccountData()
+                            if (!hasYouTubeLoginCookie(cookie)) {
+                                clearAccountData()
+                            }
                             if (app.vibra.startup.StartupOptions.progressive && !isInitialLoadComplete.value) load()
                         }
                     }
             }
+        }
+
+        private companion object {
+            const val HOME_REMOTE_TIMEOUT_MS: Long = 18_000L
+            const val HOME_MANUAL_REFRESH_TIMEOUT_MS: Long = 10_000L
+            const val HOME_REFRESH_STUCK_THRESHOLD_MS: Long = 15_000L
+            const val CONTINUATION_PAGE_TIMEOUT_MS: Long = 6_500L
+            const val CONTINUATION_RETRY_COOLDOWN_MS: Long = 1_500L
+            const val MAX_EMPTY_CONTINUATIONS: Int = 3
+            const val SPOTIFY_REFRESH_WAIT_TIMEOUT_MS: Long = 4_000L
+            const val EAGER_CONTINUATION_PAGES: Int = 3
         }
     }

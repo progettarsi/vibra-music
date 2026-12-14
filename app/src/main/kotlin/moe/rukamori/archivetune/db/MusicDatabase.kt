@@ -28,6 +28,9 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.db.entities.AlbumArtistMap
@@ -65,7 +68,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 46
+private const val CURRENT_VERSION = 47
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -143,6 +146,18 @@ internal val LYRICS_SYNC_OFFSET_MIGRATION_44_45: Migration = object : Migration(
 class MusicDatabase(
     private val delegate: InternalDatabase,
 ) : DatabaseDao by delegate.dao {
+    private val _isClosed = MutableStateFlow(false)
+
+    /**
+     * Emits `true` as soon as the process begins tearing down the database for a restore restart
+     * or after [close] has been invoked. Compose roots observe this to avoid opening new Room
+     * flows on a closed database before process exit.
+     */
+    val isClosedFlow: StateFlow<Boolean> = _isClosed.asStateFlow()
+
+    val isClosed: Boolean
+        get() = _isClosed.value
+
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper
 
@@ -161,6 +176,10 @@ class MusicDatabase(
     // Vibra: multi-source listening history deduplication & external top rankings (v46).
     val statsImport: app.vibra.stats.db.ListeningStatsImportDao
         get() = delegate.statsImportDao
+
+    // Vibra: global persistent metadata enrichment & hybrid album/track resolution cache (v47).
+    val metadataEnrichment: app.vibra.metadata.db.EnrichmentAndHybridDao
+        get() = delegate.metadataEnrichmentDao
 
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
@@ -190,7 +209,14 @@ class MusicDatabase(
         }
     }
 
-    fun close() = delegate.close()
+    fun markClosingForRestart() {
+        _isClosed.value = true
+    }
+
+    fun close() {
+        _isClosed.value = true
+        delegate.close()
+    }
 
     private suspend fun awaitExecutor(executor: Executor) {
         suspendCancellableCoroutine { cont ->
@@ -219,6 +245,9 @@ class MusicDatabase(
         app.vibra.algo.db.AlgoCandidate::class,
         app.vibra.dj.db.DjTrackProfileEntity::class,
         app.vibra.stats.db.ExternalTopStatEntity::class,
+        app.vibra.metadata.db.MetadataEnrichmentEntity::class,
+        app.vibra.metadata.db.HybridAlbumEntity::class,
+        app.vibra.metadata.db.HybridTrackResolutionEntity::class,
         SongEntity::class,
         ArtistEntity::class,
         AlbumEntity::class,
@@ -279,6 +308,7 @@ abstract class InternalDatabase : RoomDatabase() {
     abstract val djDao: app.vibra.dj.db.DjTrackProfileDao
     abstract val spotifySyncDao: app.vibra.spotify.db.SpotifySyncDao
     abstract val statsImportDao: app.vibra.stats.db.ListeningStatsImportDao
+    abstract val metadataEnrichmentDao: app.vibra.metadata.db.EnrichmentAndHybridDao
 
     companion object {
         const val DB_NAME = "song.db"
@@ -312,6 +342,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
                         LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                         app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
+                        app.vibra.metadata.db.METADATA_ENRICHMENT_AND_HYBRID_MIGRATION_46_47,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -409,6 +440,7 @@ abstract class InternalDatabase : RoomDatabase() {
                             app.vibra.spotify.db.SPOTIFY_BILATERAL_SYNC_MIGRATION_43_44,
                             LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                             app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
+                            app.vibra.metadata.db.METADATA_ENRICHMENT_AND_HYBRID_MIGRATION_46_47,
                             *universalMigrations,
                         )
                         .build()

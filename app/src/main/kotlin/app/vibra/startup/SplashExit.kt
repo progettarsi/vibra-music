@@ -27,7 +27,10 @@ object SplashExit {
                 .alpha(0f)
                 .setDuration(DURATION_MS)
                 .setInterpolator(emphasized)
-                .withEndAction { view.remove() }
+                // Removing the splash view from inside its animation end callback can invalidate
+                // the window hierarchy while Compose is still placing Lookahead children on the
+                // same frame (notably the player cover when opening Search immediately at launch).
+                .withEndAction { view.postOnAnimation { view.remove() } }
                 .start()
         }
     }

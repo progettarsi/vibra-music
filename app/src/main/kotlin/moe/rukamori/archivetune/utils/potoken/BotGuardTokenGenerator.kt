@@ -8,16 +8,26 @@
 package moe.rukamori.archivetune.utils.potoken
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.MainThread
 import androidx.collection.ArrayMap
+import java.net.SocketTimeoutException
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -25,10 +35,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiNetworkConfiguration
 import moe.rukamori.archivetune.playback.stream.PlaybackHttpClient
@@ -37,39 +45,17 @@ import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.time.Instant
-import java.time.temporal.ChronoUnit
-import java.util.Collections
-import java.util.LinkedHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Generates cryptographically valid PoTokens by running YouTube's BotGuard
  * challenge inside a headless [WebView].
  *
- * ## Lifecycle
- *
- * 1. [initialize] — called once from `Application.onCreate()` with the app context.
- * 2. [mintToken] — suspend function, called per video. Reuses the engine until
- *    it expires (~50 min) or the session changes.
- * 3. [onAppBackgrounded] — releases the WebView to free ~50 MB of memory.
- *
- * ## Optimizations
- *
- * - **Suspend API** — [mintToken] is a suspend function, never blocks the calling thread.
- * - **Lazy startup** — the WebView is created only for an actual token request,
- *   avoiding WebView initialization on the main thread during application startup.
- * - **Player token cache** — Caches per-video tokens (LRU, max 200) to avoid
- *   redundant mints when the same video is played multiple times.
- * - **Session token reuse** — The session token is minted once per engine and
- *   reused for all videos until the engine expires or the session changes.
- * - **Background cleanup** — [onAppBackgrounded] releases the WebView to free memory.
- *   The engine is recreated on the next [mintToken] call.
+ * Hardened against post-background WebView renderer freezes/deaths:
+ * - Strict timeouts (5.5s cold start / 4.5s warm / 4.5s per JS & HTTP step).
+ * - Automatic [WebViewClient.onRenderProcessGone] recovery (returns `true`, tears down dirty
+ *   WebView safely, and triggers failure cooldown so callers fall back immediately).
+ * - Failure cooldown (45s) prevents cascading stalls across consecutive track skips.
+ * - Guaranteed mutex & engine cleanup in `finally` / `NonCancellable` on timeout or cancellation.
  */
 object BotGuardTokenGenerator {
     private const val TAG = "BotGuardTokenGen"
@@ -80,105 +66,113 @@ object BotGuardTokenGenerator {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
     private const val JS_BRIDGE = "BotGuardBridge"
 
-    /** Timeout for first call (cold start: WebView boot + BotGuard bootstrap). */
-    private const val COLD_START_TIMEOUT_MS = 45_000L
+    /** Strict timeout for first call (cold start: WebView boot + BotGuard bootstrap). */
+    internal const val COLD_START_TIMEOUT_MS = BotGuardMintCoordinator.DEFAULT_COLD_START_TIMEOUT_MS
 
-    /** Timeout for subsequent calls (warm: just mint a token). */
-    private const val WARM_TIMEOUT_MS = 5_000L
+    /** Strict timeout for subsequent calls (warm: just mint a token). */
+    internal const val WARM_TIMEOUT_MS = BotGuardMintCoordinator.DEFAULT_WARM_TIMEOUT_MS
 
-    /** Maximum number of cached player tokens. */
-    private const val PLAYER_TOKEN_CACHE_SIZE = 200
+    /** Maximum time to wait for a single HTTP/JS bootstrap step inside the WebView. */
+    private const val STEP_TIMEOUT_MS = 4_500L
 
+    /** Cooldown applied after BotGuard timeout / renderProcessGone to prevent repeated stalls. */
+    internal const val FAILURE_COOLDOWN_MS = BotGuardMintCoordinator.DEFAULT_FAILURE_COOLDOWN_MS
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var playbackHttpClient: PlaybackHttpClient? = null
+
+    @Volatile
     private lateinit var botGuardHttp: BotGuardHttp
 
-    // ── state ────────────────────────────────────────────────────────
-    private var appContext: Context? = null
     @Volatile
-    private var permanentlyBroken = false
-
-    private val mutex = Mutex()
-    private var engine: BotGuardEngine? = null
-    private var engineSessionId: String? = null
-    private var engineNetwork: YoutubeiNetworkConfiguration? = null
-    private var engineCookie: String? = null
-    private var cachedSessionToken: String? = null
-    private var engineReady = false
-    private var engineGeneration = 0L
-
-    /**
-     * LRU cache for per-video player tokens.
-     * Key: videoId, Value: token string.
-     * Avoids redundant mints when the same video is played multiple times.
-     */
-    private val playerTokenCache: LinkedHashMap<String, String> =
-        object : LinkedHashMap<String, String>(0, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean = size > PLAYER_TOKEN_CACHE_SIZE
-        }
+    private var coordinator: BotGuardMintCoordinator<YoutubeiNetworkConfiguration>? = null
 
     // ── public API ───────────────────────────────────────────────────
 
     /** Call once from `Application.onCreate()`. */
     fun initialize(context: Context) {
-        appContext = context.applicationContext
-        botGuardHttp = BotGuardHttp(
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val httpClient =
             PlaybackHttpClient(
-                context.applicationContext,
+                appCtx,
                 OkHttpClient
                     .Builder()
-                    .callTimeout(20, TimeUnit.SECONDS)
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(4, TimeUnit.SECONDS)
+                    .writeTimeout(4, TimeUnit.SECONDS)
+                    .callTimeout(5, TimeUnit.SECONDS)
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build(),
-            ),
-            WV_USER_AGENT,
-        )
+            )
+        playbackHttpClient = httpClient
+        botGuardHttp = BotGuardHttp(httpClient, WV_USER_AGENT)
+        coordinator =
+            BotGuardMintCoordinator(
+                coldStartTimeoutMs = COLD_START_TIMEOUT_MS,
+                warmTimeoutMs = WARM_TIMEOUT_MS,
+                lockWaitTimeoutMs = BotGuardMintCoordinator.DEFAULT_LOCK_WAIT_TIMEOUT_MS,
+                failureCooldownMs = FAILURE_COOLDOWN_MS,
+                nowMs = SystemClock::elapsedRealtime,
+                currentSessionContext = {
+                    BotGuardSessionContext(
+                        network = playbackNetworkConfiguration(appCtx),
+                        cookie = YouTube.currentPlaybackAuthState().cookie,
+                    )
+                },
+                createEngine = {
+                    BotGuardEngine.create(appCtx) { deadEngine, didCrash ->
+                        coordinator?.let { activeCoordinator ->
+                            MainScope().launch(Dispatchers.IO) {
+                                activeCoordinator.onRenderProcessGone(deadEngine, didCrash)
+                            }
+                        }
+                    }
+                },
+                logWarn = { message -> Timber.tag(TAG).w(message) },
+                logDebug = { message -> Timber.tag(TAG).d(message) },
+            )
         Timber.tag(TAG).d("Initialized")
     }
+
+    /** True while BotGuard is temporarily bypassed after a recent timeout or renderer death. */
+    fun isInFailureCooldown(): Boolean = coordinator?.isInCooldown() == true
 
     /**
      * Mint a PoToken pair for the given [videoId] and [sessionId].
      *
-     * Returns `null` when:
-     * - [initialize] was never called
-     * - The system has no usable WebView
-     * - BotGuard bootstrap timed out
-     * - The WebView is permanently broken
-     *
-     * This is a **suspend function** — never blocks the calling thread.
-     * Call from a coroutine context (e.g. `Dispatchers.IO`).
+     * Returns `null` immediately when uninitialized, broken, in cooldown, or on timeout/error.
      */
     suspend fun mintToken(
         videoId: String,
         sessionId: String,
     ): PoTokenResult? {
-        val ctx =
-            appContext ?: run {
+        val activeCoordinator =
+            coordinator ?: run {
                 Timber.tag(TAG).w("initialize() not called")
                 return null
             }
-        if (permanentlyBroken) return null
-
-        return mutex.withLock {
-            mintTokenLocked(
-                ctx = ctx,
-                videoId = videoId,
-                sessionId = sessionId,
-            )
-        }
+        return activeCoordinator.mintOptional(
+            videoId = videoId,
+            sessionId = sessionId,
+        )
     }
 
     suspend fun mintRequiredToken(
         videoId: String,
         sessionId: String,
     ): PoTokenResult {
-        val ctx = appContext ?: throw PoTokenException("Token generator is not initialized")
-        if (permanentlyBroken) throw BrokenWebViewException("Token generation requires a usable system WebView")
-        require(videoId.isNotBlank() && sessionId.isNotBlank())
-        return withTimeoutOrNull(COLD_START_TIMEOUT_MS * 2L) {
-            mutex.withLock {
-                mintTokenOrThrowLocked(ctx, videoId, sessionId)
-            }
-        } ?: throw SocketTimeoutException("Timed out waiting for the playback token engine")
+        val activeCoordinator = coordinator ?: throw PoTokenException("Token generator is not initialized")
+        return activeCoordinator.mintRequired(
+            videoId = videoId,
+            sessionId = sessionId,
+        )
     }
 
     suspend fun mintToken(
@@ -187,263 +181,55 @@ object BotGuardTokenGenerator {
         maximumWaitMillis: Long,
     ): PoTokenResult? {
         if (maximumWaitMillis <= 0L) return null
-        val ctx =
-            appContext ?: run {
+        val activeCoordinator =
+            coordinator ?: run {
                 Timber.tag(TAG).w("initialize() not called")
                 return null
             }
-        if (permanentlyBroken) return null
-
-        val deadline = SystemClock.elapsedRealtime() + maximumWaitMillis
-        val acquired =
-            withTimeoutOrNull(maximumWaitMillis) {
-                mutex.lock()
-                true
-            } ?: false
-        if (!acquired) {
-            Timber.tag(TAG).w(
-                "Token generation exceeded ${maximumWaitMillis}ms while waiting for the engine",
-            )
-            return null
-        }
-
-        return try {
-            val remainingMillis = deadline - SystemClock.elapsedRealtime()
-            if (remainingMillis <= 0L) {
-                Timber.tag(TAG).w(
-                    "Token generation exceeded ${maximumWaitMillis}ms stream resolution budget",
-                )
-                null
-            } else {
-                mintTokenLocked(
-                    ctx = ctx,
-                    videoId = videoId,
-                    sessionId = sessionId,
-                    maximumOperationMillis = remainingMillis,
-                )
-            }
-        } finally {
-            mutex.unlock()
-        }
+        return activeCoordinator.mintOptional(
+            videoId = videoId,
+            sessionId = sessionId,
+            maximumWaitMillis = maximumWaitMillis,
+        )
     }
 
     /**
-     * Release the WebView to free memory (~50 MB).
-     * Call from `onTrimMemory(TRIM_MEMORY_UI_HIDDEN)` or similar.
-     * The engine is recreated on the next [mintToken] call.
+     * Release the WebView to free memory (~50 MB) and prevent frozen background renderer hangs.
      */
     suspend fun onAppBackgrounded() {
-        mutex.withLock {
-            if (engine != null) {
-                Timber.tag(TAG).d("Releasing engine (app backgrounded)")
-                destroyEngineLocked()
-            }
-        }
+        coordinator?.onAppBackgrounded()
     }
 
     /**
-     * Vibra: drops the cached player token for [videoId] so the next mint is fresh. Used
-     * when YouTube rejected a stream request made with that token.
+     * Called when the process returns to foreground after a prolonged background stay:
+     * evicts stale BotGuard OkHttp sockets and resets any potentially frozen WebView engine.
+     */
+    suspend fun onForegroundResume(elapsedBackgroundMs: Long) {
+        Timber.tag(TAG).w(
+            "Foreground resume after %dms — evicting BotGuard HTTP connections and resetting stale engine",
+            elapsedBackgroundMs,
+        )
+        runCatching { playbackHttpClient?.evictAll() }
+        coordinator?.onAppBackgrounded()
+    }
+
+    /**
+     * Vibra: drops the cached player token for [videoId] so the next mint is fresh.
      */
     suspend fun invalidateVideo(videoId: String) {
-        mutex.withLock { playerTokenCache.remove(videoId) }
+        coordinator?.invalidateVideo(videoId)
     }
 
     /**
-     * Invalidate all cached tokens.
-     * Call when the user logs out or auth state changes.
+     * Invalidate all cached tokens and clear failure cooldown (e.g. account/network change).
      */
     suspend fun invalidateAll() {
-        mutex.withLock {
-            playerTokenCache.clear()
-            destroyEngineLocked()
-        }
+        runCatching { playbackHttpClient?.evictAll() }
+        coordinator?.invalidateAll()
     }
 
     suspend fun discardMinter(generation: Long) {
-        mutex.withLock {
-            if (engine == null || engineGeneration != generation) return@withLock
-            Timber.tag(TAG).w("Discarding token generator %d after YouTube rejected its playback tokens", generation)
-            playerTokenCache.clear()
-            destroyEngineLocked()
-        }
-    }
-
-    // ── internal ─────────────────────────────────────────────────────
-
-    private suspend fun ensureEngineReady(
-        ctx: Context,
-        sessionId: String,
-    ) {
-        getOrCreateEngine(
-            ctx = ctx,
-            sessionId = sessionId,
-        )
-    }
-
-    private suspend fun mintTokenInternalLocked(
-        ctx: Context,
-        videoId: String,
-        sessionId: String,
-    ): PoTokenResult {
-        val (eng, sessionTok) =
-            getOrCreateEngineLocked(
-                ctx = ctx,
-                sessionId = sessionId,
-            )
-        val playerTok = eng.mint(videoId)
-        if (!isEngineReadyForSession(sessionId)) {
-            throw ConnectException("Playback network or account changed during token generation")
-        }
-        return PoTokenResult(
-            playerToken = playerTok,
-            sessionToken = sessionTok,
-            minterGeneration = engineGeneration,
-        )
-    }
-
-    private suspend fun mintTokenLocked(
-        ctx: Context,
-        videoId: String,
-        sessionId: String,
-        maximumOperationMillis: Long? = null,
-    ): PoTokenResult? =
-        try {
-            mintTokenOrThrowLocked(ctx, videoId, sessionId, maximumOperationMillis)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            Timber.tag(TAG).e(failure, "Token generation failed")
-            null
-        }
-
-    private suspend fun mintTokenOrThrowLocked(
-        ctx: Context,
-        videoId: String,
-        sessionId: String,
-        maximumOperationMillis: Long? = null,
-    ): PoTokenResult {
-        if (permanentlyBroken) throw BrokenWebViewException("Token generation requires a usable system WebView")
-        if (isEngineReadyForSession(sessionId)) {
-            val cachedPlayer = playerTokenCache[videoId]
-            val sessionToken = cachedSessionToken
-            if (cachedPlayer != null && sessionToken != null) {
-                Timber.tag(TAG).d("Cache hit for $videoId")
-                return PoTokenResult(
-                    playerToken = cachedPlayer,
-                    sessionToken = sessionToken,
-                    minterGeneration = engineGeneration,
-                )
-            }
-        }
-
-        val defaultTimeout =
-            if (isEngineReadyForSession(sessionId)) {
-                WARM_TIMEOUT_MS
-            } else {
-                COLD_START_TIMEOUT_MS
-            }
-        val timeout =
-            maximumOperationMillis?.let { minOf(defaultTimeout, it) }
-                ?: defaultTimeout
-        return try {
-            withTimeoutOrNull(timeout) {
-                mintTokenInternalLocked(
-                    ctx = ctx,
-                    videoId = videoId,
-                    sessionId = sessionId,
-                ).also { result ->
-                    playerTokenCache[videoId] = result.playerToken
-                }
-            } ?: throw SocketTimeoutException("Playback token generation timed out after ${timeout}ms")
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            resetEngineAfterInterruptedMint()
-            if (failure is BrokenWebViewException) permanentlyBroken = true
-            throw failure
-        }
-    }
-
-    private suspend fun resetEngineAfterInterruptedMint() {
-        withContext(NonCancellable) {
-            destroyEngineLocked()
-        }
-    }
-
-    private suspend fun getOrCreateEngine(
-        ctx: Context,
-        sessionId: String,
-    ): Pair<BotGuardEngine, String> =
-        mutex.withLock {
-            getOrCreateEngineLocked(
-                ctx = ctx,
-                sessionId = sessionId,
-            )
-        }
-
-    private suspend fun getOrCreateEngineLocked(
-        ctx: Context,
-        sessionId: String,
-    ): Pair<BotGuardEngine, String> {
-        val needsNew = !isEngineReadyForSession(sessionId)
-        if (needsNew) {
-            withContext(Dispatchers.Main) {
-                engine?.close()
-            }
-            engine = null
-            engineSessionId = null
-            engineNetwork = null
-            engineCookie = null
-            cachedSessionToken = null
-            engineReady = false
-            playerTokenCache.clear()
-
-            val network = playbackNetworkConfiguration(ctx)
-            val cookie = YouTube.currentPlaybackAuthState().cookie
-            val newEngine = BotGuardEngine.create(ctx)
-            val newSessionToken =
-                try {
-                    newEngine.mint(sessionId)
-                } catch (error: Throwable) {
-                    withContext(NonCancellable + Dispatchers.Main) {
-                        newEngine.close()
-                    }
-                    throw error
-                }
-            engine = newEngine
-            engineSessionId = sessionId
-            engineNetwork = network
-            engineCookie = cookie
-            cachedSessionToken = newSessionToken
-            engineReady = true
-            engineGeneration += 1
-        }
-
-        return Pair(
-            requireNotNull(engine),
-            requireNotNull(cachedSessionToken),
-        )
-    }
-
-    private fun isEngineReadyForSession(sessionId: String): Boolean =
-        engineReady &&
-            engineSessionId == sessionId &&
-            engineNetwork == appContext?.let(::playbackNetworkConfiguration) &&
-            engineCookie == YouTube.currentPlaybackAuthState().cookie &&
-            cachedSessionToken != null &&
-            engine?.isExpired == false
-
-    private suspend fun destroyEngineLocked() {
-        withContext(Dispatchers.Main) {
-            engine?.close()
-        }
-        engine = null
-        engineSessionId = null
-        engineNetwork = null
-        engineCookie = null
-        cachedSessionToken = null
-        engineReady = false
+        coordinator?.discardMinter(generation)
     }
 
     // ── WebView wrapper ──────────────────────────────────────────────
@@ -451,7 +237,7 @@ object BotGuardTokenGenerator {
     private class BotGuardEngine private constructor(
         private val webView: WebView,
         private val readySignal: CancellableContinuation<BotGuardEngine>,
-    ) {
+    ) : BotGuardEngineHandle {
         private val scope = MainScope()
         private val closed = AtomicBoolean(false)
         private val terminalErrorSignaled = AtomicBoolean(false)
@@ -460,9 +246,14 @@ object BotGuardTokenGenerator {
             Collections.synchronizedMap(
                 ArrayMap<String, CancellableContinuation<String>>(),
             )
-        private lateinit var expiry: Instant
+        private var expiry: Instant? = null
 
-        val isExpired: Boolean get() = closed.get() || !Instant.now().isBefore(expiry)
+        override val isExpired: Boolean
+            get() {
+                if (closed.get()) return true
+                val exp = expiry ?: return false
+                return !Instant.now().isBefore(exp)
+            }
 
         fun startBootstrap() {
             scope.launch(exceptionHandler) {
@@ -473,6 +264,7 @@ object BotGuardTokenGenerator {
                             .bufferedReader()
                             .use { it.readText() }
                     }
+                if (closed.get()) return@launch
                 val patched = html.replaceFirst("</script>", "\n$JS_BRIDGE.onPageLoaded()</script>")
                 webView.loadDataWithBaseURL(
                     "https://www.youtube.com",
@@ -490,16 +282,18 @@ object BotGuardTokenGenerator {
                 Timber.tag(TAG).d("Page loaded — requesting page-bound attestation challenge")
                 requestBotGuard(CHALLENGE_PAGE_URL) { body ->
                     val page = withContext(Dispatchers.Default) { parsePageChallenge(body) }
-                    val interpreterUrl = page.challenge
-                        .getJSONObject("interpreterUrl")
-                        .getString("privateDoNotAccessOrElseTrustedResourceUrlWrappedValue")
-                        .let { if (it.startsWith("//")) "https:$it" else it }
+                    val interpreterUrl =
+                        page.challenge
+                            .getJSONObject("interpreterUrl")
+                            .getString("privateDoNotAccessOrElseTrustedResourceUrlWrappedValue")
+                            .let { if (it.startsWith("//")) "https:$it" else it }
                     requestBotGuard(interpreterUrl) { interpreter ->
                         if (interpreter.isBlank()) throw PoTokenException("Empty BotGuard interpreter")
                         page.challenge.put(
                             "interpreterJavascript",
                             JSONObject().put("privateDoNotAccessOrElseSafeScriptWrappedValue", interpreter),
                         )
+                        if (closed.get()) return@requestBotGuard
                         webView.evaluateJavascript(
                             """
                             try {
@@ -509,9 +303,9 @@ object BotGuardTokenGenerator {
                                     this.webPoSignalOutput = r.webPoSignalOutput;
                                     $JS_BRIDGE.onBotGuardReady(r.botguardResponse);
                                 }, function(e) {
-                                    $JS_BRIDGE.onFatalError(e + "\n" + e.stack);
+                                    $JS_BRIDGE.onFatalError(e + "\n" + (e && e.stack ? e.stack : ''));
                                 });
-                            } catch(e) { $JS_BRIDGE.onFatalError(e + "\n" + e.stack); }
+                            } catch(e) { $JS_BRIDGE.onFatalError(e + "\n" + (e && e.stack ? e.stack : '')); }
                             """.trimIndent(),
                             null,
                         )
@@ -529,6 +323,7 @@ object BotGuardTokenGenerator {
                         val (tokenU8, lifetimeSec) = parseIntegrityToken(body)
                         expiry = Instant.now().plusSeconds(lifetimeSec).minus(10, ChronoUnit.MINUTES)
 
+                        if (closed.get()) return@requestBotGuard
                         webView.evaluateJavascript(
                             """
                             try {
@@ -536,9 +331,9 @@ object BotGuardTokenGenerator {
                                 createPoTokenMinter(webPoSignalOutput, integrityToken).then(function() {
                                     $JS_BRIDGE.onMinterReady();
                                 }).catch(function(e) {
-                                    $JS_BRIDGE.onFatalError(e + "\n" + (e.stack || ''));
+                                    $JS_BRIDGE.onFatalError(e + "\n" + (e && e.stack ? e.stack : ''));
                                 });
-                            } catch(e) { $JS_BRIDGE.onFatalError(e + "\n" + e.stack); }
+                            } catch(e) { $JS_BRIDGE.onFatalError(e + "\n" + (e && e.stack ? e.stack : '')); }
                             """.trimIndent(),
                             null,
                         )
@@ -561,36 +356,39 @@ object BotGuardTokenGenerator {
         @JavascriptInterface
         fun onFatalError(error: String) {
             dispatchBridgeCallback {
-                Timber.tag(TAG).e("Fatal JS error: $error")
+                Timber.tag(TAG).w("Fatal JS error: %s", error.take(160))
                 signalError(classifyJsError(error))
             }
         }
 
-        suspend fun mint(identifier: String): String =
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { cont ->
-                    pendingMints[identifier] = cont
-                    cont.invokeOnCancellation {
-                        synchronized(pendingMints) {
-                            if (pendingMints[identifier] === cont) {
-                                pendingMints.remove(identifier)
+        override suspend fun mint(identifier: String): String =
+            withTimeout(STEP_TIMEOUT_MS) {
+                withContext(Dispatchers.Main) {
+                    if (closed.get()) throw PoTokenException("BotGuard engine closed")
+                    suspendCancellableCoroutine { cont ->
+                        pendingMints[identifier] = cont
+                        cont.invokeOnCancellation {
+                            synchronized(pendingMints) {
+                                if (pendingMints[identifier] === cont) {
+                                    pendingMints.remove(identifier)
+                                }
                             }
                         }
+                        val u8Arg = stringToJsUint8Array(identifier)
+                        val quotedIdentifier = JSONObject.quote(identifier)
+                        webView.evaluateJavascript(
+                            """
+                            try {
+                                obtainPoToken($u8Arg).then(function(u8) {
+                                    $JS_BRIDGE.onMintOk($quotedIdentifier, u8.join(","));
+                                }).catch(function(e) {
+                                    $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + (e && e.stack ? e.stack : ''));
+                                });
+                            } catch(e) { $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + (e && e.stack ? e.stack : '')); }
+                            """.trimIndent(),
+                            null,
+                        )
                     }
-                    val u8Arg = stringToJsUint8Array(identifier)
-                    val quotedIdentifier = org.json.JSONObject.quote(identifier)
-                    webView.evaluateJavascript(
-                        """
-                        try {
-                            obtainPoToken($u8Arg).then(function(u8) {
-                                $JS_BRIDGE.onMintOk($quotedIdentifier, u8.join(","));
-                            }).catch(function(e) {
-                                $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + (e.stack || ''));
-                            });
-                        } catch(e) { $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + e.stack); }
-                        """.trimIndent(),
-                        null,
-                    )
                 }
             }
 
@@ -605,7 +403,7 @@ object BotGuardTokenGenerator {
                 pendingMints
                     .remove(identifier)
                     ?.let { continuation ->
-                        continuation.resume(base64)
+                        if (continuation.isActive) continuation.resume(base64)
                     }
             }
         }
@@ -616,11 +414,11 @@ object BotGuardTokenGenerator {
             error: String,
         ) {
             dispatchBridgeCallback {
-                Timber.tag(TAG).e("Mint failed (idLen=%d): %s", identifier.length, error)
+                Timber.tag(TAG).w("Mint failed (idLen=%d): %s", identifier.length, error.take(160))
                 pendingMints
                     .remove(identifier)
                     ?.let { continuation ->
-                        continuation.resumeWithException(classifyJsError(error))
+                        if (continuation.isActive) continuation.resumeWithException(classifyJsError(error))
                     }
             }
         }
@@ -636,20 +434,20 @@ object BotGuardTokenGenerator {
         }
 
         @MainThread
-        private fun signalError(error: Throwable) {
+        fun signalError(error: Throwable) {
             if (!terminalErrorSignaled.compareAndSet(false, true)) return
-            close()
+            closeOnMainThread(error)
             resumeReadyWithException(error)
         }
 
         private fun resumeReady(engine: BotGuardEngine) {
             if (!readyCompleted.compareAndSet(false, true)) return
-            readySignal.resume(engine)
+            if (readySignal.isActive) readySignal.resume(engine)
         }
 
         private fun resumeReadyWithException(error: Throwable) {
             if (!readyCompleted.compareAndSet(false, true)) return
-            readySignal.resumeWithException(error)
+            if (readySignal.isActive) readySignal.resumeWithException(error)
         }
 
         private fun requestBotGuard(
@@ -658,12 +456,28 @@ object BotGuardTokenGenerator {
             onSuccess: suspend (String) -> Unit,
         ) {
             scope.launch(exceptionHandler) {
-                onSuccess(botGuardHttp.fetch(url, jsonBody))
+                val response =
+                    try {
+                        withTimeout(STEP_TIMEOUT_MS) {
+                            botGuardHttp.fetch(url, jsonBody)
+                        }
+                    } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                        throw SocketTimeoutException("BotGuard HTTP step timed out after ${STEP_TIMEOUT_MS}ms")
+                    }
+                if (!closed.get()) {
+                    onSuccess(response)
+                }
+            }
+        }
+
+        override suspend fun close() {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                closeOnMainThread(PoTokenException("BotGuard engine closed"))
             }
         }
 
         @MainThread
-        fun close() {
+        fun closeOnMainThread(reason: Throwable = PoTokenException("BotGuard engine closed")) {
             if (!closed.compareAndSet(false, true)) return
             scope.cancel()
             val continuations =
@@ -673,19 +487,27 @@ object BotGuardTokenGenerator {
                     }
                 }
             continuations.forEach { continuation ->
-                continuation.resumeWithException(PoTokenException("BotGuard engine closed"))
+                if (continuation.isActive) {
+                    continuation.resumeWithException(reason)
+                }
             }
-            webView.clearHistory()
-            webView.clearCache(true)
-            webView.loadUrl("about:blank")
-            webView.onPause()
-            webView.removeAllViews()
-            webView.destroy()
+            // Safe teardown: after onRenderProcessGone some WebView methods may throw if called directly.
+            runCatching { webView.stopLoading() }
+            runCatching { webView.removeJavascriptInterface(JS_BRIDGE) }
+            runCatching { webView.clearHistory() }
+            runCatching { webView.clearCache(true) }
+            runCatching { webView.loadUrl("about:blank") }
+            runCatching { webView.onPause() }
+            runCatching { webView.removeAllViews() }
+            runCatching { webView.destroy() }
         }
 
         companion object {
-            suspend fun create(context: Context): BotGuardEngine {
-                return withContext(Dispatchers.Main) {
+            suspend fun create(
+                context: Context,
+                onRenderProcessGoneCallback: (BotGuardEngine, Boolean) -> Unit,
+            ): BotGuardEngine =
+                withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { cont ->
                         lateinit var engine: BotGuardEngine
                         val wv =
@@ -707,23 +529,25 @@ object BotGuardTokenGenerator {
                                     object : WebViewClient() {
                                         override fun onRenderProcessGone(
                                             view: WebView,
-                                            detail: android.webkit.RenderProcessGoneDetail,
+                                            detail: RenderProcessGoneDetail,
                                         ): Boolean {
-                                            Timber.tag(TAG).w("WebView renderer gone (crashed=${detail.didCrash()})")
-                                            engine.signalError(PoTokenException("WebView renderer process gone"))
+                                            val crashed = detail.didCrash()
+                                            Timber.tag(TAG).w("renderProcessGone (didCrash=%s) — destroying WebView", crashed)
+                                            engine.signalError(BotGuardRenderProcessGoneException(crashed))
+                                            onRenderProcessGoneCallback(engine, crashed)
                                             return true
                                         }
                                     }
                             }
                         engine = BotGuardEngine(wv, cont)
                         cont.invokeOnCancellation {
-                            wv.post(engine::close)
+                            // Use mainHandler (not wv.post) so teardown always runs even on detached/dead WebViews.
+                            mainHandler.post { engine.closeOnMainThread() }
                         }
                         wv.addJavascriptInterface(engine, JS_BRIDGE)
                         engine.startBootstrap()
                     }
                 }
-            }
         }
     }
 }

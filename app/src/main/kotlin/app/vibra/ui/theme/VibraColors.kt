@@ -112,6 +112,11 @@ object VibraTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalVibraColors.current
+
+    val shapes: VibraShapeScheme
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalVibraShapes.current
 }
 
 /**

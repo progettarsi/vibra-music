@@ -165,6 +165,17 @@ class DualDeckStateMachine {
         }
     }
 
+    /**
+     * Atomically swaps active deck ownership in place while staying in [DualDeckPhase.IDLE_SINGLE].
+     * Used by zero-stop pre-buffered quality hot-swap once the standby deck is buffered and aligned
+     * to the live playback position.
+     */
+    fun swapActiveDeckInPlace(): Boolean {
+        if (phase != DualDeckPhase.IDLE_SINGLE) return false
+        activeDeckIndex = 1 - activeDeckIndex
+        return true
+    }
+
     fun onPause(): DualDeckAction =
         when (phase) {
             DualDeckPhase.IDLE_SINGLE, DualDeckPhase.ARMED_STANDBY -> DualDeckAction.None

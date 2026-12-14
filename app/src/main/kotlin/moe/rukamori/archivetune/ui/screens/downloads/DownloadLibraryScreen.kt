@@ -687,7 +687,11 @@ private fun DownloadSections(
                     onPause = pauseAction,
                     onResume = resumeAction,
                     onRemove = removeAction,
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).animateItem(),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                 )
             }
             items(
@@ -726,7 +730,11 @@ private fun DownloadSections(
                     isExpanded = isExpanded,
                     onExpandToggle = toggleExpand,
                     onRemoveChild = if (inProgress) onRemoveEntry else onRequestRemoveEntry,
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).animateItem(),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                 )
             }
             item(

@@ -6,9 +6,7 @@
 package app.vibra.ui.motion
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
  * Whether *ambient* motion may run: the continuous, purely decorative animations that tick
@@ -19,12 +17,11 @@ import moe.rukamori.archivetune.LocalAnimationsDisabled
  * Responses to the user (presses, page transitions, the player opening) are not ambient and
  * keep running. The battery saver (PowerSaveController, Normal level) turns ambient motion
  * off; its Max level and the system's "remove animations" turn every animation off
- * (LocalAnimationsDisabled), which also stops ambient motion.
+ * ([rememberReducedMotion]), which also stops ambient motion.
  */
 val LocalAmbientMotion = compositionLocalOf { true }
 
 /** True when ambient motion may run (see [LocalAmbientMotion]). */
 val ambientMotionAllowed: Boolean
     @Composable
-    @ReadOnlyComposable
-    get() = LocalAmbientMotion.current && !LocalAnimationsDisabled.current
+    get() = LocalAmbientMotion.current && !rememberReducedMotion()

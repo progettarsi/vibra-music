@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.innertube.pages
 
 import moe.rukamori.archivetune.innertube.models.Album
 import moe.rukamori.archivetune.innertube.models.AlbumItem
+import moe.rukamori.archivetune.innertube.models.AlbumReleaseType
 import moe.rukamori.archivetune.innertube.models.Artist
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.BrowseEndpoint
@@ -34,6 +35,7 @@ data class HomePage(
     val chips: List<Chip>?,
     val sections: List<Section>,
     val continuation: String? = null,
+    val isAnonymousFallback: Boolean = false,
 ) {
     data class Chip(
         val title: String,
@@ -216,7 +218,7 @@ data class HomePage(
                         FeaturedCard(
                             id = id,
                             title = title,
-                            subtitle = subtitle.runs?.joinToString(separator = "") { it.text }?.takeIf(String::isNotBlank),
+                            subtitle = sanitizeSubtitleRuns(subtitle.runs),
                             thumbnail = thumbnail.musicThumbnailRenderer?.getThumbnailUrl(),
                             endpoint = endpoint,
                             playEndpoint = playEndpoint,
@@ -319,6 +321,7 @@ data class HomePage(
 
                     renderer.isAlbum -> {
                         val thumbnail = renderer.thumbnailRenderer.musicThumbnailRenderer?.getBestThumbnail() ?: return null
+                        val parsedAlbumMeta = parseAlbumSubtitleRuns(renderer.subtitle?.runs)
                         AlbumItem(
                             browseId = renderer.navigationEndpoint.browseEndpoint?.browseId ?: return null,
                             playlistId =
@@ -333,17 +336,12 @@ data class HomePage(
                                 renderer.title.runs
                                     ?.firstOrNull()
                                     ?.text ?: return null,
-                            artists =
-                                renderer.subtitle?.runs?.oddElements()?.drop(1)?.map {
-                                    Artist(
-                                        name = it.text,
-                                        id = it.navigationEndpoint?.browseEndpoint?.browseId,
-                                    )
-                                },
-                            year = null,
+                            artists = parsedAlbumMeta.artists,
+                            year = parsedAlbumMeta.year,
                             thumbnail = thumbnail.normalizedUrl,
                             thumbnailWidth = thumbnail.width,
                             thumbnailHeight = thumbnail.height,
+                            releaseType = parsedAlbumMeta.releaseType,
                             explicit =
                                 renderer.subtitleBadges?.find {
                                     it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
@@ -353,6 +351,7 @@ data class HomePage(
 
                     renderer.isPlaylist -> {
                         val thumbnail = renderer.thumbnailRenderer.musicThumbnailRenderer?.getBestThumbnail() ?: return null
+                        val parsedPlaylistMeta = parsePlaylistSubtitleRuns(renderer.subtitle?.runs)
                         PlaylistItem(
                             id =
                                 renderer.navigationEndpoint.browseEndpoint
@@ -362,16 +361,8 @@ data class HomePage(
                                 renderer.title.runs
                                     ?.firstOrNull()
                                     ?.text ?: return null,
-                            author =
-                                Artist(
-                                    name =
-                                        renderer.subtitle
-                                            ?.runs
-                                            ?.lastOrNull()
-                                            ?.text ?: return null,
-                                    id = null,
-                                ),
-                            songCountText = null,
+                            author = parsedPlaylistMeta.author,
+                            songCountText = parsedPlaylistMeta.songCountText,
                             thumbnail = thumbnail.normalizedUrl,
                             thumbnailWidth = thumbnail.width,
                             thumbnailHeight = thumbnail.height,
@@ -472,12 +463,23 @@ data class HomePage(
             private fun List<moe.rukamori.archivetune.innertube.models.Run>.toPodcastArtist(): Artist? {
                 val show = firstOrNull { it.navigationEndpoint?.browseEndpoint?.isPodcastShowEndpoint == true }
                 if (show != null) return Artist(name = show.text, id = show.navigationEndpoint?.browseEndpoint?.browseId)
-                return firstNotNullOfOrNull { run ->
-                    run.navigationEndpoint
-                        ?.browseEndpoint
-                        ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
-                        ?.let { Artist(name = run.text, id = it.browseId) }
-                }
+                val linked =
+                    firstNotNullOfOrNull { run ->
+                        run.navigationEndpoint
+                            ?.browseEndpoint
+                            ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
+                            ?.let { Artist(name = run.text, id = it.browseId) }
+                    }
+                if (linked != null) return linked
+                return filter { run ->
+                    val text = run.text.trim()
+                    run.isPodcastMetadataText() &&
+                        text.any(Char::isLetter) &&
+                        text.parseTime() == null &&
+                        !text.equals("Episode", ignoreCase = true) &&
+                        !text.equals("Podcast", ignoreCase = true) &&
+                        !text.equals("Episodio", ignoreCase = true)
+                }.lastOrNull()?.let { run -> Artist(name = run.text.trim(), id = null) }
             }
 
             private fun List<moe.rukamori.archivetune.innertube.models.Run>.toPodcastAuthor(): Artist? =
@@ -501,6 +503,145 @@ data class HomePage(
                 val card: FeaturedCard,
                 val items: List<SongItem>,
             )
+
+            internal data class ParsedAlbumSubtitle(
+                val artists: List<Artist>?,
+                val year: Int?,
+                val releaseType: AlbumReleaseType,
+            )
+
+            internal data class ParsedPlaylistSubtitle(
+                val author: Artist?,
+                val songCountText: String?,
+            )
+
+            internal fun parseAlbumSubtitleRuns(
+                runs: List<moe.rukamori.archivetune.innertube.models.Run>?,
+            ): ParsedAlbumSubtitle {
+                val contentRuns = runs.orEmpty().filterNot { isSeparatorToken(it.text) }
+                if (contentRuns.isEmpty()) {
+                    return ParsedAlbumSubtitle(artists = null, year = null, releaseType = AlbumReleaseType.ALBUM)
+                }
+                var releaseType = AlbumReleaseType.ALBUM
+                var year: Int? = null
+                val artists = mutableListOf<Artist>()
+                for (run in contentRuns) {
+                    val trimmed = run.text.trim()
+                    val parsedType = parseAlbumReleaseTypeToken(trimmed)
+                    val parsedYear = trimmed.toIntOrNull()?.takeIf { it in 1900..2100 }
+                    when {
+                        parsedType != null && run.navigationEndpoint == null -> releaseType = parsedType
+                        parsedYear != null && year == null && run.navigationEndpoint == null -> year = parsedYear
+                        isRawYouTubeMetricToken(trimmed) -> Unit
+                        else ->
+                            artists +=
+                                Artist(
+                                    name = trimmed,
+                                    id = run.navigationEndpoint?.browseEndpoint?.browseId,
+                                )
+                    }
+                }
+                return ParsedAlbumSubtitle(
+                    artists = artists.takeIf { it.isNotEmpty() },
+                    year = year,
+                    releaseType = releaseType,
+                )
+            }
+
+            internal fun parsePlaylistSubtitleRuns(
+                runs: List<moe.rukamori.archivetune.innertube.models.Run>?,
+            ): ParsedPlaylistSubtitle {
+                val contentRuns = runs.orEmpty().filterNot { isSeparatorToken(it.text) }
+                if (contentRuns.isEmpty()) {
+                    return ParsedPlaylistSubtitle(author = null, songCountText = null)
+                }
+                val songCountText = contentRuns.firstOrNull { isTrackCountToken(it.text.trim()) }?.text?.trim()
+                val authorRun =
+                    contentRuns.firstOrNull { run ->
+                        val browse = run.navigationEndpoint?.browseEndpoint
+                        browse != null && (browse.isArtistEndpoint || browse.browseId.startsWith("UC"))
+                    }
+                        ?: contentRuns.firstOrNull { run ->
+                            val trimmed = run.text.trim()
+                            !isRawYouTubeMetricToken(trimmed) &&
+                                !isTrackCountToken(trimmed) &&
+                                !isGenericPlaylistLabel(trimmed)
+                        }
+                return ParsedPlaylistSubtitle(
+                    author =
+                        authorRun?.let {
+                            Artist(
+                                name = it.text.trim(),
+                                id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                            )
+                        },
+                    songCountText = songCountText,
+                )
+            }
+
+            fun sanitizeSubtitleRuns(runs: List<moe.rukamori.archivetune.innertube.models.Run>?): String? {
+                val cleaned =
+                    runs
+                        .orEmpty()
+                        .map { it.text.trim() }
+                        .filterNot { token ->
+                            isSeparatorToken(token) ||
+                                isRawYouTubeMetricToken(token) ||
+                                isGenericPlaylistLabel(token)
+                        }
+                return cleaned.takeIf { it.isNotEmpty() }?.joinToString(separator = " · ")
+            }
+
+            fun sanitizeSubtitleText(raw: String?): String? {
+                if (raw.isNullOrBlank()) return null
+                val parts =
+                    raw
+                        .split('•', '·')
+                        .map { it.trim() }
+                        .filter { token ->
+                            token.isNotBlank() &&
+                                !isSeparatorToken(token) &&
+                                !isRawYouTubeMetricToken(token) &&
+                                !isGenericPlaylistLabel(token)
+                        }
+                return parts.takeIf { it.isNotEmpty() }?.joinToString(separator = " · ")
+            }
+
+            fun isRawYouTubeMetricToken(text: String): Boolean =
+                RAW_METRIC_REGEX.matches(text.trim())
+
+            private fun isTrackCountToken(text: String): Boolean =
+                TRACK_COUNT_REGEX.matches(text.trim())
+
+            private fun isSeparatorToken(text: String): Boolean {
+                val trimmed = text.trim()
+                return trimmed.isEmpty() || trimmed.none(Char::isLetterOrDigit)
+            }
+
+            private fun isGenericPlaylistLabel(text: String): Boolean =
+                text.trim().lowercase(java.util.Locale.ROOT) in GENERIC_PLAYLIST_LABELS
+
+            private fun parseAlbumReleaseTypeToken(text: String): AlbumReleaseType? =
+                when (text.trim().lowercase(java.util.Locale.ROOT)) {
+                    "album" -> AlbumReleaseType.ALBUM
+                    "single", "singles", "singolo", "singoli" -> AlbumReleaseType.SINGLE
+                    "ep", "eps" -> AlbumReleaseType.EP
+                    else -> null
+                }
+
+            private val RAW_METRIC_REGEX =
+                Regex(
+                    """^[\d.,]+\s*(?:[kmb]|mila|mln|mld|mil|mio|mrd)?\s*(?:di\s+)?(?:views?|plays?|visualizzazioni?|riproduzioni?|ascolti?|subscribers?|iscritti|listeners?|ascoltatori|monthly\s+listeners?|ascoltatori\s+mensili)$""",
+                    RegexOption.IGNORE_CASE,
+                )
+
+            private val TRACK_COUNT_REGEX =
+                Regex(
+                    """^[\d.,]+\+?\s*(?:songs?|tracks?|brani?|brano|titoli?|videos?|episod(?:es?|i))$""",
+                    RegexOption.IGNORE_CASE,
+                )
+
+            private val GENERIC_PLAYLIST_LABELS = setOf("playlist", "playlists")
         }
     }
 

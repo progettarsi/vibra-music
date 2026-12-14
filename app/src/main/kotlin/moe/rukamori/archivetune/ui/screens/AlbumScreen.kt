@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
@@ -69,10 +70,12 @@ import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
 import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.mediaDetailDownloadHeroAction
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
+import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.LocalSyncUtils
 import moe.rukamori.archivetune.R
@@ -87,10 +90,16 @@ import moe.rukamori.archivetune.ui.menu.AlbumMenu
 import moe.rukamori.archivetune.ui.menu.SelectionSongMenu
 import moe.rukamori.archivetune.ui.menu.SongMenu
 import moe.rukamori.archivetune.ui.menu.YouTubeAlbumMenu
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
+import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
+import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
+import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.viewmodels.AlbumUiState
 import moe.rukamori.archivetune.viewmodels.AlbumViewModel
@@ -102,8 +111,11 @@ fun AlbumScreen(
     @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
+    val context = LocalContext.current
     val menuState = LocalMenuState.current
     val libraryActions = LocalSyncUtils.current.libraryActions
+    val downloadUtil = LocalDownloadUtil.current
+    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current ?: return
 
     val retry = remember(viewModel) { viewModel::retry }
@@ -115,6 +127,8 @@ fun AlbumScreen(
     val otherVersions by viewModel.otherVersions.collectAsStateWithLifecycle()
     val albumLogo by viewModel.albumLogo.collectAsStateWithLifecycle()
     val albumMotion by viewModel.albumMotion.collectAsStateWithLifecycle()
+    val enrichedCoverUrl by viewModel.enrichedCoverUrl.collectAsStateWithLifecycle()
+    val isHybridAlbum = viewModel.isHybridAlbum
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
     val wrappedSongs =
@@ -139,12 +153,26 @@ fun AlbumScreen(
     val currentAlbum = albumWithSongs
     val hasSongs = currentAlbum?.songs?.isNotEmpty() == true
     val loadedAlbum = currentAlbum?.takeIf { hasSongs }
-    val isLoading = !hasSongs && (uiState == AlbumUiState.Loading || uiState == AlbumUiState.Success)
-    val showHero = loadedAlbum != null || (isLoading && openingPreview != null)
+    val rawIsLoading = !hasSongs && (uiState == AlbumUiState.Loading || uiState == AlbumUiState.Success)
+    val isLoading = app.vibra.ui.state.rememberSkeletonVisible(rawIsLoading)
+    val showHero = loadedAlbum != null || (rawIsLoading && openingPreview != null)
 
     val title = loadedAlbum?.album?.title ?: openingPreview?.title.orEmpty()
-    val artworkUrl = if (loadedAlbum != null) loadedAlbum.album.thumbnailUrl else openingPreview?.thumbnailUrl
-    val isBookmarked = loadedAlbum?.album?.bookmarkedAt != null
+    val rawArtworkUrl = if (loadedAlbum != null) loadedAlbum.album.thumbnailUrl else openingPreview?.thumbnailUrl
+    val artworkUrl =
+        enrichedCoverUrl?.takeIf { it.isNotBlank() }
+            ?: app.vibra.ui.components.rememberEnrichedArtworkUrl(
+                entityKey = app.vibra.metadata.MetadataNormalization.albumEntityKey(viewModel.albumId),
+                fallbackUrl = rawArtworkUrl,
+                lookupAlias =
+                    loadedAlbum?.let {
+                        app.vibra.metadata.MetadataNormalization.albumLookupAlias(
+                            it.artists.firstOrNull()?.name.orEmpty(),
+                            it.album.title,
+                        )
+                    },
+            )
+    val isBookmarked = !isHybridAlbum && loadedAlbum?.album?.bookmarkedAt != null
 
     val albumWord = stringResource(R.string.vibra_detail_album)
     val songsCountLabel =
@@ -158,15 +186,19 @@ fun AlbumScreen(
             remember(album.artists, album.album.year, albumWord, songsCountLabel) {
                 buildAnnotatedString {
                     album.artists.fastForEachIndexed { index, artist ->
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                tag = artist.id,
-                                styles = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.None)),
-                            ) {
-                                navController.navigateToArtist(artist.id)
-                            },
-                        ) {
+                        if (artist.id.startsWith("hybrid_artist:")) {
                             append(artist.name)
+                        } else {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = artist.id,
+                                    styles = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.None)),
+                                ) {
+                                    navController.navigateToArtist(artist.id)
+                                },
+                            ) {
+                                append(artist.name)
+                            }
                         }
                         if (index != album.artists.lastIndex) {
                             append(", ")
@@ -189,51 +221,85 @@ fun AlbumScreen(
     val totalDurationSec = remember(wrappedSongs) { wrappedSongs.sumOf { it.item.song.duration.toLong() } }
     val footerSummary = rememberDetailSummaryText(songCount = wrappedSongs.size, totalDurationSeconds = totalDurationSec)
 
-    val saveLabel = stringResource(if (isBookmarked) R.string.vibra_detail_saved else R.string.save)
+    val albumSongIds = remember(loadedAlbum) { loadedAlbum?.songs?.map { it.id }.orEmpty() }
+    val downloadState =
+        remember(albumSongIds, downloads) {
+            headerDownloadState(songIds = albumSongIds, downloads = downloads)
+        }
+    val saveLabel = stringResource(R.string.save)
+    // Guardrail: hybrid albums are playable & cached, but cannot be saved as AlbumEntity or bulk-downloaded yet.
     val trailingAction =
-        loadedAlbum?.let { album ->
-            MediaDetailHeroAction(
-                label = saveLabel,
-                icon = if (isBookmarked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                onClick = {
-                    if (isBookmarked) {
-                        menuState.showDialog {
-                            DefaultDialog(
-                                onDismiss = menuState::dismissDialog,
-                                title = { Text(text = stringResource(R.string.remove_from_library)) },
-                                buttons = {
-                                    VibraDialogButton(
-                                        onClick = menuState::dismissDialog,
-                                        shapes = ButtonDefaults.shapes(),
-                                    ) {
-                                        Text(text = stringResource(android.R.string.cancel))
+        if (isHybridAlbum) {
+            null
+        } else {
+            loadedAlbum?.let { album ->
+                if (!isBookmarked) {
+                    MediaDetailHeroAction(
+                        label = saveLabel,
+                        icon = VibraIcons.Heart,
+                        onClick = { libraryActions.toggleAlbum(album.album) },
+                    )
+                } else {
+                    mediaDetailDownloadHeroAction(
+                        downloadState = downloadState,
+                        onClick = {
+                            when (downloadState) {
+                                HeaderDownloadState.Completed -> {
+                                    menuState.showDialog {
+                                        DefaultDialog(
+                                            onDismiss = menuState::dismissDialog,
+                                            title = { Text(text = stringResource(R.string.remove_download)) },
+                                            buttons = {
+                                                VibraDialogButton(
+                                                    onClick = menuState::dismissDialog,
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) {
+                                                    Text(text = stringResource(android.R.string.cancel))
+                                                }
+                                                VibraDialogButton(
+                                                    primary = true,
+                                                    destructive = true,
+                                                    onClick = {
+                                                        menuState.dismissDialog()
+                                                        sendRemoveDownloads(context = context, songIds = albumSongIds)
+                                                    },
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) {
+                                                    Text(text = stringResource(R.string.remove_download))
+                                                }
+                                            },
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.remove_download_section_confirm),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                            )
+                                        }
                                     }
-                                    VibraDialogButton(
-                                        primary = true,
-                                        destructive = true,
-                                        onClick = {
-                                            menuState.dismissDialog()
-                                            libraryActions.toggleAlbum(album.album)
-                                        },
-                                        shapes = ButtonDefaults.shapes(),
-                                    ) {
-                                        Text(text = stringResource(R.string.remove_from_library))
-                                    }
-                                },
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.remove_from_library_confirm, album.album.title),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
+                                }
+
+                                is HeaderDownloadState.Partial -> {
+                                    sendRemoveDownloads(
+                                        context = context,
+                                        songIds = albumSongIds,
+                                        downloads = downloads,
+                                    )
+                                }
+
+                                HeaderDownloadState.None -> {
+                                    sendAddMissingDownloads(
+                                        context = context,
+                                        songs = album.songs.map { HeaderDownloadItem(id = it.id, title = it.song.title) },
+                                        downloads = downloads,
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        libraryActions.toggleAlbum(album.album)
-                    }
-                },
-            )
+                        },
+                    )
+                }
+            }
         }
 
+    val visibleSongs = remember(wrappedSongs) { wrappedSongs.map { it.item } }
     val selectedCount = wrappedSongs.count { it.isSelected }
     val topBarMode =
         if (selection) {
@@ -275,31 +341,57 @@ fun AlbumScreen(
         annotatedSubtitle = annotatedSubtitle,
         fallbackIcon = R.drawable.album,
         onPlay =
-            loadedAlbum?.let { album ->
-                { playerConnection.playQueue(LocalAlbumRadio(album)) }
+            loadedAlbum?.takeIf { visibleSongs.isNotEmpty() }?.let { album ->
+                {
+                    if (isHybridAlbum) {
+                        playerConnection.playQueue(
+                            moe.rukamori.archivetune.playback.queues.ListQueue(
+                                title = album.album.title,
+                                items = visibleSongs.map { it.toMediaItem() },
+                                startIndex = 0,
+                            ),
+                        )
+                    } else {
+                        playerConnection.playQueue(LocalAlbumRadio(album.copy(songs = visibleSongs)))
+                    }
+                }
             },
         onShuffle =
-            loadedAlbum?.let { album ->
+            loadedAlbum?.takeIf { visibleSongs.isNotEmpty() }?.let { album ->
                 {
-                    playerConnection.playQueue(
-                        LocalAlbumRadio(album.copy(songs = album.songs.shuffled())),
-                    )
+                    if (isHybridAlbum) {
+                        playerConnection.playQueue(
+                            moe.rukamori.archivetune.playback.queues.ListQueue(
+                                title = album.album.title,
+                                items = visibleSongs.shuffled().map { it.toMediaItem() },
+                                startIndex = 0,
+                            ),
+                        )
+                    } else {
+                        playerConnection.playQueue(
+                            LocalAlbumRadio(album.copy(songs = visibleSongs.shuffled())),
+                        )
+                    }
                 }
             },
         trailingHeroAction = trailingAction,
         onMoreClick =
-            loadedAlbum?.let { album ->
-                {
-                    menuState.show {
-                        AlbumMenu(
-                            originalAlbum = Album(album.album, album.artists),
-                            navController = navController,
-                            onDismiss = menuState::dismiss,
-                            onSelectSongs = {
-                                wrappedSongs.forEach { it.isSelected = false }
-                                selection = true
-                            },
-                        )
+            if (isHybridAlbum) {
+                null
+            } else {
+                loadedAlbum?.let { album ->
+                    {
+                        menuState.show {
+                            AlbumMenu(
+                                originalAlbum = Album(album.album, album.artists),
+                                navController = navController,
+                                onDismiss = menuState::dismiss,
+                                onSelectSongs = {
+                                    wrappedSongs.forEach { it.isSelected = false }
+                                    selection = true
+                                },
+                            )
+                        }
                     }
                 }
             },
@@ -308,98 +400,62 @@ fun AlbumScreen(
         showHero = showHero,
     ) {
         if (hasSongs && loadedAlbum != null) {
-            if (wrappedSongs.size <= UnifiedGlassTracklistThreshold) {
-                item(key = "album_tracklist_card") {
-                    VibraTracklistGlassCard {
-                        wrappedSongs.forEachIndexed { index, songWrapper ->
-                            val song = songWrapper.item
-                            VibraDetailTrackRowContent(
-                                title = song.song.title,
-                                subtitle = song.artists.joinToString { it.name },
-                                leading = DetailTrackLeading.Number(song.song.trackNumber ?: (index + 1)),
-                                songId = song.id,
-                                durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
-                                isExplicit = song.song.explicit,
-                                isActive = song.id == mediaMetadata?.id,
-                                isPlaying = isPlaying,
-                                isSelectionMode = selection,
-                                isSelected = songWrapper.isSelected && selection,
-                                onClick = {
-                                    if (!selection) {
-                                        if (song.id == mediaMetadata?.id) {
-                                            playerConnection.player.togglePlayPause()
-                                        } else {
-                                            playerConnection.playQueue(
-                                                LocalAlbumRadio(loadedAlbum, startIndex = index),
-                                            )
-                                        }
-                                    } else {
-                                        songWrapper.isSelected = !songWrapper.isSelected
-                                    }
-                                },
-                                onLongClick = {
-                                    if (selection) {
-                                        songWrapper.isSelected = !songWrapper.isSelected
-                                    } else {
-                                        menuState.show {
-                                            SongMenu(
-                                                originalSong = song,
-                                                navController = navController,
-                                                onDismiss = menuState::dismiss,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
-                vibraGlassItems(
-                    items = wrappedSongs,
-                    key = { _, songWrapper -> songWrapper.item.id },
-                ) { index, songWrapper, position ->
-                    val song = songWrapper.item
-                    VibraDetailTrackRow(
-                        title = song.song.title,
-                        subtitle = song.artists.joinToString { it.name },
-                        leading = DetailTrackLeading.Number(song.song.trackNumber ?: (index + 1)),
-                        position = position,
-                        songId = song.id,
-                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
-                        isExplicit = song.song.explicit,
-                        isActive = song.id == mediaMetadata?.id,
-                        isPlaying = isPlaying,
-                        isSelectionMode = selection,
-                        isSelected = songWrapper.isSelected && selection,
-                        onClick = {
-                            if (!selection) {
-                                if (song.id == mediaMetadata?.id) {
-                                    playerConnection.player.togglePlayPause()
+            vibraGlassItems(
+                items = wrappedSongs,
+                key = { _, songWrapper -> songWrapper.item.id },
+            ) { index, songWrapper, position ->
+                val song = songWrapper.item
+                VibraDetailTrackRow(
+                    title = song.song.title,
+                    subtitle = song.artists.joinToString { it.name },
+                    leading = DetailTrackLeading.Number(song.song.trackNumber ?: (index + 1)),
+                    position = position,
+                    songId = song.id,
+                    durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
+                    isExplicit = song.song.explicit,
+                    isActive = song.id == mediaMetadata?.id,
+                    isPlaying = isPlaying,
+                    isSelectionMode = selection,
+                    isSelected = songWrapper.isSelected && selection,
+                    onClick = {
+                        if (!selection) {
+                            if (song.id == mediaMetadata?.id) {
+                                playerConnection.togglePlayPause()
+                            } else if (visibleSongs.isNotEmpty()) {
+                                if (isHybridAlbum) {
+                                    playerConnection.playQueue(
+                                        moe.rukamori.archivetune.playback.queues.ListQueue(
+                                            title = loadedAlbum.album.title,
+                                            items = visibleSongs.map { it.toMediaItem() },
+                                            startIndex = index,
+                                        ),
+                                    )
                                 } else {
                                     playerConnection.playQueue(
-                                        LocalAlbumRadio(loadedAlbum, startIndex = index),
-                                    )
-                                }
-                            } else {
-                                songWrapper.isSelected = !songWrapper.isSelected
-                            }
-                        },
-                        onLongClick = {
-                            if (selection) {
-                                songWrapper.isSelected = !songWrapper.isSelected
-                            } else {
-                                menuState.show {
-                                    SongMenu(
-                                        originalSong = song,
-                                        navController = navController,
-                                        onDismiss = menuState::dismiss,
+                                        LocalAlbumRadio(loadedAlbum.copy(songs = visibleSongs), startIndex = index),
                                     )
                                 }
                             }
-                        },
-                    )
-                }
+                        } else {
+                            songWrapper.isSelected = !songWrapper.isSelected
+                        }
+                    },
+                    onLongClick = {
+                        if (isHybridAlbum) {
+                            // Guardrail: prevent opening SongMenu actions that persist unresolved hybridtrk: IDs.
+                        } else if (selection) {
+                            songWrapper.isSelected = !songWrapper.isSelected
+                        } else {
+                            menuState.show {
+                                SongMenu(
+                                    originalSong = song,
+                                    navController = navController,
+                                    onDismiss = menuState::dismiss,
+                                )
+                            }
+                        }
+                    },
+                )
             }
 
             if (footerSummary.isNotBlank()) {
@@ -454,11 +510,13 @@ fun AlbumScreen(
                 AlbumUiState.Loading,
                 AlbumUiState.Success,
                 -> {
-                    item(key = "album_skeleton") {
-                        VibraMediaDetailSkeleton(
-                            isAlbum = true,
-                            showHeroPlaceholder = openingPreview == null,
-                        )
+                    if (isLoading) {
+                        item(key = "album_skeleton") {
+                            VibraMediaDetailSkeleton(
+                                isAlbum = true,
+                                showHeroPlaceholder = openingPreview == null,
+                            )
+                        }
                     }
                 }
 

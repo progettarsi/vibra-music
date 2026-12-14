@@ -80,7 +80,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.motion.rememberReducedMotion
 
 /**
  * Pure-Kotlin kinematics for the 4-phase AutoDJ two-disc transition ("Cinematic Squircle Fold" +
@@ -227,15 +227,10 @@ object AutoDjTransitionKinematics {
         smootherstep(((morphProgress - 0.42f) / 0.30f).coerceIn(0f, 1f))
 
     /**
-     * Subtle frosted 1.25 dp specular rim highlight around the folding squircle and spinning MD3
-     * discs. Stays strictly `0` at full-screen rest (`m <= 0.015`) so no border ever appears on
-     * the normal player.
+     * AutoDJ surfaces stay strictly borderless (no perimeter stroke or rim highlight during fold,
+     * spin, or expand) so the floating MD3 discs sit cleanly over the blurred atmospheric stage.
      */
-    fun computeRimHighlightAlpha(morphProgress: Float): Float {
-        val m = morphProgress.coerceIn(0f, 1f)
-        if (m <= 0.015f) return 0f
-        return smootherstep(((m - 0.015f) / 0.14f).coerceIn(0f, 1f))
-    }
+    fun computeRimHighlightAlpha(morphProgress: Float): Float = 0f
 
     fun computeSpinAngleA(
         progress: Float,
@@ -664,7 +659,7 @@ internal fun rememberAutoDjVisualController(
     transitionFlow: StateFlow<AutoDjVisualTransition>,
 ): AutoDjVisualController {
     val controller = remember { AutoDjVisualController() }
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
 
     LaunchedEffect(transitionFlow, animationsDisabled) {
         val clock = AutoDjProgressClock()
@@ -1097,7 +1092,6 @@ internal fun AutoDjTransitionOverlay(
             screenCorners.bottomRight,
         ).coerceAtLeast(0f)
     val minDetachedCornerPx = with(density) { 28.dp.toPx() }
-    val rimStrokeWidthPx = with(density) { 2.5.dp.toPx() }
     val activeFloatAmp =
         if (motionAllowed) {
             with(density) { (7.5.dp.toPx() / slotWidthPx).coerceIn(0.01f, 0.035f) }
@@ -1267,7 +1261,6 @@ internal fun AutoDjTransitionOverlay(
             slotHeightPx = slotHeightPx,
             deviceCornerPx = deviceCornerPx,
             minDetachedCornerPx = minDetachedCornerPx,
-            rimStrokeWidthPx = rimStrokeWidthPx,
             backdropBaker = backdropBaker,
             accent = outgoingAccent,
             morph = morphA,
@@ -1288,7 +1281,6 @@ internal fun AutoDjTransitionOverlay(
             slotHeightPx = slotHeightPx,
             deviceCornerPx = deviceCornerPx,
             minDetachedCornerPx = minDetachedCornerPx,
-            rimStrokeWidthPx = rimStrokeWidthPx,
             backdropBaker = backdropBaker,
             accent = incomingAccent,
             morph = morphB,
@@ -1311,7 +1303,6 @@ private fun AutoDjDeckSurface(
     slotHeightPx: Float,
     deviceCornerPx: Float,
     minDetachedCornerPx: Float,
-    rimStrokeWidthPx: Float,
     backdropBaker: BackdropBaker,
     accent: ArtworkAccent,
     morph: Morph,
@@ -1362,33 +1353,14 @@ private fun AutoDjDeckSurface(
                     clip = shouldClip
                 },
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val rimStroke = Stroke(width = rimStrokeWidthPx)
-                        onDrawWithContent {
-                            drawContent()
-                            val disc = discProvider()
-                            morphShapeCache.drawRimHighlight(
-                                scope = this,
-                                morphProgress = disc.morphProgress,
-                                rimAlpha = disc.rimHighlightAlpha,
-                                stroke = rimStroke,
-                            )
-                        }
-                    },
-        ) {
-            AutoDjFullBleedScene(
-                url = url,
-                coverSlot = coverSlot,
-                titleY = titleY,
-                backdropBaker = backdropBaker,
-                accent = accent,
-                morphProgress = { discProvider().morphProgress },
-            )
-        }
+        AutoDjFullBleedScene(
+            url = url,
+            coverSlot = coverSlot,
+            titleY = titleY,
+            backdropBaker = backdropBaker,
+            accent = accent,
+            morphProgress = { discProvider().morphProgress },
+        )
     }
 }
 

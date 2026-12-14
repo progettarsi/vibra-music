@@ -64,6 +64,13 @@ internal class PlaybackHttpClient(
     private val clientsByIpv6 = mutableMapOf<Boolean?, OkHttpClient>()
 
     @Synchronized
+    fun evictAll() {
+        clientsByIpv6.values.forEach { it.connectionPool.evictAll() }
+        clientsByIpv6.clear()
+        configuration = null
+    }
+
+    @Synchronized
     override fun newCall(request: Request): Call {
         val current = playbackNetworkConfiguration(context)
         val requestedIpv6 = request.url.queryParameter("ip")

@@ -44,4 +44,22 @@ class HomeFeedExposureTest {
         assertTrue(policy.accept(listOf("track"), 250).isEmpty())
         assertEquals(setOf("track"), policy.accept(listOf("track"), 300))
     }
+
+    @Test fun acceptInSessionDeduplicatesWithinSessionAndResetSessionClearsOnRefresh() {
+        val policy = HomeFeedExposure(cooldownMs = 14L * 24 * 60 * 60 * 1_000)
+        policy.restore(mapOf("song:seen_yesterday" to 100L))
+        policy.reserve(listOf("song:page1"))
+
+        // Seen yesterday in 14-day history is STILL accepted in continuations if not yet in active session
+        assertEquals(
+            setOf("song:seen_yesterday", "song:new"),
+            policy.acceptInSession(listOf("song:page1", "song:seen_yesterday", "song:new")),
+        )
+        // Duplicate within the same session is rejected
+        assertTrue(policy.acceptInSession(listOf("song:seen_yesterday", "song:new")).isEmpty())
+
+        // Refresh calls resetSession(): items become eligible again for the new session
+        policy.resetSession()
+        assertEquals(setOf("song:page1", "song:new"), policy.acceptInSession(listOf("song:page1", "song:new")))
+    }
 }

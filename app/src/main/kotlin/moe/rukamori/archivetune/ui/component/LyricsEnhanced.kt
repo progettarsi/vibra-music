@@ -23,29 +23,31 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -55,8 +57,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,8 +69,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.invisibleToUser
@@ -75,6 +87,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,7 +97,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
+import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalVibraBlurStack
+import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.ProvideVibraBlurStack
+import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.artworkAccent
+import app.vibra.ui.components.rememberQuantizedEdgeBlur
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.lyrics.LyricsEntrance
 import app.vibra.ui.lyrics.LyricsCardContent
 import app.vibra.ui.lyrics.LyricsExportDialog
@@ -95,6 +116,7 @@ import app.vibra.ui.lyrics.VibraLyricsSkeleton
 import app.vibra.ui.lyrics.rememberLyricsEntrance
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.theme.VibraDimens
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -123,6 +145,10 @@ import moe.rukamori.archivetune.viewmodels.LyricsRenderViewModel
 
 private const val LRC_LEAD_MS = 300L
 private const val MIN_KARAOKE_SYLLABLE_DURATION_MS = 1
+private val LyricsTopFadeExtra = 44.dp
+private val LyricsBottomFadeHeight = 148.dp
+private val LyricsBottomBlurHeight = 148.dp
+private val LyricsPlainBottomContentPadding = 128.dp
 
 @Composable
 fun LyricsEnhanced(
@@ -137,6 +163,9 @@ fun LyricsEnhanced(
     lyricsRenderViewModel: LyricsRenderViewModel = hiltViewModel(),
     paneActive: Boolean = true,
     openProgress: () -> Float = { 1f },
+    topInset: Dp = 0.dp,
+    horizontalPadding: Dp = VibraDimens.Gutter,
+    onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val player = playerConnection.player
@@ -363,103 +392,315 @@ fun LyricsEnhanced(
     val hasLyrics = lyricsView is LyricsView.Plain || lyricsView is LyricsView.Synced
     val entrance = rememberLyricsEntrance(mediaMetadata?.id, paneActive, loading, hasLyrics)
     val animationsDisabled = LocalAnimationsDisabled.current
-    val viewEnter = Liquid.effects<Float>(LiquidSpeed.Slow)
-    val viewExit = Liquid.effects<Float>(LiquidSpeed.Fast)
+    val viewEnter = Liquid.lyricsEffects<Float>(LiquidSpeed.Slow)
+    val viewExit = Liquid.lyricsEffects<Float>(LiquidSpeed.Fast)
 
-    Column(modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f).fillMaxWidth().then(lyricsListModifier)) {
-            AnimatedContent(
-                targetState = lyricsView,
-                transitionSpec = {
-                    // Vibra: the skeleton and the first visible verses own this handoff.
-                    val transition =
-                        if (initialState == LyricsView.Loading || animationsDisabled) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else {
-                            fadeIn(viewEnter) togetherWith fadeOut(viewExit)
-                        }
-                    transition using null
-                },
-                contentKey = { view -> view.key },
-                contentAlignment = Alignment.Center,
-                label = "lyricsView",
-                modifier = Modifier.fillMaxSize(),
-            ) { view ->
-                when (view) {
-                    LyricsView.Loading -> Unit
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topFadeEnd = topInset + LyricsTopFadeExtra
+    val topZeroEnd = if (topInset > 0.dp) maxOf(statusTop + 14.dp, 18.dp) else 14.dp
+    val topEdgeFractionState = remember { mutableFloatStateOf(0f) }
+    val bottomEdgeFractionState = remember { mutableFloatStateOf(0f) }
+    val latestOnTopEdgeChange by rememberUpdatedState(onTopEdgeFractionChange)
 
-                    LyricsView.Missing -> LyricsMissing(textColor = textColor)
+    LaunchedEffect(hasLyrics) {
+        if (!hasLyrics) {
+            topEdgeFractionState.floatValue = 0f
+            bottomEdgeFractionState.floatValue = 0f
+        }
+    }
+    LaunchedEffect(topEdgeFractionState) {
+        snapshotFlow { topEdgeFractionState.floatValue }.collect { latestOnTopEdgeChange(it) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnTopEdgeChange(0f) }
+    }
 
-                    is LyricsView.Plain -> {
-                        val isCurrent = view.session == lyricsSessionKey
-                        PlainLyricsView(
-                            lines = view.lyrics,
-                            listState = plainLyricsListState,
-                            selectedIndices = if (isCurrent) selectedIndices else emptySet(),
-                            textColor = textColor,
-                            textStyle = normalTextStyle,
-                            onLineClicked = { index ->
-                                if (isCurrent && selecting) toggleVerse(index)
-                            },
-                            onLinePressed = { index ->
-                                if (isCurrent) toggleVerse(index)
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            entrance = entrance.takeIf { view.key == lyricsView.key },
-                        )
+    val lyricsSharedBlur = rememberVibraSharedBlurLayer("PlayerLyrics")
+    val blurStack = LocalVibraBlurStack.current
+    val overlayEdgeAlpha = { ((openProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f) }
+    val onEdgeFractionsUpdate: (Float, Float) -> Unit =
+        remember {
+            { top, bottom ->
+                topEdgeFractionState.floatValue = top
+                bottomEdgeFractionState.floatValue = bottom
+            }
+        }
+
+    // Root Box (never Column): entering/exiting share selection mode overlays LyricsSelectionBar
+    // over the bottom of the lyrics with ZERO viewport resize, ZERO top-edge shift, ZERO scroll jump.
+    Box(modifier.fillMaxSize()) {
+        // Outer edge-dissolve fades ONLY the sharp drawn copy while the inner vibraSharedBlurSource
+        // records 100% full-opacity lyrics into lyricsSharedBlur for top/bottom VibraEdgeFade & overlay buttons.
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .then(lyricsListModifier)
+                    .graphicsLayer {
+                        val needsFade =
+                            topEdgeFractionState.floatValue > 0.005f || bottomEdgeFractionState.floatValue > 0.005f
+                        compositingStrategy =
+                            if (needsFade) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                     }
+                    .drawWithCache {
+                        val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f)
+                        val zeroStop = (topZeroEnd.toPx() / topEndPx).coerceIn(0.08f, 0.50f)
+                        val midStop = ((topZeroEnd + 20.dp).toPx() / topEndPx).coerceIn(zeroStop + 0.04f, 0.70f)
+                        val lowerStop = ((topZeroEnd + 42.dp).toPx() / topEndPx).coerceIn(midStop + 0.04f, 0.85f)
+                        val softStop = ((topZeroEnd + 68.dp).toPx() / topEndPx).coerceIn(lowerStop + 0.04f, 0.96f)
+                        val topFadeSize = Size(size.width, topEndPx)
+                        val fullTopFadeBrush =
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                zeroStop to Color.Transparent,
+                                midStop to Color.White.copy(alpha = 0.12f),
+                                lowerStop to Color.White.copy(alpha = 0.42f),
+                                softStop to Color.White.copy(alpha = 0.78f),
+                                1.00f to Color.White,
+                                startY = 0f,
+                                endY = topEndPx,
+                            )
+                        var lastTopAlpha = Float.NaN
+                        var cachedRampTopBrush: Brush? = null
 
-                    is LyricsView.Synced -> {
-                        val isCurrent = view.session == lyricsSessionKey
-                        CompositionLocalProvider(LocalLayoutDirection provides view.direction) {
-                            key(view.session, view.lyrics) {
-                                VibraLyricsList(
-                                    lyrics = view.lyrics,
-                                    currentPosition = playbackSyncPosition,
-                                    selectedIndices = if (isCurrent) selectedIndices else emptySet(),
-                                    onLineClicked = { index, line ->
-                                        when {
-                                            !isCurrent -> false
-                                            selecting -> {
-                                                if (line.lineText().isNotBlank()) toggleVerse(index)
-                                                false
-                                            }
-                                            lyricsClick && line.start > 0 -> {
-                                                player.seekTo(line.start.toLong())
-                                                true
-                                            }
-                                            else -> false
+                        val bottomFadePx = minOf(LyricsBottomFadeHeight.toPx(), size.height * 0.48f).coerceAtLeast(1f)
+                        val bottomStartY = (size.height - bottomFadePx).coerceAtLeast(0f)
+                        val bottomTopLeft = Offset(0f, bottomStartY)
+                        val bottomFadeSize = Size(size.width, size.height - bottomStartY)
+                        val fullBottomFadeBrush =
+                            Brush.verticalGradient(
+                                0.00f to Color.White,
+                                0.22f to Color.White.copy(alpha = 0.90f),
+                                0.44f to Color.White.copy(alpha = 0.62f),
+                                0.62f to Color.White.copy(alpha = 0.30f),
+                                0.76f to Color.White.copy(alpha = 0.09f),
+                                0.86f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                                startY = bottomStartY,
+                                endY = size.height,
+                            )
+                        var lastBottomAlpha = Float.NaN
+                        var cachedRampBottomBrush: Brush? = null
+
+                        onDrawWithContent {
+                            drawContent()
+                            val topAlpha = topEdgeFractionState.floatValue
+                            if (topAlpha > 0.005f) {
+                                val topBrush =
+                                    if (topAlpha >= 0.999f) {
+                                        fullTopFadeBrush
+                                    } else if (cachedRampTopBrush != null && topAlpha == lastTopAlpha) {
+                                        cachedRampTopBrush!!
+                                    } else {
+                                        Brush.verticalGradient(
+                                            0.00f to Color.White.copy(alpha = 1f - topAlpha),
+                                            zeroStop to Color.White.copy(alpha = 1f - topAlpha),
+                                            midStop to Color.White.copy(alpha = 1f - topAlpha * 0.88f),
+                                            lowerStop to Color.White.copy(alpha = 1f - topAlpha * 0.58f),
+                                            softStop to Color.White.copy(alpha = 1f - topAlpha * 0.22f),
+                                            1.00f to Color.White,
+                                            startY = 0f,
+                                            endY = topEndPx,
+                                        ).also {
+                                            lastTopAlpha = topAlpha
+                                            cachedRampTopBrush = it
                                         }
-                                    },
-                                    onLinePressed = { index, line ->
-                                        if (isCurrent && line.lineText().isNotBlank()) toggleVerse(index)
-                                    },
-                                    textColor = textColor,
-                                    textStyle = normalTextStyle,
-                                    accompanimentStyle = accompanimentTextStyle,
-                                    showTranslation = showTranslations,
-                                    modifier = Modifier.fillMaxSize(),
-                                    entrance = entrance.takeIf { view.key == lyricsView.key },
-                                    openProgress = openProgress,
+                                    }
+                                drawRect(
+                                    brush = topBrush,
+                                    topLeft = Offset.Zero,
+                                    size = topFadeSize,
+                                    blendMode = BlendMode.DstIn,
                                 )
+                            }
+                            val bottomAlpha = bottomEdgeFractionState.floatValue
+                            if (bottomAlpha > 0.005f) {
+                                val bottomBrush =
+                                    if (bottomAlpha >= 0.999f) {
+                                        fullBottomFadeBrush
+                                    } else if (cachedRampBottomBrush != null && bottomAlpha == lastBottomAlpha) {
+                                        cachedRampBottomBrush!!
+                                    } else {
+                                        Brush.verticalGradient(
+                                            0.00f to Color.White,
+                                            0.22f to Color.White.copy(alpha = 1f - bottomAlpha * 0.10f),
+                                            0.44f to Color.White.copy(alpha = 1f - bottomAlpha * 0.38f),
+                                            0.62f to Color.White.copy(alpha = 1f - bottomAlpha * 0.70f),
+                                            0.76f to Color.White.copy(alpha = 1f - bottomAlpha * 0.91f),
+                                            0.86f to Color.White.copy(alpha = 1f - bottomAlpha),
+                                            1.00f to Color.White.copy(alpha = 1f - bottomAlpha),
+                                            startY = bottomStartY,
+                                            endY = size.height,
+                                        ).also {
+                                            lastBottomAlpha = bottomAlpha
+                                            cachedRampBottomBrush = it
+                                        }
+                                    }
+                                drawRect(
+                                    brush = bottomBrush,
+                                    topLeft = bottomTopLeft,
+                                    size = bottomFadeSize,
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                    },
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .vibraSharedBlurSource(
+                            layer = lyricsSharedBlur,
+                            enabled = { openProgress() > 0.001f && paneActive },
+                        ),
+            ) {
+                AnimatedContent(
+                    targetState = lyricsView,
+                    transitionSpec = {
+                        // Vibra: the skeleton and the first visible verses own this handoff.
+                        val transition =
+                            if (initialState == LyricsView.Loading || animationsDisabled) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                fadeIn(viewEnter) togetherWith fadeOut(viewExit)
+                            }
+                        transition using null
+                    },
+                    contentKey = { view -> view.key },
+                    contentAlignment = Alignment.Center,
+                    label = "lyricsView",
+                    modifier = Modifier.fillMaxSize(),
+                ) { view ->
+                    when (view) {
+                        LyricsView.Loading -> Unit
+
+                        LyricsView.Missing -> LyricsMissing(textColor = textColor)
+
+                        is LyricsView.Plain -> {
+                            val isCurrent = view.session == lyricsSessionKey
+                            PlainLyricsView(
+                                lines = view.lyrics,
+                                listState = plainLyricsListState,
+                                selectedIndices = if (isCurrent) selectedIndices else emptySet(),
+                                textColor = textColor,
+                                textStyle = normalTextStyle,
+                                onLineClicked = { index ->
+                                    if (isCurrent && selecting) toggleVerse(index)
+                                },
+                                onLinePressed = { index ->
+                                    if (isCurrent) toggleVerse(index)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                entrance = entrance.takeIf { view.key == lyricsView.key },
+                                topInset = topInset,
+                                horizontalPadding = horizontalPadding,
+                                topEdgeHeight = topFadeEnd,
+                                bottomEdgeHeight = LyricsBottomFadeHeight,
+                                onEdgeFractionsChange = if (isCurrent) onEdgeFractionsUpdate else null,
+                            )
+                        }
+
+                        is LyricsView.Synced -> {
+                            val isCurrent = view.session == lyricsSessionKey
+                            CompositionLocalProvider(LocalLayoutDirection provides view.direction) {
+                                key(view.session, view.lyrics) {
+                                    VibraLyricsList(
+                                        lyrics = view.lyrics,
+                                        currentPosition = playbackSyncPosition,
+                                        selectedIndices = if (isCurrent) selectedIndices else emptySet(),
+                                        onLineClicked = { index, line ->
+                                            when {
+                                                !isCurrent -> false
+                                                selecting -> {
+                                                    if (line.lineText().isNotBlank()) toggleVerse(index)
+                                                    false
+                                                }
+                                                lyricsClick && line.start > 0 -> {
+                                                    player.seekTo(line.start.toLong())
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        },
+                                        onLinePressed = { index, line ->
+                                            if (isCurrent && line.lineText().isNotBlank()) toggleVerse(index)
+                                        },
+                                        textColor = textColor,
+                                        textStyle = normalTextStyle,
+                                        accompanimentStyle = accompanimentTextStyle,
+                                        showTranslation = showTranslations,
+                                        modifier = Modifier.fillMaxSize(),
+                                        entrance = entrance.takeIf { view.key == lyricsView.key },
+                                        openProgress = openProgress,
+                                        topInset = topInset,
+                                        horizontalPadding = horizontalPadding,
+                                        topEdgeHeight = topFadeEnd,
+                                        bottomEdgeHeight = LyricsBottomFadeHeight,
+                                        onEdgeFractionsChange = if (isCurrent) onEdgeFractionsUpdate else null,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (entrance.shown && (loading || hasLyrics)) {
-                VibraLyricsSkeleton(entrance, textColor, normalTextStyle.fontSize, loading)
+                if (entrance.shown && (loading || hasLyrics)) {
+                    VibraLyricsSkeleton(
+                        entrance = entrance,
+                        color = textColor,
+                        textSize = normalTextStyle.fontSize,
+                        loading = loading,
+                        modifier = Modifier.padding(horizontal = horizontalPadding),
+                    )
+                }
             }
         }
-        if (selecting) {
-            LyricsSelectionBar(
-                exportTint = exportTint,
-                onCancel = { selectedIndices = emptySet() },
-                onPreview = { preview = selectedCard() },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+
+        // Unified VIBRA v2 top & bottom progressive scroll blur + floating share/selection overlay
+        // aligned identically to VibraQueuePanel's bottom action row (zero layout jump!).
+        CompositionLocalProvider(LocalVibraSharedBlur provides lyricsSharedBlur) {
+            VibraEdgeFade(
+                edge = EdgePosition.Top,
+                height = topFadeEnd,
+                backColor = blurStack.backgroundColor,
+                visibilityAlpha = { topEdgeFractionState.floatValue * overlayEdgeAlpha() },
+                topScrimAlphaScale = 0f,
+                enableBlur = true,
+                fadeOuterEdge = true,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
-        } else {
-            Spacer(Modifier.height(12.dp))
+            VibraEdgeFade(
+                edge = EdgePosition.Bottom,
+                height = LyricsBottomBlurHeight,
+                backColor = blurStack.backgroundColor,
+                visibilityAlpha = { bottomEdgeFractionState.floatValue * overlayEdgeAlpha() },
+                bottomScrimAlphaScale = 0f,
+                enableBlur = true,
+                fadeOuterEdge = true,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+            val bottomEdgeBlur =
+                rememberQuantizedEdgeBlur { bottomEdgeFractionState.floatValue * overlayEdgeAlpha() }
+            ProvideVibraBlurStack(addedBlur = bottomEdgeBlur) {
+                AnimatedVisibility(
+                    visible = selecting,
+                    enter = fadeIn(Liquid.effects()) + slideInVertically(Liquid.spatial()) { it / 2 },
+                    exit = fadeOut(Liquid.effects()) + slideOutVertically(Liquid.spatial()) { it / 2 },
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 14.dp),
+                ) {
+                    LyricsSelectionBar(
+                        exportTint = exportTint,
+                        selectedCount = selectedIndices.size,
+                        onCancel = { selectedIndices = emptySet() },
+                        onPreview = { preview = selectedCard() },
+                    )
+                }
+            }
         }
     }
 
@@ -535,6 +776,11 @@ private fun PlainLyricsView(
     onLinePressed: (Int) -> Unit,
     modifier: Modifier = Modifier,
     entrance: LyricsEntrance? = null,
+    topInset: Dp = 0.dp,
+    horizontalPadding: Dp = VibraDimens.Gutter,
+    topEdgeHeight: Dp = 96.dp,
+    bottomEdgeHeight: Dp = LyricsBottomFadeHeight,
+    onEdgeFractionsChange: ((top: Float, bottom: Float) -> Unit)? = null,
 ) {
     val reveal = entrance?.takeIf { it.shouldReveal }
     val waitingForRows = reveal != null && reveal.rowRanks == null
@@ -544,13 +790,50 @@ private fun PlainLyricsView(
             reveal.onPlaced(layout)
         }
     }
+    val density = LocalDensity.current
+    val topEdgePx = with(density) { topEdgeHeight.toPx() }
+    val bottomEdgePx = with(density) { bottomEdgeHeight.toPx() }
+    val edgeRampPx = with(density) { 28.dp.toPx() }
+    val latestOnEdgeFractionsChange = rememberUpdatedState(onEdgeFractionsChange)
+    val edgeFractionsState =
+        remember(listState, topEdgePx, bottomEdgePx, edgeRampPx) {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val items = info.visibleItemsInfo
+                if (items.isEmpty() || info.viewportSize.height <= 0) {
+                    return@derivedStateOf 0f to 0f
+                }
+                val viewportH = info.viewportSize.height.toFloat()
+                val topFrac =
+                    if (listState.firstVisibleItemIndex > 0) {
+                        1f
+                    } else {
+                        (listState.firstVisibleItemScrollOffset / edgeRampPx).coerceIn(0f, 1f)
+                    }
+                val last = items.last()
+                val bottomFrac =
+                    if (listState.canScrollForward || last.index < info.totalItemsCount - 1) {
+                        1f
+                    } else {
+                        val lastBottom = (last.offset - info.viewportStartOffset + last.size).toFloat()
+                        val fadeZoneStart = viewportH - minOf(bottomEdgePx, viewportH * 0.48f)
+                        ((lastBottom - fadeZoneStart) / edgeRampPx).coerceIn(0f, 1f)
+                    }
+                topFrac to bottomFrac
+            }
+        }
+    LaunchedEffect(edgeFractionsState) {
+        snapshotFlow { edgeFractionsState.value }.collect { (top, bottom) ->
+            latestOnEdgeFractionsChange.value?.invoke(top, bottom)
+        }
+    }
     val contentPadding =
-        remember {
+        remember(topInset, horizontalPadding) {
             PaddingValues(
-                start = 12.dp,
-                top = 120.dp,
-                end = 12.dp,
-                bottom = 96.dp,
+                start = horizontalPadding,
+                top = maxOf(topInset + 16.dp, 24.dp),
+                end = horizontalPadding,
+                bottom = LyricsPlainBottomContentPadding,
             )
         }
 
@@ -601,7 +884,7 @@ private fun PlainLyricLineItem(
                 .heightIn(min = 48.dp)
                 .background(
                     if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
-                    RoundedCornerShape(16.dp),
+                    app.vibra.ui.theme.VibraShapes.Medium,
                 ).semantics { this.selected = selected }
                 .combinedClickable(
                     enabled = enabled,

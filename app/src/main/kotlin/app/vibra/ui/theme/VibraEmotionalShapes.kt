@@ -53,6 +53,7 @@ class MoodTone(
 /** Two-stop luminous gradient + polygon for Search Mood cards (single source of truth with [MoodTone]). */
 @Immutable
 data class SearchMoodTone(
+    val id: String,
     val title: String,
     val base: Color,
     val highlight: Color,
@@ -156,13 +157,20 @@ object VibraEmotionalShapes {
     /** Vibrant luminous presets for Search Mood cards (aligned with Figma Search spec). */
     val SearchMoodPresets: List<SearchMoodTone> =
         listOf(
-            SearchMoodTone("Energy", Color(0xFF9B4DFF), Color(0xFFDFB3FF), MaterialShapes.Boom),
-            SearchMoodTone("Gasing", Color(0xFFFF3D8B), Color(0xFFFFA8CC), MaterialShapes.Fan),
-            SearchMoodTone("Chill", Color(0xFF1EA7FF), Color(0xFF9BE0FF), MaterialShapes.Puffy),
-            SearchMoodTone("Focus", Color(0xFF4D6BFF), Color(0xFFB3C2FF), MaterialShapes.Gem),
-            SearchMoodTone("Late night", Color(0xFF5B3EFF), Color(0xFFB6A6FF), MaterialShapes.Cookie9Sided),
-            SearchMoodTone("Feel good", Color(0xFF1BD985), Color(0xFF9BF7CC), MaterialShapes.Flower),
+            SearchMoodTone("energy", "Energy", Color(0xFF9B4DFF), Color(0xFFDFB3FF), MaterialShapes.Boom),
+            SearchMoodTone("gasing", "Gasing", Color(0xFFFF3D8B), Color(0xFFFFA8CC), MaterialShapes.Fan),
+            SearchMoodTone("chill", "Chill", Color(0xFF1EA7FF), Color(0xFF9BE0FF), MaterialShapes.Puffy),
+            SearchMoodTone("focus", "Focus", Color(0xFF4D6BFF), Color(0xFFB3C2FF), MaterialShapes.Gem),
+            SearchMoodTone("late_night", "Late night", Color(0xFF5B3EFF), Color(0xFFB6A6FF), MaterialShapes.Cookie9Sided),
+            SearchMoodTone("feel_good", "Feel good", Color(0xFF1BD985), Color(0xFF9BF7CC), MaterialShapes.Flower),
         )
+
+    fun findSearchMoodPreset(idOrTitle: String): SearchMoodTone? {
+        val needle = idOrTitle.trim().lowercase()
+        return SearchMoodPresets.firstOrNull { preset ->
+            preset.id.equals(needle, ignoreCase = true) || preset.title.equals(needle, ignoreCase = true)
+        }
+    }
 
     /** Rounded five-pointed star, normalised to the unit square. */
     val Star: RoundedPolygon by lazy {
@@ -170,6 +178,13 @@ object VibraEmotionalShapes {
             .star(numVerticesPerRadius = 5, radius = 1f, innerRadius = 0.5f, rounding = CornerRounding(0.1f))
             .normalized()
     }
+
+    /** Expressive M3 organic shape reserved for emotional #1 highlights (Profile & Stats Hero). */
+    val NumberOnePolygon: RoundedPolygon = MaterialShapes.Cookie9Sided
+
+    /** Memoized Material 3 Shape for #1 organic highlights (backed by M3's `toShape()` remember cache). */
+    val NumberOneShape: Shape
+        @Composable get() = NumberOnePolygon.toShape()
 }
 
 /** Composable [Shape] for a mood/genre label. */

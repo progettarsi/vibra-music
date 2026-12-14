@@ -47,16 +47,23 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -112,6 +119,23 @@ class DownloadUtil
         private val playbackCacheReuseIds = ConcurrentHashMap.newKeySet<String>()
         private val recoveryPlans = ConcurrentHashMap<String, app.vibra.playback.DownloadRecoveryPlan>()
         private val persistedMetadata = ConcurrentHashMap<String, DownloadMetadataSignature>()
+        private val liveDownloads = ConcurrentHashMap<String, Download>()
+        private val snapshotFlushTrigger = Channel<Unit>(Channel.CONFLATED)
+        private val pendingMetadataWrites = ConcurrentHashMap<String, PendingMetadataWrite>()
+        private val metadataFlushTrigger = Channel<Unit>(Channel.CONFLATED)
+        private val artworkSemaphore = Semaphore(1)
+
+        @Volatile
+        private var lastSnapshotEmitAtMs: Long = 0L
+
+        @Volatile
+        private var downloadsSnapshotDirty: Boolean = false
+
+        private data class PendingMetadataWrite(
+            val mediaId: String,
+            val resolved: ResolvedAudioStream,
+            val signature: DownloadMetadataSignature,
+        )
 
         private var downloadPreloadTargetId: String? = null
         private var downloadPreloadJob: Job? = null
@@ -201,6 +225,19 @@ class DownloadUtil
             PowerSave.level.value == PowerSaveLevel.MAX && !PowerSave.charging.value
 
         val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+
+        /** O(1) lookup set of completed downloaded track IDs, updated off-main-thread. */
+        val completedDownloadIds: StateFlow<Set<String>> =
+            downloads
+                .map { map ->
+                    map.entries
+                        .asSequence()
+                        .filter { it.value.state == Download.STATE_COMPLETED }
+                        .map { it.key }
+                        .toSet()
+                }
+                .distinctUntilChanged()
+                .stateIn(downloadScope, SharingStarted.Eagerly, emptySet())
 
         private val resolvedNetworkDataSourceFactory =
             ResolvingDataSource.Factory(
@@ -292,10 +329,18 @@ class DownloadUtil
                             download: Download,
                             finalException: Exception?,
                         ) {
-                            downloads.update { map ->
-                                map.toMutableMap().apply {
-                                    set(download.request.id, download.toProgressSnapshot())
-                                }
+                            val snapshot = download.toProgressSnapshot()
+                            val previous = liveDownloads.put(download.request.id, snapshot)
+                            val wasBulkQuiet = previous == null && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
+                            val immediate =
+                                !wasBulkQuiet &&
+                                    (
+                                        download.state == Download.STATE_COMPLETED ||
+                                            download.state == Download.STATE_FAILED ||
+                                            downloadManager.currentDownloads.size <= 1
+                                    )
+                            if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
+                                scheduleDownloadsSnapshotFlush(immediate = immediate)
                             }
                             if (download.state == Download.STATE_COMPLETED) {
                                 recoveryPlans.remove(download.request.id)
@@ -321,7 +366,9 @@ class DownloadUtil
                             downloadManager: DownloadManager,
                             download: Download,
                         ) {
-                            downloads.update { map -> map - download.request.id }
+                            liveDownloads.remove(download.request.id)
+                            pendingMetadataWrites.remove(download.request.id)
+                            scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
                             recoveryPlans.remove(download.request.id)
                             cancelDownloadedArtworkJob(download.request.id)
                             playbackCacheReuseIds.remove(download.request.id)
@@ -336,6 +383,31 @@ class DownloadUtil
             }
 
         init {
+            // Single throttled StateFlow publisher: coalesces bursts of STATE_QUEUED / progress ticks
+            // into at most one Map snapshot every DOWNLOAD_UI_THROTTLE_MS (750 ms).
+            downloadScope.launch {
+                for (ignored in snapshotFlushTrigger) {
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - lastSnapshotEmitAtMs
+                    val waitMs = DOWNLOAD_UI_THROTTLE_MS - elapsed
+                    if (waitMs > 0L) {
+                        delay(waitMs)
+                    }
+                    snapshotFlushTrigger.tryReceive()
+                    if (downloadsSnapshotDirty) {
+                        downloadsSnapshotDirty = false
+                        lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
+                        downloads.value = HashMap(liveDownloads)
+                    }
+                }
+            }
+            // Single batched Room writer: groups per-track format/song upserts into one transaction.
+            downloadScope.launch {
+                for (ignored in metadataFlushTrigger) {
+                    delay(METADATA_BATCH_WINDOW_MS)
+                    metadataFlushTrigger.tryReceive()
+                    flushPendingMetadataWrites()
+                }
+            }
             downloadScope.launch {
                 val result = mutableMapOf<String, Download>()
                 downloadManager.downloadIndex.getDownloads().use { cursor ->
@@ -343,10 +415,11 @@ class DownloadUtil
                         result[cursor.download.request.id] = cursor.download.toProgressSnapshot()
                     }
                 }
-                downloads.update { current ->
-                    result.apply { putAll(current) }
-                }
-                downloadedArtworkRepository.retainForDownloads(result.keys)
+                result.forEach { (id, dl) -> liveDownloads.putIfAbsent(id, dl) }
+                lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
+                downloadsSnapshotDirty = false
+                downloads.value = HashMap(liveDownloads)
+                downloadedArtworkRepository.retainForDownloads(liveDownloads.keys)
                 for (download in result.values) {
                     if (download.state == Download.STATE_COMPLETED) {
                         scheduleDownloadedArtwork(download.request.id).join()
@@ -361,15 +434,38 @@ class DownloadUtil
             }
         }
 
+        private fun scheduleDownloadsSnapshotFlush(immediate: Boolean = false) {
+            downloadsSnapshotDirty = true
+            if (immediate && android.os.SystemClock.elapsedRealtime() - lastSnapshotEmitAtMs >= DOWNLOAD_UI_THROTTLE_MS) {
+                downloadsSnapshotDirty = false
+                lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
+                downloads.value = HashMap(liveDownloads)
+            } else {
+                snapshotFlushTrigger.trySend(Unit)
+            }
+        }
+
+        private fun Download.hasObservableChangeComparedTo(other: Download): Boolean =
+            state != other.state ||
+                stopReason != other.stopReason ||
+                failureReason != other.failureReason ||
+                bytesDownloaded != other.bytesDownloaded ||
+                percentDownloaded != other.percentDownloaded ||
+                contentLength != other.contentLength
+
         private fun refreshActiveDownloadSnapshots() {
             val activeDownloads = downloadManager.currentDownloads
             if (activeDownloads.isEmpty()) return
-            downloads.update { current ->
-                current.toMutableMap().apply {
-                    activeDownloads.forEach { download ->
-                        set(download.request.id, download.toProgressSnapshot())
-                    }
+            var changed = false
+            activeDownloads.forEach { download ->
+                val snapshot = download.toProgressSnapshot()
+                val previous = liveDownloads.put(download.request.id, snapshot)
+                if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
+                    changed = true
                 }
+            }
+            if (changed) {
+                scheduleDownloadsSnapshotFlush(immediate = false)
             }
         }
 
@@ -529,8 +625,14 @@ class DownloadUtil
                     download.state == Download.STATE_DOWNLOADING ||
                         download.state == Download.STATE_RESTARTING
                 }
+            val queuedDownloadCount =
+                currentDownloads.count { download ->
+                    download.state == Download.STATE_QUEUED
+                }
+            // During bulk playlist downloads, avoid launching an extra speculative stream resolution
+            // in parallel with active downloads to prevent CPU/modem heat and BotGuard contention.
             val nextTargetId =
-                if (activeDownloadCount >= MAX_PARALLEL_DOWNLOADS) {
+                if (activeDownloadCount >= MAX_PARALLEL_DOWNLOADS && queuedDownloadCount in 1 until BULK_DOWNLOAD_THRESHOLD) {
                     currentDownloads
                         .firstOrNull { download -> download.state == Download.STATE_QUEUED }
                         ?.request
@@ -580,15 +682,34 @@ class DownloadUtil
         ) {
             val signature = resolved.downloadMetadataSignature()
             if (persistedMetadata.put(mediaId, signature) == signature) return
-            downloadScope.launch {
+            pendingMetadataWrites[mediaId] = PendingMetadataWrite(mediaId, resolved, signature)
+            metadataFlushTrigger.trySend(Unit)
+        }
+
+        private suspend fun flushPendingMetadataWrites() {
+            while (pendingMetadataWrites.isNotEmpty()) {
+                val batch = ArrayList<PendingMetadataWrite>(METADATA_TRANSACTION_BATCH_SIZE)
+                val iterator = pendingMetadataWrites.entries.iterator()
+                while (iterator.hasNext() && batch.size < METADATA_TRANSACTION_BATCH_SIZE) {
+                    val entry = iterator.next()
+                    if (pendingMetadataWrites.remove(entry.key, entry.value)) {
+                        batch += entry.value
+                    }
+                }
+                if (batch.isEmpty()) break
                 try {
-                    restoreDownloadMetadata(listOf(mediaId))
-                    val artworkUrls =
-                        database.withTransaction {
-                            val download = downloads.value[mediaId]
-                            if (download == null || download.state == Download.STATE_REMOVING) {
-                                return@withTransaction emptyList<String?>()
-                            }
+                    // Defer remote queue metadata enrichment while a bulk download is actively running.
+                    val isBulkActive = downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
+                    if (!isBulkActive) {
+                        restoreDownloadMetadata(batch.map { it.mediaId })
+                    }
+                    database.withTransaction {
+                        val now = LocalDateTime.now()
+                        for (item in batch) {
+                            val mediaId = item.mediaId
+                            val resolved = item.resolved
+                            val download = liveDownloads[mediaId] ?: downloads.value[mediaId]
+                            if (download == null || download.state == Download.STATE_REMOVING) continue
                             val existingFormat = getFormatByIdBlocking(mediaId)
                             upsert(
                                 FormatEntity(
@@ -610,7 +731,6 @@ class DownloadUtil
                             )
 
                             val existing = getSongByIdBlocking(mediaId)?.song
-                            val now = LocalDateTime.now()
                             val resolvedThumbnailUrl = resolved.thumbnailUrl?.takeIf { it.isNotBlank() }
                             val updatedSong =
                                 if (existing != null) {
@@ -632,15 +752,14 @@ class DownloadUtil
                                 }
 
                             upsert(updatedSong)
-                            listOf(updatedSong.thumbnailUrl, resolvedThumbnailUrl)
                         }
-                    if (artworkUrls.isNotEmpty()) scheduleDownloadedArtwork(mediaId, artworkUrls)
+                    }
                 } catch (exception: CancellationException) {
-                    persistedMetadata.remove(mediaId, signature)
+                    batch.forEach { persistedMetadata.remove(it.mediaId, it.signature) }
                     throw exception
                 } catch (exception: Exception) {
-                    persistedMetadata.remove(mediaId, signature)
-                    Timber.w(exception, "Failed to persist download metadata")
+                    batch.forEach { persistedMetadata.remove(it.mediaId, it.signature) }
+                    Timber.w(exception, "Failed to persist batched download metadata (%d items)", batch.size)
                 }
             }
         }
@@ -714,14 +833,20 @@ class DownloadUtil
                 val job =
                     downloadScope.launch(start = CoroutineStart.LAZY) {
                         try {
-                            val databaseThumbnailUrl =
-                                database.withTransaction {
-                                    getSongByIdBlocking(mediaId)?.song?.thumbnailUrl
+                            artworkSemaphore.withPermit {
+                                // Yield briefly during active bulk downloads so audio transfers & UI stay smooth.
+                                if (downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD) {
+                                    delay(BULK_ARTWORK_PACING_MS)
                                 }
-                            downloadedArtworkRepository.cache(
-                                mediaId = mediaId,
-                                sourceUrls = knownSourceUrls + databaseThumbnailUrl,
-                            )
+                                val databaseThumbnailUrl =
+                                    database.withTransaction {
+                                        getSongByIdBlocking(mediaId)?.song?.thumbnailUrl
+                                    }
+                                downloadedArtworkRepository.cache(
+                                    mediaId = mediaId,
+                                    sourceUrls = knownSourceUrls + databaseThumbnailUrl,
+                                )
+                            }
                         } catch (exception: CancellationException) {
                             throw exception
                         } catch (exception: Exception) {
@@ -901,12 +1026,17 @@ class DownloadUtil
             private const val DOWNLOAD_FORMAT_ID_METADATA_KEY = "archivetune_download_format_id"
             private const val DOWNLOAD_REPRESENTATION_METADATA_KEY = "vibra_download_representation"
             private const val DOWNLOAD_CONTENT_LENGTH_METADATA_KEY = "archivetune_download_content_length"
-            private const val MAX_PARALLEL_DOWNLOADS = 3
+            internal const val MAX_PARALLEL_DOWNLOADS = 2
             private const val DOWNLOAD_MIN_RETRY_COUNT = 10
-            private const val MAX_IDLE_DOWNLOAD_CONNECTIONS = 12
+            private const val MAX_IDLE_DOWNLOAD_CONNECTIONS = 6
             private const val MAX_DOWNLOAD_HTTP_REQUESTS = MAX_PARALLEL_DOWNLOADS
             private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 30L
             private const val DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS = 1_000L
+            internal const val DOWNLOAD_UI_THROTTLE_MS = 750L
+            private const val METADATA_BATCH_WINDOW_MS = 600L
+            private const val METADATA_TRANSACTION_BATCH_SIZE = 25
+            private const val BULK_DOWNLOAD_THRESHOLD = 4
+            private const val BULK_ARTWORK_PACING_MS = 250L
             private const val DOWNLOAD_METADATA_BATCH_SIZE = 100
             private const val DOWNLOAD_CONNECTION_KEEP_ALIVE_MINUTES = 5L
             private const val DOWNLOAD_WRITE_BUFFER_SIZE = 256 * 1024

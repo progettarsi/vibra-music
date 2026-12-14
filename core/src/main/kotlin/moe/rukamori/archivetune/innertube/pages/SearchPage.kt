@@ -264,14 +264,28 @@ private fun List<List<Run>>.durationText(): String? {
 private fun List<List<Run>>.podcastArtist(): Artist? {
     val show = asSequence().flatten().firstOrNull { it.navigationEndpoint?.browseEndpoint?.isPodcastShowEndpoint == true }
     if (show != null) return Artist(name = show.text, id = show.navigationEndpoint?.browseEndpoint?.browseId)
+    val linked =
+        asSequence()
+            .flatten()
+            .firstNotNullOfOrNull { run ->
+                run.navigationEndpoint
+                    ?.browseEndpoint
+                    ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
+                    ?.let { Artist(name = run.text, id = it.browseId) }
+            }
+    if (linked != null) return linked
     return asSequence()
         .flatten()
-        .firstNotNullOfOrNull { run ->
-            run.navigationEndpoint
-                ?.browseEndpoint
-                ?.takeIf { it.isPodcastShowEndpoint || it.isArtistEndpoint || it.browseId.startsWith("UC") }
-                ?.let { Artist(name = run.text, id = it.browseId) }
-        }
+        .map { it.text.trim() }
+        .filter {
+            it.isNotBlank() &&
+                it.any(Char::isLetter) &&
+                it.parseTime() == null &&
+                !it.equals("Episode", ignoreCase = true) &&
+                !it.equals("Podcast", ignoreCase = true) &&
+                !it.equals("Episodio", ignoreCase = true)
+        }.lastOrNull()
+        ?.let { Artist(name = it, id = null) }
 }
 
 private fun List<List<Run>>.firstTextExcludingDuration(): String? =

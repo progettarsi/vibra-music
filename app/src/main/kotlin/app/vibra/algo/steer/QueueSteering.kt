@@ -219,7 +219,12 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
      * favourites, what the engine found and what YouTube recommends ([proposals]), mixed by the
      * current session. A little chance keeps two presses of play from giving the same queue.
      */
-    suspend fun forYou(proposals: List<MediaMetadata>, exclude: Set<String>, size: Int): List<MediaMetadata> =
+    suspend fun forYou(
+        proposals: List<MediaMetadata>,
+        exclude: Set<String>,
+        size: Int,
+        markServed: Boolean = true,
+    ): List<MediaMetadata> =
         withContext(Dispatchers.Default) {
             engine.awaitReady()
             val now = System.currentTimeMillis()
@@ -267,10 +272,23 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                     previousArtists = session.recentArtists.takeLast(2),
                     freshShare = freshShare(appetite),
                 )
-            engine.pool.markServed(picked.map { it.id }, now)
-            engine.profile.noteServed(picked.map { it.id }, now)
+            if (markServed) {
+                engine.pool.markServed(picked.map { it.id }, now)
+                engine.profile.noteServed(picked.map { it.id }, now)
+            }
             picked.map { it.candidate.metadata.copy(algoOrigin = AlgoOrigin.FOR_YOU) }
         }
+
+    suspend fun markForYouServed(tracks: List<MediaMetadata>) {
+        if (tracks.isEmpty()) return
+        withContext(Dispatchers.Default) {
+            engine.awaitReady()
+            val now = System.currentTimeMillis()
+            val ids = tracks.map { it.id }
+            engine.pool.markServed(ids, now)
+            engine.profile.noteServed(ids, now)
+        }
+    }
 
     /** With nothing accepted yet, the song the radio started from stands in for the mood, energy, and tempo. */
     private fun sessionFor(session: SessionState, seed: MediaMetadata?, seedFeatures: SongFeatures?): SessionState {

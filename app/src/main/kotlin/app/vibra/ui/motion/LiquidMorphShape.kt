@@ -96,5 +96,11 @@ fun rememberLiquidMorphShape(
         }
     }
     val morph = remember(from, to) { Morph(from, to) }
-    return LiquidMorphShape(morph, progress.value, rotationDegrees)
+    return remember(morph, progress, rotationDegrees) {
+        LiquidMorphShape(
+            morph = morph,
+            progressProvider = { progress.value },
+            rotationDegrees = rotationDegrees,
+        )
+    }
 }

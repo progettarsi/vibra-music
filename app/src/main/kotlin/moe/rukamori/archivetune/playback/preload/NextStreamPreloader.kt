@@ -9,6 +9,8 @@ package moe.rukamori.archivetune.playback.preload
 
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
+import app.vibra.modules.core.ExternalSourceRouter
+import app.vibra.modules.core.ExternalTrackQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -32,8 +34,13 @@ class NextStreamPreloader
         private val resolveAudioStream: ResolveAudioStreamUseCase,
         @PlayerCache private val playerCache: Cache,
         @DownloadCache private val downloadCache: Cache,
+        private val externalSourceRouter: ExternalSourceRouter,
     ) {
-        private data class Target(val request: AudioStreamRequest)
+        private data class Target(
+            val request: AudioStreamRequest,
+            val externalQuery: ExternalTrackQuery? = null,
+            val allowExternalPrefetch: Boolean = false,
+        )
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val lock = Any()
@@ -41,8 +48,12 @@ class NextStreamPreloader
         private var target: Target? = null
         private var job: Job? = null
 
-        fun updateTarget(request: AudioStreamRequest) {
-            val nextTarget = Target(request)
+        fun updateTarget(
+            request: AudioStreamRequest,
+            externalQuery: ExternalTrackQuery? = null,
+            allowExternalPrefetch: Boolean = false,
+        ) {
+            val nextTarget = Target(request, externalQuery, allowExternalPrefetch)
             lateinit var preloadFailure: AtomicReference<Throwable?>
             val jobToStart =
                 synchronized(lock) {
@@ -88,10 +99,31 @@ class NextStreamPreloader
         }
 
         private suspend fun preload(target: Target) {
-            if (resolveAudioStream.peek(target.request) != null) return
-
             val cacheKey = target.request.mediaId
-            if (playerCache.isFullyCached(cacheKey) || downloadCache.isFullyCached(cacheKey)) return
+            val isDownloaded = downloadCache.isFullyCached(cacheKey)
+            val isPlayerCached = playerCache.isFullyCached(cacheKey)
+
+            // Pre-fetch higher-quality external plugin stream before transition (honoring circuit breaker & timeout).
+            if (target.allowExternalPrefetch &&
+                target.externalQuery != null &&
+                externalSourceRouter.hasActiveAudioSources() &&
+                externalSourceRouter.peekCachedStream(cacheKey) == null
+            ) {
+                val prefetched =
+                    runCatching {
+                        externalSourceRouter.prefetchPlayback(
+                            mediaId = cacheKey,
+                            query = target.externalQuery,
+                            isMetered = target.request.networkMetered,
+                        )
+                    }.getOrNull()
+                if (prefetched != null) {
+                    return
+                }
+            }
+
+            if (isDownloaded || isPlayerCached) return
+            if (resolveAudioStream.peek(target.request) != null) return
 
             resolveAudioStream.preload(target.request)
         }

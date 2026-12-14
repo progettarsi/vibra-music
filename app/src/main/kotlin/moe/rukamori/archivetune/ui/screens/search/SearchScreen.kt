@@ -60,7 +60,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -173,7 +173,11 @@ fun SearchScreen(
                         Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .animateItem(),
+                            .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                 )
             }
 
@@ -187,7 +191,11 @@ fun SearchScreen(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .animateItem(),
+                            .animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                 )
             }
 
@@ -197,7 +205,11 @@ fun SearchScreen(
                         key = "search_loading",
                         contentType = "search_loading",
                     ) {
-                        SearchDiscoveryLoading(modifier = Modifier.animateItem())
+                        SearchDiscoveryLoading(modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ))
                     }
                 }
 
@@ -208,7 +220,11 @@ fun SearchScreen(
                     ) {
                         SearchStateMessage(
                             message = stringResource(R.string.no_results_found),
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         )
                     }
                 }
@@ -225,7 +241,11 @@ fun SearchScreen(
                                     Text(stringResource(R.string.retry_button))
                                 }
                             },
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                         )
                     }
                 }
@@ -239,7 +259,11 @@ fun SearchScreen(
                             ) {
                                 NavigationTitle(
                                     title = stringResource(R.string.mood_and_genres),
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 )
                             }
                             item(
@@ -249,7 +273,11 @@ fun SearchScreen(
                                 SearchMoodAndGenresGrid(
                                     data = currentState.data,
                                     navController = navController,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 )
                             }
                         }
@@ -262,7 +290,11 @@ fun SearchScreen(
                                 SuggestedSongsSection(
                                     songs = currentState.data.suggestedSongs,
                                     navController = navController,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 )
                             }
 
@@ -273,7 +305,11 @@ fun SearchScreen(
                                 SuggestedArtistsSection(
                                     artists = currentState.data.suggestedArtists,
                                     navController = navController,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 )
                             }
 
@@ -284,7 +320,11 @@ fun SearchScreen(
                                 TrendingAlbumsSection(
                                     albums = currentState.data.trendingAlbums,
                                     navController = navController,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
                                 )
                             }
                         }
@@ -489,7 +529,7 @@ private fun SuggestedSongsSection(
 
     val playerConnection = LocalPlayerConnection.current ?: return
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
@@ -540,7 +580,7 @@ private fun SuggestedSongsSection(
                                     }
                                 },
                                 onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    haptic.longPress()
                                     menuState.show {
                                         YouTubeSongMenu(
                                             song = song,
@@ -581,7 +621,7 @@ private fun TrendingAlbumsSection(
 
     val playerConnection = LocalPlayerConnection.current ?: return
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
@@ -610,7 +650,7 @@ private fun TrendingAlbumsSection(
                                 navController.navigateToAlbum(album.id)
                             },
                             onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptic.longPress()
                                 menuState.show {
                                     YouTubeAlbumMenu(
                                         albumItem = album,
@@ -619,7 +659,11 @@ private fun TrendingAlbumsSection(
                                     )
                                 }
                             },
-                        ).animateItem(),
+                        ).animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
             )
         }
     }
@@ -635,7 +679,7 @@ private fun SuggestedArtistsSection(
     if (artists.isEmpty()) return
 
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
 
     NavigationTitle(
         title = stringResource(R.string.stats_unique_artists),
@@ -658,7 +702,7 @@ private fun SuggestedArtistsSection(
                                 navController.navigateToArtist(artist.id)
                             },
                             onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptic.longPress()
                                 menuState.show {
                                     YouTubeArtistMenu(
                                         artist = artist,
@@ -666,7 +710,11 @@ private fun SuggestedArtistsSection(
                                     )
                                 }
                             },
-                        ).animateItem(),
+                        ).animateItem(
+                                fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
+                                fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
+                            ),
             )
         }
     }

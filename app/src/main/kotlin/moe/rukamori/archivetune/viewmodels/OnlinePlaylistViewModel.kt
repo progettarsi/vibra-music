@@ -47,16 +47,21 @@ class OnlinePlaylistViewModel
         @ApplicationContext private val context: Context,
         savedStateHandle: SavedStateHandle,
         private val database: MusicDatabase,
+        private val detailPageCache: app.vibra.cache.DetailPageCache,
     ) : ViewModel() {
         private val playlistId = savedStateHandle.get<String>("playlistId")!!
 
-        private val _playlist = MutableStateFlow<PlaylistItem?>(null)
+        // Synchronous frame-0 cache peek (0ms reopen, zero skeleton flash)
+        private val initialCacheLookup = detailPageCache.peekOnlinePlaylist(playlistId)
+        private val initialCached = initialCacheLookup.valueOrNull()
+
+        private val _playlist = MutableStateFlow<PlaylistItem?>(initialCached?.playlist)
         val playlist = _playlist.asStateFlow()
 
-        private val _playlistSongs = MutableStateFlow<List<SongItem>>(emptyList())
+        private val _playlistSongs = MutableStateFlow<List<SongItem>>(initialCached?.songs.orEmpty())
         val playlistSongs = _playlistSongs.asStateFlow()
 
-        private val _isLoading = MutableStateFlow(false)
+        private val _isLoading = MutableStateFlow(initialCached == null)
         val isLoading = _isLoading.asStateFlow()
 
         private val _isRefreshing = MutableStateFlow(false)
@@ -73,22 +78,34 @@ class OnlinePlaylistViewModel
                 .playlistByBrowseId(playlistId)
                 .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-        private val _viewCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+        private val _viewCounts = MutableStateFlow<Map<String, Int>>(initialCached?.viewCounts.orEmpty())
         val viewCounts = _viewCounts.asStateFlow()
 
         private val viewCountsMutex = Mutex()
         private val viewCountsInFlight = mutableSetOf<String>()
         private val viewCountsSemaphore = Semaphore(permits = 4)
 
-        var continuation: String? = null
+        var continuation: String? = initialCached?.continuation
             private set
 
         init {
-            load(initial = true)
+            when (initialCacheLookup) {
+                is app.vibra.cache.CacheLookup.HitFresh -> {
+                    // Instant frame-0 render, 0 network calls within TTL.
+                }
+                is app.vibra.cache.CacheLookup.HitStale -> {
+                    // Instant frame-0 render + silent SWR refresh in background.
+                    load(initial = false, silentSwr = true)
+                }
+                app.vibra.cache.CacheLookup.Miss -> {
+                    load(initial = true, silentSwr = false)
+                }
+            }
         }
 
         fun refresh() {
-            load(initial = false)
+            detailPageCache.invalidateOnlinePlaylist(playlistId)
+            load(initial = false, silentSwr = false)
         }
 
         fun loadMoreSongs() {
@@ -108,6 +125,12 @@ class OnlinePlaylistViewModel
                                 (currentSongs + visibleSongs).distinctByPlaylistEntry()
                             }
                             continuation = playlistContinuationPage.continuation
+                            detailPageCache.updateOnlinePlaylistIfPresent(playlistId) { cached ->
+                                cached.copy(
+                                    songs = _playlistSongs.value,
+                                    continuation = continuation,
+                                )
+                            }
                             prefetchViewCounts(visibleSongs.map { song -> song.id })
                         }.onFailure { throwable ->
                             reportException(throwable)
@@ -119,41 +142,60 @@ class OnlinePlaylistViewModel
         }
 
         fun retry() {
-            load(initial = true)
+            detailPageCache.invalidateOnlinePlaylist(playlistId)
+            load(initial = true, silentSwr = false)
         }
 
-        private fun load(initial: Boolean) {
+        private fun load(
+            initial: Boolean,
+            silentSwr: Boolean = false,
+        ) {
             if (initial) {
-                if (_isLoading.value) return
+                if (_isLoading.value && _playlist.value != null) return
                 _isLoading.value = true
-            } else {
+            } else if (!silentSwr) {
                 if (_isRefreshing.value || _isLoading.value || _isLoadingMore.value) return
                 _isRefreshing.value = true
             }
 
             viewModelScope.launch(Dispatchers.IO) {
-                _error.value = null
+                if (!silentSwr) _error.value = null
 
                 YouTube
                     .playlist(playlistId)
                     .onSuccess { playlistPage ->
+                        val hideVideo = context.dataStore.get(HideVideoKey, false)
                         val visibleSongs =
                             playlistPage.songs
-                                .filterVideo(context.dataStore.get(HideVideoKey, false))
+                                .filterVideo(hideVideo)
                                 .filterBlockedArtists(database.getBlockedArtistIds().toSet())
                                 .distinctByPlaylistEntry()
+                        val nextCont = playlistPage.songsContinuation ?: playlistPage.continuation
                         _playlist.value = playlistPage.playlist
                         _playlistSongs.value = visibleSongs
-                        continuation = playlistPage.songsContinuation ?: playlistPage.continuation
+                        continuation = nextCont
+                        detailPageCache.putOnlinePlaylist(
+                            app.vibra.cache.CachedOnlinePlaylistDetail(
+                                playlistId = playlistId,
+                                playlist = playlistPage.playlist,
+                                songs = visibleSongs,
+                                continuation = nextCont,
+                                viewCounts = _viewCounts.value,
+                                hideVideoSnapshot = hideVideo,
+                            ),
+                        )
                         prefetchViewCounts(visibleSongs.map { song -> song.id })
                     }.onFailure { throwable ->
-                        _error.value = throwable.message ?: "Failed to load playlist"
+                        // SWR guarantee: never wipe cached playlist data when silent refresh fails.
+                        if (!silentSwr && _playlist.value == null) {
+                            _error.value = throwable.message ?: "Failed to load playlist"
+                        }
                         reportException(throwable)
                     }
 
                 if (initial) {
                     _isLoading.value = false
-                } else {
+                } else if (!silentSwr) {
                     _isRefreshing.value = false
                 }
             }

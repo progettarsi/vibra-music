@@ -101,17 +101,34 @@ private fun EpisodeItem.toUiModel(
     podcastTitle: String,
     podcastBrowseId: String,
 ): PodcastEpisodeUiModel {
+    val resolvedShowName = podcastTitle.takeIf { it.isNotBlank() } ?: podcast?.name.orEmpty()
     val metadata =
-        toMediaMetadata().let { current ->
+        toMediaMetadata(
+            fallbackPodcastTitle = resolvedShowName,
+            fallbackPodcastId = podcastBrowseId,
+        ).let { current ->
+            val showArtist =
+                if (resolvedShowName.isNotBlank()) {
+                    listOf(MediaMetadata.Artist(id = podcastBrowseId, name = resolvedShowName))
+                } else {
+                    current.artists
+                }
             current.copy(
-                artists = listOf(MediaMetadata.Artist(id = podcastBrowseId, name = podcastTitle)),
-                album = MediaMetadata.Album(id = podcastBrowseId, title = podcastTitle),
+                artists = showArtist,
+                album =
+                    if (resolvedShowName.isNotBlank()) {
+                        MediaMetadata.Album(id = podcastBrowseId, title = resolvedShowName)
+                    } else {
+                        current.album
+                    },
+                albumArtist = resolvedShowName.takeIf { it.isNotBlank() } ?: current.albumArtist,
             )
         }
+    val durationMs = (duration ?: 0).coerceAtLeast(0) * 1_000L
     return PodcastEpisodeUiModel(
         id = id,
         title = title,
-        podcastTitle = podcastTitle,
+        podcastTitle = resolvedShowName,
         description = description,
         dateText = dateText,
         durationText = durationText,
@@ -119,6 +136,7 @@ private fun EpisodeItem.toUiModel(
         playbackMetadata = metadata,
         isInLibrary = false,
         isLibraryPending = false,
+        durationMs = durationMs,
     )
 }
 

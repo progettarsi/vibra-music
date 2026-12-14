@@ -35,10 +35,26 @@ class SpotifyPlaylistViewModel
         savedStateHandle: SavedStateHandle,
         private val repository: SpotifyLibraryRepository,
         private val resolveSpotifyPlaylistDownloads: ResolveSpotifyPlaylistDownloadsUseCase,
+        private val detailPageCache: app.vibra.cache.DetailPageCache,
     ) : ViewModel() {
         private val playlistId: String = savedStateHandle.get<String>("playlistId").orEmpty()
 
-        private val _uiState = MutableStateFlow(SpotifyPlaylistUiState(isLoading = true))
+        // Synchronous frame-0 cache peek (0ms reopen, zero skeleton flash)
+        private val initialCacheLookup = detailPageCache.peekSpotifyPlaylist(playlistId)
+        private val initialCached = initialCacheLookup.valueOrNull()
+
+        private val _uiState =
+            MutableStateFlow(
+                if (initialCached != null) {
+                    SpotifyPlaylistUiState(
+                        playlist = initialCached.playlist,
+                        tracks = initialCached.tracks,
+                        isLoading = false,
+                    )
+                } else {
+                    SpotifyPlaylistUiState(isLoading = true)
+                },
+            )
         val uiState: StateFlow<SpotifyPlaylistUiState> = _uiState.asStateFlow()
 
         private val eventChannel = Channel<SpotifyPlaylistEvent>(Channel.BUFFERED)
@@ -48,10 +64,19 @@ class SpotifyPlaylistViewModel
         private var downloadResolutionJob: Job? = null
 
         init {
-            reload()
+            when (initialCacheLookup) {
+                is app.vibra.cache.CacheLookup.HitFresh -> Unit
+                is app.vibra.cache.CacheLookup.HitStale -> loadPlaylist(silentSwr = true)
+                app.vibra.cache.CacheLookup.Miss -> loadPlaylist(silentSwr = false)
+            }
         }
 
         fun reload() {
+            detailPageCache.invalidateSpotifyPlaylist(playlistId)
+            loadPlaylist(silentSwr = false)
+        }
+
+        private fun loadPlaylist(silentSwr: Boolean) {
             if (playlistId.isBlank()) {
                 _uiState.value = SpotifyPlaylistUiState(errorMessage = "Missing Spotify playlist")
                 return
@@ -59,18 +84,27 @@ class SpotifyPlaylistViewModel
             reloadJob?.cancel()
             downloadResolutionJob?.cancel()
             downloadResolutionJob = null
-            _uiState.update {
-                it.copy(
-                    isLoading = true,
-                    errorMessage = null,
-                    downloadItems = ImmutableList.of(),
-                    isResolvingDownloads = false,
-                )
+            if (!silentSwr) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        downloadItems = ImmutableList.of(),
+                        isResolvingDownloads = false,
+                    )
+                }
             }
             reloadJob = viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val playlist = repository.playlist(playlistId)
                     val tracks = repository.playlistTracks(playlistId)
+                    detailPageCache.putSpotifyPlaylist(
+                        app.vibra.cache.CachedSpotifyPlaylistDetail(
+                            playlistId = playlistId,
+                            playlist = playlist,
+                            tracks = tracks,
+                        ),
+                    )
                     _uiState.value =
                         SpotifyPlaylistUiState(
                             playlist = playlist,
@@ -81,11 +115,14 @@ class SpotifyPlaylistViewModel
                     throw error
                 } catch (error: Throwable) {
                     reportException(error)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = error.message,
-                        )
+                    // SWR guarantee: keep cached playlist visible on silent refresh failure.
+                    if (!silentSwr) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = error.message,
+                            )
+                        }
                     }
                 }
             }

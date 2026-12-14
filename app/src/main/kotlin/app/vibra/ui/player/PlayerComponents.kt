@@ -10,6 +10,7 @@ package app.vibra.ui.player
 import androidx.annotation.DrawableRes
 import moe.rukamori.archivetune.db.entities.needsRemoteFetch
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -28,7 +29,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable as foundationClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -66,7 +66,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.asComposePath
@@ -108,16 +107,24 @@ import app.vibra.ui.components.SleepTimerPanelState
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.detail.blurBleedFor
 import app.vibra.ui.detail.cachedDetailBlurEffect
+import app.vibra.ui.components.vibraDamageBoundary
+import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
+import app.vibra.ui.detail.VibraRevealTokens
+import app.vibra.ui.detail.vibraUnboundedBlurLayer
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.LocalPlaybackSpin
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.compensateDurationMillis
 import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -133,7 +140,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import moe.rukamori.archivetune.LocalAnimationsDisabled
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.db.entities.LyricsEntity
@@ -155,8 +161,8 @@ internal object PlayerGlassTokens {
 
 /**
  * Circular Noir glass button for the redesigned Player (TopBar, Transport, Bottom Row, Queue actions).
- * Uses unified 20 dp real Haze background blur ([vibraGlassSurface]) in its glass state and
- * transitions smoothly to the cover's [accent] fill with crisp contrast ink when [active] is true.
+ * Keeps its unified 20 dp real Haze glass surface ([vibraGlassSurface]) in both inactive and active
+ * states, transitioning only the icon tint smoothly to the cover's [accent] color when [active] is true.
  */
 @Composable
 internal fun PlayerCircleButton(
@@ -169,6 +175,7 @@ internal fun PlayerCircleButton(
     size: Dp = 54.dp,
     iconSize: Dp = 22.dp,
     accent: ArtworkAccent = LocalPlayerAccent.current,
+    activeIconTint: Color? = null,
     inactiveContainer: Color = PlayerGlassTokens.Surface,
     useRealBlur: Boolean = true,
 ) {
@@ -179,32 +186,25 @@ internal fun PlayerCircleButton(
         animationSpec = VibraMotion.press(),
         label = "playerCircleScale",
     )
-    val activeProgress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = Liquid.effects(),
-        label = "playerCircleActive",
-    )
     val contentColor by animateColorAsState(
-        targetValue = if (active) accent.on else Color.White,
+        targetValue = if (active) (activeIconTint ?: accent.color) else Color.White,
         animationSpec = Liquid.effects(),
         label = "playerCircleInk",
     )
     val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
-    val strokeAlpha = (1f - activeProgress).coerceIn(0f, 1f)
     val baseGlassMod =
         if (useRealBlur) {
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
                 blurRadius = VibraBlurTokens.SurfaceBlur,
                 tint = glassFill,
-                strokeColor = Color.Transparent,
-                enabled = activeProgress < 0.995f,
+                strokeColor = PlayerGlassTokens.Stroke,
             )
         } else {
             Modifier.vibraGlassCard(
                 shape = CircleShape,
                 fill = glassFill,
-                stroke = Color.Transparent,
+                stroke = PlayerGlassTokens.Stroke,
             )
         }
     Box(
@@ -216,22 +216,7 @@ internal fun PlayerCircleButton(
                     scaleY = pressScale
                     alpha = if (enabled) 1f else 0.42f
                 }.then(baseGlassMod)
-                .drawWithContent {
-                    if (activeProgress > 0.005f) {
-                        drawRect(accent.color.copy(alpha = activeProgress))
-                    }
-                    drawContent()
-                }.then(
-                    if (strokeAlpha > 0.005f) {
-                        Modifier.border(
-                            1.dp,
-                            PlayerGlassTokens.Stroke.copy(alpha = PlayerGlassTokens.Stroke.alpha * strokeAlpha),
-                            CircleShape,
-                        )
-                    } else {
-                        Modifier
-                    },
-                ).foundationClickable(
+                .foundationClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
@@ -257,6 +242,36 @@ internal val PlayerTopBarVerticalPadding = 10.dp
 internal val PlayerTopBarTotalHeight = PlayerTopBarHeight + PlayerTopBarVerticalPadding * 2
 
 /**
+ * Pure, JVM-testable mutually-exclusive handoff between the Player's rising title block and the
+ * TopBar's centered `[cover + track title]` during Lyrics open/close (`0f..1f`).
+ *
+ * Invariant: `flyingTitleAlpha(p) * topBarTitleAlpha(p) == 0f` for every `p in 0f..1f` so two
+ * copies of the song title can NEVER appear simultaneously in the TopBar.
+ */
+internal object LyricsTitleTransitionMath {
+    const val FLYING_TITLE_FADE_START: Float = 0.16f
+    const val FLYING_TITLE_FADE_END: Float = 0.48f
+    const val TOPBAR_TITLE_FADE_START: Float = 0.52f
+    const val TOPBAR_TITLE_FADE_END: Float = 0.90f
+
+    fun flyingTitleAlpha(lyricsProgress: Float): Float {
+        val p = lyricsProgress.coerceIn(0f, 1f)
+        if (p <= FLYING_TITLE_FADE_START) return 1f
+        if (p >= FLYING_TITLE_FADE_END) return 0f
+        val t = (p - FLYING_TITLE_FADE_START) / (FLYING_TITLE_FADE_END - FLYING_TITLE_FADE_START)
+        return 1f - smootherstep(t)
+    }
+
+    fun topBarTitleAlpha(lyricsProgress: Float): Float {
+        val p = lyricsProgress.coerceIn(0f, 1f)
+        if (p <= TOPBAR_TITLE_FADE_START) return 0f
+        if (p >= TOPBAR_TITLE_FADE_END) return 1f
+        val t = (p - TOPBAR_TITLE_FADE_START) / (TOPBAR_TITLE_FADE_END - TOPBAR_TITLE_FADE_START)
+        return smootherstep(t)
+    }
+}
+
+/**
  * Single persistent 3-slot Noir glass TopBar shared across the Player, Queue, and Lyrics:
  * - Left: a 46 dp circle with a downward chevron on the main Player that smoothly expands
  *   horizontally into the `< Back` glass pill while rotating the chevron 90° when opening
@@ -277,6 +292,7 @@ internal fun PlayerUnifiedTopBar(
     trackArtworkUrl: String?,
     onLeftClick: () -> Unit,
     onMoreClick: () -> Unit,
+    moreButtonModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
@@ -319,7 +335,9 @@ internal fun PlayerUnifiedTopBar(
                     Row(
                         modifier =
                             Modifier.graphicsLayer {
-                                alpha = smootherstep(((lyricsProgress() - 0.50f) / 0.45f).coerceIn(0f, 1f))
+                                val p = LyricsTitleTransitionMath.topBarTitleAlpha(lyricsProgress())
+                                alpha = p
+                                translationY = (1f - p) * 8.dp.toPx()
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -371,7 +389,7 @@ internal fun PlayerUnifiedTopBar(
                 },
                 size = PlayerTopBarHeight,
                 iconSize = 20.dp,
-                modifier = Modifier.layoutId("right"),
+                modifier = Modifier.layoutId("right").then(moreButtonModifier),
             )
         },
     ) { measurables, constraints ->
@@ -725,13 +743,20 @@ internal fun LiveLyricsPreviewRow(
                 }
                 return@collectLatest
             }
-            val songDurationMs = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: 0L
+            val playerDurationMs =
+                if (!connection.isDisposed) {
+                    connection.player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+                } else {
+                    0L
+                }
+            val songDurationMs = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: playerDurationMs
+            val trimmedRaw = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
             val (synced, hasPlain) =
                 withContext(Dispatchers.Default) {
                     when {
-                        LyricsUtils.isTtml(raw) -> {
+                        LyricsUtils.isTtml(trimmedRaw) -> {
                             val vocal =
-                                runCatching { LyricsUtils.parseTtml(raw) }
+                                runCatching { LyricsUtils.parseTtml(trimmedRaw) }
                                     .getOrElse { emptyList() }
                                     .filter { it.text.isNotBlank() && !it.isInstrumental }
                             val entries =
@@ -741,9 +766,9 @@ internal fun LiveLyricsPreviewRow(
                             entries to false
                         }
 
-                        LyricsUtils.isLineSyncedLrc(raw) || raw.startsWith("[") -> {
+                        LyricsUtils.isLineSyncedLrc(trimmedRaw) || trimmedRaw.startsWith("[") -> {
                             val vocal =
-                                runCatching { LyricsUtils.parseLyrics(raw) }
+                                runCatching { LyricsUtils.parseLyrics(trimmedRaw) }
                                     .getOrElse { emptyList() }
                                     .filter { it.text.isNotBlank() && !it.isInstrumental }
                             val entries =
@@ -791,8 +816,10 @@ internal fun LiveLyricsPreviewRow(
         }
         fun sampleNow() {
             if (!connection.isDisposed) {
+                val playerDur = connection.player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+                val trackDur = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: playerDur
                 val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
-                val next = liveLyricsPreviewContentAt(parsedEntries, posMs)
+                val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = trackDur)
                 if (value != next) value = next
             }
         }
@@ -862,9 +889,21 @@ internal sealed interface LiveLyricsPreviewContent {
     data class Line(val text: String) : LiveLyricsPreviewContent
 }
 
+internal const val PREVIEW_INSTRUMENTAL_GAP_MS = 4_000L
+private const val PREVIEW_DEFAULT_VOCAL_TAIL_MS = 3_500L
+
+private fun previewVocalEndMs(entry: LyricsEntry): Long? =
+    when {
+        entry.durationMs > 0L -> entry.time + entry.durationMs
+        !entry.words.isNullOrEmpty() ->
+            (entry.words.maxOf { it.endTime } * 1000.0).toLong().coerceAtLeast(entry.time)
+        else -> null
+    }
+
 internal fun liveLyricsPreviewContentAt(
     entries: List<LyricsEntry>,
     positionMs: Long,
+    songDurationMs: Long = 0L,
 ): LiveLyricsPreviewContent {
     if (entries.isEmpty()) return LiveLyricsPreviewContent.None
     var lo = 0
@@ -880,16 +919,32 @@ internal fun liveLyricsPreviewContentAt(
         }
     }
     val current = if (match >= 0) entries[match] else null
-    return when {
-        current == null ->
-            if (entries.any { !it.isInstrumental && it.text.isNotBlank() }) {
-                LiveLyricsPreviewContent.Instrumental
-            } else {
-                LiveLyricsPreviewContent.None
-            }
-        current.isInstrumental || current.text.isBlank() -> LiveLyricsPreviewContent.Instrumental
-        else -> LiveLyricsPreviewContent.Line(current.text)
+    if (current == null) {
+        return if (entries.any { !it.isInstrumental && it.text.isNotBlank() }) {
+            LiveLyricsPreviewContent.Instrumental
+        } else {
+            LiveLyricsPreviewContent.None
+        }
     }
+    if (current.isInstrumental || current.text.isBlank()) {
+        return LiveLyricsPreviewContent.Instrumental
+    }
+    val nextEntry = entries.getOrNull(match + 1)
+    if (nextEntry != null) {
+        val explicitEnd = previewVocalEndMs(current)
+        if (explicitEnd != null &&
+            nextEntry.time - explicitEnd >= PREVIEW_INSTRUMENTAL_GAP_MS &&
+            positionMs >= explicitEnd
+        ) {
+            return LiveLyricsPreviewContent.Instrumental
+        }
+    } else if (songDurationMs > 0L) {
+        val outroStart = previewVocalEndMs(current) ?: (current.time + PREVIEW_DEFAULT_VOCAL_TAIL_MS)
+        if (songDurationMs - outroStart >= PREVIEW_INSTRUMENTAL_GAP_MS && positionMs >= outroStart) {
+            return LiveLyricsPreviewContent.Instrumental
+        }
+    }
+    return LiveLyricsPreviewContent.Line(current.text)
 }
 
 private fun previewSmootherstep(x: Float): Float {
@@ -914,10 +969,13 @@ internal fun LiveLyricsPreviewSlot(
     topSpacing: Dp = 6.dp,
 ) {
     val haptics = rememberVibraHaptics()
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
+    val realBlur = rememberRealBlurEnabled()
     val density = LocalDensity.current
-    val maxBlurPx = with(density) { 8.dp.toPx() }
-    val driftPx = with(density) { 10.dp.toPx() }
+    val maxBlur = VibraRevealTokens.RevealBlur
+    val maxBlurPx = with(density) { maxBlur.toPx() }
+    val blurBleed = if (realBlur) blurBleedFor(maxBlur) else 0.dp
+    val driftPx = with(density) { VibraRevealTokens.DefaultDrift.toPx() }
 
     val reveal = remember { Animatable(if (animationsDisabled && visible) 1f else 0f) }
     var lastLine by remember { mutableStateOf(displayLine) }
@@ -929,13 +987,15 @@ internal fun LiveLyricsPreviewSlot(
         lastInstrumental = isInstrumental
     }
 
-    LaunchedEffect(visible, animationsDisabled) {
+    val revealSpec = Liquid.lyricsTween<Float>(VibraRevealTokens.RevealDurationMs, FastOutSlowInEasing)
+    val hideSpec = Liquid.lyricsTween<Float>(220, FastOutSlowInEasing)
+    LaunchedEffect(visible, animationsDisabled, revealSpec, hideSpec) {
         if (animationsDisabled) {
             reveal.snapTo(if (visible) 1f else 0f)
         } else if (visible) {
-            reveal.animateTo(1f, tween(durationMillis = 380, easing = FastOutSlowInEasing))
+            reveal.animateTo(1f, revealSpec)
         } else {
-            reveal.animateTo(0f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            reveal.animateTo(0f, hideSpec)
         }
     }
 
@@ -947,8 +1007,8 @@ internal fun LiveLyricsPreviewSlot(
     val shownSynced = if (visible && !loading) isSynced else lastSynced
     val shownInstrumental = if (visible && !loading) isInstrumental else lastInstrumental
     val ink = LocalPlayerPalette.current.onBackdrop
-    val lineFadeSpec = Liquid.effects<Float>(LiquidSpeed.Fast)
-    val lineSlideSpec = Liquid.spatial<androidx.compose.ui.unit.IntOffset>(LiquidSpeed.Fast)
+    val lineFadeSpec = Liquid.lyricsEffects<Float>(LiquidSpeed.Fast)
+    val lineSlideSpec = Liquid.lyricsSpatial<androidx.compose.ui.unit.IntOffset>(LiquidSpeed.Fast)
 
     Box(
         modifier =
@@ -962,25 +1022,21 @@ internal fun LiveLyricsPreviewSlot(
                         placeable.placeRelative(0, 0)
                     }
                 }
-                .graphicsLayer {
+                .vibraUnboundedBlurLayer(bleed = blurBleed) {
                     val t = previewSmootherstep(reveal.value)
                     alpha = t
                     translationY = driftPx * (1f - t)
                     val s = 0.98f + 0.02f * t
                     scaleX = s
                     scaleY = s
-                    renderEffect = if (t < 0.995f) cachedDetailBlurEffect((1f - t) * maxBlurPx) else null
+                    renderEffect = if (realBlur && t < 0.995f) cachedDetailBlurEffect((1f - t) * maxBlurPx) else null
                 },
     ) {
-        AnimatedContent(
+        VibraAutoDjBlurCrossfade(
             targetState = loading,
-            transitionSpec = {
-                (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
-                    .togetherWith(
-                        fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
-                    )
-            },
-            label = "liveLyricsLoadingHandoff",
+            maxBlur = VibraRevealTokens.SubtleBlur,
+            drift = VibraRevealTokens.SubtleDrift,
+            durationMs = VibraRevealTokens.FastRevealDurationMs,
             modifier = Modifier.fillMaxWidth(),
         ) { isLoading ->
             if (isLoading) {
@@ -1019,7 +1075,7 @@ internal fun LiveLyricsPreviewSlot(
                             (fadeIn(lineFadeSpec) + slideInVertically(lineSlideSpec) { it / 3 })
                                 .togetherWith(
                                     fadeOut(lineFadeSpec) + slideOutVertically(lineSlideSpec) { -it / 3 },
-                                )
+                                ).using(SizeTransform(clip = false))
                         },
                         label = "liveLyricLine",
                         modifier = Modifier.weight(1f, fill = false),
@@ -1059,7 +1115,9 @@ private fun LyricsLoadingDots(
     description: String,
     modifier: Modifier = Modifier,
 ) {
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
+    val systemScale = Liquid.systemMotionDurationScale()
+    val dotCycleMs = compensateDurationMillis(1_050, systemScale, animationsDisabled).coerceAtLeast(1_050)
     val phaseState =
         if (animationsDisabled) {
             null
@@ -1068,38 +1126,46 @@ private fun LyricsLoadingDots(
             transition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(1_050, easing = LinearEasing), RepeatMode.Restart),
+                animationSpec = infiniteRepeatable(tween(dotCycleMs, easing = LinearEasing), RepeatMode.Restart),
                 label = "lyricsLoadingDotsPhase",
             )
         }
-    Canvas(
-        modifier =
-            modifier
-                .height(24.dp)
-                .defaultMinSize(minWidth = 22.dp)
-                .semantics {
-                    contentDescription = description
-                    progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
-                    liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
-                },
+    // Box hosts any caller width modifier (e.g. fillMaxWidth while loading) while Canvas always
+    // receives fixed 26x24 dp constraints so SpacerMeasurePolicy never collapses width to 0 px
+    // inside vibraDamageBoundary() (clip = true).
+    Box(
+        modifier = modifier.height(24.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        val dotRadius = 2.dp.toPx()
-        val spacing = 5.dp.toPx()
-        val step = dotRadius * 2f + spacing
-        val cy = size.height / 2f
-        val phase = phaseState?.value ?: 0f
-        for (index in 0 until 3) {
-            val pulse =
-                if (animationsDisabled) {
-                    0.7f
-                } else {
-                    (0.5 + 0.5 * sin((phase * 2.0 * PI) - index * 2.0 * PI / 3.0)).toFloat()
-                }
-            drawCircle(
-                color = color.copy(alpha = color.alpha * (0.32f + 0.68f * pulse)),
-                radius = dotRadius,
-                center = androidx.compose.ui.geometry.Offset(dotRadius + index * step, cy),
-            )
+        Canvas(
+            modifier =
+                Modifier
+                    .size(width = 26.dp, height = 24.dp)
+                    .vibraDamageBoundary()
+                    .semantics {
+                        contentDescription = description
+                        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                        liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                    },
+        ) {
+            val dotRadius = 2.2.dp.toPx()
+            val spacing = 5.dp.toPx()
+            val step = dotRadius * 2f + spacing
+            val cy = size.height / 2f
+            val phase = phaseState?.value ?: 0f
+            for (index in 0 until 3) {
+                val pulse =
+                    if (animationsDisabled) {
+                        0.72f
+                    } else {
+                        (0.5 + 0.5 * sin((phase * 2.0 * PI) - index * 2.0 * PI / 3.0)).toFloat()
+                    }
+                drawCircle(
+                    color = color.copy(alpha = color.alpha * (0.34f + 0.66f * pulse)),
+                    radius = dotRadius,
+                    center = androidx.compose.ui.geometry.Offset(dotRadius + index * step, cy),
+                )
+            }
         }
     }
 }
@@ -1206,8 +1272,8 @@ internal fun UpNextGlassPill(
 /**
  * Queue screen's Sleep Timer button:
  * - Inactive: 54 dp Noir glass circle with Solar Stopwatch icon
- * - Active: expands smoothly with [animateContentSize] into an accent-filled pill showing the
- *   compact remaining time (e.g. "27m" or "End of song").
+ * - Active: expands smoothly with [animateContentSize] on the same Noir glass pill while tinting
+ *   the icon and remaining time (e.g. "27m" or "End of song") with the cover's [accent] color.
  */
 @Composable
 internal fun QueueSleepTimerButton(
@@ -1257,24 +1323,13 @@ internal fun QueueSleepTimerButton(
         animationSpec = VibraMotion.press(),
         label = "queueSleepScale",
     )
-    val activeProgress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = Liquid.effects(),
-        label = "queueSleepActive",
-    )
-    val container by animateColorAsState(
-        targetValue = if (active) accent.color else PlayerGlassTokens.Surface,
-        animationSpec = Liquid.effects(),
-        label = "queueSleepBg",
-    )
     val content by animateColorAsState(
-        targetValue = if (active) accent.on else Color.White,
+        targetValue = if (active) accent.color else Color.White,
         animationSpec = Liquid.effects(),
         label = "queueSleepInk",
     )
-    val strokeAlpha = (1f - activeProgress).coerceIn(0f, 1f)
     SideEffect {
-        panel.buttonColor = container
+        panel.buttonColor = PlayerGlassTokens.Surface
         panel.buttonContentColor = content
     }
     val description = stringResource(if (active) R.string.vibra_sleep_timer_active else R.string.sleep_timer)
@@ -1292,23 +1347,7 @@ internal fun QueueSleepTimerButton(
                     shape = CircleShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
                     tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
-                    strokeColor = Color.Transparent,
-                    enabled = activeProgress < 0.995f,
-                ).drawWithContent {
-                    if (activeProgress > 0.005f) {
-                        drawRect(accent.color.copy(alpha = activeProgress))
-                    }
-                    drawContent()
-                }.then(
-                    if (strokeAlpha > 0.005f) {
-                        Modifier.border(
-                            1.dp,
-                            PlayerGlassTokens.Stroke.copy(alpha = PlayerGlassTokens.Stroke.alpha * strokeAlpha),
-                            CircleShape,
-                        )
-                    } else {
-                        Modifier
-                    },
+                    strokeColor = PlayerGlassTokens.Stroke,
                 ).foundationClickable(
                     interactionSource = interactionSource,
                     indication = null,

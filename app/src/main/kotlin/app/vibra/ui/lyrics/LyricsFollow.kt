@@ -26,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.MotionDurationScale
+import app.vibra.ui.motion.LyricsMinimumDurationScale
+import app.vibra.ui.motion.effectiveLyricsDurationScale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -93,9 +95,13 @@ internal class LyricsFollow(
 
     lateinit var specs: FollowSpecs
 
+    /** Optional vertical center bias (px) so active verses rest centered below a full-bleed TopBar. */
+    var centerBiasPx: Float = 0f
+
     private val glides = ArrayList<Glide>()
     private var clockNanos by mutableLongStateOf(0L)
     private var timeScale = 1f
+    private var staggerScaleFactor = 1f
     private var ticker: Job? = null
     private var scroller: Job? = null
     private var seekTarget = NoSeek
@@ -141,7 +147,7 @@ internal class LyricsFollow(
         val now = clockNanos
         if (glides.isEmpty()) return 0f
         var sum = 0f
-        for (glide in glides) sum += glide.lag(index, now, timeScale)
+        for (glide in glides) sum += glide.lag(index, now, timeScale, staggerScaleFactor)
         return sum
     }
 
@@ -175,7 +181,7 @@ internal class LyricsFollow(
             return
         }
         val pending = glides.sumOf { if (it.scrolling) (it.delta - it.applied).toDouble() else 0.0 }.toFloat()
-        val delta = centreOf(item, info) - info.viewportSize.height / 2f - pending
+        val delta = centreOf(item, info) - targetCenterY(info) - pending
         if (abs(delta) < 1f) return
         // A return to a line in view always glides (the whole text moves as one); a next line
         // that is suddenly far away (a seek) fades through instead of racing past.
@@ -211,7 +217,7 @@ internal class LyricsFollow(
         }
         val reference = seen.minBy { abs(it.index - index) }
         val lineSize = seen.sumOf { it.size } / seen.size.toFloat()
-        val estimate = centreOf(reference, info) - info.viewportSize.height / 2f + (index - reference.index) * lineSize
+        val estimate = centreOf(reference, info) - targetCenterY(info) + (index - reference.index) * lineSize
         scroller?.cancel()
         glides.clear()
         clockNanos = 0L
@@ -249,16 +255,22 @@ internal class LyricsFollow(
             item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
         }
         val info = state.layoutInfo
-        state.scrollBy(centreOf(item, info) - info.viewportSize.height / 2f)
+        state.scrollBy(centreOf(item, info) - targetCenterY(info))
     }
+
+    private fun targetCenterY(info: LazyListLayoutInfo): Float =
+        info.viewportSize.height / 2f + centerBiasPx
 
     /** Advances the shared clock the line offsets are read from, while any glide is alive. */
     private suspend fun tick() {
-        timeScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
+        val rawScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
+        timeScale = rawScale
+        val effective = effectiveLyricsDurationScale(rawScale, reducedMotion = !specs.cascade, minScale = LyricsMinimumDurationScale)
+        staggerScaleFactor = if (rawScale > 0f && effective > rawScale) effective / rawScale else 1f
         while (glides.isNotEmpty()) {
             withFrameNanos { now ->
                 glides.forEach { it.begin(now) }
-                glides.removeAll { it.settled(now, timeScale) }
+                glides.removeAll { it.settled(now, timeScale, staggerScaleFactor) }
                 clockNanos = now
             }
         }
@@ -346,18 +358,21 @@ private class Glide(
         index: Int,
         now: Long,
         scale: Float,
+        staggerScaleFactor: Float = 1f,
     ): Float {
         if (!cascade || startNanos == Unset) return 0f
         val time = elapsed(now, scale)
-        return travel(time) - travel(time - staggerMillis(index, target, forward = delta > 0f) * NanosPerMilli)
+        val staggerNs = (staggerMillis(index, target, forward = delta > 0f) * staggerScaleFactor).toLong() * NanosPerMilli
+        return travel(time) - travel(time - staggerNs)
     }
 
     fun settled(
         now: Long,
         scale: Float,
+        staggerScaleFactor: Float = 1f,
     ): Boolean {
         if (scrolling || startNanos == Unset) return false
-        val tail = if (cascade) MaxStaggerMillis * NanosPerMilli else 0L
+        val tail = if (cascade) (MaxStaggerMillis * staggerScaleFactor).toLong() * NanosPerMilli else 0L
         return elapsed(now, scale) >= durationNanos + tail
     }
 

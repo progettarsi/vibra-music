@@ -57,10 +57,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import app.vibra.ui.haptics.rememberVibraHaptics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,7 +104,7 @@ fun LibrarySongsScreen(
 ) {
     val context = LocalContext.current
     val menuState = LocalMenuState.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberVibraHaptics()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
@@ -435,28 +436,15 @@ fun LibrarySongsScreen(
                     val song = songWrapper.item
                     val isActive = song.id == mediaMetadata?.id
 
-                    // Issue 7: active song gets fully rounded shape + artwork-based color
-                    // inactive songs use theme color and are more rounded than before
                     val activeCardColor =
                         if (isActive) rememberArtworkCardColor(
                             thumbnailUrl = song.song.thumbnailUrl,
                             fallbackColor = MaterialTheme.colorScheme.primaryContainer,
-                        ) else MaterialTheme.colorScheme.surfaceContainerLow
-                    val inactiveCardColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) else Color.Transparent
+                    val inactiveCardColor = Color.Transparent
 
-                    // Issue 6: divider between cards visible in pure black dark theme
-                    val showDivider = isDarkTheme && pureBlack && index > 0
-                    if (showDivider) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
-                            thickness = 0.5.dp,
-                        )
-                    }
-
-                    // Issue 7: Active corners 36.dp, inactive 24.dp
-                    val cornerRadius = if (isActive) 36.dp else 24.dp
-                    val topPadding = if (index == 0 || showDivider) 0.dp else 8.dp
+                    val cornerRadius = if (isActive) 24.dp else 16.dp
+                    val topPadding = if (index == 0) 0.dp else 2.dp
 
                     Row(
                         modifier =
@@ -481,7 +469,7 @@ fun LibrarySongsScreen(
                                         }
                                     },
                                     onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.longPress()
                                         menuState.show {
                                             SongMenu(
                                                 originalSong = song,

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -100,12 +101,23 @@ fun VibraArtwork(
     participateInExpansionFlight: Boolean = true,
     ytimgResizePolicy: YtimgResizePolicy = YtimgResizePolicy.AllowAnyAspect,
     retainedPainter: MutableState<Painter?>? = null,
+    entityKey: Any? = null,
     onLoaded: (() -> Unit)? = null,
 ) {
     val context = LocalPlatformContext.current
     val previous = retainedPainter?.value
-    val transferPainter = LocalPageFlight.current?.let { remember(url, sizePx) { mutableStateOf<Painter?>(previous) } }
-    var failed by remember(url, sizePx) { mutableStateOf(false) }
+    // Track previous URL strictly within the same entityKey so async artwork upgrades for the
+    // SAME entity (e.g. YTM -> Apple HD) keep the old bitmap cached in Coil as placeholder with
+    // zero blank flash, while switching to a DIFFERENT entity (e.g. MACE -> thasup) NEVER leaks
+    // the previous entity's image into the new slot.
+    var lastStableUrl by remember(entityKey) { mutableStateOf<String?>(null) }
+    var lastStableSizePx by remember(entityKey) { mutableStateOf<Int?>(null) }
+    val effectivePlaceholderUrl =
+        placeholderUrl ?: lastStableUrl?.takeIf { it != url && !url.isNullOrBlank() }
+    val effectivePlaceholderSizePx =
+        placeholderSizePx ?: if (effectivePlaceholderUrl != null) lastStableSizePx ?: sizePx else null
+    val transferPainter = LocalPageFlight.current?.let { remember(entityKey, url, sizePx) { mutableStateOf<Painter?>(previous) } }
+    var failed by remember(entityKey, url, sizePx) { mutableStateOf(false) }
     val expansionMod =
         if (participateInExpansionFlight) {
             Modifier.expansionElement(
@@ -153,14 +165,14 @@ fun VibraArtwork(
             ArtworkPlaceholder(fallbackIcon)
         } else {
             val model =
-                remember(context, url, sizePx, placeholderUrl, placeholderSizePx, ytimgResizePolicy, retainedPainter) {
+                remember(context, url, sizePx, effectivePlaceholderUrl, effectivePlaceholderSizePx, ytimgResizePolicy, retainedPainter) {
                     val resized = url.resize(sizePx, sizePx, ytimgResizePolicy = ytimgResizePolicy)
                     val isServerResized =
                         url.contains("googleusercontent.com") ||
                             url.contains("ggpht.com") ||
                             url.contains("i.ytimg.com")
                     val needsDecodeBound = !isServerResized
-                    if (!needsDecodeBound && placeholderSizePx == null && retainedPainter == null) {
+                    if (!needsDecodeBound && effectivePlaceholderSizePx == null && retainedPainter == null) {
                         resized
                     } else {
                         ImageRequest
@@ -168,12 +180,12 @@ fun VibraArtwork(
                             .data(resized)
                             .apply {
                                 if (needsDecodeBound) size(sizePx, sizePx)
-                                if (placeholderSizePx != null) {
-                                    val cacheSource = placeholderUrl?.takeIf { it.isNotBlank() } ?: url
+                                if (effectivePlaceholderSizePx != null) {
+                                    val cacheSource = effectivePlaceholderUrl?.takeIf { it.isNotBlank() } ?: url
                                     placeholderMemoryCacheKey(
                                         cacheSource.resize(
-                                            placeholderSizePx,
-                                            placeholderSizePx,
+                                            effectivePlaceholderSizePx,
+                                            effectivePlaceholderSizePx,
                                             ytimgResizePolicy = ytimgResizePolicy,
                                         ),
                                     )
@@ -183,20 +195,24 @@ fun VibraArtwork(
                             .build()
                     }
                 }
-            AsyncImage(
-                model = model,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                placeholder = previous,
-                error = previous,
-                onError = { failed = true },
-                onSuccess = { result ->
-                    transferPainter?.value = result.painter
-                    if (retainedPainter != null) retainedPainter.value = result.painter
-                    onLoaded?.invoke()
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(entityKey) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    placeholder = previous,
+                    error = previous,
+                    onError = { failed = true },
+                    onSuccess = { result ->
+                        lastStableUrl = url
+                        lastStableSizePx = sizePx
+                        transferPainter?.value = result.painter
+                        if (retainedPainter != null) retainedPainter.value = result.painter
+                        onLoaded?.invoke()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.innertube
 
 import io.ktor.client.*
 import io.ktor.client.call.body
+import io.ktor.client.engine.ClientEngineClosedException
 import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.HttpTimeout
@@ -32,10 +33,14 @@ import moe.rukamori.archivetune.innertube.models.body.*
 import moe.rukamori.archivetune.innertube.models.response.NextResponse
 import moe.rukamori.archivetune.innertube.utils.sha1
 import moe.rukamori.archivetune.innertube.utils.youtubeLoginCookieValue
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import java.io.IOException
 import java.net.Proxy
 import java.util.*
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -45,16 +50,48 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  */
 @OptIn(ExperimentalEncodingApi::class)
 class InnerTube {
+    private data class ClientHolder(
+        val client: HttpClient,
+        val pool: ConnectionPool,
+    )
+
     private val libraryAuth = ThreadLocal<PlaybackAuthState?>()
-    private var defaultClient = createClient()
-    private val libraryClientLock = Any()
-    private var libraryClient: HttpClient? = null
+    private val clientLock = Any()
+    @Volatile
+    private var defaultHolder: ClientHolder = createClientHolder(retryConnections = true)
+    @Volatile
+    private var libraryHolder: ClientHolder? = null
+
+    private val consecutiveTransportErrors = AtomicInteger(0)
+    private val lastAutoEvictAtMs = AtomicLong(0L)
+
+    /**
+     * Tracks a freshly healed visitorData bound to the cookie snapshot active when healing ran,
+     * so concurrent DataStore emissions from App / HomeViewModel cannot overwrite it with a stale value,
+     * while logout or account switches immediately discard it.
+     */
+    @Volatile
+    private var pendingHealedVisitorData: Pair<String?, String>? = null
+
+    @Volatile
+    var healthLogger: ((category: String, message: String) -> Unit)? = null
+
+    @Volatile
+    var onRealTrafficSuccess: (() -> Unit)? = null
+
+    @Volatile
+    internal var onEvictExtraPools: ((reason: String) -> Unit)? = null
+
     private val httpClient: HttpClient
         get() = if (hasLibraryAuth()) {
-            synchronized(libraryClientLock) {
-                libraryClient ?: createClient(retryConnections = false).also { libraryClient = it }
+            libraryHolder?.client ?: synchronized(clientLock) {
+                libraryHolder?.client ?: createClientHolder(retryConnections = false)
+                    .also { libraryHolder = it }
+                    .client
             }
-        } else defaultClient
+        } else {
+            defaultHolder.client
+        }
 
     internal fun hasLibraryAuth(): Boolean = libraryAuth.get() != null
 
@@ -62,12 +99,33 @@ class InnerTube {
         withContext(libraryAuth.asContextElement(auth)) { block() }
 
     private fun recreateClients() {
-        defaultClient.close()
-        defaultClient = createClient()
-        synchronized(libraryClientLock) {
-            libraryClient?.close()
-            libraryClient = null
+        val oldDefault: ClientHolder
+        val oldLibrary: ClientHolder?
+        synchronized(clientLock) {
+            oldDefault = defaultHolder
+            oldLibrary = libraryHolder
+            defaultHolder = createClientHolder(retryConnections = true)
+            libraryHolder = null
         }
+        runCatching { oldDefault.pool.evictAll() }
+        runCatching { oldDefault.client.close() }
+        oldLibrary?.let { holder ->
+            runCatching { holder.pool.evictAll() }
+            runCatching { holder.client.close() }
+        }
+        healthLogger?.invoke("INNERTUBE", "recreateClients completed atomically")
+    }
+
+    fun evictConnections(reason: String) {
+        runCatching { defaultHolder.pool.evictAll() }
+        runCatching { libraryHolder?.pool?.evictAll() }
+        runCatching { onEvictExtraPools?.invoke(reason) }
+        healthLogger?.invoke("INNERTUBE", "evictConnections reason=$reason")
+    }
+
+    private fun evictLibraryConnections(reason: String) {
+        runCatching { libraryHolder?.pool?.evictAll() }
+        healthLogger?.invoke("INNERTUBE", "evictLibraryConnections reason=$reason")
     }
 
     private companion object {
@@ -76,6 +134,12 @@ class InnerTube {
         const val PLAYBACK_TELEMETRY_VER = "2"
         const val PLAYBACK_TELEMETRY_ACCEPT_LANGUAGE = "en-US,en;q=0.9"
         const val PLAYBACK_TELEMETRY_CACHE_CONTROL = "no-cache"
+        const val CONNECT_TIMEOUT_MS = 10_000L
+        const val SOCKET_TIMEOUT_MS = 15_000L
+        const val REQUEST_TIMEOUT_MS = 15_000L
+        const val CALL_TIMEOUT_SECONDS = 20L
+        const val AUTO_EVICT_ERROR_THRESHOLD = 2
+        const val AUTO_EVICT_COOLDOWN_MS = 5_000L
     }
 
     var locale =
@@ -111,24 +175,28 @@ class InnerTube {
 
     var proxy: Proxy? = null
         set(value) {
+            if (field == value) return
             field = value
             recreateClients()
         }
 
     var proxyUsername: String? = null
         set(value) {
+            if (field == value) return
             field = value
             recreateClients()
         }
 
     var proxyPassword: String? = null
         set(value) {
+            if (field == value) return
             field = value
             recreateClients()
         }
 
     var dns: Dns = Dns.SYSTEM
         set(value) {
+            if (field == value) return
             field = value
             recreateClients()
         }
@@ -137,71 +205,115 @@ class InnerTube {
 
     fun currentAuthState(): PlaybackAuthState = libraryAuth.get() ?: authState
 
-    fun applyAuthState(value: PlaybackAuthState) {
-        authState = value.normalized()
+    fun applyAuthState(value: PlaybackAuthState): PlaybackAuthState {
+        val normalized = value.normalized()
+        val pending = pendingHealedVisitorData
+        val resolved =
+            when {
+                pending == null -> normalized
+                normalized.cookie != pending.first -> {
+                    // Logout or account switch: immediately discard previous account's healed visitorData.
+                    pendingHealedVisitorData = null
+                    normalized
+                }
+                normalized.visitorData == pending.second -> {
+                    // DataStore caught up with the healed visitorData.
+                    pendingHealedVisitorData = null
+                    normalized
+                }
+                else -> normalized.copy(visitorData = pending.second)
+            }
+        authState = resolved
+        return resolved
+    }
+
+    internal fun applyHealedVisitorData(newVisitorData: String): Pair<String?, PlaybackAuthState>? {
+        val current = authState
+        val cookieSnapshot = current.cookie
+        val normalized = current.copy(visitorData = newVisitorData).normalized()
+        val healed = normalized.visitorData ?: return null
+        pendingHealedVisitorData = cookieSnapshot to healed
+        authState = normalized
+        return cookieSnapshot to normalized
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    private fun createClient(retryConnections: Boolean = true) =
-        HttpClient(OkHttp) {
-            expectSuccess = true
-            if (!retryConnections) followRedirects = false
+    private fun createClientHolder(retryConnections: Boolean = true): ClientHolder {
+        // Allocate ConnectionPool OUTSIDE Ktor OkHttp engine config {} so every cached OkHttpClient
+        // instance shares this exact pool reference and evictConnections() actually evicts it.
+        val pool = ConnectionPool(5, 2, TimeUnit.MINUTES)
+        val client =
+            HttpClient(OkHttp) {
+                expectSuccess = true
+                if (!retryConnections) followRedirects = false
 
-            install(ContentNegotiation) {
-                json(
-                    Json {
-                        ignoreUnknownKeys = true
-                        explicitNulls = false
-                        encodeDefaults = true
-                    },
-                )
-            }
+                install(ContentNegotiation) {
+                    json(
+                        Json {
+                            ignoreUnknownKeys = true
+                            explicitNulls = false
+                            encodeDefaults = true
+                        },
+                    )
+                }
 
-            install(ContentEncoding) {
-                gzip(0.9F)
-                deflate(0.8F)
-            }
+                install(ContentEncoding) {
+                    gzip(0.9F)
+                    deflate(0.8F)
+                }
 
-            install(HttpTimeout) {
-                requestTimeoutMillis = 15000
-                connectTimeoutMillis = 10000
-                socketTimeoutMillis = 15000
-            }
+                install(HttpTimeout) {
+                    requestTimeoutMillis = REQUEST_TIMEOUT_MS
+                    connectTimeoutMillis = CONNECT_TIMEOUT_MS
+                    socketTimeoutMillis = SOCKET_TIMEOUT_MS
+                }
 
-            engine {
-                config {
-                    retryOnConnectionFailure(retryConnections)
-                    if (!retryConnections) {
-                        followRedirects(false)
-                        followSslRedirects(false)
-                    }
-                    addInterceptor(NetworkGatekeeper)
-                    dns(this@InnerTube.dns)
-                    if (this@InnerTube.proxy == null) {
-                        proxy(Proxy.NO_PROXY)
-                    } else if (this@InnerTube.proxy != null && !proxyUsername.isNullOrBlank() && !proxyPassword.isNullOrBlank()) {
-                        proxyAuthenticator { _, response ->
-                            if (response.request.header("Proxy-Authorization") != null) {
-                                null
-                            } else {
-                                val credential = okhttp3.Credentials.basic(proxyUsername!!, proxyPassword!!)
-                                response.request
-                                    .newBuilder()
-                                    .header("Proxy-Authorization", credential)
-                                    .build()
+                engine {
+                    config {
+                        connectionPool(pool)
+                        connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        readTimeout(SOCKET_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        writeTimeout(SOCKET_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        retryOnConnectionFailure(retryConnections)
+                        if (!retryConnections) {
+                            followRedirects(false)
+                            followSslRedirects(false)
+                        }
+                        addInterceptor(NetworkGatekeeper)
+                        addInterceptor { chain ->
+                            val response = chain.proceed(chain.request())
+                            onRealTrafficSuccess?.invoke()
+                            response
+                        }
+                        dns(this@InnerTube.dns)
+                        if (this@InnerTube.proxy == null) {
+                            proxy(Proxy.NO_PROXY)
+                        } else if (this@InnerTube.proxy != null && !proxyUsername.isNullOrBlank() && !proxyPassword.isNullOrBlank()) {
+                            proxyAuthenticator { _, response ->
+                                if (response.request.header("Proxy-Authorization") != null) {
+                                    null
+                                } else {
+                                    val credential = okhttp3.Credentials.basic(proxyUsername!!, proxyPassword!!)
+                                    response.request
+                                        .newBuilder()
+                                        .header("Proxy-Authorization", credential)
+                                        .build()
+                                }
                             }
                         }
                     }
+                    if (this@InnerTube.proxy != null) {
+                        proxy = this@InnerTube.proxy
+                    }
                 }
-                if (this@InnerTube.proxy != null) {
-                    proxy = this@InnerTube.proxy
-                }
-            }
 
-            defaultRequest {
-                url(YouTubeClient.API_URL_YOUTUBE_MUSIC)
+                defaultRequest {
+                    url(YouTubeClient.API_URL_YOUTUBE_MUSIC)
+                }
             }
-        }
+        return ClientHolder(client = client, pool = pool)
+    }
 
     private fun HttpRequestBuilder.ytClient(
         client: YouTubeClient,
@@ -274,14 +386,36 @@ class InnerTube {
         factor: Double = 2.0,
         block: suspend () -> T,
     ): T {
-        if (hasLibraryAuth()) return block()
+        if (hasLibraryAuth()) {
+            // Preserve zero automatic retries on non-idempotent library mutations; only evict stale sockets on I/O failure.
+            return try {
+                val result = block()
+                consecutiveTransportErrors.set(0)
+                result
+            } catch (e: Throwable) {
+                if (e !is CancellationException && e.isTransientNetworkFailure()) {
+                    evictLibraryConnections("library_io_error")
+                }
+                throw e
+            }
+        }
         var currentDelay = initialDelay
         var attempt = 0
         while (true) {
             try {
-                return block()
+                val result = block()
+                consecutiveTransportErrors.set(0)
+                return result
             } catch (e: Throwable) {
                 if (e is CancellationException || !e.isTransientNetworkFailure()) throw e
+                val errorCount = consecutiveTransportErrors.incrementAndGet()
+                if (errorCount >= AUTO_EVICT_ERROR_THRESHOLD) {
+                    val now = System.currentTimeMillis()
+                    val previousEvict = lastAutoEvictAtMs.get()
+                    if (now - previousEvict >= AUTO_EVICT_COOLDOWN_MS && lastAutoEvictAtMs.compareAndSet(previousEvict, now)) {
+                        evictConnections("consecutive_transport_errors_$errorCount")
+                    }
+                }
                 attempt++
                 if (attempt >= maxAttempts) throw e
                 delay(currentDelay)
@@ -300,7 +434,7 @@ class InnerTube {
     private fun Throwable.isTransientNetworkFailure(): Boolean {
         var current: Throwable? = this
         while (current != null) {
-            if (current is IOException || current is HttpRequestTimeoutException) return true
+            if (current is IOException || current is HttpRequestTimeoutException || current is ClientEngineClosedException) return true
             if (current.message?.contains("Request timeout has expired", ignoreCase = true) == true) return true
             current = current.cause
         }

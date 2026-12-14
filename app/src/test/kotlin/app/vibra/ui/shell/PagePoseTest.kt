@@ -52,23 +52,10 @@ class PagePoseTest {
     }
 
     @Test
-    fun pushedPage_staysSolidThenDissolvesNearTheEnd() {
-        assertEquals(1f, PagePose.pushAlpha(1f))
-        assertEquals(1f, PagePose.pushAlpha(PagePose.PushFadeEnd))
-        assertEquals(0f, PagePose.pushAlpha(PagePose.PushFadeStart))
-        assertEquals(0f, PagePose.pushAlpha(0f))
-    }
-
-    @Test
-    fun fadeThrough_neverShowsBothPages() {
-        for (step in 0..100) {
-            val p = step / 100f
-            val beneath = PagePose.fadeOutAlpha(covered = p)
-            val results = PagePose.fadeInAlpha(p)
-            assertTrue("both visible at $p", beneath == 0f || results == 0f)
-        }
-        assertEquals(1f, PagePose.fadeOutAlpha(0f))
-        assertEquals(1f, PagePose.fadeInAlpha(1f))
+    fun depthZoomTop_fadesInSmoothlyAndReachesFullOpacityBeforeSettle() {
+        assertEquals(0f, app.vibra.ui.motion.VibraNavTransitions.depthTopAlpha(0f), 0.0001f)
+        assertEquals(1f, app.vibra.ui.motion.VibraNavTransitions.depthTopAlpha(app.vibra.ui.motion.VibraNavTransitions.DepthTopFadeSpan), 0.0001f)
+        assertEquals(1f, app.vibra.ui.motion.VibraNavTransitions.depthTopAlpha(1f), 0.0001f)
     }
 
     @Test

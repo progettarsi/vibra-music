@@ -127,18 +127,26 @@ internal class HomeSnapshotDisk(private val file: File, private val now: () -> L
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun read(context: String): HomeSnapshot? = mutex.withLock {
+    suspend fun read(
+        context: String,
+        allowExpired: Boolean = false,
+    ): HomeSnapshot? = mutex.withLock {
         try {
             if (!file.isFile) return@withLock null
             if (file.length() > MAX_BYTES) { file.delete(); return@withLock null }
             val snapshot = json.decodeFromString<HomeSnapshot>(file.readText())
-            if (snapshot.version != SCHEMA_VERSION || snapshot.context != context || now() - snapshot.writtenAt !in 0..MAX_AGE_MS) {
+            val ageMs = now() - snapshot.writtenAt
+            val versionMismatch = snapshot.version != SCHEMA_VERSION
+            val contextMismatch = snapshot.context != context
+            val invalidAge = ageMs < 0L || (!allowExpired && ageMs > MAX_AGE_MS)
+            if (versionMismatch || contextMismatch || invalidAge) {
                 file.delete()
                 return@withLock null
             }
             snapshot
         } catch (_: java.io.IOException) { null }
           catch (_: IllegalArgumentException) { file.delete(); null }
+          catch (_: RuntimeException) { file.delete(); null }
     }
 
     suspend fun write(context: String, page: HomePage?, picks: List<YTItem>) = mutex.withLock {
@@ -179,8 +187,69 @@ internal class HomeSnapshotDisk(private val file: File, private val now: () -> L
 class HomeSnapshotRepository @Inject constructor(@ApplicationContext context: Context) {
     // cacheDir is excluded from Android backup and from the app's explicit library backups.
     private val disk = HomeSnapshotDisk(File(context.cacheDir, "home-v1.json"))
-    internal suspend fun read(key: String) = withContext(Dispatchers.IO) { disk.read(key) }
+    internal suspend fun read(key: String, allowExpired: Boolean = false) =
+        withContext(Dispatchers.IO) { disk.read(key, allowExpired = allowExpired) }
     internal suspend fun write(key: String, page: HomePage?, picks: List<YTItem>) = withContext(Dispatchers.IO) {
         try { disk.write(key, page, picks) } catch (_: java.io.IOException) { /* Optional cache never fails a refresh. */ }
+    }
+}
+
+/** Stale-While-Revalidate policy governing silent auto-refresh when connectivity returns. */
+object HomeCacheSwrPolicy {
+    /** Snapshot older than 15 minutes is silently revalidated when connectivity returns. */
+    const val DEFAULT_STALE_AFTER_MS: Long = 15 * 60 * 1_000L
+
+    fun isStale(
+        savedAtEpochMs: Long?,
+        nowMs: Long = System.currentTimeMillis(),
+        staleAfterMs: Long = DEFAULT_STALE_AFTER_MS,
+    ): Boolean {
+        if (savedAtEpochMs == null || savedAtEpochMs <= 0L) return true
+        val elapsed = nowMs - savedAtEpochMs
+        return elapsed < 0L || elapsed >= staleAfterMs
+    }
+
+    fun shouldAutoRefreshOnReconnect(
+        hasPage: Boolean,
+        showingCachedHome: Boolean,
+        hasError: Boolean,
+        lastFreshLoadAtMs: Long?,
+        nowMs: Long = System.currentTimeMillis(),
+        staleAfterMs: Long = DEFAULT_STALE_AFTER_MS,
+    ): Boolean =
+        !hasPage ||
+            showingCachedHome ||
+            hasError ||
+            isStale(lastFreshLoadAtMs, nowMs, staleAfterMs)
+}
+
+/**
+ * Deduplication gate preventing concurrent or rapid back-to-back auto-refresh storms
+ * when connectivity oscillates `Offline -> Online`.
+ */
+class HomeAutoRefreshGate(
+    private val minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastStartedAtMs: Long = Long.MIN_VALUE
+
+    suspend fun runIfAllowed(block: suspend () -> Unit): Boolean {
+        val now = clockMs()
+        if (lastStartedAtMs != Long.MIN_VALUE && now - lastStartedAtMs < minIntervalMs) {
+            return false
+        }
+        if (!inFlight.compareAndSet(false, true)) return false
+        lastStartedAtMs = now
+        return try {
+            block()
+            true
+        } finally {
+            inFlight.set(false)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MIN_INTERVAL_MS: Long = 3_000L
     }
 }

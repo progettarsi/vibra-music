@@ -370,14 +370,17 @@
     <string name="vibra_onboarding_continue">Continue</string>
     <string name="vibra_onboarding_skip">Skip</string>
     <string name="vibra_onboarding_lets_go">Let\'s go</string>
-    <string name="vibra_onboarding_import_title">Bring your music</string>
-    <string name="vibra_onboarding_import_body">Connect a source or restore a backup. You can combine them or skip for now.</string>
+    <string name="vibra_onboarding_import_title">Import your music</string>
+    <string name="vibra_onboarding_import_body">Bring your library from a service or restore a backup.</string>
+    <string name="vibra_onboarding_import_honest_note">YouTube Music stays in sync. Spotify imports your library and syncs where supported. You can add or manage sources anytime in Profile.</string>
     <string name="vibra_onboarding_restore_backup">Restore from backup</string>
     <string name="vibra_onboarding_restore_backup_desc">Import a .backup file from this device</string>
+    <string name="vibra_onboarding_restore_action">Restore</string>
     <string name="vibra_onboarding_pick_artists_title">Pick a few artists</string>
     <string name="vibra_onboarding_pick_artists_body">Choose artists you enjoy so your first For You mix feels right.</string>
     <string name="vibra_onboarding_permissions_title">Permissions</string>
-    <string name="vibra_onboarding_permissions_body">Optional. Media controls still work even if you keep notifications off.</string>
+    <string name="vibra_onboarding_permissions_body">Choose what vibra can access on this device.</string>
+    <string name="vibra_onboarding_permissions_note">Both are optional. Playback controls on the lock screen work even without notifications.</string>
     <string name="vibra_onboarding_perm_notifications">Notifications</string>
     <string name="vibra_onboarding_perm_notifications_desc">Show playback controls and update alerts</string>
     <string name="vibra_onboarding_perm_music">Music on this phone</string>
@@ -385,6 +388,15 @@
     <string name="vibra_onboarding_perm_denied">Enable anytime from Settings</string>
     <string name="vibra_onboarding_how_title">How vibra works</string>
     <string name="vibra_onboarding_how_body">One tap to start flowing, and everything you need stays in the dock.</string>
+    <string name="vibra_onboarding_how_vibra_card_title">Press play, that\'s all</string>
+    <string name="vibra_onboarding_how_vibra_card_desc">One tap to start. Your feed adapts to what you actually play.</string>
+    <string name="vibra_onboarding_how_classic_card_title">Familiar, faster</string>
+    <string name="vibra_onboarding_how_classic_card_desc">Your shortcuts up top, curated carousels right below.</string>
+    <string name="vibra_onboarding_how_dock_title">One dock, everywhere</string>
+    <string name="vibra_onboarding_how_dock_desc">Your library, active player, and instant search always within thumb reach.</string>
+    <string name="vibra_onboarding_dock_label_library">Library</string>
+    <string name="vibra_onboarding_dock_label_player">Player</string>
+    <string name="vibra_onboarding_dock_label_search">Search</string>
     <string name="vibra_onboarding_home_title">Choose your home</string>
     <string name="vibra_onboarding_home_body">Pick the layout you prefer. You can switch anytime in Settings › Homepage.</string>
 
@@ -468,6 +480,13 @@
     <string name="vibra_home_section_mixes">Mixes for you</string>
     <string name="vibra_home_section_artists">Artists for you</string>
     <string name="vibra_home_section_songs">Tracks for you</string>
+    <string name="vibra_spotify_import_in_progress">Importing Spotify library</string>
+    <string name="vibra_spotify_session_expired_banner">Spotify session expired</string>
+    <string name="vibra_spotify_reconnect_action">Reconnect</string>
+    <plurals name="vibra_folder_playlist_count">
+        <item quantity="one">%d playlist</item>
+        <item quantity="other">%d playlists</item>
+    </plurals>
     <plurals name="vibra_home_upcoming_days_short">
         <item quantity="one">%dd</item>
         <item quantity="other">%dd</item>
@@ -630,4 +649,78 @@
     <string name="vibra_settings_made_with_care">Made with care · 2026</string>
     <string name="vibra_home_style_vibra_short">For You bento mosaic</string>
     <string name="vibra_home_style_classic_short">Quick picks &amp; carousels</string>
+    <string name="vibra_home_kicker_your_mixes">Your mixes</string>
+    <string name="vibra_home_kicker_your_favourites">Your favourites</string>
+
+    <!-- Profile integrated library & pinned shelf -->
+    <string name="vibra_profile_pinned_title">Pinned</string>
+    <string name="vibra_profile_pinned_empty_hint">Long-press any playlist, album or artist below to pin it here.</string>
+    <string name="vibra_profile_saved_songs">Saved songs</string>
+    <string name="vibra_profile_tile_compact">Compact</string>
+    <string name="vibra_profile_tile_wide">Large</string>
+    <string name="vibra_profile_pin_to_shelf">Pin to shelf</string>
+    <string name="vibra_profile_unpin_from_shelf">Unpin from shelf</string>
+    <string name="vibra_profile_move_earlier">Move earlier</string>
+    <string name="vibra_profile_move_later">Move later</string>
+    <string name="vibra_profile_empty_playlists_title">No playlists yet</string>
+    <string name="vibra_profile_empty_playlists_body">Create a playlist or sync your account to see it here.</string>
+    <string name="vibra_profile_empty_albums_title">No saved albums</string>
+    <string name="vibra_profile_empty_albums_body">Save albums from search or artist pages to build your collection.</string>
+    <string name="vibra_profile_empty_artists_title">No artists yet</string>
+    <string name="vibra_profile_empty_artists_body">Follow artists or save their songs to find them here.</string>
+    <string name="vibra_profile_empty_songs_title">No saved songs</string>
+    <string name="vibra_profile_empty_songs_body">Like songs while listening and they will appear right here.</string>
+    <string name="vibra_settings_spotify_connected">Spotify · Connected</string>
+    <string name="vibra_settings_accounts_connected">YouTube Music &amp; Spotify · Connected</string>
+
+    <!-- Mood pages -->
+    <string name="vibra_mood_section_playlists">Mood playlists</string>
+    <string name="vibra_mood_section_more_playlists">More playlists</string>
+    <string name="vibra_mood_section_albums">Albums</string>
+    <string name="vibra_mood_section_artists">Artists</string>
+    <string name="vibra_mood_error_title">Couldn’t load this mood</string>
+    <string name="vibra_mood_error_body">Check your connection and try again.</string>
+
+    <!-- Your Stats v2 -->
+    <string name="vibra_stats_recap">Recap</string>
+    <string name="vibra_stats_listening_rhythm">Listening rhythm</string>
+    <string name="vibra_stats_new_short">New</string>
+    <string name="vibra_stats_peak">Peak</string>
+    <string name="vibra_stats_today">Today</string>
+    <string name="vibra_stats_number_one">#1</string>
+    <string name="vibra_stats_empty_title">No listening yet</string>
+    <string name="vibra_profile_pinned_done">Done</string>
+    <string name="vibra_profile_pinned_resize_cd">Resize tile</string>
+    <plurals name="vibra_stats_days_count">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <plurals name="vibra_stats_consecutive_days">
+        <item quantity="one">day in a row</item>
+        <item quantity="other">days in a row</item>
+    </plurals>
+
+    <!-- Offline resilience & Dark Glass feedback -->
+    <string name="vibra_offline_pill_go_downloads">Offline · Go to downloads</string>
+    <string name="vibra_offline_available_title">Available offline</string>
+    <string name="vibra_offline_available_subtitle">%1$d downloaded tracks ready to play</string>
+    <string name="vibra_offline_empty_title">You’re offline</string>
+    <string name="vibra_offline_empty_body">Connect to the internet to load Home, or listen to your downloaded music.</string>
+    <string name="vibra_offline_empty_no_downloads_body">Connect to the internet and try again to load your Home.</string>
+    <string name="vibra_offline_open_downloads">Go to downloads</string>
+    <string name="vibra_offline_item_unavailable">Song unavailable offline</string>
+    <string name="vibra_toast_play_next">Playing next</string>
+    <string name="vibra_toast_liked">Added to Liked</string>
+    <string name="vibra_toast_unliked">Removed from Liked</string>
+    <string name="vibra_toast_link_copied">Link copied</string>
+    <string name="vibra_visual_switch_to_video">Switch to Video</string>
+    <string name="vibra_visual_switch_to_canvas">Switch to Canvas</string>
+    <string name="vibra_visual_switch_to_cover">Switch to Cover</string>
+    <string name="vibra_podcast_resume_at">Resume · %1$s</string>
+    <string name="vibra_podcast_played">Played</string>
+    <string name="vibra_podcast_show_more">Show more</string>
+    <string name="vibra_podcast_show_less">Show less</string>
+    <string name="vibra_podcast_save">Save</string>
+    <string name="vibra_podcast_saved">Saved</string>
+    <string name="vibra_podcast_go_to_show">Go to podcast</string>
 </resources>

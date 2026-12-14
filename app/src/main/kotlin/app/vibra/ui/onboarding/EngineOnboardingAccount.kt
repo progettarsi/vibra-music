@@ -33,6 +33,12 @@ class EngineOnboardingAccount
 
         override suspend fun youTubeProfile(): Pair<String?, String?> = youTube.accountProfile()?.let { it.name to it.avatarUrl } ?: (null to null)
 
+        override suspend fun spotifyProfile(): Pair<String?, String?> {
+            val session = library.restoreSession()
+            if (!session.isAuthenticated) return null to null
+            return session.accountName.takeIf { it.isNotBlank() } to session.accountAvatarUrl?.takeIf { it.isNotBlank() }
+        }
+
         override suspend fun youTubeArtists(): List<OnboardingArtist> = youTube.youTubeLibraryArtists().map { it.toOnboarding() }
 
         override suspend fun spotifyArtists(): List<OnboardingArtist> {

@@ -16,6 +16,8 @@ import com.google.common.collect.ImmutableList
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -103,6 +105,55 @@ sealed interface LyricsTranslationScreenState {
     ) : LyricsTranslationScreenState
 }
 
+/**
+ * Pure coroutine coordinator for cancellable lyrics refetch operations.
+ * Guarantees that dismissing the loading dialog synchronously unlocks UI state (`isRefetching = false`),
+ * cancels the in-flight job, suppresses stale completion events, and guards late non-cooperative callbacks.
+ */
+internal class LyricsRefetchCoordinator(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private var activeJob: Job? = null
+    private val generation = AtomicLong(0L)
+    private val _isRefetching = MutableStateFlow(false)
+    val isRefetching: StateFlow<Boolean> = _isRefetching.asStateFlow()
+    private val _completionEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val completionEvents: SharedFlow<Unit> = _completionEvents.asSharedFlow()
+
+    val hasActiveJob: Boolean
+        get() = activeJob?.isActive == true
+
+    fun start(work: suspend (isCurrent: () -> Boolean) -> Unit): Boolean {
+        if (!_isRefetching.compareAndSet(expect = false, update = true)) return false
+        val gen = generation.incrementAndGet()
+        activeJob?.cancel()
+        activeJob =
+            scope.launch(dispatcher) {
+                try {
+                    work { gen == generation.get() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                } finally {
+                    if (gen == generation.get()) {
+                        activeJob = null
+                        _isRefetching.value = false
+                        _completionEvents.tryEmit(Unit)
+                    }
+                }
+            }
+        return true
+    }
+
+    fun cancel() {
+        generation.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        _isRefetching.value = false
+    }
+}
+
 @HiltViewModel
 class LyricsMenuViewModel
     @Inject
@@ -117,12 +168,11 @@ class LyricsMenuViewModel
         private var translationJob: Job? = null
         private var aiTranslationJob: Job? = null
         private val searchGeneration = AtomicLong(0L)
+        private val refetchCoordinator = LyricsRefetchCoordinator(viewModelScope, Dispatchers.IO)
         private val _lyricsSearchState = MutableStateFlow<LyricsSearchScreenState>(LyricsSearchScreenState.Empty)
         val lyricsSearchState: StateFlow<LyricsSearchScreenState> = _lyricsSearchState.asStateFlow()
-        private val _isRefetching = MutableStateFlow(false)
-        val isRefetching: StateFlow<Boolean> = _isRefetching.asStateFlow()
-        private val _refetchCompletionEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val refetchCompletionEvents: SharedFlow<Unit> = _refetchCompletionEvents.asSharedFlow()
+        val isRefetching: StateFlow<Boolean> = refetchCoordinator.isRefetching
+        val refetchCompletionEvents: SharedFlow<Unit> = refetchCoordinator.completionEvents
         val isAiTranslating = MutableStateFlow(false)
 
         private val _lyricsTranslationState =
@@ -214,35 +264,35 @@ class LyricsMenuViewModel
         }
 
         fun refetchLyrics(mediaMetadata: MediaMetadata) {
-            if (!_isRefetching.compareAndSet(expect = false, update = true)) return
-
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val fetched = lyricsHelper.getFetchedLyrics(mediaMetadata, forceRefresh = true)
-                    if (fetched.shouldPersist) {
-                        val existing = database.lyrics(mediaMetadata.id).first()
-                        val shouldPreserveExisting =
-                            !fetched.isFound &&
-                                existing != null &&
-                                existing.lyrics != LyricsEntity.LYRICS_NOT_FOUND
-                        if (!shouldPreserveExisting) {
-                            database.withTransaction {
-                                replaceLyrics(
-                                    id = mediaMetadata.id,
-                                    lyrics = fetched.lyrics,
-                                    source = LyricsEntity.Source.REMOTE.value,
-                                )
-                            }
+            refetchCoordinator.start { isCurrent ->
+                val fetched = lyricsHelper.getFetchedLyrics(mediaMetadata, forceRefresh = true)
+                if (!isCurrent()) return@start
+                if (fetched.shouldPersist) {
+                    val existing = database.lyrics(mediaMetadata.id).first()
+                    if (!isCurrent()) return@start
+                    val shouldPreserveExisting =
+                        !fetched.isFound &&
+                            existing != null &&
+                            existing.lyrics != LyricsEntity.LYRICS_NOT_FOUND
+                    if (!shouldPreserveExisting) {
+                        database.withTransaction {
+                            replaceLyrics(
+                                id = mediaMetadata.id,
+                                lyrics = fetched.lyrics,
+                                source = LyricsEntity.Source.REMOTE.value,
+                            )
                         }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                } finally {
-                    _isRefetching.value = false
-                    _refetchCompletionEvents.tryEmit(Unit)
                 }
             }
+        }
+
+        /**
+         * Immediately cancels an in-flight lyrics refetch and unlocks the loading dialog so Back,
+         * outside tap, and swipe-down always close the UI cleanly without stale completion events.
+         */
+        fun cancelRefetch() {
+            refetchCoordinator.cancel()
         }
 
         fun updateLyrics(

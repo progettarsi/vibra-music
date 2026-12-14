@@ -100,8 +100,16 @@ interface SpotifyTransport {
 
     suspend fun unfollowPlaylist(playlistId: String): Result<Unit>
 
+    suspend fun tracksByIds(ids: List<String>): Result<List<SpotifyTrack>> = Result.success(emptyList())
+
     suspend fun home(sectionItemsLimit: Int = 10): Result<SpotifyHomeFeed> =
         Result.failure(UnsupportedOperationException("Spotify home feed not supported by this transport"))
+
+    suspend fun newReleases(limit: Int = 20, offset: Int = 0): Result<SpotifyPaging<SpotifyAlbum>> =
+        Result.failure(UnsupportedOperationException("Spotify new releases not supported by this transport"))
+
+    suspend fun radioTracks(seedTrackUri: String, limit: Int = 25): Result<List<SpotifyTrack>> =
+        Result.failure(UnsupportedOperationException("Spotify radio tracks not supported by this transport"))
 }
 
 /** Default production transport backed by [Spotify]. */
@@ -191,6 +199,15 @@ object SpotifyWebTransport : SpotifyTransport {
     override suspend fun unfollowPlaylist(playlistId: String): Result<Unit> =
         Spotify.removeFromLibraryAdaptive(listOf("spotify:playlist:$playlistId"))
 
+    override suspend fun tracksByIds(ids: List<String>): Result<List<SpotifyTrack>> =
+        Spotify.tracksByIds(ids)
+
     override suspend fun home(sectionItemsLimit: Int): Result<SpotifyHomeFeed> =
         Spotify.home(sectionItemsLimit = sectionItemsLimit)
+
+    override suspend fun newReleases(limit: Int, offset: Int): Result<SpotifyPaging<SpotifyAlbum>> =
+        Spotify.newReleases(limit = limit, offset = offset).map { it.albums ?: SpotifyPaging() }
+
+    override suspend fun radioTracks(seedTrackUri: String, limit: Int): Result<List<SpotifyTrack>> =
+        Spotify.spclientRadioTracks(seedTrackUri = seedTrackUri, limit = limit)
 }

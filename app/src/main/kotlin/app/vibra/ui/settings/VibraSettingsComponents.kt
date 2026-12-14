@@ -43,7 +43,11 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.foundation.shape.CornerBasedShape
+import app.vibra.ui.theme.SmoothCornerShape
+import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.concentricRadius
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -66,12 +70,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,6 +90,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -140,8 +149,11 @@ import moe.rukamori.archivetune.R
  * and `DESIGN.md §6–§9` (120 Hz, Hybrid 1B, Single-Pass Shared Blur, symmetric collapsing header).
  */
 object VibraSettingsTokens {
-    val CardShape = RoundedCornerShape(VibraDimens.GlassRadius) // Hardware CircularRRectOp (Hybrid 1B)
-    val InnerButtonShape = RoundedCornerShape(13.dp)
+    val CardShape: CornerBasedShape
+        @Composable
+        @ReadOnlyComposable
+        get() = VibraShapes.Large
+    val InnerButtonShape: CornerBasedShape = SmoothCornerShape(concentricRadius(VibraDimens.GlassRadius, 9.dp, min = 13.dp))
     val RowMinHeight = 56.dp
     val RowPaddingStart = 16.dp
     val RowPaddingEnd = 14.dp
@@ -226,6 +238,7 @@ fun VibraSettingsScaffold(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     showHeroTitle: Boolean = true,
+    showTopAmbientGlow: Boolean = showHeroTitle,
     listState: LazyListState = rememberLazyListState(),
     trailingContent: (@Composable () -> Unit)? = null,
     bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
@@ -259,34 +272,48 @@ fun VibraSettingsScaffold(
     ) {
         val viewportWidth = maxWidth
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .vibraSharedBlurSource(topBlur)
-                    .hazeSource(hazeState, zIndex = 1f)
-                    .nestedScroll(headerState.nestedScrollConnection),
-            contentPadding =
-                PaddingValues(
-                    start = VibraDimens.Gutter,
-                    end = VibraDimens.Gutter,
-                    top = statusTop,
-                    bottom = bottomInset + 28.dp,
-                ),
+                    .hazeSource(hazeState, zIndex = 1f),
         ) {
-            item(key = "settings_header_spacer", contentType = "settings_header_spacer") {
-                Spacer(
-                    Modifier
-                        .fillMaxWidth()
-                        .vibraCollapsibleHeaderSpacer(
-                            state = headerState,
-                            compactHeight = SettingsCompactHeaderHeight,
-                            morphDistance = spacerMorphDistance,
-                        ),
+            if (showTopAmbientGlow) {
+                SettingsTopAmbientGlow(
+                    statusTop = statusTop,
+                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            content()
+
+            LazyColumn(
+                state = listState,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .nestedScroll(headerState.nestedScrollConnection),
+                contentPadding =
+                    PaddingValues(
+                        start = VibraDimens.Gutter,
+                        end = VibraDimens.Gutter,
+                        top = statusTop,
+                        bottom = bottomInset + 28.dp,
+                    ),
+            ) {
+                item(key = "settings_header_spacer", contentType = "settings_header_spacer") {
+                    Spacer(
+                        Modifier
+                            .fillMaxWidth()
+                            .vibraCollapsibleHeaderSpacer(
+                                state = headerState,
+                                compactHeight = SettingsCompactHeaderHeight,
+                                morphDistance = spacerMorphDistance,
+                            ),
+                    )
+                }
+                content()
+            }
         }
 
         CompositionLocalProvider(LocalVibraSharedBlur provides topBlur) {
@@ -320,6 +347,7 @@ fun VibraSettingsScrollScaffold(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     showHeroTitle: Boolean = true,
+    showTopAmbientGlow: Boolean = showHeroTitle,
     horizontalPadding: Dp = VibraDimens.Gutter,
     trailingContent: (@Composable () -> Unit)? = null,
     bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
@@ -354,31 +382,45 @@ fun VibraSettingsScrollScaffold(
     ) {
         val viewportWidth = maxWidth
 
-        Column(
+        Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .vibraSharedBlurSource(topBlur)
-                    .hazeSource(hazeState, zIndex = 1f)
-                    .nestedScroll(headerState.nestedScrollConnection)
-                    .verticalScroll(scrollState)
-                    .padding(
-                        start = horizontalPadding,
-                        end = horizontalPadding,
-                        top = statusTop,
-                        bottom = bottomInset + 28.dp,
-                    ),
+                    .hazeSource(hazeState, zIndex = 1f),
         ) {
-            Spacer(
-                Modifier
-                    .fillMaxWidth()
-                    .vibraCollapsibleHeaderSpacer(
-                        state = headerState,
-                        compactHeight = SettingsCompactHeaderHeight,
-                        morphDistance = spacerMorphDistance,
-                    ),
-            )
-            content()
+            if (showTopAmbientGlow) {
+                SettingsTopAmbientGlow(
+                    statusTop = statusTop,
+                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
+
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .nestedScroll(headerState.nestedScrollConnection)
+                        .verticalScroll(scrollState)
+                        .padding(
+                            start = horizontalPadding,
+                            end = horizontalPadding,
+                            top = statusTop,
+                            bottom = bottomInset + 28.dp,
+                        ),
+            ) {
+                Spacer(
+                    Modifier
+                        .fillMaxWidth()
+                        .vibraCollapsibleHeaderSpacer(
+                            state = headerState,
+                            compactHeight = SettingsCompactHeaderHeight,
+                            morphDistance = spacerMorphDistance,
+                        ),
+                )
+                content()
+            }
         }
 
         CompositionLocalProvider(LocalVibraSharedBlur provides topBlur) {
@@ -400,6 +442,57 @@ fun VibraSettingsScrollScaffold(
 
         bottomOverlay?.invoke(this)
     }
+}
+
+/**
+ * Sober monochromatic Noir top ambient glow behind the Settings hero and TopBar.
+ * Cached in [drawWithCache] (0 per-frame allocations) and faded softly on `graphicsLayer`
+ * as the header collapses.
+ */
+@Composable
+private fun SettingsTopAmbientGlow(
+    statusTop: Dp,
+    scrollProgress: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val glowColor = VibraTheme.colors.accent
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(statusTop + 260.dp)
+                .clearAndSetSemantics {}
+                .graphicsLayer {
+                    val p = scrollProgress().coerceIn(0f, 1f)
+                    alpha = 1f - p * 0.55f
+                    translationY = -p * 24.dp.toPx()
+                }.drawWithCache {
+                    val radius = size.width * 0.82f
+                    val center = Offset(size.width * 0.5f, statusTop.toPx() - size.width * 0.14f)
+                    val brush =
+                        if (radius > 0f) {
+                            Brush.radialGradient(
+                                0.00f to glowColor.copy(alpha = 0.11f),
+                                0.38f to glowColor.copy(alpha = 0.055f),
+                                0.72f to glowColor.copy(alpha = 0.018f),
+                                1.00f to Color.Transparent,
+                                center = center,
+                                radius = radius,
+                            )
+                        } else {
+                            null
+                        }
+                    onDrawBehind {
+                        if (brush != null) {
+                            drawCircle(
+                                brush = brush,
+                                radius = radius,
+                                center = center,
+                            )
+                        }
+                    }
+                },
+    )
 }
 
 /**
@@ -674,12 +767,12 @@ fun VibraSettingsRow(
     titleColor: Color = VibraTheme.colors.accent,
     showChevron: Boolean = true,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = VibraTheme.colors
     val haptics = rememberVibraHaptics()
-    val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressedBg by animateColorAsState(
         targetValue = if (isPressed && onClick != null && enabled) colors.tappedSurface else Color.Transparent,
@@ -785,6 +878,8 @@ fun VibraSettingsSwitchRow(
     enabled: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val rowPressed by rowInteractionSource.collectIsPressedAsState()
     val toggleAction = {
         val next = !checked
         haptics.toggle(next)
@@ -797,6 +892,7 @@ fun VibraSettingsSwitchRow(
         iconRes = iconRes,
         showChevron = false,
         enabled = enabled,
+        interactionSource = rowInteractionSource,
         onClick = toggleAction,
         modifier = modifier,
         trailing = {
@@ -807,6 +903,7 @@ fun VibraSettingsSwitchRow(
                     onCheckedChange(next)
                 },
                 enabled = enabled,
+                externalPressed = rowPressed,
             )
         },
     )
@@ -860,10 +957,13 @@ fun VibraSettingsDestructiveRow(
 }
 
 /**
- * Figma-exact pill switch (48×28 dp, r=14 dp):
- * - ON: solid white `#FFFFFF` track + 20 dp `#14141A` thumb on right
- * - OFF: `#FFFFFF 6%` track + 1.5 dp `#FFFFFF 40%` stroke + 14 dp `#FFFFFF 60%` thumb on left
- * Drawn in Canvas with spring-driven progress (0 recompositions per animation frame).
+ * Material 3 Expressive + Noir Glass pill switch (52×32 dp, r=16 dp):
+ * - Track: smoked glass (`surface` + specular top sheen + `1 dp` glass rim) when OFF,
+ *   luminous frosted white (`accent` 90% + crisp glass rim) when ON.
+ * - Thumb: Material 3 Expressive morphing circle (`16 dp` OFF -> `24 dp` ON) that stretches
+ *   horizontally into a tactile pill on press and reveals a crisp rounded checkmark when ON.
+ * - 100% GPU `drawWithCache` + cached [Path] & [Brush] with spring-driven progress
+ *   (zero per-frame allocations, zero recompositions during animation).
  */
 @Composable
 fun VibraSettingsSwitch(
@@ -871,58 +971,142 @@ fun VibraSettingsSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    externalPressed: Boolean = false,
 ) {
     val colors = VibraTheme.colors
-    val progress by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = Liquid.spatial(LiquidSpeed.Fast),
-        label = "settingsSwitchProgress",
-    )
-
     val interactionSource = remember { MutableInteractionSource() }
-    Canvas(
+    val selfPressed by interactionSource.collectIsPressedAsState()
+    val isPressed = enabled && (selfPressed || externalPressed)
+
+    val progressState =
+        animateFloatAsState(
+            targetValue = if (checked) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "settingsSwitchProgress",
+        )
+    val pressState =
+        animateFloatAsState(
+            targetValue = if (isPressed) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "settingsSwitchPress",
+        )
+    val checkPath = remember { Path() }
+
+    Box(
         modifier =
             modifier
-                .size(width = 48.dp, height = 28.dp)
+                .size(width = 52.dp, height = 32.dp)
                 .clickable(
                     enabled = enabled,
                     role = Role.Switch,
                     interactionSource = interactionSource,
                     indication = null,
                     onClick = { onCheckedChange(!checked) },
-                ),
-    ) {
-        val p = progress.coerceIn(0f, 1f)
-        val radius = size.height / 2f
-        val strokePx = 1.5.dp.toPx()
+                ).drawWithCache {
+                    val radius = size.height / 2f
+                    val rimStrokePx = 1.dp.toPx()
+                    val thumbRimPx = 0.75.dp.toPx()
+                    val trackInset = 4.dp.toPx()
+                    val offTrackColor = colors.surface
+                    val onTrackColor = colors.accent.copy(alpha = 0.90f)
+                    val offThumbColor = colors.accent.copy(alpha = 0.78f)
+                    val onThumbColor = colors.onAccent
+                    val offRimColor = colors.accent.copy(alpha = 0.24f)
+                    val onRimColor = colors.accent.copy(alpha = 0.38f)
+                    val glassSheenBrush =
+                        Brush.verticalGradient(
+                            0.00f to colors.accent.copy(alpha = 0.14f),
+                            0.45f to colors.accent.copy(alpha = 0.03f),
+                            1.00f to Color.Transparent,
+                            startY = 0f,
+                            endY = size.height,
+                        )
+                    val checkStroke =
+                        Stroke(
+                            width = 1.9.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        )
+                    val rimStroke = Stroke(width = rimStrokePx)
+                    val thumbRimStroke = Stroke(width = thumbRimPx)
 
-        val offTrack = colors.accent.copy(alpha = 0.06f)
-        val trackColor = lerpColor(offTrack, colors.accent, p)
-        drawRoundRect(
-            color = trackColor,
-            size = size,
-            cornerRadius = CornerRadius(radius, radius),
-        )
+                    onDrawBehind {
+                        val p = progressState.value.coerceIn(0f, 1f)
+                        val pressP = pressState.value.coerceIn(0f, 1f)
 
-        if (p < 0.99f) {
-            drawRoundRect(
-                color = colors.accent.copy(alpha = 0.40f * (1f - p)),
-                topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                size = Size(size.width - strokePx, size.height - strokePx),
-                cornerRadius = CornerRadius(radius - strokePx / 2f, radius - strokePx / 2f),
-                style = Stroke(width = strokePx),
-            )
-        }
+                        // 1. Glass track fill
+                        val trackColor = lerpColor(offTrackColor, onTrackColor, p)
+                        drawRoundRect(
+                            color = trackColor,
+                            size = size,
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
 
-        val thumbRadius = lerpFloat(7.dp.toPx(), 10.dp.toPx(), p)
-        val thumbCx = lerpFloat(14.dp.toPx(), size.width - 14.dp.toPx(), p)
-        val thumbColor = lerpColor(colors.accent.copy(alpha = 0.60f), colors.onAccent, p)
-        drawCircle(
-            color = thumbColor,
-            radius = thumbRadius,
-            center = Offset(thumbCx, size.height / 2f),
-        )
-    }
+                        // 2. Subtle top specular glass sheen
+                        drawRoundRect(
+                            brush = glassSheenBrush,
+                            size = size,
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
+
+                        // 3. Glass rim stroke
+                        val rimColor = lerpColor(offRimColor, onRimColor, p)
+                        drawRoundRect(
+                            color = rimColor,
+                            topLeft = Offset(rimStrokePx / 2f, rimStrokePx / 2f),
+                            size = Size(size.width - rimStrokePx, size.height - rimStrokePx),
+                            cornerRadius = CornerRadius(radius - rimStrokePx / 2f, radius - rimStrokePx / 2f),
+                            style = rimStroke,
+                        )
+
+                        // 4. Material 3 Expressive morphing thumb (16 dp OFF -> 24 dp ON + press stretch)
+                        val baseDiameter = lerpFloat(16.dp.toPx(), 24.dp.toPx(), p)
+                        val thumbHeight = (baseDiameter + 1.5.dp.toPx() * pressP).coerceAtMost(size.height - trackInset * 2f)
+                        val thumbWidth = (thumbHeight + 4.dp.toPx() * pressP).coerceAtMost(size.width * 0.56f)
+                        val minCx = trackInset + (24.dp.toPx() * 0.5f)
+                        val maxCx = size.width - trackInset - (24.dp.toPx() * 0.5f)
+                        val rawCx = lerpFloat(minCx, maxCx, p)
+                        val halfW = thumbWidth / 2f
+                        val thumbCx = rawCx.coerceIn(trackInset + halfW, size.width - trackInset - halfW)
+                        val thumbCy = size.height / 2f
+                        val thumbTopLeft = Offset(thumbCx - halfW, thumbCy - thumbHeight / 2f)
+                        val thumbCorner = CornerRadius(thumbHeight / 2f, thumbHeight / 2f)
+
+                        val thumbColor = lerpColor(offThumbColor, onThumbColor, p)
+                        drawRoundRect(
+                            color = thumbColor,
+                            topLeft = thumbTopLeft,
+                            size = Size(thumbWidth, thumbHeight),
+                            cornerRadius = thumbCorner,
+                        )
+
+                        // Delicate glass specular rim around the thumb
+                        drawRoundRect(
+                            color = colors.accent.copy(alpha = lerpFloat(0.28f, 0.16f, p)),
+                            topLeft = Offset(thumbTopLeft.x + thumbRimPx / 2f, thumbTopLeft.y + thumbRimPx / 2f),
+                            size = Size(thumbWidth - thumbRimPx, thumbHeight - thumbRimPx),
+                            cornerRadius = CornerRadius(thumbHeight / 2f - thumbRimPx / 2f, thumbHeight / 2f - thumbRimPx / 2f),
+                            style = thumbRimStroke,
+                        )
+
+                        // 5. Expressive checkmark inside ON thumb
+                        val checkP = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        if (checkP > 0.01f) {
+                            val checkScale = 0.72f + 0.28f * checkP
+                            val unit = 4.6.dp.toPx() * checkScale
+                            checkPath.reset()
+                            checkPath.moveTo(thumbCx - unit * 0.85f, thumbCy + unit * 0.04f)
+                            checkPath.lineTo(thumbCx - unit * 0.20f, thumbCy + unit * 0.68f)
+                            checkPath.lineTo(thumbCx + unit * 0.92f, thumbCy - unit * 0.58f)
+                            drawPath(
+                                path = checkPath,
+                                color = colors.accent.copy(alpha = checkP),
+                                style = checkStroke,
+                            )
+                        }
+                    }
+                },
+    )
 }
 
 /**

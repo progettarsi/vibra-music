@@ -172,6 +172,14 @@ fun LyricsMenu(
 
   LaunchedEffect(viewModel) { viewModel.refetchCompletionEvents.collect { onDismiss() } }
 
+  androidx.compose.runtime.DisposableEffect(viewModel) {
+    onDispose {
+      if (viewModel.isRefetching.value) {
+        viewModel.cancelRefetch()
+      }
+    }
+  }
+
   if (showEditDialog) {
     TextFieldDialog(
       onDismiss = { showEditDialog = false },
@@ -253,7 +261,7 @@ fun LyricsMenu(
   }
 
   if (isRefetching) {
-    DefaultDialog(onDismiss = {}) {
+    DefaultDialog(onDismiss = { viewModel.cancelRefetch() }) {
       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(12.dp)) {
         VibraLoadingIndicator(modifier = Modifier.size(40.dp))
       }

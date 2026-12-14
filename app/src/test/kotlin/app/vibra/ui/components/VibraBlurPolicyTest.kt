@@ -7,6 +7,7 @@ package app.vibra.ui.components
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import app.vibra.power.PowerSaveLevel
 import app.vibra.ui.theme.VibraNoir
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +78,7 @@ class VibraBlurPolicyTest {
     @Test
     fun `stackedBlur sums overlapping blur radii and caps at MaxStackedBlur`() {
         assertEquals(20.dp, VibraBlurTokens.stackedBlur(0.dp, VibraBlurTokens.SurfaceBlur))
+        assertEquals(32.dp, VibraBlurTokens.stackedBlur(0.dp, VibraBlurTokens.DockBlur))
         assertEquals(34.dp, VibraBlurTokens.stackedBlur(VibraBlurTokens.OverlayScrimBlur, VibraBlurTokens.SurfaceBlur))
         assertEquals(35.dp, VibraBlurTokens.stackedBlur(VibraBlurTokens.EdgeFadeBlur, VibraBlurTokens.SurfaceBlur))
         assertEquals(40.dp, VibraBlurTokens.stackedBlur(VibraBlurTokens.SearchBackdropBlur, VibraBlurTokens.SurfaceBlur))
@@ -113,7 +115,114 @@ class VibraBlurPolicyTest {
     }
 
     @Test
-    fun `resolveTier classifies OFF, LOW, HIGH and respects probeDowngraded`() {
+    fun `resolveRenderMode enforces binary FULL vs LITE boundary and respects probeDowngraded and preferences`() {
+        // API < 31 always resolves to LITE regardless of preference
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 30,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                preference = VibraRenderModePreference.FULL,
+            ),
+        )
+        // Clear guards on API 31+ resolve to FULL (including mid-range & flagship unified)
+        assertEquals(
+            VibraRenderMode.FULL,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 31,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+            ),
+        )
+        assertEquals(
+            VibraRenderMode.FULL,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+            ),
+        )
+        // PowerSave, low-RAM, reducedMotion, or probeDowngraded drop AUTO cleanly to LITE
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = true,
+            ),
+        )
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = true,
+                powerSaveActive = false,
+            ),
+        )
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = true,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                preference = VibraRenderModePreference.FULL,
+            ),
+        )
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                probeDowngraded = true,
+            ),
+        )
+        // Explicit LITE preference forces LITE even on flagship hardware
+        assertEquals(
+            VibraRenderMode.LITE,
+            VibraBlurPolicy.resolveRenderMode(
+                sdkInt = 35,
+                reducedMotion = false,
+                isLowRamDevice = false,
+                powerSaveActive = false,
+                preference = VibraRenderModePreference.LITE,
+            ),
+        )
+    }
+
+    @Test
+    fun `legacy stored tier strings and enums map safely onto binary FULL vs LITE without crashing`() {
+        for (raw in listOf("FULL", "HIGH", "ULTRA", "MEDIUM", "NORMAL", "STANDARD", " high ")) {
+            assertEquals("Expected FULL for legacy value '$raw'", VibraRenderModePreference.FULL, VibraRenderModePreference.fromStoredValue(raw))
+        }
+        for (raw in listOf("LITE", "LOW", "OFF", "MINIMAL", "MAX", "BATTERY", "POWER_SAVE", "powersave")) {
+            assertEquals("Expected LITE for legacy value '$raw'", VibraRenderModePreference.LITE, VibraRenderModePreference.fromStoredValue(raw))
+        }
+        for (raw in listOf(null, "", "   ", "AUTO", "AUTOMATIC", "SYSTEM", "DEFAULT", "UNKNOWN_LEGACY_V99")) {
+            assertEquals("Expected AUTO for value '$raw'", VibraRenderModePreference.AUTO, VibraRenderModePreference.fromStoredValue(raw))
+        }
+
+        assertEquals(VibraRenderMode.FULL, VibraBlurTier.HIGH.toRenderMode())
+        assertEquals(VibraRenderMode.FULL, VibraBlurTier.LOW.toRenderMode())
+        assertEquals(VibraRenderMode.LITE, VibraBlurTier.OFF.toRenderMode())
+        assertEquals(VibraBlurTier.HIGH, VibraRenderMode.FULL.toLegacyBlurTier())
+        assertEquals(VibraBlurTier.OFF, VibraRenderMode.LITE.toLegacyBlurTier())
+
+        assertEquals(VibraRenderMode.FULL, PowerSaveLevel.OFF.toRenderMode())
+        assertEquals(VibraRenderMode.LITE, PowerSaveLevel.NORMAL.toRenderMode())
+        assertEquals(VibraRenderMode.LITE, PowerSaveLevel.MAX.toRenderMode())
+    }
+
+    @Test
+    fun `legacy resolveTier collapses strictly onto HIGH (FULL) or OFF (LITE)`() {
         assertEquals(
             VibraBlurTier.OFF,
             VibraBlurPolicy.resolveTier(
@@ -136,22 +245,10 @@ class VibraBlurPolicyTest {
                 socModel = "SM8750",
             ),
         )
-        // Media Performance Class >= 31 -> HIGH even with unknown SoC
-        assertEquals(
-            VibraBlurTier.HIGH,
-            VibraBlurPolicy.resolveTier(
-                sdkInt = 34,
-                reducedMotion = false,
-                isLowRamDevice = false,
-                powerSaveActive = false,
-                mediaPerformanceClass = 31,
-                socModel = "",
-            ),
-        )
-        // Flagship silicon codes & marketing strings -> HIGH even when MPC == 0
-        for (soc in listOf("SM8450", "SM8650", "SM8750", "MT6989", "MT6991", "s5e9945", "GS201", "Google Tensor G4")) {
+        // All capable API 31+ devices unify onto FULL (legacy HIGH) regardless of SoC string
+        for (soc in listOf("SM8450", "SM8650", "SM8750", "SM7450", "MT6878", "")) {
             assertEquals(
-                "Expected HIGH tier for flagship SoC $soc",
+                "Expected unified FULL (HIGH) tier for capable device SoC $soc",
                 VibraBlurTier.HIGH,
                 VibraBlurPolicy.resolveTier(
                     sdkInt = 34,
@@ -163,24 +260,9 @@ class VibraBlurPolicyTest {
                 ),
             )
         }
-        // Mid-range SoC with MPC 0 -> LOW
-        for (soc in listOf("SM7450", "SM6375", "MT6878", "s5e8835", "")) {
-            assertEquals(
-                "Expected LOW tier for mid-range SoC $soc",
-                VibraBlurTier.LOW,
-                VibraBlurPolicy.resolveTier(
-                    sdkInt = 34,
-                    reducedMotion = false,
-                    isLowRamDevice = false,
-                    powerSaveActive = false,
-                    mediaPerformanceClass = 0,
-                    socModel = soc,
-                ),
-            )
-        }
-        // Probe downgrade drops HIGH -> LOW (never OFF)
+        // Probe downgrade drops FULL -> LITE (legacy OFF)
         assertEquals(
-            VibraBlurTier.LOW,
+            VibraBlurTier.OFF,
             VibraBlurPolicy.resolveTier(
                 sdkInt = 35,
                 reducedMotion = false,

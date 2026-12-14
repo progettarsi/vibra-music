@@ -83,17 +83,25 @@ fun NetworkStatusBanner(
             }
         }
 
+    val slideSpec = app.vibra.ui.motion.VibraMotion.screen<androidx.compose.ui.unit.IntOffset>()
+    val fadeInSpec = app.vibra.ui.motion.VibraMotion.fadeDefault<Float>()
+    val fadeOutSpec = app.vibra.ui.motion.VibraMotion.fadeFast<Float>()
     AnimatedVisibility(
         visible = state != NetworkBannerUiState.Hidden,
         modifier = modifier,
         enter =
-            slideInVertically(animationSpec = tween(durationMillis = 250)) { -it } +
-                fadeIn(animationSpec = tween(durationMillis = 180)),
+            slideInVertically(animationSpec = slideSpec) { -it } +
+                fadeIn(animationSpec = fadeInSpec),
         exit =
-            slideOutVertically(animationSpec = tween(durationMillis = 220)) { -it } +
-                fadeOut(animationSpec = tween(durationMillis = 180)),
+            slideOutVertically(animationSpec = slideSpec) { -it } +
+                fadeOut(animationSpec = fadeOutSpec),
         label = "networkStatusBanner",
     ) {
+        // Internal shadow bleed prevents AnimatedVisibility's fadeIn/fadeOut offscreen FBO
+        // from clipping the 8 dp shadow to the pill's tight rectangle during slide-in/out.
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
         Surface(
             shape = adaptiveRoundedCornerShape(14.dp),
             color = visuals.containerColor,
@@ -121,6 +129,7 @@ fun NetworkStatusBanner(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
+        }
         }
     }
 }

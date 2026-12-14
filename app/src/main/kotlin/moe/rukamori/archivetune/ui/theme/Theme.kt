@@ -131,6 +131,7 @@ fun ArchiveTuneTheme(
     val radii = remember(roundingMode, deviceCorners.displayRadiiPx, density) {
         resolveVibraRadii(roundingMode, deviceCorners.displayRadiiPx, density)
     }
+    val vibraShapes = remember(radii) { radii.toShapeScheme() }
     val expressiveShapes = remember(radii) { radii.materialShapes() }
 
     CompositionLocalProvider(
@@ -139,6 +140,7 @@ fun ArchiveTuneTheme(
         LocalVibraColors provides vibraColors,
         LocalVibraBlurStack provides rootBlurStack,
         LocalVibraRadii provides radii,
+        LocalVibraShapes provides vibraShapes,
         LocalWindowCorners provides deviceCorners.window,
         LocalVibraLayoutMetrics provides layoutMetrics,
     ) {

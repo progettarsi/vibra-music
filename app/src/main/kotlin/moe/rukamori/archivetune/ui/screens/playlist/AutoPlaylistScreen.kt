@@ -62,6 +62,7 @@ import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.detail.VibraMediaDetailScaffold
 import app.vibra.ui.detail.VibraMediaDetailSkeleton
 import app.vibra.ui.detail.VibraTracklistGlassCard
+import app.vibra.ui.detail.mediaDetailDownloadHeroAction
 import app.vibra.ui.detail.rememberDetailSummaryText
 import app.vibra.ui.theme.VibraIcons
 import moe.rukamori.archivetune.LocalDownloadUtil
@@ -417,6 +418,31 @@ fun AutoPlaylistScreen(
                     )
                 }
             },
+        trailingHeroAction =
+            if (songs.isNotEmpty()) {
+                mediaDetailDownloadHeroAction(
+                    downloadState = downloadState,
+                    onClick = {
+                        when (downloadState) {
+                            HeaderDownloadState.Completed -> showRemoveDownloadDialog = true
+                            is HeaderDownloadState.Partial ->
+                                sendRemoveDownloads(
+                                    context = context,
+                                    songIds = songs.map { it.song.id },
+                                    downloads = downloads,
+                                )
+                            HeaderDownloadState.None ->
+                                sendAddMissingDownloads(
+                                    context = context,
+                                    songs = songs.map { HeaderDownloadItem(id = it.song.id, title = it.song.title) },
+                                    downloads = downloads,
+                                )
+                        }
+                    },
+                )
+            } else {
+                null
+            },
         onMoreClick = if (songs.isNotEmpty()) ({ showOptionsDialog = true }) else null,
         topBarMode = topBarMode,
         isLoading = isLoading,
@@ -441,109 +467,56 @@ fun AutoPlaylistScreen(
                 )
             }
         } else {
-            if (filteredSongs.size <= UnifiedGlassTracklistThreshold) {
-                item(key = "auto_playlist_card") {
-                    VibraTracklistGlassCard {
-                        filteredSongs.forEachIndexed { index, songWrapper ->
-                            val song = songWrapper.item
-                            VibraDetailTrackRowContent(
-                                title = song.song.title,
-                                subtitle = song.artists.joinToString { it.name },
-                                leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
-                                songId = song.song.id,
-                                durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
-                                isExplicit = song.song.explicit,
-                                isActive = song.song.id == mediaMetadata?.id,
-                                isPlaying = isPlaying,
-                                isSelectionMode = selection,
-                                isSelected = songWrapper.isSelected && selection,
-                                onClick = {
-                                    if (!selection) {
-                                        if (song.song.id == mediaMetadata?.id) {
-                                            playerConnection.player.togglePlayPause()
-                                        } else {
-                                            val visibleSongs = filteredSongs.map { it.item }
-                                            playerConnection.playQueue(
-                                                ListQueue(
-                                                    title = playlist,
-                                                    items = visibleSongs.lazyMediaItems { metadataOf(it) },
-                                                    startIndex = index,
-                                                ),
-                                            )
-                                        }
-                                    } else {
-                                        songWrapper.isSelected = !songWrapper.isSelected
-                                    }
-                                },
-                                onLongClick = {
-                                    if (selection) {
-                                        songWrapper.isSelected = !songWrapper.isSelected
-                                    } else {
-                                        menuState.show {
-                                            SongMenu(
-                                                originalSong = song,
-                                                navController = navController,
-                                                onDismiss = menuState::dismiss,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
+            vibraGlassItems(
+                items = filteredSongs,
+                key = { _, song -> song.item.id },
+                contentType = { _, _ -> CONTENT_TYPE_SONG },
+            ) { index, songWrapper, position ->
+                val song = songWrapper.item
+                VibraDetailTrackRow(
+                    title = song.song.title,
+                    subtitle = song.artists.joinToString { it.name },
+                    leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
+                    position = position,
+                    songId = song.song.id,
+                    durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
+                    isExplicit = song.song.explicit,
+                    isActive = song.song.id == mediaMetadata?.id,
+                    isPlaying = isPlaying,
+                    isSelectionMode = selection,
+                    isSelected = songWrapper.isSelected && selection,
+                    onClick = {
+                        if (!selection) {
+                            if (song.song.id == mediaMetadata?.id) {
+                                playerConnection.player.togglePlayPause()
+                            } else {
+                                val visibleSongs = filteredSongs.map { it.item }
+                                playerConnection.playQueue(
+                                    ListQueue(
+                                        title = playlist,
+                                        items = visibleSongs.lazyMediaItems { metadataOf(it) },
+                                        startIndex = index,
+                                    ),
+                                )
+                            }
+                        } else {
+                            songWrapper.isSelected = !songWrapper.isSelected
                         }
-                    }
-                }
-            } else {
-                vibraGlassItems(
-                    items = filteredSongs,
-                    key = { _, song -> song.item.id },
-                    contentType = { _, _ -> CONTENT_TYPE_SONG },
-                ) { index, songWrapper, position ->
-                    val song = songWrapper.item
-                    VibraDetailTrackRow(
-                        title = song.song.title,
-                        subtitle = song.artists.joinToString { it.name },
-                        leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
-                        position = position,
-                        songId = song.song.id,
-                        durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
-                        isExplicit = song.song.explicit,
-                        isActive = song.song.id == mediaMetadata?.id,
-                        isPlaying = isPlaying,
-                        isSelectionMode = selection,
-                        isSelected = songWrapper.isSelected && selection,
-                        onClick = {
-                            if (!selection) {
-                                if (song.song.id == mediaMetadata?.id) {
-                                    playerConnection.player.togglePlayPause()
-                                } else {
-                                    val visibleSongs = filteredSongs.map { it.item }
-                                    playerConnection.playQueue(
-                                        ListQueue(
-                                            title = playlist,
-                                            items = visibleSongs.lazyMediaItems { metadataOf(it) },
-                                            startIndex = index,
-                                        ),
-                                    )
-                                }
-                            } else {
-                                songWrapper.isSelected = !songWrapper.isSelected
+                    },
+                    onLongClick = {
+                        if (selection) {
+                            songWrapper.isSelected = !songWrapper.isSelected
+                        } else {
+                            menuState.show {
+                                SongMenu(
+                                    originalSong = song,
+                                    navController = navController,
+                                    onDismiss = menuState::dismiss,
+                                )
                             }
-                        },
-                        onLongClick = {
-                            if (selection) {
-                                songWrapper.isSelected = !songWrapper.isSelected
-                            } else {
-                                menuState.show {
-                                    SongMenu(
-                                        originalSong = song,
-                                        navController = navController,
-                                        onDismiss = menuState::dismiss,
-                                    )
-                                }
-                            }
-                        },
-                    )
-                }
+                        }
+                    },
+                )
             }
 
             if (!isSearching && footerSummary.isNotBlank()) {

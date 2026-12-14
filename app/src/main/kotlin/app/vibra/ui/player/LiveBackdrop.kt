@@ -30,7 +30,10 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
-import moe.rukamori.archivetune.LocalAnimationsDisabled
+import app.vibra.ui.components.VibraRenderMode
+import app.vibra.ui.components.rememberVibraRenderMode
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
@@ -71,12 +74,12 @@ internal fun LiveCoverExtension(
     videoMix: () -> Float = { 1f },
     overlay: () -> Float = { 0f },
 ) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || rememberVibraRenderMode() == VibraRenderMode.LITE) return
     val playback = video.playback
     // The video shown, and the opacity left after it has gone.
     var shown by remember { mutableStateOf<ArtworkVideoPlayback?>(null) }
     val fadeOut = remember { Animatable(0f) }
-    val animationsDisabled = LocalAnimationsDisabled.current
+    val animationsDisabled = rememberReducedMotion()
     LaunchedEffect(playback) {
         if (playback != null) {
             shown = playback
@@ -85,7 +88,7 @@ internal fun LiveCoverExtension(
         val leaving = shown ?: return@LaunchedEffect
         fadeOut.snapTo(leaving.reveal.value)
         shown = null
-        if (!animationsDisabled) fadeOut.animateTo(0f, tween(DissolveMillis))
+        if (!animationsDisabled) fadeOut.animateTo(0f, VibraMotion.dissolveSpec(animationsDisabled))
         fadeOut.snapTo(0f)
     }
     val drawn by remember { derivedStateOf { shown != null || fadeOut.value > 0f } }
@@ -112,6 +115,7 @@ internal fun LiveCoverExtension(
         val canvas = size
         val small = IntSize((canvas.width * LiveScale).roundToInt().coerceAtLeast(1), (canvas.height * LiveScale).roundToInt().coerceAtLeast(1))
         val blur = BackdropBlur.toPx()
+        val overlayBlur = OverlayBackdropBlur.toPx()
         val top = crop?.topScrim ?: MinTopScrim
         val coverWeight = 1f - videoMix().coerceIn(0f, 1f)
         val plainTop = crop?.plainTop?.let { it.copy(weight = it.weight * coverWeight) }
@@ -131,7 +135,7 @@ internal fun LiveCoverExtension(
             slot = slot,
             canvas = canvas,
             surfaceScale = LiveScale,
-            blur = blur,
+            blur = if (fullField) overlayBlur else blur,
             plainTop = plainTop,
             topScrim = top,
             titleY = titleY ?: (slot.bottom + slot.height * 0.06f),

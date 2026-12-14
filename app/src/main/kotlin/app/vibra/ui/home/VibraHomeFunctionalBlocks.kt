@@ -29,8 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,18 +55,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
-import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
-import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraIcons
-import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 
 @Immutable
@@ -122,6 +120,8 @@ private fun CompactMediaPill(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
+    val radii = LocalVibraRadii.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -129,9 +129,9 @@ private fun CompactMediaPill(
         animationSpec = VibraMotion.press(),
         label = "compactMediaPillScale",
     )
-    val pillShape = remember { RoundedCornerShape(14.dp) }
+    val pillShape = radii.glassRowShape
     val isArtist = card.kind == MediaCardKind.Artist
-    val thumbShape = remember(isArtist) { if (isArtist) CircleShape else RoundedCornerShape(10.dp) }
+    val thumbShape = if (isArtist) CircleShape else radii.glassThumbShape
     val isLiked = isLikedSongsArtworkUrl(card.artworkUrl)
     val fallbackSubtitle =
         when (card.kind) {
@@ -142,12 +142,20 @@ private fun CompactMediaPill(
             MediaCardKind.Podcast -> stringResource(R.string.vibra_search_kind_podcast)
         }
     val subText = card.subtitle?.takeIf { it.isNotBlank() } ?: fallbackSubtitle
+    val fill = if (pressed) colors.tappedSurface else colors.surface
 
     Row(
         modifier =
             modifier
-                .height(56.dp)
-                .combinedClickable(
+                .heightIn(min = 56.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.vibraGlassSurface(
+                    shape = pillShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = fill,
+                ).combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
@@ -163,13 +171,7 @@ private fun CompactMediaPill(
                                 long()
                             }
                         },
-                ).graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }.clip(pillShape)
-                .background(if (pressed) VibraNoir.TappedSurface else InnerPillFill)
-                .border(1.dp, VibraNoir.SurfaceStroke, pillShape)
-                .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                ).padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -181,7 +183,7 @@ private fun CompactMediaPill(
             modifier =
                 Modifier
                     .size(44.dp)
-                    .border(0.75.dp, VibraNoir.SurfaceStroke, thumbShape),
+                    .border(0.75.dp, colors.surfaceStroke, thumbShape),
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -195,7 +197,7 @@ private fun CompactMediaPill(
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = 16.sp,
                     ),
-                color = VibraNoir.Accent,
+                color = colors.accent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.expansionElement(card.title, "title"),
@@ -207,7 +209,7 @@ private fun CompactMediaPill(
                 Icon(
                     painter = painterResource(if (isLiked) VibraIcons.HeartFilled else card.kind.badgeIconRes),
                     contentDescription = null,
-                    tint = VibraNoir.Secondary,
+                    tint = colors.secondary,
                     modifier = Modifier.size(10.dp),
                 )
                 Text(
@@ -217,7 +219,7 @@ private fun CompactMediaPill(
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
                         ),
-                    color = VibraNoir.Secondary,
+                    color = colors.secondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -228,8 +230,8 @@ private fun CompactMediaPill(
 
 /**
  * 2. Featured Spotlight / New Release:
- * Clean zero-border widescreen hero card with a single quiet eyebrow, bold title,
- * and one circular white Play CTA in the thumb zone.
+ * VIBRA widescreen cover card with adaptive [LocalVibraRadii], Level-1 content shadow,
+ * top-layer `1 dp` [VibraTheme.colors.surfaceStroke], and a frosted [VibraGlassIconButton] Play CTA.
  */
 @Composable
 fun HomeSpotlightCard(
@@ -237,6 +239,7 @@ fun HomeSpotlightCard(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -244,7 +247,7 @@ fun HomeSpotlightCard(
         animationSpec = VibraMotion.press(),
         label = "spotlightScale",
     )
-    val cardShape = remember { RoundedCornerShape(22.dp) }
+    val cardShape = LocalVibraRadii.current.glassCardShape
     val playCd = stringResource(R.string.play)
     val kickerText =
         remember(entry.eyebrow, entry.metaTag) {
@@ -262,9 +265,9 @@ fun HomeSpotlightCard(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                }.vibraCardDropShadow(shape = cardShape, radius = 22.dp, offsetY = 8.dp, alpha = 0.72f)
+                }.vibraCardDropShadow(shape = cardShape, radius = 14.dp, offsetY = 5.dp, alpha = 0.42f)
                 .clip(cardShape)
-                .background(VibraNoir.SurfaceFallback)
+                .background(colors.surfaceFallback)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -307,18 +310,28 @@ fun HomeSpotlightCard(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             if (kickerText.isNotBlank()) {
-                Text(
-                    text = kickerText,
-                    style =
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.0.sp,
-                        ),
-                    color = VibraNoir.Accent.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f), CircleShape)
+                            .border(0.75.dp, colors.surfaceStroke, CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = kickerText,
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.9.sp,
+                                lineHeight = 13.sp,
+                            ),
+                        color = colors.accent.copy(alpha = 0.94f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             } else {
                 Spacer(Modifier.height(1.dp))
             }
@@ -340,7 +353,7 @@ fun HomeSpotlightCard(
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 25.sp,
                             ),
-                        color = VibraNoir.Accent,
+                        color = colors.accent,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.expansionElement(entry.title, "title"),
@@ -353,57 +366,40 @@ fun HomeSpotlightCard(
                                     fontSize = 13.sp,
                                     lineHeight = 16.sp,
                                 ),
-                            color = VibraNoir.Accent.copy(alpha = 0.72f),
+                            color = colors.muted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                val playInteraction = remember { MutableInteractionSource() }
-                val playPressed by playInteraction.collectIsPressedAsState()
-                val playScale by animateFloatAsState(
-                    targetValue = if (playPressed) 0.92f else 1f,
-                    animationSpec = VibraMotion.press(),
-                    label = "spotlightPlayFabScale",
+                VibraGlassIconButton(
+                    icon = VibraIcons.Play,
+                    contentDescription = playCd,
+                    onClick = entry.onPlay,
+                    size = 44.dp,
+                    iconSize = 17.dp,
+                    tint = colors.accent,
                 )
-                Box(
-                    modifier =
-                        Modifier
-                            .size(44.dp)
-                            .graphicsLayer {
-                                scaleX = playScale
-                                scaleY = playScale
-                            }.clip(CircleShape)
-                            .background(VibraNoir.Accent)
-                            .clickable(
-                                interactionSource = playInteraction,
-                                indication = null,
-                                role = Role.Button,
-                            ) {
-                                haptics.press()
-                                entry.onPlay()
-                            }.semantics { contentDescription = playCd },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(VibraIcons.Play),
-                        contentDescription = null,
-                        tint = VibraNoir.OnAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
             }
         }
+
+        // Crisp 1 dp 10% white perimeter stroke on top of artwork + scrim.
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .border(1.dp, colors.surfaceStroke, cardShape),
+        )
     }
 }
 
 /**
  * 3. Editorial Artist Showcase (Figma "Artist's Card" 59651:8653):
  * Full-width edge-to-edge heavy ultra-wide italic artist name behind an overlapping
- * zero-chrome Big 3 photo collage strictly of that artist's own releases (1 taller wide hero +
- * 2 large squares with real drop shadows), optionally followed by a 100% vertical
- * "Because you listen to {Artist}" section for related songs/artists (ZERO horizontal scroll).
+ * Big 3 photo collage strictly of that artist's own releases (1 taller wide hero +
+ * 2 large squares with VIBRA `1 dp` `surfaceStroke` borders & Level-1 shadows), optionally
+ * followed by a 100% vertical "Because you listen to {Artist}" frosted glass section.
  */
 @Composable
 fun HomeSimilarAnchorCard(
@@ -412,6 +408,7 @@ fun HomeSimilarAnchorCard(
 ) {
     val picks = anchor.items.take(3)
     if (picks.size < 2) return
+    val cardRadius = LocalVibraRadii.current.glassCard
     val becauseLabel =
         remember(anchor.eyebrow, anchor.seedTitle) {
             if (anchor.eyebrow.contains(anchor.seedTitle, ignoreCase = true)) {
@@ -424,6 +421,7 @@ fun HomeSimilarAnchorCard(
     HomeEditorialSection(
         title = anchor.seedTitle,
         onTitleClick = anchor.onOpenSeed,
+        overlapFraction = 0.40f,
         modifier = modifier,
     ) {
         Column(
@@ -438,7 +436,7 @@ fun HomeSimilarAnchorCard(
                     onClick = hero.onClick,
                     onLongClick = hero.onLongClick,
                     kind = hero.kind,
-                    cornerRadius = 22.dp,
+                    cornerRadius = cardRadius,
                     titleSize = 24.sp,
                     titleWeight = FontWeight.ExtraBold,
                     centeredTitle = true,
@@ -458,9 +456,9 @@ fun HomeSimilarAnchorCard(
                             onClick = card.onClick,
                             onLongClick = card.onLongClick,
                             kind = card.kind,
-                            cornerRadius = 24.dp,
-                            titleSize = 18.sp,
-                            titleWeight = FontWeight.Bold,
+                            cornerRadius = cardRadius,
+                            titleSize = 17.sp,
+                            titleWeight = FontWeight.SemiBold,
                             fallbackIcon = card.fallbackIcon,
                             modifier = Modifier.weight(1f),
                         )
@@ -479,9 +477,9 @@ fun HomeSimilarAnchorCard(
                             onClick = card.onClick,
                             onLongClick = card.onLongClick,
                             kind = card.kind,
-                            cornerRadius = 24.dp,
-                            titleSize = 18.sp,
-                            titleWeight = FontWeight.Bold,
+                            cornerRadius = cardRadius,
+                            titleSize = 17.sp,
+                            titleWeight = FontWeight.SemiBold,
                             fallbackIcon = card.fallbackIcon,
                             modifier = Modifier.weight(1f),
                         )
@@ -502,9 +500,8 @@ fun HomeSimilarAnchorCard(
 }
 
 /**
- * 4. Open Artist Strip:
- * Clean circular portraits directly on the Noir canvas (zero outer glass box, zero corner play
- * badge covering faces — long-press starts artist radio).
+ * 4. Artist Strip:
+ * Circular portraits matching VIBRA's artist cover tokens (`1 dp` `surfaceStroke` + Level-1 shadow).
  */
 @Composable
 fun HomeArtistOrbitCard(
@@ -534,6 +531,7 @@ private fun ArtistOrbitItem(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -555,9 +553,9 @@ private fun ArtistOrbitItem(
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                    }.vibraCardDropShadow(shape = CircleShape, radius = 16.dp, offsetY = 6.dp, alpha = 0.58f)
+                    }.vibraCardDropShadow(shape = CircleShape, radius = 12.dp, offsetY = 4.dp, alpha = 0.35f)
                     .clip(CircleShape)
-                    .background(Color(0xFF1A1A1E))
+                    .background(colors.surfaceFallback)
                     .combinedClickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -581,6 +579,12 @@ private fun ArtistOrbitItem(
                 fallbackIcon = R.drawable.artist,
                 modifier = Modifier.fillMaxSize(),
             )
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .border(1.dp, colors.surfaceStroke, CircleShape),
+            )
         }
 
         Text(
@@ -591,7 +595,7 @@ private fun ArtistOrbitItem(
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = 15.sp,
                 ),
-            color = VibraNoir.Accent.copy(alpha = 0.90f),
+            color = colors.accent.copy(alpha = 0.90f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -601,10 +605,8 @@ private fun ArtistOrbitItem(
 }
 
 /**
- * 5. Open Duo / Trio Editorial Split (2–3 items):
- * Zero outer glass box, zero borders:
- * - 2 items: two large square editorial tiles side by side.
- * - 3 items: 1 wide hero + 2 large square tiles below.
+ * 5. Duo / Trio Cover Split (2–3 items):
+ * Uses adaptive [LocalVibraRadii] and `1 dp` [VibraTheme.colors.surfaceStroke] borders.
  */
 @Composable
 fun HomeDuoSplitCard(
@@ -612,6 +614,7 @@ fun HomeDuoSplitCard(
     modifier: Modifier = Modifier,
 ) {
     if (items.size < 2) return
+    val cardRadius = LocalVibraRadii.current.glassCard
 
     if (items.size == 2) {
         Row(
@@ -627,9 +630,9 @@ fun HomeDuoSplitCard(
                     onClick = card.onClick,
                     onLongClick = card.onLongClick,
                     kind = card.kind,
-                    cornerRadius = 22.dp,
-                    titleSize = 17.sp,
-                    titleWeight = FontWeight.Bold,
+                    cornerRadius = cardRadius,
+                    titleSize = 16.5.sp,
+                    titleWeight = FontWeight.SemiBold,
                     fallbackIcon = card.fallbackIcon,
                     modifier = Modifier.weight(1f),
                 )
@@ -649,9 +652,9 @@ fun HomeDuoSplitCard(
                 onClick = lead.onClick,
                 onLongClick = lead.onLongClick,
                 kind = lead.kind,
-                cornerRadius = 22.dp,
+                cornerRadius = cardRadius,
                 titleSize = 21.sp,
-                titleWeight = FontWeight.ExtraBold,
+                titleWeight = FontWeight.Bold,
                 centeredTitle = true,
                 fallbackIcon = lead.fallbackIcon,
                 aspectRatio = null,
@@ -669,9 +672,9 @@ fun HomeDuoSplitCard(
                         onClick = card.onClick,
                         onLongClick = card.onLongClick,
                         kind = card.kind,
-                        cornerRadius = 22.dp,
+                        cornerRadius = cardRadius,
                         titleSize = 16.sp,
-                        titleWeight = FontWeight.Bold,
+                        titleWeight = FontWeight.SemiBold,
                         fallbackIcon = card.fallbackIcon,
                         modifier = Modifier.weight(1f),
                     )
@@ -681,7 +684,6 @@ fun HomeDuoSplitCard(
     }
 }
 
-private val InnerPillFill = Color(0x0DFFFFFF) // 5% white surface inside glass containers
 private val SpotlightScrim =
     Brush.verticalGradient(
         0.0f to Color.Black.copy(alpha = 0.44f),
@@ -691,9 +693,9 @@ private val SpotlightScrim =
     )
 
 /**
- * 6. Featured Songs Stack (Horizontal Player-style Solid-Fade Cards):
- * Highlighted lead track (94 dp tall with direct circular white Play CTA) stacked above
- * 2–3 sleek 72 dp horizontal fade song cards, all with real drop shadows and zero nested boxes.
+ * 6. Featured Songs Stack (Horizontal VIBRA Glass Fade Cards):
+ * Highlighted lead track (94 dp tall with frosted VIBRA glass Play button) stacked above
+ * 2–3 sleek 72 dp horizontal glass fade song cards.
  */
 @Composable
 fun HomeSongsFeaturedCard(
@@ -703,6 +705,8 @@ fun HomeSongsFeaturedCard(
     if (songs.isEmpty()) return
     val lead = songs.first()
     val supporting = songs.drop(1).take(3)
+    val colors = VibraTheme.colors
+    val radii = LocalVibraRadii.current
     val playCd = stringResource(R.string.play)
 
     Column(
@@ -716,9 +720,9 @@ fun HomeSongsFeaturedCard(
             onClick = lead.onClick,
             onLongClick = lead.onLongClick,
             height = 94.dp,
-            cornerRadius = 22.dp,
+            cornerRadius = radii.glassCard,
             titleSize = 17.sp,
-            titleWeight = FontWeight.ExtraBold,
+            titleWeight = FontWeight.Bold,
             fallbackIcon = R.drawable.music_note,
             trailing = {
                 Box(
@@ -726,14 +730,15 @@ fun HomeSongsFeaturedCard(
                         Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(VibraNoir.Accent)
+                            .background(colors.badgeFill, CircleShape)
+                            .border(1.dp, colors.surfaceStroke, CircleShape)
                             .semantics { contentDescription = playCd },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = painterResource(VibraIcons.Play),
                         contentDescription = null,
-                        tint = VibraNoir.OnAccent,
+                        tint = colors.accent,
                         modifier = Modifier.size(14.dp),
                     )
                 }
@@ -748,9 +753,9 @@ fun HomeSongsFeaturedCard(
                 onClick = song.onClick,
                 onLongClick = song.onLongClick,
                 height = 72.dp,
-                cornerRadius = 18.dp,
+                cornerRadius = radii.glassRow,
                 titleSize = 15.sp,
-                titleWeight = FontWeight.Bold,
+                titleWeight = FontWeight.SemiBold,
                 fallbackIcon = R.drawable.music_note,
                 trailing =
                     song.duration?.takeIf { it.isNotBlank() }?.let { dur ->
@@ -758,7 +763,7 @@ fun HomeSongsFeaturedCard(
                             Text(
                                 text = dur,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                                color = VibraNoir.Accent.copy(alpha = 0.56f),
+                                color = colors.muted,
                                 maxLines = 1,
                             )
                         }
@@ -770,8 +775,7 @@ fun HomeSongsFeaturedCard(
 
 /**
  * 7. Dedicated Podcast Block:
- * Open 2-column editorial tiles directly on the Noir canvas (its title lives in the
- * full-width [HomeEditorialSection] backdrop behind it).
+ * 2-column VIBRA cover tiles with adaptive [LocalVibraRadii] and `1 dp` `surfaceStroke` borders.
  */
 @Composable
 fun HomePodcastsCard(
@@ -781,6 +785,7 @@ fun HomePodcastsCard(
 ) {
     val visible = remember(items) { items.take(4) }
     if (visible.isEmpty()) return
+    val cardRadius = LocalVibraRadii.current.glassCard
 
     if (visible.size == 1) {
         CompactMediaPill(
@@ -806,9 +811,9 @@ fun HomePodcastsCard(
                             onClick = card.onClick,
                             onLongClick = card.onLongClick,
                             kind = MediaCardKind.Podcast,
-                            cornerRadius = 22.dp,
+                            cornerRadius = cardRadius,
                             titleSize = 15.5.sp,
-                            titleWeight = FontWeight.Bold,
+                            titleWeight = FontWeight.SemiBold,
                             fallbackIcon = VibraIcons.Mic,
                             modifier = Modifier.weight(1f),
                         )
@@ -883,12 +888,16 @@ private fun HomeModePillSegment(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = VibraTheme.colors
+    val colorSpec = app.vibra.ui.motion.VibraMotion.fadeFast<Color>()
     val bg by animateColorAsState(
-        targetValue = if (selected) VibraNoir.Accent else Color.Transparent,
+        targetValue = if (selected) colors.accent else Color.Transparent,
+        animationSpec = colorSpec,
         label = "homeModeSegmentBg",
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) VibraNoir.OnAccent else VibraNoir.Secondary,
+        targetValue = if (selected) colors.onAccent else colors.secondary,
+        animationSpec = colorSpec,
         label = "homeModeSegmentFg",
     )
     Row(

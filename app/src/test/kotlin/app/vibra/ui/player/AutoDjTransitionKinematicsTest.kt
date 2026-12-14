@@ -28,7 +28,7 @@ class AutoDjTransitionKinematicsTest {
                 durationMs = 6_500L,
             )
         assertEquals(1f, endPhase1.deckA.morphProgress, 1e-4f)
-        assertEquals(1f, endPhase1.deckA.rimHighlightAlpha, 1e-4f)
+        assertEquals(0f, endPhase1.deckA.rimHighlightAlpha, 1e-4f)
         assertTrue("Deck A should drift left", endPhase1.deckA.translationXFraction < -0.2f)
         assertTrue("Deck A should spin forward", endPhase1.deckA.rotationDegrees > 0f)
     }
@@ -101,11 +101,11 @@ class AutoDjTransitionKinematicsTest {
         assertEquals(0f, AutoDjTransitionKinematics.clipPolygonFraction(AutoDjTransitionKinematics.POLYGON_MORPH_START), 1e-4f)
         assertEquals(1f, AutoDjTransitionKinematics.clipPolygonFraction(1f), 1e-4f)
 
-        // Rim highlight stays invisible at full-screen rest and settles cleanly to 1.0 on detached discs.
+        // AutoDJ surfaces remain strictly borderless throughout the transition (0 rim stroke).
         assertEquals(0f, AutoDjTransitionKinematics.computeRimHighlightAlpha(0f), 1e-4f)
         assertEquals(0f, AutoDjTransitionKinematics.computeRimHighlightAlpha(0.01f), 1e-4f)
-        assertEquals(1f, AutoDjTransitionKinematics.computeRimHighlightAlpha(0.20f), 1e-4f)
-        assertEquals(1f, AutoDjTransitionKinematics.computeRimHighlightAlpha(1f), 1e-4f)
+        assertEquals(0f, AutoDjTransitionKinematics.computeRimHighlightAlpha(0.20f), 1e-4f)
+        assertEquals(0f, AutoDjTransitionKinematics.computeRimHighlightAlpha(1f), 1e-4f)
 
         // Test across rounded modern phone (21:9), flat emulator (16:9, deviceCorner = 0), and foldable (1:1).
         val scenarios =
