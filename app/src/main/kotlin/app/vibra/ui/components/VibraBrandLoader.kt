@@ -99,11 +99,12 @@ data class VibraBrandLoaderRenderPolicy(
 
 object VibraBrandLoaderDefaults {
     /**
-     * Signature cold-start visual hold (`~200 ms`): gives a crisp, readable frosted glass
-     * beat (and guarantees `modalBackdropBlur` captures Home cleanly) before launching the flight
-     * onto the top Home logo even on warm cache hits, without adding long splash waits.
+     * Signature cold-start visual hold (`~300 ms`): absorbs the brief `140 ms` Android 12+ splash
+     * cross-dissolve and leaves a crisp, readable beat of the B/W Noir mesh + blurred Home
+     * (`modalBackdropBlur`) before launching the logo flight onto Home's top logo even on warm
+     * cache hits.
      */
-    const val COLD_START_MIN_HOLD_MS: Long = 200L
+    const val COLD_START_MIN_HOLD_MS: Long = 300L
 
     /** Hard upper bound guaranteeing the loader can never remain stuck on network stalls. */
     const val MAX_SAFETY_TIMEOUT_MS: Long = 4_500L
@@ -468,8 +469,8 @@ fun VibraBrandLoaderOverlay(
         }
 
     val scrimAlphaBase = if (policy.usesLiveBlur) 0.72f else 0.90f
-    val logoRestWidthDp = 112.dp
-    val logoRestHeightDp = (112f / VibraLogoGeometry.AspectRatio).dp
+    val logoRestWidthDp = BrandLoaderLogoRestWidth
+    val logoRestHeightDp = BrandLoaderLogoRestHeight
     val logoRestWidthPx = with(density) { logoRestWidthDp.toPx() }
     val logoRestHeightPx = with(density) { logoRestHeightDp.toPx() }
 
@@ -605,6 +606,35 @@ fun VibraBrandLoaderOverlay(
                 specularPulse = pulseProvider,
             )
         }
+    }
+}
+
+internal val BrandLoaderLogoRestWidth: Dp = 112.dp
+internal val BrandLoaderLogoRestHeight: Dp = (112f / VibraLogoGeometry.AspectRatio).dp
+
+/**
+ * Static Noir canvas + centered faux-3D glass VIBRA logo matching `drawable/splash_vibra_mark`
+ * and [VibraBrandLoaderOverlay] 1:1. Rendered only while the initial onboarding flag loads from
+ * DataStore (API < 31 or PreDraw timeout fallback) so there is never a blank flash before the
+ * unified opening animation.
+ */
+@Composable
+fun VibraBrandLaunchPlaceholder(modifier: Modifier = Modifier) {
+    val backColor = VibraTheme.colors.back
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(backColor)
+                .clearAndSetSemantics {},
+        contentAlignment = Alignment.Center,
+    ) {
+        VibraGlassLogoMark(
+            width = BrandLoaderLogoRestWidth,
+            height = BrandLoaderLogoRestHeight,
+            solidBlend = { 0f },
+            specularPulse = { 0f },
+        )
     }
 }
 

@@ -248,4 +248,28 @@ class VibraBrandLoaderTest {
             assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
             assertFalse(anchors.isHomeLogoHiddenByLoader)
         }
+
+    @Test
+    fun `cold start opening animation plays strictly once and never replays on repeat calls`() =
+        runTest {
+            val anchors = VibraHomeAnchors().apply { updateHomeLogo(Rect(440f, 110f, 640f, 248f)) }
+            val controller = VibraBrandLoaderController(scope = this, coldStartMinHoldMs = 300L)
+            controller.updateEnvironment(reducedMotion = false, anchors = anchors)
+
+            controller.startColdStartGate(homeReadyNow = true, reducedMotion = false)
+            assertEquals(BrandLoaderPhase.Showing(BrandLoaderReason.COLD_START), controller.currentPhase)
+
+            advanceTimeBy(305L)
+            runCurrent()
+            assertTrue(controller.currentPhase is BrandLoaderPhase.FlyingLogo)
+
+            controller.onLogoFlightCompleted()
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+
+            // Re-invoking startColdStartGate later in the same lifecycle must be a strict no-op.
+            controller.startColdStartGate(homeReadyNow = false, reducedMotion = false)
+            assertEquals(BrandLoaderPhase.Hidden, controller.currentPhase)
+            assertFalse(controller.isVisible)
+            assertFalse(anchors.isHomeLogoHiddenByLoader)
+        }
 }

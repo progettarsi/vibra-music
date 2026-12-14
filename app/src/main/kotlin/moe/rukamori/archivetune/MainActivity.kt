@@ -232,6 +232,14 @@ class MainActivity : ComponentActivity() {
     private var playerConnection by mutableStateOf<PlayerConnection?>(null)
     private var isMusicServiceBound = false
     private var immersiveStatusBarsHidden = false
+    private var initialRouteResolved = false
+
+    private fun markInitialRouteResolved() {
+        if (!initialRouteResolved) {
+            initialRouteResolved = true
+            window?.decorView?.postInvalidateOnAnimation()
+        }
+    }
 
     private val serviceConnection =
         object : ServiceConnection {
@@ -362,7 +370,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        app.vibra.startup.SplashExit.install(this)
+        app.vibra.startup.SplashExit.install(this, isReady = { initialRouteResolved })
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -506,6 +514,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val isDatabaseClosed by database.isClosedFlow.collectAsStateWithLifecycle()
                 if (isDatabaseClosed) {
+                    SideEffect { markInitialRouteResolved() }
                     androidx.compose.foundation.layout.Box(
                         androidx.compose.ui.Modifier
                             .fillMaxSize()
@@ -518,14 +527,11 @@ class MainActivity : ComponentActivity() {
                 val onboardingViewModel: OnboardingViewModel = hiltViewModel()
                 val onboardingState by onboardingViewModel.screenState.collectAsStateWithLifecycle()
                 var showOnboardingLogin by rememberSaveable { mutableStateOf(false) }
-                // Until the stored "onboarding done" flag is read, show only the background: deciding
-                // before that flashed the onboarding's first screen at every start.
+                // Until the stored "onboarding done" flag is read, hold the Android 12+ system
+                // splash via PreDraw and render the matching Noir frosted-glass logo placeholder
+                // as a zero-flash fallback for API < 31 or timeout.
                 if (onboardingState == OnboardingScreenState.Loading) {
-                    androidx.compose.foundation.layout.Box(
-                        androidx.compose.ui.Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
-                    )
+                    app.vibra.ui.components.VibraBrandLaunchPlaceholder()
                     return@ArchiveTuneTheme
                 }
                 val shouldShowOnboarding =
@@ -620,6 +626,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         val onboardingReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
                         SideEffect {
+                            markInitialRouteResolved()
                             brandLoaderController.updateEnvironment(
                                 reducedMotion = onboardingReducedMotion,
                                 anchors = homeAnchors,
@@ -849,11 +856,15 @@ class MainActivity : ComponentActivity() {
                     moe.rukamori.archivetune.ui.component.LocalMenuState provides menuState,
                 ) {
                     val shellReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
+                    val splashGateReady = coldStartBrandLoaderHandled
                     SideEffect {
                         brandLoaderController.updateEnvironment(
                             reducedMotion = shellReducedMotion,
                             anchors = homeAnchors,
                         )
+                        if (splashGateReady) {
+                            markInitialRouteResolved()
+                        }
                     }
                     val frameRateMod =
                         if (powerSaveLevel == PowerSaveLevel.OFF && !disableAnimations) {

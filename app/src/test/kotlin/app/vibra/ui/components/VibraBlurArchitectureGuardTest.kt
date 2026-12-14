@@ -1011,4 +1011,39 @@ class VibraBlurArchitectureGuardTest {
             !body.contains("UUID.randomUUID"),
         )
     }
+
+    @Test
+    fun `opening animation is unified on VibraBrandLoader without legacy liquid splash`() {
+        val mainSrcDir =
+            listOf(File("src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+                ?: error("Could not locate app/src/main from workingDir=${File(".").absolutePath}")
+        val resDir = File(mainSrcDir, "res")
+        assertTrue("Expected res dir at ${resDir.path}", resDir.isDirectory)
+        assertTrue(
+            "Outdated drawable/splash_liquid.xml must stay removed so launch plays only the unified Noir opening animation.",
+            !File(resDir, "drawable/splash_liquid.xml").exists(),
+        )
+        assertTrue(
+            "Static Noir splash mark drawable/splash_vibra_mark.xml must exist.",
+            File(resDir, "drawable/splash_vibra_mark.xml").isFile,
+        )
+
+        val v31Styles = File(resDir, "values-v31/styles.xml").readText()
+        assertTrue(
+            "values-v31/styles.xml must use @drawable/splash_vibra_mark and never reference splash_liquid or a 1000ms splash duration.",
+            v31Styles.contains("@drawable/splash_vibra_mark") &&
+                !v31Styles.contains("splash_liquid") &&
+                !v31Styles.contains("windowSplashScreenAnimationDuration"),
+        )
+
+        val splashExitFile = File(mainSrcDir, "kotlin/app/vibra/startup/SplashExit.kt")
+        assertTrue("Expected SplashExit.kt", splashExitFile.isFile)
+        val splashExitCode = stripComments(splashExitFile.readText())
+        assertTrue(
+            "SplashExit must hold PreDraw with a bounded deadline and cross-dissolve without scaling iconView.",
+            splashExitCode.contains("OnPreDrawListener") &&
+                !splashExitCode.contains("scaleX") &&
+                !splashExitCode.contains("scaleY"),
+        )
+    }
 }
