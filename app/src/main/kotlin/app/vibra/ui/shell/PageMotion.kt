@@ -173,11 +173,22 @@ class PageMotion {
 
     internal fun registerExpansion(source: ExpansionSource) {
         expansionSources[source.id] = source
-        expansion?.takeIf { it.source.id == source.id }?.source = source
+        expansion?.takeIf { it.source.id == source.id }?.let { active ->
+            if (active.source !== source) {
+                active.source.returningSession = null
+                active.source = source
+            }
+            if (active.returning) {
+                source.returningSession = active
+            }
+        }
     }
 
     internal fun unregisterExpansion(source: ExpansionSource) {
         if (expansionSources[source.id] === source) expansionSources.remove(source.id)
+        if (source.returningSession != null && expansion?.source !== source) {
+            source.returningSession = null
+        }
     }
 
     internal fun disposeExpansion() {
@@ -228,6 +239,7 @@ class PageMotion {
                 originCorners = origin.corners,
                 returning = returning,
             ).also { session ->
+                if (returning) source.returningSession = session
                 if (previousProgress != null) session.progress = previousProgress
                 session.candidateKeys.addAll(expansionKeys[entry].orEmpty())
                 expansionElements.forEach { element ->
@@ -1004,7 +1016,7 @@ private fun GraphicsLayerScope.poseOriginContent(
 }
 
 /** Clips a layer to [rect] (layer coordinates) with hardware-analytic rounded corners (`Outline.Rounded`). */
-internal class RoundedRectClip(
+internal data class RoundedRectClip(
     private val rect: Rect,
     private val corners: WindowCornerPixels,
     private val from: WindowCornerPixels = WindowCornerPixels.uniform(0f),

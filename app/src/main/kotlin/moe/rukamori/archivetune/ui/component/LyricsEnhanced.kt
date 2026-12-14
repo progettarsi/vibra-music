@@ -71,12 +71,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -428,27 +433,23 @@ fun LyricsEnhanced(
 
     // Root Box (never Column): entering/exiting share selection mode overlays LyricsSelectionBar
     // over the bottom of the lyrics with ZERO viewport resize, ZERO top-edge shift, ZERO scroll jump.
+    val contentLayer = rememberGraphicsLayer()
     Box(modifier.fillMaxSize()) {
-        // Outer edge-dissolve fades ONLY the sharp drawn copy while the inner vibraSharedBlurSource
-        // records 100% full-opacity lyrics into lyricsSharedBlur for top/bottom VibraEdgeFade & overlay buttons.
+        // Outer edge-dissolve fades ONLY the sharp drawn copy via strip-only saveLayer while the inner
+        // vibraSharedBlurSource records 100% full-opacity lyrics into lyricsSharedBlur.
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .then(lyricsListModifier)
-                    .graphicsLayer {
-                        val needsFade =
-                            topEdgeFractionState.floatValue > 0.005f || bottomEdgeFractionState.floatValue > 0.005f
-                        compositingStrategy =
-                            if (needsFade) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                    }
                     .drawWithCache {
-                        val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f)
+                        val topEndPx = minOf(topFadeEnd.toPx(), size.height * 0.45f).coerceAtLeast(1f).roundToInt().toFloat()
                         val zeroStop = (topZeroEnd.toPx() / topEndPx).coerceIn(0.08f, 0.50f)
                         val midStop = ((topZeroEnd + 20.dp).toPx() / topEndPx).coerceIn(zeroStop + 0.04f, 0.70f)
                         val lowerStop = ((topZeroEnd + 42.dp).toPx() / topEndPx).coerceIn(midStop + 0.04f, 0.85f)
                         val softStop = ((topZeroEnd + 68.dp).toPx() / topEndPx).coerceIn(lowerStop + 0.04f, 0.96f)
                         val topFadeSize = Size(size.width, topEndPx)
+                        val topRect = Rect(0f, 0f, size.width, topEndPx)
                         val fullTopFadeBrush =
                             Brush.verticalGradient(
                                 0.00f to Color.Transparent,
@@ -464,9 +465,11 @@ fun LyricsEnhanced(
                         var cachedRampTopBrush: Brush? = null
 
                         val bottomFadePx = minOf(LyricsBottomFadeHeight.toPx(), size.height * 0.48f).coerceAtLeast(1f)
-                        val bottomStartY = (size.height - bottomFadePx).coerceAtLeast(0f)
-                        val bottomTopLeft = Offset(0f, bottomStartY)
-                        val bottomFadeSize = Size(size.width, size.height - bottomStartY)
+                        val bottomStartY = (size.height - bottomFadePx).coerceAtLeast(0f).roundToInt().toFloat()
+                        val safeBottomStartY = bottomStartY.coerceAtLeast(topEndPx)
+                        val bottomTopLeft = Offset(0f, safeBottomStartY)
+                        val bottomFadeSize = Size(size.width, (size.height - safeBottomStartY).coerceAtLeast(0f))
+                        val bottomRect = Rect(0f, safeBottomStartY, size.width, size.height)
                         val fullBottomFadeBrush =
                             Brush.verticalGradient(
                                 0.00f to Color.White,
@@ -476,16 +479,33 @@ fun LyricsEnhanced(
                                 0.76f to Color.White.copy(alpha = 0.09f),
                                 0.86f to Color.Transparent,
                                 1.00f to Color.Transparent,
-                                startY = bottomStartY,
+                                startY = safeBottomStartY,
                                 endY = size.height,
                             )
                         var lastBottomAlpha = Float.NaN
                         var cachedRampBottomBrush: Brush? = null
+                        val layerPaint = Paint()
 
                         onDrawWithContent {
-                            drawContent()
                             val topAlpha = topEdgeFractionState.floatValue
-                            if (topAlpha > 0.005f) {
+                            val bottomAlpha = bottomEdgeFractionState.floatValue
+                            val needsFade = topAlpha > 0.005f || bottomAlpha > 0.005f
+                            if (!needsFade || size.width < 1f || size.height < 1f) {
+                                drawContent()
+                                return@onDrawWithContent
+                            }
+
+                            contentLayer.record { this@onDrawWithContent.drawContent() }
+                            val hasTop = topAlpha > 0.005f
+                            val hasBottom = bottomAlpha > 0.005f
+                            val midTop = if (hasTop) topEndPx else 0f
+                            val midBottom = if (hasBottom) safeBottomStartY else size.height
+                            if (midBottom > midTop) {
+                                clipRect(left = 0f, top = midTop, right = size.width, bottom = midBottom) {
+                                    drawLayer(contentLayer)
+                                }
+                            }
+                            if (hasTop && topEndPx > 0f) {
                                 val topBrush =
                                     if (topAlpha >= 0.999f) {
                                         fullTopFadeBrush
@@ -506,15 +526,22 @@ fun LyricsEnhanced(
                                             cachedRampTopBrush = it
                                         }
                                     }
-                                drawRect(
-                                    brush = topBrush,
-                                    topLeft = Offset.Zero,
-                                    size = topFadeSize,
-                                    blendMode = BlendMode.DstIn,
-                                )
+                                drawContext.canvas.saveLayer(topRect, layerPaint)
+                                try {
+                                    clipRect(left = 0f, top = 0f, right = size.width, bottom = topEndPx) {
+                                        drawLayer(contentLayer)
+                                        drawRect(
+                                            brush = topBrush,
+                                            topLeft = Offset.Zero,
+                                            size = topFadeSize,
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                } finally {
+                                    drawContext.canvas.restore()
+                                }
                             }
-                            val bottomAlpha = bottomEdgeFractionState.floatValue
-                            if (bottomAlpha > 0.005f) {
+                            if (hasBottom && size.height > safeBottomStartY) {
                                 val bottomBrush =
                                     if (bottomAlpha >= 0.999f) {
                                         fullBottomFadeBrush
@@ -529,19 +556,27 @@ fun LyricsEnhanced(
                                             0.76f to Color.White.copy(alpha = 1f - bottomAlpha * 0.91f),
                                             0.86f to Color.White.copy(alpha = 1f - bottomAlpha),
                                             1.00f to Color.White.copy(alpha = 1f - bottomAlpha),
-                                            startY = bottomStartY,
+                                            startY = safeBottomStartY,
                                             endY = size.height,
                                         ).also {
                                             lastBottomAlpha = bottomAlpha
                                             cachedRampBottomBrush = it
                                         }
                                     }
-                                drawRect(
-                                    brush = bottomBrush,
-                                    topLeft = bottomTopLeft,
-                                    size = bottomFadeSize,
-                                    blendMode = BlendMode.DstIn,
-                                )
+                                drawContext.canvas.saveLayer(bottomRect, layerPaint)
+                                try {
+                                    clipRect(left = 0f, top = safeBottomStartY, right = size.width, bottom = size.height) {
+                                        drawLayer(contentLayer)
+                                        drawRect(
+                                            brush = bottomBrush,
+                                            topLeft = bottomTopLeft,
+                                            size = bottomFadeSize,
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                } finally {
+                                    drawContext.canvas.restore()
+                                }
                             }
                         }
                     },

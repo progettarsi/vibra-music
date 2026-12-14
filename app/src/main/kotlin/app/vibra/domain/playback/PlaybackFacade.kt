@@ -50,6 +50,10 @@ interface PlaybackFacade {
     val error: StateFlow<PlaybackException?>
     val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?>
     val autoDjTransition: StateFlow<AutoDjVisualTransition>
+    val miniNowPlayingState: StateFlow<app.vibra.ui.player.MiniNowPlaying>?
+        get() = null
+    val nowPlayingState: StateFlow<app.vibra.ui.player.NowPlaying>?
+        get() = null
 
     fun playQueue(queue: Queue)
     fun togglePlayPause()
@@ -144,6 +148,12 @@ class PlayerConnectionPlaybackFacade(
 
     override val autoDjTransition: StateFlow<AutoDjVisualTransition>
         get() = connection.autoDjTransition
+
+    override val miniNowPlayingState: StateFlow<app.vibra.ui.player.MiniNowPlaying>
+        get() = connection.miniNowPlayingState
+
+    override val nowPlayingState: StateFlow<app.vibra.ui.player.NowPlaying>
+        get() = connection.nowPlayingState
 
     override fun playQueue(queue: Queue) {
         connection.playQueue(queue)

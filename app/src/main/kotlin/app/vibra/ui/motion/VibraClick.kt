@@ -9,7 +9,6 @@ import androidx.compose.foundation.combinedClickable as foundationCombinedClicka
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.ripple
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -52,10 +51,13 @@ fun Modifier.clickable(
     role: Role? = null,
     expansionShape: Shape? = null,
     onClick: () -> Unit,
-): Modifier = composed {
-    expandingClick(onClick, shape = expansionShape) { click ->
-    sharedTapBounce(enabled)
-        .foundationClickable(interactionSource = interactionSource, indication = LocalIndication.current, enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
+): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
+    if (interactionSource == null) {
+        sharedTapBounce(enabled)
+            .foundationClickable(enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
+    } else {
+        sharedTapBounce(enabled)
+            .foundationClickable(interactionSource = interactionSource, indication = LocalIndication.current, enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
     }
 }
 
@@ -82,12 +84,18 @@ fun Modifier.combinedClickable(
     interactionSource: MutableInteractionSource? = null,
     expansionShape: Shape? = null,
     onClick: () -> Unit,
-): Modifier = composed {
-    expandingClick(onClick, shape = expansionShape) { click ->
-    sharedTapBounce(enabled)
-        .foundationCombinedClickable(interactionSource = interactionSource, indication = LocalIndication.current,
-            enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,
-            onLongClick = onLongClick, onDoubleClick = onDoubleClick, hapticFeedbackEnabled = hapticFeedbackEnabled, onClick = click)
+): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
+    if (interactionSource == null) {
+        sharedTapBounce(enabled)
+            .foundationCombinedClickable(
+                enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,
+                onLongClick = onLongClick, onDoubleClick = onDoubleClick, hapticFeedbackEnabled = hapticFeedbackEnabled, onClick = click,
+            )
+    } else {
+        sharedTapBounce(enabled)
+            .foundationCombinedClickable(interactionSource = interactionSource, indication = LocalIndication.current,
+                enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,
+                onLongClick = onLongClick, onDoubleClick = onDoubleClick, hapticFeedbackEnabled = hapticFeedbackEnabled, onClick = click)
     }
 }
 
@@ -107,8 +115,7 @@ fun Modifier.interactiveSurface(
     interactionSource: MutableInteractionSource? = null,
     indication: Indication? = ripple(),
     onClick: () -> Unit,
-): Modifier = composed {
-    expandingClick(onClick, containerColor, shape) { click ->
+): Modifier = expandingClick(onClick, containerColor, shape) { click ->
     surfaceLayers(shape, containerColor, enabled)
         .foundationClickable(
             interactionSource = interactionSource,
@@ -118,7 +125,6 @@ fun Modifier.interactiveSurface(
             role = role,
             onClick = click,
         )
-    }
 }
 
 /** [interactiveSurface] for surfaces that also open something on a long press. */
@@ -134,8 +140,7 @@ fun Modifier.interactiveLongSurface(
     interactionSource: MutableInteractionSource? = null,
     indication: Indication? = ripple(),
     onClick: () -> Unit,
-): Modifier = composed {
-    expandingClick(onClick, containerColor, shape) { click ->
+): Modifier = expandingClick(onClick, containerColor, shape) { click ->
     surfaceLayers(shape, containerColor, enabled)
         .foundationCombinedClickable(
             interactionSource = interactionSource,
@@ -147,7 +152,6 @@ fun Modifier.interactiveLongSurface(
             onLongClick = onLongClick,
             onClick = click,
         )
-    }
 }
 
 /** Bounce, then mask, then background: all three move together while pressed. */

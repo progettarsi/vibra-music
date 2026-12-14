@@ -12,7 +12,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -20,8 +19,16 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.*
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.unit.Constraints
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalPageMotion
 import app.vibra.ui.shell.PagePose
@@ -38,7 +45,15 @@ class ExpansionSource internal constructor(
     internal var cornerRadius: () -> Float? = { null }
     internal var cornerRadii: () -> WindowCornerPixels? = { null }
     internal val focus = FocusRequester()
-    internal var coordinates: LayoutCoordinates? = null
+    internal var coordinatesProvider: (() -> LayoutCoordinates?)? = null
+    private var fallbackCoordinates: LayoutCoordinates? = null
+    internal var coordinates: LayoutCoordinates?
+        get() = (coordinatesProvider?.invoke() ?: fallbackCoordinates)?.takeIf { it.isAttached }
+        set(value) {
+            fallbackCoordinates = value
+            if (value == null) coordinatesProvider = null
+        }
+    internal var returningSession by mutableStateOf<ExpansionSession?>(null)
     internal val bounds: Rect?
         get() =
             coordinates
@@ -120,7 +135,10 @@ class ExpansionSession internal constructor(
     internal val parts = mutableStateListOf<ExpansionPart>()
     internal val candidateKeys = hashSetOf<String>()
     internal val resources = mutableListOf<() -> Unit>()
-    internal fun dispose() { release?.invoke(); release = null; layer = null; resources.forEach { it() }; resources.clear(); parts.clear() }
+    internal fun dispose() {
+        if (source.returningSession === this) source.returningSession = null
+        release?.invoke(); release = null; layer = null; resources.forEach { it() }; resources.clear(); parts.clear()
+    }
 }
 
 private val expansionSessionPrefix =
@@ -138,60 +156,144 @@ internal fun rememberExpansionSource(): ExpansionSource? {
 }
 
 /** Keeps the layout placeholder intact while its recorded drawing is owned by the overlay. */
-internal fun Modifier.expansionSource(source: ExpansionSource?): Modifier = composed {
-    val motion = LocalPageMotion.current
-    val context = LocalGraphicsContext.current
-    val disabled = rememberReducedMotion()
-    if (source == null || motion == null || disabled || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
-    DisposableEffect(source, motion) {
-        motion.registerExpansion(source)
-        onDispose { source.coordinates = null; motion.unregisterExpansion(source) }
+internal fun Modifier.expansionSource(source: ExpansionSource?): Modifier =
+    if (source == null) {
+        this
+    } else {
+        this.focusRequester(source.focus).then(ExpansionSourceModifierElement(source))
     }
-    this.focusRequester(source.focus).onGloballyPositioned {
-        source.coordinates = it
-    }.graphicsLayer {
-        val session = motion.expansion
-        if (session != null && session.returning && session.source === source) {
-            val origin = source.bounds ?: session.bounds
-            val window = motion.window
-            if (window.width > 0 && window.height > 0) {
-                val pose =
-                    ExpansionPose.returnLanding(
-                        origin = origin,
-                        window = Size(window.width.toFloat(), window.height.toFloat()),
-                        progress = session.progress().coerceIn(0f, 1f),
-                    )
-                scaleX = pose.scale
-                scaleY = pose.scale
-                translationX = pose.translationX
-                translationY = pose.translationY
-            }
+
+private class ExpansionSourceModifierElement(
+    private val source: ExpansionSource,
+) : ModifierNodeElement<ExpansionSourceModifierNode>() {
+    override fun create(): ExpansionSourceModifierNode = ExpansionSourceModifierNode(source)
+
+    override fun update(node: ExpansionSourceModifierNode) {
+        node.updateSource(source)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "expansionSource"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ExpansionSourceModifierElement) return false
+        return source === other.source
+    }
+
+    override fun hashCode(): Int = System.identityHashCode(source)
+}
+
+private class ExpansionSourceModifierNode(
+    private var source: ExpansionSource,
+) : LayoutModifierNode,
+    DrawModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var activeMotion: app.vibra.ui.shell.PageMotion? = null
+
+    private fun attachToMotion() {
+        val motion = currentValueOf(LocalPageMotion)
+        val disabled = currentValueOf(LocalReducedMotion)
+        val view = currentValueOf(LocalView)
+        if (motion != null && !disabled && (motion.ownerView == null || motion.ownerView === view)) {
+            source.coordinatesProvider = { if (isAttached) requireLayoutCoordinates() else null }
+            motion.registerExpansion(source)
+            activeMotion = motion
+        } else {
+            activeMotion = null
         }
-    }.drawWithContent {
-        val session = motion.expansion
-        if (session?.source !== source) { drawContent(); return@drawWithContent }
+    }
+
+    private fun detachFromMotion() {
+        source.coordinatesProvider = null
+        activeMotion?.unregisterExpansion(source)
+        activeMotion = null
+    }
+
+    fun updateSource(newSource: ExpansionSource) {
+        if (source === newSource) return
+        if (isAttached) detachFromMotion()
+        source = newSource
+        if (isAttached) attachToMotion()
+    }
+
+    override fun onAttach() {
+        attachToMotion()
+    }
+
+    override fun onDetach() {
+        detachFromMotion()
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val motion = activeMotion
+            val session = source.returningSession
+            if (motion != null && session != null && session.returning && session.source === source) {
+                val window = motion.window
+                if (window.width > 0 && window.height > 0) {
+                    val windowSize = Size(window.width.toFloat(), window.height.toFloat())
+                    placeable.placeWithLayer(0, 0) {
+                        val origin = source.bounds ?: session.bounds
+                        val pose =
+                            ExpansionPose.returnLanding(
+                                origin = origin,
+                                window = windowSize,
+                                progress = session.progress().coerceIn(0f, 1f),
+                            )
+                        scaleX = pose.scale
+                        scaleY = pose.scale
+                        translationX = pose.translationX
+                        translationY = pose.translationY
+                    }
+                    return@layout
+                }
+            }
+            placeable.place(0, 0)
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val motion = activeMotion
+        val session = motion?.expansion
+        if (motion == null || session?.source !== source) {
+            drawContent()
+            return
+        }
         val progress = session.progress()
         val allowNewPairs = session.returning || progress < PairingLimit
-        val pairsChanged = (allowNewPairs || session.parts.isNotEmpty()) &&
-            session.preparePairs(motion.expansionElements, allowNewPairs)
+        val pairsChanged =
+            (allowNewPairs || session.parts.isNotEmpty()) &&
+                session.preparePairs(motion.expansionElements, allowNewPairs)
         if (session.returning) {
             // The real card is the landing surface and stays visible beneath the page.
             drawContent()
-            return@drawWithContent
+            return
         }
         if (session.layer == null || pairsChanged) {
             val coordinates = source.coordinates?.takeIf { it.isAttached }
             if (coordinates == null) {
                 drawContent()
-                return@drawWithContent
+                return
             }
-            val layer = session.layer ?: context.createGraphicsLayer().also { captured ->
-                session.release = { context.releaseGraphicsLayer(captured) }
-            }
+            val context = currentValueOf(LocalGraphicsContext)
+            val layer =
+                session.layer ?: context.createGraphicsLayer().also { captured ->
+                    session.release = { context.releaseGraphicsLayer(captured) }
+                }
             session.layerOrigin = source.bounds?.topLeft ?: coordinates.localToWindow(Offset.Zero)
             session.recordingBody = true
-            try { layer.record { this@drawWithContent.drawContent() } }
-            finally { session.recordingBody = false }
+            try {
+                layer.record { this@draw.drawContent() }
+            } finally {
+                session.recordingBody = false
+            }
             session.layer = layer
         }
         // Drawing the snapshot and publishing it happen on different nodes. Leave the
@@ -364,7 +466,14 @@ internal class ExpansionElement(
 ) {
     val pairingKey = "$role:$key"
     var artwork: ExpansionArtworkContent? = null
-    var coordinates: LayoutCoordinates? = null
+    var coordinatesProvider: (() -> LayoutCoordinates?)? = null
+    private var fallbackCoordinates: LayoutCoordinates? = null
+    var coordinates: LayoutCoordinates?
+        get() = (coordinatesProvider?.invoke() ?: fallbackCoordinates)?.takeIf { it.isAttached }
+        set(value) {
+            fallbackCoordinates = value
+            if (value == null) coordinatesProvider = null
+        }
 
     fun restBounds(): Rect? {
         val coords = coordinates ?: return null
@@ -411,48 +520,158 @@ fun Modifier.expansionElement(
     role: String,
     artwork: ExpansionArtworkContent? = null,
     primary: Boolean = false,
-): Modifier = composed {
-    val page = LocalPageFlight.current
-    val motion = LocalPageMotion.current
-    val context = LocalGraphicsContext.current
-    val disabled = rememberReducedMotion()
-    if (key == null || page == null || motion == null || disabled || (motion.ownerView != null && motion.ownerView !== LocalView.current)) return@composed this
-    val element = remember(page, key, role, primary) { ExpansionElement(page.entryId, key, role, primary, page) }
-    element.artwork = artwork
-    DisposableEffect(element, motion) {
-        motion.expansionElements.add(element)
-        onDispose { element.coordinates = null; motion.expansionElements.remove(element) }
+): Modifier =
+    if (key == null) {
+        this
+    } else {
+        this.then(ExpansionTargetModifierElement(key, role, artwork, primary))
     }
-    this.onGloballyPositioned { coordinates ->
-        element.coordinates = coordinates
-    }.drawWithContent {
-        val session = motion.expansion
+
+private class ExpansionTargetModifierElement(
+    private val key: String,
+    private val role: String,
+    private val artwork: ExpansionArtworkContent?,
+    private val primary: Boolean,
+) : ModifierNodeElement<ExpansionTargetModifierNode>() {
+    override fun create(): ExpansionTargetModifierNode =
+        ExpansionTargetModifierNode(key, role, artwork, primary)
+
+    override fun update(node: ExpansionTargetModifierNode) {
+        node.updateTarget(key, role, artwork, primary)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "expansionElement"
+        properties["key"] = key
+        properties["role"] = role
+        properties["primary"] = primary
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ExpansionTargetModifierElement) return false
+        return key == other.key &&
+            role == other.role &&
+            artwork == other.artwork &&
+            primary == other.primary
+    }
+
+    override fun hashCode(): Int {
+        var result = key.hashCode()
+        result = 31 * result + role.hashCode()
+        result = 31 * result + (artwork?.hashCode() ?: 0)
+        result = 31 * result + primary.hashCode()
+        return result
+    }
+}
+
+private class ExpansionTargetModifierNode(
+    private var key: String,
+    private var role: String,
+    private var artwork: ExpansionArtworkContent?,
+    private var primary: Boolean,
+) : DrawModifierNode, CompositionLocalConsumerModifierNode, Modifier.Node() {
+    private var activeMotion: app.vibra.ui.shell.PageMotion? = null
+    private var element: ExpansionElement? = null
+
+    private fun attachElement() {
+        val page = currentValueOf(LocalPageFlight)
+        val motion = currentValueOf(LocalPageMotion)
+        val disabled = currentValueOf(LocalReducedMotion)
+        val view = currentValueOf(LocalView)
+        if (page != null && motion != null && !disabled && (motion.ownerView == null || motion.ownerView === view)) {
+            val el =
+                ExpansionElement(page.entryId, key, role, primary, page).apply {
+                    this.artwork = this@ExpansionTargetModifierNode.artwork
+                    this.coordinatesProvider = { if (isAttached) requireLayoutCoordinates() else null }
+                }
+            motion.expansionElements.add(el)
+            element = el
+            activeMotion = motion
+        } else {
+            element = null
+            activeMotion = null
+        }
+    }
+
+    private fun detachElement() {
+        element?.let { el ->
+            el.coordinatesProvider = null
+            activeMotion?.expansionElements?.remove(el)
+        }
+        element = null
+        activeMotion = null
+    }
+
+    fun updateTarget(
+        newKey: String,
+        newRole: String,
+        newArtwork: ExpansionArtworkContent?,
+        newPrimary: Boolean,
+    ) {
+        val identityChanged = key != newKey || role != newRole || primary != newPrimary
+        key = newKey
+        role = newRole
+        artwork = newArtwork
+        primary = newPrimary
+        if (identityChanged) {
+            if (isAttached) {
+                detachElement()
+                attachElement()
+            }
+        } else {
+            element?.artwork = newArtwork
+        }
+    }
+
+    override fun onAttach() {
+        attachElement()
+    }
+
+    override fun onDetach() {
+        detachElement()
+    }
+
+    override fun ContentDrawScope.draw() {
+        val motion = activeMotion
+        val el = element
+        val session = motion?.expansion
+        if (motion == null || el == null) {
+            drawContent()
+            return
+        }
         // Only potential target endpoints follow progress. Other visible rows draw once,
         // rather than every frame of an unrelated card's transition.
-        if (session != null && (element.owner == session.entry || element.owner == session.source.owner) && element.pairingKey in session.candidateKeys) session.progress()
-        if (session == null) { drawContent(); return@drawWithContent }
-        val part = session.parts.firstOrNull { it.target === element || it.source === element }
+        if (session != null && (el.owner == session.entry || el.owner == session.source.owner) && el.pairingKey in session.candidateKeys) {
+            session.progress()
+        }
+        if (session == null) {
+            drawContent()
+            return
+        }
+        val part = session.parts.firstOrNull { it.target === el || it.source === el }
         if (part != null) {
-            if ((!session.overlayDrawing && !session.recordingBody) || (part.target === element && session.progress() >= 1f)) {
+            if ((!session.overlayDrawing && !session.recordingBody) || (part.target === el && session.progress() >= 1f)) {
                 drawContent()
-                return@drawWithContent
+                return
             }
-            val target = part.target === element
+            val target = part.target === el
             val liveLanding = session.returning && !target
             if (part.sourceArtwork != null && part.targetArtwork != null) {
                 val hasPixels = part.artworkDrawn || part.sourceArtwork.painter?.value != null || part.targetArtwork.painter?.value != null
                 if (liveLanding || !hasPixels || (!part.artworkDrawn && !session.recordingBody)) drawContent()
-                return@drawWithContent
+                return
             }
             val layer = if (target) part.targetLayer else part.sourceLayer
             if (layer == null) {
+                val context = currentValueOf(LocalGraphicsContext)
                 val captured = context.createGraphicsLayer()
-                captured.record { this@drawWithContent.drawContent() }
+                captured.record { this@draw.drawContent() }
                 if (target) part.targetLayer = captured else part.sourceLayer = captured
                 session.resources.add { context.releaseGraphicsLayer(captured) }
                 if (!session.recordingBody) drawContent()
             }
-            return@drawWithContent
+            return
         }
         drawContent()
     }

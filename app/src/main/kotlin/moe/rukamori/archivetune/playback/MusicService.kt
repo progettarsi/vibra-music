@@ -462,6 +462,11 @@ class MusicService :
     var queueTitle: String? = null
     private var blockedArtistIds: Set<String> = emptySet()
     private var hideMusicVideos = false
+
+    @Volatile private var autoLoadMoreCached = true
+    @Volatile private var hideExplicitCached = false
+    @Volatile private var hideVideoCached = false
+    private var transitionSaveQueueJob: Job? = null
     private var infiniteQueueJob: Job? = null
     private var infiniteQueueGeneration = 0L
     private val persistentStateLock = Any()
@@ -1511,10 +1516,19 @@ class MusicService :
                 removeBlockedArtistItems(updatedBlockedArtistIds)
             }
         dataStore.data
+            .map { preferences -> preferences[AutoLoadMoreKey] ?: true }
+            .distinctUntilChanged()
+            .collect(scope) { autoLoadMoreCached = it }
+        dataStore.data
+            .map { preferences -> preferences[HideExplicitKey] ?: false }
+            .distinctUntilChanged()
+            .collect(scope) { hideExplicitCached = it }
+        dataStore.data
             .map { preferences -> preferences[HideVideoKey] ?: false }
             .distinctUntilChanged()
             .collect(scope) { shouldHideMusicVideos ->
                 hideMusicVideos = shouldHideMusicVideos
+                hideVideoCached = shouldHideMusicVideos
                 if (shouldHideMusicVideos) {
                     removeMusicVideoItems()
                 }
@@ -5547,19 +5561,11 @@ class MusicService :
 
         scrobbleManager?.onSongStop()
 
-        if (!timelineEmpty &&
-            dataStore.get(AutoLoadMoreKey, true) &&
-            reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
-            player.repeatMode == REPEAT_MODE_OFF
-        ) {
-            // No redundant seeding update check.
-        }
-
         // Auto-load more from queue if available
         if (!suppressAutoPlayback &&
             !timelineEmpty &&
             currentMediaMetadata.value?.isPodcast != true &&
-            dataStore.get(AutoLoadMoreKey, true) &&
+            autoLoadMoreCached &&
             reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
             player.mediaItemCount - player.currentMediaItemIndex <= 5 &&
             currentQueue.hasNextPage() &&
@@ -5577,8 +5583,8 @@ class MusicService :
                     pagingQueue
                         .nextPage()
                         .filterPlaybackContent(
-                            hideExplicit = dataStore.get(HideExplicitKey, false),
-                            hideVideo = dataStore.get(HideVideoKey, false),
+                            hideExplicit = hideExplicitCached,
+                            hideVideo = hideVideoCached,
                         )
                 if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
                 // Vibra: the engine's own queue has no item to skip; a radio page is curated first.
@@ -5586,7 +5592,7 @@ class MusicService :
                 if (algo.active && app.vibra.algo.steer.queueKindOf(pagingQueue) == app.vibra.algo.signal.QueueKind.RADIO) {
                     page =
                         algo.steering.curatePage(page, queuedSongIds())
-                            .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                            .filterPlaybackContent(hideExplicitCached, hideVideoCached)
                     if (generation != queueLoadGeneration || currentQueue !== pagingQueue) return@launch
                 }
                 if (player.playbackState != STATE_IDLE) {
@@ -5599,7 +5605,7 @@ class MusicService :
 
         if (!suppressAutoPlayback &&
             !timelineEmpty &&
-            dataStore.get(AutoLoadMoreKey, true) &&
+            autoLoadMoreCached &&
             reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
             player.repeatMode == REPEAT_MODE_OFF &&
             player.mediaItemCount - player.currentMediaItemIndex <= 3 &&
@@ -5614,10 +5620,12 @@ class MusicService :
             scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
         }
 
-        scope.launch {
-            saveQueueToDisk()
-
-        }
+        transitionSaveQueueJob?.cancel()
+        transitionSaveQueueJob =
+            scope.launch {
+                delay(300L)
+                saveQueueToDisk()
+            }
 
         if (!isCrossfading) {
             scheduleCrossfade()
@@ -7194,6 +7202,8 @@ class MusicService :
         } catch (_: Exception) {
         }
         try {
+            transitionSaveQueueJob?.cancel()
+            transitionSaveQueueJob = null
             if (player.mediaItemCount > 0) {
                 checkpointPlayback()
             }
@@ -7259,6 +7269,8 @@ class MusicService :
                 return
             }
 
+            transitionSaveQueueJob?.cancel()
+            transitionSaveQueueJob = null
             if (player.mediaItemCount > 0) {
                 checkpointPlayback()
             }

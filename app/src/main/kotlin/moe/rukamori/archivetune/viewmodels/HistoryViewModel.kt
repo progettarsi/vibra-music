@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.constants.HistorySource
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -37,7 +39,6 @@ class HistoryViewModel
         var historySource = MutableStateFlow(HistorySource.LOCAL)
         private val _remoteHistoryState = MutableStateFlow<RemoteHistoryUiState>(RemoteHistoryUiState.Loading)
         val remoteHistoryState: StateFlow<RemoteHistoryUiState> = _remoteHistoryState
-        private val loadedEvents = mutableListOf<EventWithSong>()
         val events = MutableStateFlow<Map<DateAgo, List<EventWithSong>>>(emptyMap())
         val isLoadingMoreEvents = MutableStateFlow(false)
         val canLoadMoreEvents = MutableStateFlow(true)
@@ -45,6 +46,17 @@ class HistoryViewModel
         private val today = LocalDate.now()
         private val thisMonday = today.with(DayOfWeek.MONDAY)
         private val lastMonday = thisMonday.minusDays(7)
+        private val store =
+            HistoryEventStore(
+                today = today,
+                thisMonday = thisMonday,
+                lastMonday = lastMonday,
+                eventsFlow = events,
+                isLoadingMoreFlow = isLoadingMoreEvents,
+                canLoadMoreFlow = canLoadMoreEvents,
+                fetchPage = { limit, offset -> database.events(limit = limit, offset = offset) },
+                deleteByIds = { ids -> database.deleteEventsByIds(ids) },
+            )
 
         init {
             loadMoreEvents()
@@ -52,21 +64,13 @@ class HistoryViewModel
 
         fun loadMoreEvents() {
             if (isLoadingMoreEvents.value || !canLoadMoreEvents.value) return
-
-            isLoadingMoreEvents.value = true
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    val page = database.events(limit = HISTORY_PAGE_SIZE, offset = loadedEvents.size)
-                    loadedEvents += page
-                    events.value = loadedEvents.groupEventsByDate()
-                    canLoadMoreEvents.value = page.size == HISTORY_PAGE_SIZE
+                    store.loadMore()
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Throwable) {
                     reportException(exception)
-                    canLoadMoreEvents.value = false
-                } finally {
-                    isLoadingMoreEvents.value = false
                 }
             }
         }
@@ -149,11 +153,7 @@ class HistoryViewModel
 
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    database.deleteEventsByIds(uniqueEventIds)
-                    loadedEvents.clear()
-                    events.value = emptyMap()
-                    canLoadMoreEvents.value = true
-                    loadMoreEvents()
+                    store.removeAndReload(uniqueEventIds)
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Throwable) {
@@ -161,8 +161,59 @@ class HistoryViewModel
                 }
             }
         }
+    }
 
-        private fun List<EventWithSong>.groupEventsByDate(): Map<DateAgo, List<EventWithSong>> =
+internal class HistoryEventStore(
+    private val today: LocalDate,
+    private val thisMonday: LocalDate,
+    private val lastMonday: LocalDate,
+    private val eventsFlow: MutableStateFlow<Map<DateAgo, List<EventWithSong>>>,
+    private val isLoadingMoreFlow: MutableStateFlow<Boolean>,
+    private val canLoadMoreFlow: MutableStateFlow<Boolean>,
+    private val fetchPage: suspend (limit: Int, offset: Int) -> List<EventWithSong>,
+    private val deleteByIds: suspend (List<Long>) -> Unit,
+    private val pageSize: Int = HISTORY_PAGE_SIZE,
+) {
+    private val mutex = Mutex()
+    private val loadedEvents = mutableListOf<EventWithSong>()
+
+    suspend fun loadMore() {
+        mutex.withLock {
+            loadNextPageLocked()
+        }
+    }
+
+    suspend fun removeAndReload(uniqueEventIds: List<Long>) {
+        if (uniqueEventIds.isEmpty()) return
+        mutex.withLock {
+            deleteByIds(uniqueEventIds)
+            loadedEvents.clear()
+            eventsFlow.value = emptyMap()
+            canLoadMoreFlow.value = true
+            loadNextPageLocked()
+        }
+    }
+
+    private suspend fun loadNextPageLocked() {
+        if (isLoadingMoreFlow.value || !canLoadMoreFlow.value) return
+        isLoadingMoreFlow.value = true
+        try {
+            val page = fetchPage(pageSize, loadedEvents.size)
+            loadedEvents += page
+            eventsFlow.value = loadedEvents.toList().groupEventsByDate()
+            canLoadMoreFlow.value = page.size == pageSize
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Throwable) {
+            canLoadMoreFlow.value = false
+            throw exception
+        } finally {
+            isLoadingMoreFlow.value = false
+        }
+    }
+
+    private fun List<EventWithSong>.groupEventsByDate(): Map<DateAgo, List<EventWithSong>> {
+        val grouped =
             groupBy {
                 val date = it.event.timestamp.toLocalDate()
                 val daysAgo = ChronoUnit.DAYS.between(date, today).toInt()
@@ -183,10 +234,14 @@ class HistoryViewModel
                         is DateAgo.Other -> ChronoUnit.DAYS.between(dateAgo.date, today)
                     }
                 },
-            ).mapValues { entry ->
-                entry.value.distinctBy { it.song.id }
-            }
+            )
+        val snapshot = LinkedHashMap<DateAgo, List<EventWithSong>>(grouped.size)
+        grouped.forEach { (dateAgo, items) ->
+            snapshot[dateAgo] = items.distinctBy { it.song.id }.toList()
+        }
+        return java.util.Collections.unmodifiableMap(snapshot)
     }
+}
 
 private const val HISTORY_PAGE_SIZE = 100
 

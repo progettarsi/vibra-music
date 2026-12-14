@@ -25,7 +25,18 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.invalidateMeasurement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.runtime.Composable
@@ -53,8 +64,10 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -64,11 +77,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
+import app.vibra.ui.theme.LocalVibraColors
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.LocalVibraShapes
 import app.vibra.ui.theme.SmoothCornerShape
@@ -707,16 +723,9 @@ fun Modifier.vibraGlassCard(
     stroke: Color = Color.Unspecified,
     strokeWidth: Dp = 1.dp,
 ): Modifier =
-    composed {
-        val vibraColors = VibraTheme.colors
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
-        val resolvedShape = shape ?: LocalVibraShapes.current.large
-        this
-            .clip(resolvedShape)
-            .background(resolvedFill, resolvedShape)
-            .border(strokeWidth, resolvedStroke, resolvedShape)
-    }
+    this
+        .then(VibraGlassCardClipElement(shape))
+        .then(VibraGlassCardDrawElement(shape, fill, stroke, strokeWidth))
 
 /**
  * Convenience container for small fixed glass groups (Settings groups, Home small blocks).
@@ -743,7 +752,7 @@ fun vibraGroupedItemShape(
     when (position) {
         GroupedItemPosition.Single -> RoundedCornerShape(radius)
         GroupedItemPosition.First -> RoundedCornerShape(topStart = radius, topEnd = radius)
-        GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
+        GroupedItemPosition.Middle -> RectangleShape
         GroupedItemPosition.Last -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
     }
 
@@ -759,132 +768,9 @@ fun Modifier.vibraGroupedGlassItem(
     stroke: Color = Color.Unspecified,
     showTopHairline: Boolean = position == GroupedItemPosition.Middle || position == GroupedItemPosition.Last,
 ): Modifier =
-    composed {
-        val vibraColors = VibraTheme.colors
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
-        val hairlineColor = vibraColors.hairlineDivider
-        val backingActive = LocalVirtualizedGlassBackingActive.current
-        val r = radius ?: LocalVibraRadii.current.glassCard
-        val itemShape = remember(position, r) { vibraGroupedItemShape(position, r) }
-        if (backingActive) {
-            if (!showTopHairline) {
-                this.clip(itemShape)
-            } else {
-                this
-                    .clip(itemShape)
-                    .drawWithCache {
-                        val strokePx = 1.dp.toPx()
-                        onDrawWithContent {
-                            drawContent()
-                            drawLine(
-                                color = hairlineColor,
-                                start = Offset(16.dp.toPx(), 0f),
-                                end = Offset(size.width - 16.dp.toPx(), 0f),
-                                strokeWidth = strokePx,
-                            )
-                        }
-                    }
-            }
-        } else {
-        this
-            .clip(itemShape)
-            .background(resolvedFill)
-            .drawWithCache {
-                val strokePx = 1.dp.toPx()
-                val half = strokePx / 2f
-                val rPx = r.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
-                val arcR = (rPx - half).coerceAtLeast(0f)
-                val strokeStyle = Stroke(width = strokePx)
-                val capPath =
-                    when (position) {
-                        GroupedItemPosition.First ->
-                            Path().apply {
-                                val right = (size.width - half).coerceAtLeast(half)
-                                moveTo(half, size.height)
-                                if (arcR > 0.01f) {
-                                    val d = arcR * 2f
-                                    lineTo(half, half + arcR)
-                                    arcTo(Rect(half, half, half + d, half + d), 180f, 90f, forceMoveTo = false)
-                                    lineTo((right - arcR).coerceAtLeast(half + arcR), half)
-                                    arcTo(Rect(right - d, half, right, half + d), 270f, 90f, forceMoveTo = false)
-                                } else {
-                                    lineTo(half, half)
-                                    lineTo(right, half)
-                                }
-                                lineTo(right, size.height)
-                            }
-
-                        GroupedItemPosition.Last ->
-                            Path().apply {
-                                val right = (size.width - half).coerceAtLeast(half)
-                                val bottom = (size.height - half).coerceAtLeast(half)
-                                moveTo(right, 0f)
-                                if (arcR > 0.01f) {
-                                    val d = arcR * 2f
-                                    lineTo(right, (bottom - arcR).coerceAtLeast(0f))
-                                    arcTo(Rect(right - d, bottom - d, right, bottom), 0f, 90f, forceMoveTo = false)
-                                    lineTo((half + arcR).coerceAtMost(right), bottom)
-                                    arcTo(Rect(half, bottom - d, half + d, bottom), 90f, 90f, forceMoveTo = false)
-                                } else {
-                                    lineTo(right, bottom)
-                                    lineTo(half, bottom)
-                                }
-                                lineTo(half, 0f)
-                            }
-
-                        GroupedItemPosition.Single, GroupedItemPosition.Middle -> null
-                    }
-                onDrawWithContent {
-                    drawContent()
-                    if (showTopHairline) {
-                        drawLine(
-                            color = hairlineColor,
-                            start = Offset(16.dp.toPx(), 0f),
-                            end = Offset(size.width - 16.dp.toPx(), 0f),
-                            strokeWidth = strokePx,
-                        )
-                    }
-                    when (position) {
-                        GroupedItemPosition.Single -> {
-                            drawRoundRect(
-                                color = resolvedStroke,
-                                topLeft = Offset(half, half),
-                                size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
-                                cornerRadius = CornerRadius(arcR, arcR),
-                                style = strokeStyle,
-                            )
-                        }
-
-                        GroupedItemPosition.Middle -> {
-                            drawLine(
-                                color = resolvedStroke,
-                                start = Offset(half, 0f),
-                                end = Offset(half, size.height),
-                                strokeWidth = strokePx,
-                            )
-                            drawLine(
-                                color = resolvedStroke,
-                                start = Offset(size.width - half, 0f),
-                                end = Offset(size.width - half, size.height),
-                                strokeWidth = strokePx,
-                            )
-                        }
-
-                        GroupedItemPosition.First, GroupedItemPosition.Last -> {
-                            if (capPath != null) {
-                                drawPath(
-                                    path = capPath,
-                                    color = resolvedStroke,
-                                    style = strokeStyle,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    this
+        .then(GroupedGlassClipElement(position, radius))
+        .then(GroupedGlassDrawElement(position, radius, fill, stroke, showTopHairline))
 
 /** Helper to emit a virtualized grouped glass list inside any LazyColumn. */
 inline fun <T> LazyListScope.vibraGlassItems(
@@ -905,6 +791,457 @@ inline fun <T> LazyListScope.vibraGlassItems(
         },
     ) { index, item ->
         itemContent(index, item, GroupedItemPosition.of(index, count))
+    }
+}
+
+private data class VibraGlassCardClipElement(
+    val shape: Shape?,
+) : ModifierNodeElement<VibraGlassCardClipNode>() {
+    override fun create(): VibraGlassCardClipNode = VibraGlassCardClipNode(shape)
+
+    override fun update(node: VibraGlassCardClipNode) {
+        if (node.shape != shape) {
+            node.shape = shape
+            node.invalidateMeasurement()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraGlassCardClip"
+        properties["shape"] = shape
+    }
+}
+
+private class VibraGlassCardClipNode(
+    var shape: Shape?,
+) : LayoutModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val resolvedShape = shape ?: currentValueOf(LocalVibraShapes).large
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                clip = true
+                this.shape = resolvedShape
+            }
+        }
+    }
+}
+
+private data class VibraGlassCardDrawElement(
+    val shape: Shape?,
+    val fill: Color,
+    val stroke: Color,
+    val strokeWidth: Dp,
+) : ModifierNodeElement<VibraGlassCardDrawNode>() {
+    override fun create(): VibraGlassCardDrawNode = VibraGlassCardDrawNode(shape, fill, stroke, strokeWidth)
+
+    override fun update(node: VibraGlassCardDrawNode) {
+        if (node.shape != shape || node.fill != fill || node.stroke != stroke || node.strokeWidth != strokeWidth) {
+            node.shape = shape
+            node.fill = fill
+            node.stroke = stroke
+            node.strokeWidth = strokeWidth
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraGlassCard"
+        properties["shape"] = shape
+        properties["fill"] = fill
+        properties["stroke"] = stroke
+        properties["strokeWidth"] = strokeWidth
+    }
+}
+
+private class VibraGlassCardDrawNode(
+    var shape: Shape?,
+    var fill: Color,
+    var stroke: Color,
+    var strokeWidth: Dp,
+) : DrawModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedLayoutDirection: LayoutDirection? = null
+    private var cachedDensity: Float = Float.NaN
+    private var cachedShape: Shape? = null
+    private var cachedOutline: Outline? = null
+    private var cachedStrokePx: Float = Float.NaN
+    private var cachedStroke: Stroke? = null
+    private var cachedDoubleStroke: Stroke? = null
+
+    private fun resolveStroke(strokePx: Float, doubled: Boolean = false): Stroke {
+        if (cachedStrokePx != strokePx || cachedStroke == null || cachedDoubleStroke == null) {
+            cachedStrokePx = strokePx
+            cachedStroke = Stroke(width = strokePx)
+            cachedDoubleStroke = Stroke(width = strokePx * 2f)
+        }
+        return if (doubled) cachedDoubleStroke!! else cachedStroke!!
+    }
+
+    private fun resolveOutline(
+        resolvedShape: Shape,
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val current = cachedOutline
+        if (current != null &&
+            cachedSize == size &&
+            cachedLayoutDirection == layoutDirection &&
+            cachedDensity == density.density &&
+            cachedShape == resolvedShape
+        ) {
+            return current
+        }
+        return resolvedShape.createOutline(size, layoutDirection, density).also {
+            cachedSize = size
+            cachedLayoutDirection = layoutDirection
+            cachedDensity = density.density
+            cachedShape = resolvedShape
+            cachedOutline = it
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val vibraColors = currentValueOf(LocalVibraColors)
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val resolvedShape = shape ?: currentValueOf(LocalVibraShapes).large
+        val outline = resolveOutline(resolvedShape, size, layoutDirection, this)
+        val strokePx = strokeWidth.toPx()
+        val drawStroke = strokePx > 0f && resolvedStroke.alpha > 0f
+
+        when (outline) {
+            is Outline.Rounded -> {
+                val rr = outline.roundRect
+                val uniformCorners =
+                    rr.topLeftCornerRadius == rr.topRightCornerRadius &&
+                        rr.topLeftCornerRadius == rr.bottomRightCornerRadius &&
+                        rr.topLeftCornerRadius == rr.bottomLeftCornerRadius
+                if (resolvedFill.alpha > 0f) {
+                    if (uniformCorners) {
+                        drawRoundRect(
+                            color = resolvedFill,
+                            cornerRadius = rr.topLeftCornerRadius,
+                        )
+                    } else {
+                        drawOutline(outline, color = resolvedFill)
+                    }
+                }
+                drawContent()
+                if (drawStroke) {
+                    val half = strokePx / 2f
+                    if (uniformCorners) {
+                        val cr = rr.topLeftCornerRadius
+                        drawRoundRect(
+                            color = resolvedStroke,
+                            topLeft = Offset(half, half),
+                            size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                            cornerRadius = CornerRadius((cr.x - half).coerceAtLeast(0f), (cr.y - half).coerceAtLeast(0f)),
+                            style = resolveStroke(strokePx),
+                        )
+                    } else {
+                        drawOutline(outline, color = resolvedStroke, style = resolveStroke(strokePx, doubled = true))
+                    }
+                }
+            }
+
+            is Outline.Rectangle -> {
+                if (resolvedFill.alpha > 0f) {
+                    drawRect(color = resolvedFill)
+                }
+                drawContent()
+                if (drawStroke) {
+                    val half = strokePx / 2f
+                    drawRect(
+                        color = resolvedStroke,
+                        topLeft = Offset(half, half),
+                        size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                        style = resolveStroke(strokePx),
+                    )
+                }
+            }
+
+            is Outline.Generic -> {
+                if (resolvedFill.alpha > 0f) {
+                    drawPath(path = outline.path, color = resolvedFill)
+                }
+                drawContent()
+                if (drawStroke) {
+                    drawPath(path = outline.path, color = resolvedStroke, style = resolveStroke(strokePx, doubled = true))
+                }
+            }
+        }
+    }
+}
+
+private data class GroupedGlassClipElement(
+    val position: GroupedItemPosition,
+    val radius: Dp?,
+) : ModifierNodeElement<GroupedGlassClipNode>() {
+    override fun create(): GroupedGlassClipNode = GroupedGlassClipNode(position, radius)
+
+    override fun update(node: GroupedGlassClipNode) {
+        if (node.position != position || node.radius != radius) {
+            node.position = position
+            node.radius = radius
+            node.invalidateMeasurement()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraGroupedGlassClip"
+        properties["position"] = position
+        properties["radius"] = radius
+    }
+}
+
+private class GroupedGlassClipNode(
+    var position: GroupedItemPosition,
+    var radius: Dp?,
+) : LayoutModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var cachedShapePos: GroupedItemPosition? = null
+    private var cachedShapeRadius: Dp = Dp.Unspecified
+    private var cachedItemShape: Shape = RectangleShape
+
+    private fun resolveItemShape(r: Dp): Shape {
+        if (cachedShapePos != position || cachedShapeRadius != r) {
+            cachedShapePos = position
+            cachedShapeRadius = r
+            cachedItemShape = vibraGroupedItemShape(position, r)
+        }
+        return cachedItemShape
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val r = radius ?: currentValueOf(LocalVibraRadii).glassCard
+        val itemShape = resolveItemShape(r)
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            if (itemShape === RectangleShape) {
+                placeable.placeWithLayer(0, 0) { clip = true }
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    clip = true
+                    shape = itemShape
+                }
+            }
+        }
+    }
+}
+
+private data class GroupedGlassDrawElement(
+    val position: GroupedItemPosition,
+    val radius: Dp?,
+    val fill: Color,
+    val stroke: Color,
+    val showTopHairline: Boolean,
+) : ModifierNodeElement<GroupedGlassDrawNode>() {
+    override fun create(): GroupedGlassDrawNode =
+        GroupedGlassDrawNode(position, radius, fill, stroke, showTopHairline)
+
+    override fun update(node: GroupedGlassDrawNode) {
+        if (node.position != position ||
+            node.radius != radius ||
+            node.fill != fill ||
+            node.stroke != stroke ||
+            node.showTopHairline != showTopHairline
+        ) {
+            node.position = position
+            node.radius = radius
+            node.fill = fill
+            node.stroke = stroke
+            node.showTopHairline = showTopHairline
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraGroupedGlassItem"
+        properties["position"] = position
+        properties["radius"] = radius
+        properties["showTopHairline"] = showTopHairline
+    }
+}
+
+private class GroupedGlassDrawNode(
+    var position: GroupedItemPosition,
+    var radius: Dp?,
+    var fill: Color,
+    var stroke: Color,
+    var showTopHairline: Boolean,
+) : DrawModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var cachedCapSize: Size = Size.Unspecified
+    private var cachedCapPos: GroupedItemPosition? = null
+    private var cachedCapRadiusPx: Float = Float.NaN
+    private var cachedCapStrokePx: Float = Float.NaN
+    private var cachedCapPath: Path? = null
+    private var cachedGroupStrokePx: Float = Float.NaN
+    private var cachedGroupStroke: Stroke? = null
+
+    private fun resolveGroupStroke(strokePx: Float): Stroke {
+        if (cachedGroupStrokePx != strokePx || cachedGroupStroke == null) {
+            cachedGroupStrokePx = strokePx
+            cachedGroupStroke = Stroke(width = strokePx)
+        }
+        return cachedGroupStroke!!
+    }
+
+    private fun ensureCapPath(
+        size: Size,
+        pos: GroupedItemPosition,
+        rPx: Float,
+        strokePx: Float,
+        arcR: Float,
+        half: Float,
+    ): Path? {
+        if (cachedCapSize == size &&
+            cachedCapPos == pos &&
+            cachedCapRadiusPx == rPx &&
+            cachedCapStrokePx == strokePx
+        ) {
+            return cachedCapPath
+        }
+        val built =
+            when (pos) {
+                GroupedItemPosition.First ->
+                    Path().apply {
+                        val right = (size.width - half).coerceAtLeast(half)
+                        moveTo(half, size.height)
+                        if (arcR > 0.01f) {
+                            val d = arcR * 2f
+                            lineTo(half, half + arcR)
+                            arcTo(Rect(half, half, half + d, half + d), 180f, 90f, forceMoveTo = false)
+                            lineTo((right - arcR).coerceAtLeast(half + arcR), half)
+                            arcTo(Rect(right - d, half, right, half + d), 270f, 90f, forceMoveTo = false)
+                        } else {
+                            lineTo(half, half)
+                            lineTo(right, half)
+                        }
+                        lineTo(right, size.height)
+                    }
+
+                GroupedItemPosition.Last ->
+                    Path().apply {
+                        val right = (size.width - half).coerceAtLeast(half)
+                        val bottom = (size.height - half).coerceAtLeast(half)
+                        moveTo(right, 0f)
+                        if (arcR > 0.01f) {
+                            val d = arcR * 2f
+                            lineTo(right, (bottom - arcR).coerceAtLeast(0f))
+                            arcTo(Rect(right - d, bottom - d, right, bottom), 0f, 90f, forceMoveTo = false)
+                            lineTo((half + arcR).coerceAtMost(right), bottom)
+                            arcTo(Rect(half, bottom - d, half + d, bottom), 90f, 90f, forceMoveTo = false)
+                        } else {
+                            lineTo(right, bottom)
+                            lineTo(half, bottom)
+                        }
+                        lineTo(half, 0f)
+                    }
+
+                GroupedItemPosition.Single, GroupedItemPosition.Middle -> null
+            }
+        cachedCapSize = size
+        cachedCapPos = pos
+        cachedCapRadiusPx = rPx
+        cachedCapStrokePx = strokePx
+        cachedCapPath = built
+        return built
+    }
+
+    override fun ContentDrawScope.draw() {
+        val vibraColors = currentValueOf(LocalVibraColors)
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val hairlineColor = vibraColors.hairlineDivider
+        val backingActive = currentValueOf(LocalVirtualizedGlassBackingActive)
+        val r = radius ?: currentValueOf(LocalVibraRadii).glassCard
+        val strokePx = 1.dp.toPx()
+
+        if (backingActive) {
+            drawContent()
+            if (showTopHairline && hairlineColor.alpha > 0f) {
+                val inset = 16.dp.toPx()
+                drawLine(
+                    color = hairlineColor,
+                    start = Offset(inset, 0f),
+                    end = Offset(size.width - inset, 0f),
+                    strokeWidth = strokePx,
+                )
+            }
+            return
+        }
+
+        if (resolvedFill.alpha > 0f) {
+            drawRect(color = resolvedFill)
+        }
+        drawContent()
+        if (showTopHairline && hairlineColor.alpha > 0f) {
+            val inset = 16.dp.toPx()
+            drawLine(
+                color = hairlineColor,
+                start = Offset(inset, 0f),
+                end = Offset(size.width - inset, 0f),
+                strokeWidth = strokePx,
+            )
+        }
+        if (resolvedStroke.alpha > 0f) {
+            val half = strokePx / 2f
+            val rPx = r.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
+            val arcR = (rPx - half).coerceAtLeast(0f)
+            val strokeStyle = resolveGroupStroke(strokePx)
+            when (position) {
+                GroupedItemPosition.Single -> {
+                    drawRoundRect(
+                        color = resolvedStroke,
+                        topLeft = Offset(half, half),
+                        size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                        cornerRadius = CornerRadius(arcR, arcR),
+                        style = strokeStyle,
+                    )
+                }
+
+                GroupedItemPosition.Middle -> {
+                    drawLine(
+                        color = resolvedStroke,
+                        start = Offset(half, 0f),
+                        end = Offset(half, size.height),
+                        strokeWidth = strokePx,
+                    )
+                    drawLine(
+                        color = resolvedStroke,
+                        start = Offset(size.width - half, 0f),
+                        end = Offset(size.width - half, size.height),
+                        strokeWidth = strokePx,
+                    )
+                }
+
+                GroupedItemPosition.First, GroupedItemPosition.Last -> {
+                    val capPath = ensureCapPath(size, position, rPx, strokePx, arcR, half)
+                    if (capPath != null) {
+                        drawPath(
+                            path = capPath,
+                            color = resolvedStroke,
+                            style = strokeStyle,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

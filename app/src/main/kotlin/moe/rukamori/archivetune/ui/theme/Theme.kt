@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.palette.graphics.Palette
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.VibraBlurStackContext
+import app.vibra.ui.motion.LocalVibraMotionScheme
 import app.vibra.ui.theme.*
 import moe.rukamori.archivetune.constants.AppFontPreference
 import moe.rukamori.archivetune.utils.rememberEnumPreference
@@ -143,6 +144,7 @@ fun ArchiveTuneTheme(
         LocalVibraShapes provides vibraShapes,
         LocalWindowCorners provides deviceCorners.window,
         LocalVibraLayoutMetrics provides layoutMetrics,
+        LocalVibraMotionScheme provides motionScheme,
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,

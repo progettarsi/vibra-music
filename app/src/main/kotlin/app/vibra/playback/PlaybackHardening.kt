@@ -332,11 +332,17 @@ class AudioMicroFadeController(
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
 ) {
     private var activeJob: Job? = null
+    private var currentScale = 1f
+    private var pendingSkip: (() -> Unit)? = null
+    private var generation = 0L
 
     val isRunning: Boolean
         get() = activeJob?.isActive == true
 
     fun cancel(restoreVolume: (() -> Unit)? = null) {
+        generation++
+        pendingSkip = null
+        currentScale = 1f
         activeJob?.cancel()
         activeJob = null
         restoreVolume?.invoke()
@@ -351,10 +357,15 @@ class AudioMicroFadeController(
         applyVolume: (Float) -> Unit,
         startPlayback: () -> Unit,
     ) {
+        val myGen = ++generation
         activeJob?.cancel()
+        val flushedSkip = pendingSkip
+        pendingSkip = null
+        flushedSkip?.invoke()
         activeJob =
             scope.launch {
                 try {
+                    currentScale = 0f
                     applyVolume(0f)
                     startPlayback()
                     ramp(
@@ -365,7 +376,10 @@ class AudioMicroFadeController(
                         applyVolume = applyVolume,
                     )
                 } finally {
-                    applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    if (myGen == generation) {
+                        currentScale = 1f
+                        applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    }
                 }
             }
     }
@@ -380,15 +394,26 @@ class AudioMicroFadeController(
         applyVolume: (Float) -> Unit,
         onFadeOutComplete: () -> Unit,
     ) {
+        val myGen = ++generation
         activeJob?.cancel()
+        val flushedSkip = pendingSkip
+        pendingSkip = null
+        flushedSkip?.invoke()
         activeJob =
             scope.launch {
                 var completedNormally = false
                 try {
+                    val startScale = currentScale.coerceIn(0f, 1f)
+                    val duration =
+                        if (fadeOutDurationMs <= 0L || startScale <= 0f) {
+                            0L
+                        } else {
+                            (fadeOutDurationMs * startScale).toLong().coerceAtLeast(1L)
+                        }
                     ramp(
-                        fromScale = 1f,
+                        fromScale = startScale,
                         toScale = 0f,
-                        durationMs = fadeOutDurationMs,
+                        durationMs = duration,
                         resolveTargetVolume = resolveTargetVolume,
                         applyVolume = applyVolume,
                     )
@@ -398,8 +423,11 @@ class AudioMicroFadeController(
                     throw cancelled
                 } finally {
                     // Always restore deterministic volume (1f or current ducked volume) after pause or cancellation.
-                    applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
-                    if (completedNormally) activeJob = null
+                    if (myGen == generation) {
+                        currentScale = 1f
+                        applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                        if (completedNormally) activeJob = null
+                    }
                 }
             }
     }
@@ -414,22 +442,38 @@ class AudioMicroFadeController(
         applyVolume: (Float) -> Unit,
         performSkip: () -> Unit,
     ) {
+        val myGen = ++generation
         activeJob?.cancel()
+        val flushedPrev = pendingSkip
+        pendingSkip = null
+        flushedPrev?.invoke()
+        pendingSkip = performSkip
         activeJob =
             scope.launch {
                 try {
-                    if (wasPlaying) {
+                    if (flushedPrev == null && wasPlaying && currentScale > 0.05f) {
+                        val startScale = currentScale.coerceIn(0f, 1f)
+                        val duration =
+                            if (fadeOutDurationMs <= 0L) {
+                                0L
+                            } else {
+                                (fadeOutDurationMs * startScale).toLong().coerceAtLeast(1L)
+                            }
                         ramp(
-                            fromScale = 1f,
+                            fromScale = startScale,
                             toScale = 0f,
-                            durationMs = fadeOutDurationMs,
+                            durationMs = duration,
                             resolveTargetVolume = resolveTargetVolume,
                             applyVolume = applyVolume,
                         )
                     } else {
+                        currentScale = 0f
                         applyVolume(0f)
                     }
-                    performSkip()
+                    if (pendingSkip === performSkip) {
+                        pendingSkip = null
+                        performSkip()
+                    }
                     ramp(
                         fromScale = 0f,
                         toScale = 1f,
@@ -438,7 +482,10 @@ class AudioMicroFadeController(
                         applyVolume = applyVolume,
                     )
                 } finally {
-                    applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    if (myGen == generation) {
+                        currentScale = 1f
+                        applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    }
                 }
             }
     }
@@ -453,14 +500,25 @@ class AudioMicroFadeController(
         applyVolume: (Float) -> Unit,
         performSwap: () -> Unit,
     ) {
+        val myGen = ++generation
         activeJob?.cancel()
+        val flushedSkip = pendingSkip
+        pendingSkip = null
+        flushedSkip?.invoke()
         activeJob =
             scope.launch {
                 try {
+                    val startScale = currentScale.coerceIn(0f, 1f)
+                    val outDuration =
+                        if (fadeDurationMs <= 0L || startScale <= 0f) {
+                            0L
+                        } else {
+                            (fadeDurationMs * startScale).toLong().coerceAtLeast(1L)
+                        }
                     ramp(
-                        fromScale = 1f,
+                        fromScale = startScale,
                         toScale = 0f,
-                        durationMs = fadeDurationMs,
+                        durationMs = outDuration,
                         resolveTargetVolume = resolveTargetVolume,
                         applyVolume = applyVolume,
                     )
@@ -473,7 +531,10 @@ class AudioMicroFadeController(
                         applyVolume = applyVolume,
                     )
                 } finally {
-                    applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    if (myGen == generation) {
+                        currentScale = 1f
+                        applyVolume(resolveTargetVolume().coerceIn(0f, 1f))
+                    }
                 }
             }
     }
@@ -486,7 +547,9 @@ class AudioMicroFadeController(
         applyVolume: (Float) -> Unit,
     ) {
         if (durationMs <= 0L) {
-            applyVolume((resolveTargetVolume() * toScale).coerceIn(0f, 1f))
+            val clampedTo = toScale.coerceIn(0f, 1f)
+            currentScale = clampedTo
+            applyVolume((resolveTargetVolume() * clampedTo).coerceIn(0f, 1f))
             return
         }
         val startedAt = clockMs()
@@ -501,7 +564,8 @@ class AudioMicroFadeController(
                 } else {
                     1f - ((1f - progress) * (1f - progress))
                 }
-            val scale = fromScale + (toScale - fromScale) * curved
+            val scale = (fromScale + (toScale - fromScale) * curved).coerceIn(0f, 1f)
+            currentScale = scale
             val liveTarget = resolveTargetVolume().coerceIn(0f, 1f)
             applyVolume((liveTarget * scale).coerceIn(0f, 1f))
             if (progress >= 1f) break

@@ -81,9 +81,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -205,8 +206,12 @@ private data class NoirMoodSpec(
 )
 
 private class MoodCardBoundsHolder {
-    var shapeBounds: Rect? = null
-    var titleBounds: Rect? = null
+    var shapeCoords: LayoutCoordinates? = null
+    var titleCoords: LayoutCoordinates? = null
+
+    fun resolveShapeBounds(): Rect? = shapeCoords?.takeIf { it.isAttached }?.boundsInWindow()
+
+    fun resolveTitleBounds(): Rect? = titleCoords?.takeIf { it.isAttached }?.boundsInWindow()
 }
 
 @Immutable
@@ -2244,7 +2249,7 @@ private fun MoodGlassCard(
                     role = Role.Button,
                     onClick = {
                         haptics.press()
-                        onClick(boundsHolder.shapeBounds, boundsHolder.titleBounds)
+                        onClick(boundsHolder.resolveShapeBounds(), boundsHolder.resolveTitleBounds())
                     },
                 ),
     ) {
@@ -2261,8 +2266,8 @@ private fun MoodGlassCard(
                     .offset(x = (-42).dp, y = 34.dp)
                     .wrapContentSize(align = Alignment.BottomStart, unbounded = true)
                     .size(124.dp)
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached) boundsHolder.shapeBounds = coords.boundsInWindow()
+                    .onPlaced { coords ->
+                        boundsHolder.shapeCoords = coords
                     },
         )
 
@@ -2288,8 +2293,8 @@ private fun MoodGlassCard(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier =
-                    Modifier.onGloballyPositioned { coords ->
-                        if (coords.isAttached) boundsHolder.titleBounds = coords.boundsInWindow()
+                    Modifier.onPlaced { coords ->
+                        boundsHolder.titleCoords = coords
                     },
             )
         }

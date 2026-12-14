@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -74,6 +76,7 @@ private sealed interface FetchState {
     ) : FetchState
 }
 
+@Immutable
 data class AlbumSecondaryUi(
     val otherVersions: List<AlbumItem> = emptyList(),
     val albumLogo: TitleLogo? = null,
@@ -139,7 +142,9 @@ class AlbumViewModel
                                     .filterVideo(hideVideo)
                             },
                     )
-                }.stateIn(viewModelScope, SharingStarted.Eagerly, initialAlbumWithSongs)
+                }.flowOn(Dispatchers.Default)
+                    .distinctUntilChanged()
+                    .stateIn(viewModelScope, SharingStarted.Eagerly, initialAlbumWithSongs)
             }
 
         private val secondaryCoalescer =
@@ -158,25 +163,25 @@ class AlbumViewModel
             secondaryCoalescer.state
                 .map { it.otherVersions }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.otherVersions)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.otherVersions)
 
         val albumLogo: StateFlow<TitleLogo?> =
             secondaryCoalescer.state
                 .map { it.albumLogo }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.albumLogo)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.albumLogo)
 
         val albumMotion: StateFlow<AlbumMotionArtwork?> =
             secondaryCoalescer.state
                 .map { it.albumMotion }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.albumMotion)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.albumMotion)
 
         val enrichedCoverUrl: StateFlow<String?> =
             secondaryCoalescer.state
                 .map { it.enrichedCoverUrl }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.enrichedCoverUrl)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.enrichedCoverUrl)
 
         private var fetchJob: Job? = null
         private var logoJob: Job? = null
@@ -212,7 +217,9 @@ class AlbumViewModel
                     fetch is FetchState.Failed && data != null -> AlbumUiState.Empty
                     else -> AlbumUiState.Loading
                 }
-            }.stateIn(viewModelScope, SharingStarted.Eagerly, initialUiState)
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, initialUiState)
 
         init {
             // Cache-first policy:

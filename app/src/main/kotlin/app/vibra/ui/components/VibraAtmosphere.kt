@@ -6,7 +6,9 @@
 package app.vibra.ui.components
 
 import app.vibra.ui.motion.ambientMotionAllowed
+import android.graphics.Bitmap
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -15,6 +17,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,21 +41,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
@@ -63,15 +66,26 @@ import app.vibra.ui.theme.MoodTone
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
 import androidx.palette.graphics.Palette
-import coil3.imageLoader
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
@@ -247,6 +261,177 @@ fun rememberPlayerAccent(
     return ArtworkAccent(color, on)
 }
 
+private val PreBakedArtworkBlurCache = LruCache<String, ImageBitmap>(12)
+private val ForYouMosaicBlurCache = LruCache<String, ImageBitmap>(4)
+
+internal fun trimPreBakedBlurCaches() {
+    PreBakedArtworkBlurCache.evictAll()
+    ForYouMosaicBlurCache.evictAll()
+}
+
+@Composable
+internal fun rememberPreBakedBlurredArtwork(
+    url: String?,
+    radius: Int,
+    sizePx: Int = 96,
+): ImageBitmap? {
+    val cleaned = url?.trim()?.takeIf { it.isNotEmpty() }
+    val clampedRadius = radius.coerceIn(1, 32)
+    val cacheKey = if (cleaned != null) "$cleaned|$sizePx|$clampedRadius" else null
+    val context = LocalContext.current
+    var bitmap by remember(cacheKey) {
+        mutableStateOf(cacheKey?.let { PreBakedArtworkBlurCache.get(it) })
+    }
+    LaunchedEffect(cacheKey) {
+        if (cacheKey == null || cleaned == null) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        PreBakedArtworkBlurCache.get(cacheKey)?.let { cached ->
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val appContext = context.applicationContext
+        val baked =
+            withContext(Dispatchers.Default) {
+                try {
+                    val loader = SingletonImageLoader.get(appContext)
+                    val request =
+                        ImageRequest.Builder(appContext)
+                            .data(cleaned)
+                            .size(sizePx, sizePx)
+                            .allowHardware(false)
+                            .build()
+                    val result = loader.execute(request) as? SuccessResult ?: return@withContext null
+                    val raw = result.image.toBitmap()
+                    val scaled =
+                        if (raw.width == sizePx && raw.height == sizePx) {
+                            raw
+                        } else {
+                            Bitmap.createScaledBitmap(raw, sizePx, sizePx, true)
+                        }
+                    val mutable =
+                        if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
+                            scaled
+                        } else {
+                            scaled.copy(Bitmap.Config.ARGB_8888, true).also {
+                                if (scaled !== raw) scaled.recycle()
+                            }
+                        }
+                    applyStackBlur(mutable, clampedRadius)
+                    mutable.asImageBitmap().apply { prepareToDraw() }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        if (baked != null) {
+            PreBakedArtworkBlurCache.put(cacheKey, baked)
+            bitmap = baked
+        }
+    }
+    return bitmap
+}
+
+@Composable
+internal fun rememberPreBakedBlurredMosaic(
+    urls: List<String>,
+    radius: Int = 14,
+    widthPx: Int = 288,
+    heightPx: Int = 196,
+    tiltDeg: Float = -8f,
+    overscan: Float = 1.35f,
+): ImageBitmap? {
+    val cleanedUrls = remember(urls) { urls.map { it.trim() }.filter { it.isNotEmpty() }.take(6) }
+    val clampedRadius = radius.coerceIn(1, 32)
+    val cacheKey =
+        if (cleanedUrls.isNotEmpty()) {
+            cleanedUrls.joinToString("|") + "|$widthPx|$heightPx|$clampedRadius"
+        } else {
+            null
+        }
+    val context = LocalContext.current
+    var bitmap by remember(cacheKey) {
+        mutableStateOf(cacheKey?.let { ForYouMosaicBlurCache.get(it) })
+    }
+    LaunchedEffect(cacheKey) {
+        if (cacheKey == null || cleanedUrls.isEmpty()) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        ForYouMosaicBlurCache.get(cacheKey)?.let { cached ->
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val appContext = context.applicationContext
+        val baked =
+            withContext(Dispatchers.Default) {
+                try {
+                    val loader = SingletonImageLoader.get(appContext)
+                    val covers =
+                        coroutineScope {
+                            cleanedUrls
+                                .map { coverUrl ->
+                                    async {
+                                        try {
+                                            val request =
+                                                ImageRequest.Builder(appContext)
+                                                    .data(coverUrl)
+                                                    .size(112, 112)
+                                                    .allowHardware(false)
+                                                    .build()
+                                            val result = loader.execute(request) as? SuccessResult
+                                                ?: return@async null
+                                            result.image.toBitmap().copy(Bitmap.Config.ARGB_8888, false)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
+                                    }
+                                }.awaitAll()
+                                .filterNotNull()
+                        }
+                    if (covers.isEmpty()) return@withContext null
+                    val composite = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(composite)
+                    canvas.drawColor(android.graphics.Color.BLACK)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    canvas.save()
+                    canvas.rotate(tiltDeg, widthPx * 0.5f, heightPx * 0.5f)
+                    canvas.scale(overscan, overscan, widthPx * 0.5f, heightPx * 0.5f)
+                    val rows = 2
+                    val cols = 3
+                    val cellW = widthPx.toFloat() / cols
+                    val cellH = heightPx.toFloat() / rows
+                    var idx = 0
+                    for (r in 0 until rows) {
+                        for (c in 0 until cols) {
+                            val src = covers[idx % covers.size]
+                            val dst = android.graphics.RectF(c * cellW, r * cellH, (c + 1) * cellW, (r + 1) * cellH)
+                            canvas.drawBitmap(src, null, dst, paint)
+                            idx++
+                        }
+                    }
+                    canvas.restore()
+                    covers.forEach { it.recycle() }
+                    applyStackBlur(composite, clampedRadius)
+                    composite.asImageBitmap().apply { prepareToDraw() }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        if (baked != null) {
+            ForYouMosaicBlurCache.put(cacheKey, baked)
+            bitmap = baked
+        }
+    }
+    return bitmap
+}
+
 /** See [artworkAccent]. */
 @Immutable
 data class ArtworkAccent(
@@ -391,19 +576,23 @@ fun ArtworkAtmosphere(
     ) {
         val isFullRender = rememberVibraRenderMode() == VibraRenderMode.FULL
         if (isFullRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && url != null && textureAlpha > 0f) {
-            VibraArtwork(
-                url = url,
-                shape = RectangleShape,
-                sizePx = 96,
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = textureAlpha
-                            scaleX = 1.5f
-                            scaleY = 1.5f
-                        }.blur(textureBlur, BlurredEdgeTreatment.Unbounded),
-            )
+            val blurRadius = (textureBlur.value * 0.25f).roundToInt().coerceIn(8, 28)
+            val blurredTexture = rememberPreBakedBlurredArtwork(url = url, radius = blurRadius, sizePx = 96)
+            if (blurredTexture != null) {
+                Image(
+                    bitmap = blurredTexture,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = textureAlpha
+                                scaleX = 1.5f
+                                scaleY = 1.5f
+                            },
+                )
+            }
         }
         Box(
             Modifier

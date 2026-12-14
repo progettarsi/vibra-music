@@ -859,16 +859,24 @@ fun VibraPlayerSheet(
                     bottom = o.bottom,
                 )
             }
-            LaunchedEffect(coverSlot, titleSlot?.top, fullWidthPx, fullHeightPx, metadata.thumbnailUrl, previousCover, nextCover) {
+            val quantizedTitleY = ((titleSlot?.top ?: (coverSlot?.let { it.bottom + it.height * 0.06f } ?: 0f)) * 0.5f).roundToInt() * 2
+            LaunchedEffect(coverSlot, quantizedTitleY, fullWidthPx, fullHeightPx, metadata.thumbnailUrl) {
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
                 val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
-                // The current backdrop is baked while the player is still closed, so the opening
-                // never waits for it (or competes with it for frames); the neighbours, needed
-                // only for a swipe, a moment after the player has settled open (each bake is a burst
-                // of GPU work: it must not land on a frame that moves).
+                if (!backdropBaker.hasBaked(metadata.thumbnailUrl)) {
+                    snapshotFlow { sheet.isDragging }.first { !it }
+                    delay(if (sheet.isOpenOrOpening) 70L else 250L)
+                }
                 backdropBaker.bake(slot = slot, size = size, urls = listOf(metadata.thumbnailUrl), titleY = titleY)
-                snapshotFlow { sheet.progress >= 1f }.collectLatest { settled ->
+            }
+            LaunchedEffect(coverSlot, quantizedTitleY, fullWidthPx, fullHeightPx, metadata.thumbnailUrl, previousCover, nextCover) {
+                val slot = coverSlot ?: return@LaunchedEffect
+                val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
+                val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
+                // Neighbours are needed only for a swipe, a moment after the player has settled open
+                // (each bake is a burst of GPU work: it must not land on a frame that moves).
+                snapshotFlow { sheet.progress >= 1f && !sheet.isDragging }.collectLatest { settled ->
                     if (!settled) return@collectLatest
                     delay(NeighbourBakeDelayMillis)
                     backdropBaker.bake(slot = slot, size = size, urls = listOf(metadata.thumbnailUrl, nextCover, previousCover), titleY = titleY)
@@ -2405,9 +2413,12 @@ private fun NoArtworkMark(
     val palette = LocalPlayerPalette.current
     Box(
         Modifier
-            .offset { IntOffset((slot.left + offsetX()).roundToInt(), slot.top.roundToInt()) }
+            .offset { IntOffset(slot.left.roundToInt(), slot.top.roundToInt()) }
             .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
-            .graphicsLayer { alpha = visibility() },
+            .graphicsLayer {
+                translationX = offsetX()
+                alpha = visibility()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(

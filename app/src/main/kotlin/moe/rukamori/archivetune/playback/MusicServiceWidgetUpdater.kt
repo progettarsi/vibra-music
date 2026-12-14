@@ -63,6 +63,7 @@ internal class MusicServiceWidgetUpdater(
         stateJob?.cancel()
         stateJob =
             scope.launch(SilentHandler) {
+                delay(WIDGET_UPDATE_DEBOUNCE_MILLIS)
                 pushState()
             }
     }
@@ -72,13 +73,19 @@ internal class MusicServiceWidgetUpdater(
         if (player.isPlaying && player.duration > 0) {
             progressJob =
                 scope.launch(SilentHandler) {
-                    val installedTargets = findInstalledTargets(progressWidgets)
+                    val installedTargets =
+                        withContext(Dispatchers.IO) {
+                            findInstalledTargets(progressWidgets)
+                        }
                     if (installedTargets.isEmpty()) return@launch
 
                     while (isActive && player.isPlaying) {
                         delay(WIDGET_PROGRESS_UPDATE_INTERVAL_MILLIS)
                         if (player.isPlaying) {
-                            updateProgress(installedTargets, player.playbackProgress())
+                            val progress = player.playbackProgress()
+                            withContext(Dispatchers.IO) {
+                                updateProgress(installedTargets, progress)
+                            }
                         }
                     }
                 }
@@ -86,27 +93,36 @@ internal class MusicServiceWidgetUpdater(
     }
 
     private suspend fun pushState() {
-        val installedTargets = findInstalledTargets(playbackWidgets)
-        if (installedTargets.isEmpty()) return
-
         val mediaItem = player.currentMediaItem
         val meta = mediaItem?.mediaMetadata
-        val artFile = meta?.artworkUri?.let { cacheAlbumArt(it) }
-        val dominantColor = artFile?.let { extractDominantColor(it) }
-        val snapshot =
-            WidgetSnapshot(
-                title = meta?.title?.toString() ?: service.getString(R.string.no_track_playing),
-                artist = meta?.artist?.toString().orEmpty(),
-                isPlaying = player.isPlaying,
-                isAvailable = mediaItem != null,
-                playbackPosition = player.playbackProgress(),
-                artPath = artFile?.absolutePath,
-                dominantColor = dominantColor,
-                insights = WidgetInsightsSnapshot.Empty,
-            )
+        val title = meta?.title?.toString() ?: service.getString(R.string.no_track_playing)
+        val artist = meta?.artist?.toString().orEmpty()
+        val isPlaying = player.isPlaying
+        val isAvailable = mediaItem != null
+        val playbackPosition = player.playbackProgress()
+        val artworkUri = meta?.artworkUri
 
-        installedTargets.forEach { target ->
-            updateWidget(target, snapshot)
+        withContext(Dispatchers.IO) {
+            val installedTargets = findInstalledTargets(playbackWidgets)
+            if (installedTargets.isEmpty()) return@withContext
+
+            val artFile = artworkUri?.let { cacheAlbumArt(it) }
+            val dominantColor = artFile?.let { extractDominantColor(it) }
+            val snapshot =
+                WidgetSnapshot(
+                    title = title,
+                    artist = artist,
+                    isPlaying = isPlaying,
+                    isAvailable = isAvailable,
+                    playbackPosition = playbackPosition,
+                    artPath = artFile?.absolutePath,
+                    dominantColor = dominantColor,
+                    insights = WidgetInsightsSnapshot.Empty,
+                )
+
+            installedTargets.forEach { target ->
+                updateWidget(target, snapshot)
+            }
         }
     }
 
@@ -290,8 +306,10 @@ internal class MusicServiceWidgetUpdater(
 
     private suspend fun extractDominantColor(file: File): Int? =
         withContext(Dispatchers.Default) {
+            var bitmap: android.graphics.Bitmap? = null
             try {
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext null
+                val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+                bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return@withContext null
                 val palette = Palette.from(bitmap).generate()
                 palette.getDarkVibrantColor(
                     palette.getDominantColor(android.graphics.Color.DKGRAY),
@@ -300,6 +318,8 @@ internal class MusicServiceWidgetUpdater(
                 throw error
             } catch (_: Exception) {
                 null
+            } finally {
+                bitmap?.recycle()
             }
         }
 
@@ -329,6 +349,7 @@ internal class MusicServiceWidgetUpdater(
     )
 
     private companion object {
+        const val WIDGET_UPDATE_DEBOUNCE_MILLIS = 150L
         const val WIDGET_PROGRESS_UPDATE_INTERVAL_MILLIS = 30_000L
 
         val playbackWidgets =

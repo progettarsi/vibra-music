@@ -888,6 +888,7 @@ fun Modifier.vibraFrozenSnapshot(frozen: Boolean): Modifier =
 fun trimSharedBlurCaches() {
     VibraNativeBlurCache.clear()
     trimHomeHeaderGridCache()
+    trimPreBakedBlurCaches()
     app.vibra.ui.home.trimHomeWideBleedCache()
     app.vibra.ui.home.trimHomeAmbientOrbsCache()
     app.vibra.ui.theme.SmoothCornerOutlineCache.clear()

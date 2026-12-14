@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -260,7 +261,15 @@ fun VibraSeekBar(
         contentAlignment = Alignment.Center,
     ) {
         val wavePath = remember { Path() }
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        var lastWaveStrokeWidth = remember { Float.NaN }
+        var cachedWaveStroke: Stroke? = remember { null }
+        Canvas(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .vibraDamageBoundary()
+                    .clearAndSetSemantics {},
+        ) {
             val stroke = trackHeightState.value.toPx()
             val cy = size.height / 2f
             val thumbX = size.width * animatedFraction.value
@@ -306,7 +315,7 @@ fun VibraSeekBar(
                     wavePath.reset()
                     wavePath.moveTo(stroke / 2f, cy)
                     var x = stroke / 2f
-                    val step = 2.dp.toPx()
+                    val step = 3.dp.toPx()
                     while (x < playedEnd) {
                         x = (x + step).coerceAtMost(playedEnd)
                         // The wave fades in from the start so the line begins flat.
@@ -314,10 +323,16 @@ fun VibraSeekBar(
                         val y = cy + amp * ramp * sin((x / wavelength - wavePhase) * 2f * PI.toFloat())
                         wavePath.lineTo(x, y)
                     }
+                    val waveStroke =
+                        cachedWaveStroke?.takeIf { lastWaveStrokeWidth == stroke }
+                            ?: Stroke(width = stroke, cap = StrokeCap.Round).also {
+                                lastWaveStrokeWidth = stroke
+                                cachedWaveStroke = it
+                            }
                     if (activeBrush != null) {
-                        drawPath(wavePath, brush = activeBrush, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                        drawPath(wavePath, brush = activeBrush, style = waveStroke)
                     } else {
-                        drawPath(wavePath, color = fillColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                        drawPath(wavePath, color = fillColor, style = waveStroke)
                     }
                 }
             }

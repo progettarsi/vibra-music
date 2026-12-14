@@ -534,7 +534,22 @@ class BackdropBaker internal constructor(
     private val mutex = Mutex()
     private val toneShader = StudioAToneShader()
     private var generation = 0
-    private var geometry: Triple<Rect, IntSize, Float>? = null
+    private var geometry: QuantizedBakeGeometry? = null
+    private var lastSlot: Rect? = null
+    private var lastSize: IntSize? = null
+    private var lastTitleY: Float = 0f
+
+    private data class QuantizedBakeGeometry(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        val width: Int,
+        val height: Int,
+        val titleYBucket: Int,
+    )
+
+    fun hasBaked(url: String?): Boolean = url != null && baked.containsKey(url)
 
     /** The baked backdrop of [url], or null while it is being made. */
     fun bitmap(url: String?): ImageBitmap? = url?.let { baked[it] }
@@ -550,9 +565,21 @@ class BackdropBaker internal constructor(
         titleY: Float = slot.bottom + slot.height * 0.06f,
     ) {
         if (size.width <= 0 || size.height <= 0 || slot.width <= 0f || slot.height <= 0f) return
-        val nextGeometry = Triple(slot, size, titleY)
+        val nextGeometry =
+            QuantizedBakeGeometry(
+                left = slot.left.roundToInt(),
+                top = slot.top.roundToInt(),
+                right = slot.right.roundToInt(),
+                bottom = slot.bottom.roundToInt(),
+                width = size.width,
+                height = size.height,
+                titleYBucket = (titleY * 0.5f).roundToInt() * 2,
+            )
         if (geometry != nextGeometry) {
             geometry = nextGeometry
+            lastSlot = slot
+            lastSize = size
+            lastTitleY = titleY
             generation++
             baked.clear()
             bakedBlurred.clear()
@@ -598,8 +625,9 @@ class BackdropBaker internal constructor(
     /** Bakes the full-blur variant only when Queue or Lyrics are opened. */
     suspend fun ensureBlurred(url: String?) {
         if (url == null || bakedBlurred.containsKey(url)) return
-        val geom = geometry ?: return
-        val (slot, size, titleY) = geom
+        val slot = lastSlot ?: return
+        val size = lastSize ?: return
+        val titleY = lastTitleY
         val started = generation
         val (image, crop) = loadCover(platformContext, url) ?: return
         val blurred =

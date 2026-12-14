@@ -25,13 +25,18 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -194,6 +199,100 @@ class PlayerConnection(
         )
     /** Explicit UI state active during InnerTube stream resolution, recovery or initial buffering, separate from [playWhenReady]. */
     val isResolvingOrBuffering = _isResolvingOrBuffering.asStateFlow()
+
+    private data class CoalescedBufferingState(
+        val wantPlay: Boolean,
+        val buffering: Boolean,
+    )
+
+    private val coalescedBufferingFlow =
+        combine(
+            playbackState,
+            playbackAttempt,
+            playWhenReady,
+            isResolvingOrBuffering,
+        ) { state, attempt, wantPlay, resolving ->
+            CoalescedBufferingState(
+                wantPlay = wantPlay,
+                buffering = resolving || app.vibra.ui.player.computeIsBuffering(state, attempt.isLoading, wantPlay),
+            )
+        }
+
+    val miniNowPlayingState: StateFlow<app.vibra.ui.player.MiniNowPlaying> =
+        combine(
+            resolvedMediaMetadata,
+            isPlaying,
+            coalescedBufferingFlow,
+            error,
+            combine(canSkipPrevious, canSkipNext) { prev, next -> prev to next },
+        ) { metadata, playing, status, err, (canPrev, canNext) ->
+            app.vibra.ui.player.MiniNowPlaying(
+                metadata = metadata,
+                isPlaying = playing,
+                isBuffering = status.buffering,
+                hasError = err != null,
+                playWhenReady = status.wantPlay,
+                isResolvingOrBuffering = status.buffering,
+                canSkipPrevious = canPrev,
+                canSkipNext = canNext,
+            )
+        }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(
+                scope = scope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue =
+                    app.vibra.ui.player.MiniNowPlaying(
+                        metadata = _resolvedMediaMetadata.value,
+                        isPlaying = _isPlaying.value,
+                        isBuffering = _isResolvingOrBuffering.value,
+                        hasError = error.value != null,
+                        playWhenReady = _playWhenReady.value,
+                        isResolvingOrBuffering = _isResolvingOrBuffering.value,
+                        canSkipPrevious = canSkipPrevious.value,
+                        canSkipNext = canSkipNext.value,
+                    ),
+            )
+
+    val nowPlayingState: StateFlow<app.vibra.ui.player.NowPlaying> =
+        combine(
+            resolvedMediaMetadata,
+            isPlaying,
+            coalescedBufferingFlow,
+            combine(repeatMode, shuffleModeEnabled, queueTitle) { r, s, q -> Triple(r, s, q) },
+            combine(canSkipPrevious, canSkipNext) { prev, next -> prev to next },
+        ) { metadata, playing, status, (repeat, shuffle, title), (canPrev, canNext) ->
+            app.vibra.ui.player.NowPlaying(
+                metadata = metadata,
+                isPlaying = playing,
+                isBuffering = status.buffering,
+                repeatMode = repeat,
+                shuffleEnabled = shuffle,
+                canSkipPrevious = canPrev,
+                canSkipNext = canNext,
+                queueTitle = title,
+                playWhenReady = status.wantPlay,
+                isResolvingOrBuffering = status.buffering,
+            )
+        }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(
+                scope = scope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue =
+                    app.vibra.ui.player.NowPlaying(
+                        metadata = _resolvedMediaMetadata.value,
+                        isPlaying = _isPlaying.value,
+                        isBuffering = _isResolvingOrBuffering.value,
+                        repeatMode = repeatMode.value,
+                        shuffleEnabled = shuffleModeEnabled.value,
+                        canSkipPrevious = canSkipPrevious.value,
+                        canSkipNext = canSkipNext.value,
+                        queueTitle = queueTitle.value,
+                        playWhenReady = _playWhenReady.value,
+                        isResolvingOrBuffering = _isResolvingOrBuffering.value,
+                    ),
+            )
 
     init {
         // Vibra: attach listener only after all StateFlow properties above are initialized.
@@ -562,10 +661,13 @@ class PlayerConnection(
         ) { player.getMediaItemAt(it).isUserQueued() }
     }
 
+    private val scratchWindow = Timeline.Window()
+
     private fun updateCanSkipPreviousAndNext() {
-        if (!player.currentTimeline.isEmpty) {
-            val window =
-                player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        if (!timeline.isEmpty && index in 0 until timeline.windowCount) {
+            val window = timeline.getWindow(index, scratchWindow)
             canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                 !window.isLive ||
                 player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)

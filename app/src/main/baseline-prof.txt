@@ -1,0 +1,81 @@
+# Vibra Release Baseline Profile (HRF)
+# Pre-compiles hot startup, playback, blur, motion, and 120 Hz UI paths via ART AOT/Cloud Profiles.
+
+# Core package startup & hot UI paths
+HSPLapp/vibra/ui/**;->**(**)**
+HSPLapp/vibra/playback/**;->**(**)**
+HSPLapp/vibra/home/**;->**(**)**
+HSPLapp/vibra/algo/**;->**(**)**
+HSPLmoe/rukamori/archivetune/**;->**(**)**
+
+# Application & Activity startup
+Lmoe/rukamori/archivetune/App;
+HSPLmoe/rukamori/archivetune/App;->**(**)**
+Lmoe/rukamori/archivetune/MainActivity;
+HSPLmoe/rukamori/archivetune/MainActivity;->**(**)**
+
+# Playback service, connection & micro-fade transport
+Lmoe/rukamori/archivetune/playback/MusicService;
+HSPLmoe/rukamori/archivetune/playback/MusicService;->**(**)**
+Lmoe/rukamori/archivetune/playback/PlayerConnection;
+HSPLmoe/rukamori/archivetune/playback/PlayerConnection;->**(**)**
+Lapp/vibra/playback/AudioMicroFadeController;
+HSPLapp/vibra/playback/AudioMicroFadeController;->**(**)**
+Lapp/vibra/ui/player/NowPlayingKt;
+HSPLapp/vibra/ui/player/NowPlayingKt;->**(**)**
+
+# App shell, navigation transitions & spring physics
+Lapp/vibra/ui/shell/VibraAppShellKt;
+HSPLapp/vibra/ui/shell/VibraAppShellKt;->**(**)**
+Lapp/vibra/ui/shell/PageMotion;
+HSPLapp/vibra/ui/shell/PageMotion;->**(**)**
+Lapp/vibra/ui/shell/PageMotionKt;
+HSPLapp/vibra/ui/shell/PageMotionKt;->**(**)**
+Lapp/vibra/ui/motion/ExpansionMotionKt;
+HSPLapp/vibra/ui/motion/ExpansionMotionKt;->**(**)**
+Lapp/vibra/ui/motion/ExpansionSource;
+Lapp/vibra/ui/motion/ExpansionSession;
+Lapp/vibra/ui/motion/TapBounce;
+HSPLapp/vibra/ui/motion/TapBounce;->**(**)**
+Lapp/vibra/ui/motion/TapBounceKt;
+HSPLapp/vibra/ui/motion/TapBounceKt;->**(**)**
+Lapp/vibra/ui/motion/LiquidSheetState;
+HSPLapp/vibra/ui/motion/LiquidSheetState;->**(**)**
+Lapp/vibra/ui/motion/LiquidSheetKt;
+Lapp/vibra/ui/motion/LiquidKt;
+
+# Shared blur & glass rendering
+Lapp/vibra/ui/components/VibraSharedBlurLayer;
+HSPLapp/vibra/ui/components/VibraSharedBlurLayer;->**(**)**
+Lapp/vibra/ui/components/VibraSharedBlurKt;
+HSPLapp/vibra/ui/components/VibraSharedBlurKt;->**(**)**
+Lapp/vibra/ui/components/VibraGraduatedEdgeBlurKt;
+HSPLapp/vibra/ui/components/VibraGraduatedEdgeBlurKt;->**(**)**
+Lapp/vibra/ui/components/VibraGlassKt;
+HSPLapp/vibra/ui/components/VibraGlassKt;->**(**)**
+Lapp/vibra/ui/components/VibraHomeHeaderGridKt;
+HSPLapp/vibra/ui/components/VibraHomeHeaderGridKt;->**(**)**
+Lapp/vibra/ui/components/VibraSeekBarKt;
+HSPLapp/vibra/ui/components/VibraSeekBarKt;->**(**)**
+
+# Primary screens, Dock, Player, Queue & Lyrics
+Lapp/vibra/ui/home/VibraHomeScreenKt;
+HSPLapp/vibra/ui/home/VibraHomeScreenKt;->**(**)**
+Lapp/vibra/ui/dock/VibraDockKt;
+HSPLapp/vibra/ui/dock/VibraDockKt;->**(**)**
+Lapp/vibra/ui/player/VibraPlayerKt;
+HSPLapp/vibra/ui/player/VibraPlayerKt;->**(**)**
+Lapp/vibra/ui/player/CoverStageKt;
+Lapp/vibra/ui/player/BackdropBaker;
+HSPLapp/vibra/ui/player/BackdropBaker;->**(**)**
+Lapp/vibra/ui/player/ArtworkFlightSceneKt;
+HSPLapp/vibra/ui/player/ArtworkFlightSceneKt;->**(**)**
+Lapp/vibra/ui/player/VibraQueueKt;
+HSPLapp/vibra/ui/player/VibraQueueKt;->**(**)**
+Lmoe/rukamori/archivetune/ui/component/LyricsEnhancedKt;
+HSPLmoe/rukamori/archivetune/ui/component/LyricsEnhancedKt;->**(**)**
+Lapp/vibra/ui/detail/VibraMediaDetailScaffoldKt;
+Lapp/vibra/ui/detail/VibraArtistDetailKt;
+Lapp/vibra/ui/library/VibraLibraryKt;
+Lapp/vibra/ui/profile/VibraProfileScreenKt;
+Lapp/vibra/ui/search/VibraSearchLayerKt;

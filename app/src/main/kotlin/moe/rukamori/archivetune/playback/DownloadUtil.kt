@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -228,18 +229,24 @@ class DownloadUtil
 
         val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
 
-        /** O(1) lookup set of completed downloaded track IDs, updated off-main-thread. */
-        val completedDownloadIds: StateFlow<Set<String>> =
-            downloads
-                .map { map ->
-                    map.entries
-                        .asSequence()
-                        .filter { it.value.state == Download.STATE_COMPLETED }
-                        .map { it.key }
-                        .toSet()
+        private val _completedDownloadIds = MutableStateFlow<Set<String>>(emptySet())
+
+        /** O(1) lookup set of completed downloaded track IDs, maintained incrementally on state transitions. */
+        val completedDownloadIds: StateFlow<Set<String>> = _completedDownloadIds.asStateFlow()
+
+        private fun updateCompletedDownloadId(
+            id: String,
+            completed: Boolean,
+        ) {
+            _completedDownloadIds.update { current ->
+                val alreadyPresent = id in current
+                when {
+                    completed && !alreadyPresent -> current + id
+                    !completed && alreadyPresent -> current - id
+                    else -> current
                 }
-                .distinctUntilChanged()
-                .stateIn(downloadScope, SharingStarted.Eagerly, emptySet())
+            }
+        }
 
         private val resolvedNetworkDataSourceFactory =
             ResolvingDataSource.Factory(
@@ -334,6 +341,7 @@ class DownloadUtil
                         ) {
                             val snapshot = download.toProgressSnapshot()
                             val previous = liveDownloads.put(download.request.id, snapshot)
+                            updateCompletedDownloadId(download.request.id, download.state == Download.STATE_COMPLETED)
                             ensureActiveProgressPoller()
                             val wasBulkQuiet = previous == null && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
                             val immediate =
@@ -371,6 +379,7 @@ class DownloadUtil
                             download: Download,
                         ) {
                             liveDownloads.remove(download.request.id)
+                            updateCompletedDownloadId(download.request.id, completed = false)
                             ensureActiveProgressPoller()
                             pendingMetadataWrites.remove(download.request.id)
                             scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
@@ -421,6 +430,15 @@ class DownloadUtil
                     }
                 }
                 result.forEach { (id, dl) -> liveDownloads.putIfAbsent(id, dl) }
+                _completedDownloadIds.update { current ->
+                    val completed =
+                        liveDownloads.entries
+                            .asSequence()
+                            .filter { it.value.state == Download.STATE_COMPLETED }
+                            .map { it.key }
+                            .toSet()
+                    if (current.isEmpty()) completed else current + completed
+                }
                 lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
                 downloadsSnapshotDirty = false
                 downloads.value = HashMap(liveDownloads)
@@ -507,6 +525,7 @@ class DownloadUtil
             activeDownloads.forEach { download ->
                 val snapshot = download.toProgressSnapshot()
                 val previous = liveDownloads.put(download.request.id, snapshot)
+                updateCompletedDownloadId(download.request.id, download.state == Download.STATE_COMPLETED)
                 if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
                     changed = true
                 }

@@ -10,8 +10,11 @@ package moe.rukamori.archivetune.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
@@ -39,33 +42,47 @@ class AccountViewModel
 
         init {
             viewModelScope.launch {
-                YouTube
-                    .library("FEmusic_liked_playlists")
-                    .completed()
-                    .onSuccess {
-                        playlists.value =
-                            it.items
-                                .filterIsInstance<PlaylistItem>()
-                                .filterNot { it.id == "SE" }
-                    }.onFailure {
-                        reportException(it)
-                    }
-                YouTube
-                    .library("FEmusic_liked_albums")
-                    .completed()
-                    .onSuccess {
-                        albums.value = it.items.filterIsInstance<AlbumItem>()
-                    }.onFailure {
-                        reportException(it)
-                    }
-                YouTube
-                    .library("FEmusic_library_corpus_artists")
-                    .completed()
-                    .onSuccess {
-                        artists.value = it.items.filterIsInstance<ArtistItem>()
-                    }.onFailure {
-                        reportException(it)
-                    }
+                supervisorScope {
+                    val playlistsDeferred =
+                        async(Dispatchers.IO) {
+                            YouTube.library("FEmusic_liked_playlists").completed()
+                        }
+                    val albumsDeferred =
+                        async(Dispatchers.IO) {
+                            YouTube.library("FEmusic_liked_albums").completed()
+                        }
+                    val artistsDeferred =
+                        async(Dispatchers.IO) {
+                            YouTube.library("FEmusic_library_corpus_artists").completed()
+                        }
+
+                    playlistsDeferred
+                        .await()
+                        .onSuccess {
+                            playlists.value =
+                                it.items
+                                    .filterIsInstance<PlaylistItem>()
+                                    .filterNot { item -> item.id == "SE" }
+                        }.onFailure {
+                            reportException(it)
+                        }
+
+                    albumsDeferred
+                        .await()
+                        .onSuccess {
+                            albums.value = it.items.filterIsInstance<AlbumItem>()
+                        }.onFailure {
+                            reportException(it)
+                        }
+
+                    artistsDeferred
+                        .await()
+                        .onSuccess {
+                            artists.value = it.items.filterIsInstance<ArtistItem>()
+                        }.onFailure {
+                            reportException(it)
+                        }
+                }
             }
         }
 

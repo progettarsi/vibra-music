@@ -73,6 +73,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -473,7 +474,7 @@ fun VibraDock(
         val density = LocalDensity.current
         val dockWidthPx = with(density) { maxWidth.toPx() }
         val sideExitSlidePx = with(density) { (VibraDimens.DockHeight + VibraDimens.DockGap + VibraDimens.Gutter).toPx() }
-        var miniPlayerOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+        val miniPlayerOriginInRoot = remember { DockOffsetHolder() }
 
         DisposableEffect(hideSidePills, searching) {
             if (hideSidePills || searching) {
@@ -530,16 +531,20 @@ fun VibraDock(
                                 tint = VibraTheme.colors.floatingSurface,
                                 fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
                                 strokeColor = Color.Transparent,
-                            ).drawWithContent {
-                                drawContent()
-                                val borderAlpha = maxOf(browseBorderAlphaState.value, searchProgressState.value).coerceIn(0f, 1f)
-                                if (borderAlpha > 0.001f) {
-                                    val strokeWidthPx = 1.dp.toPx()
-                                    drawCircle(
-                                        color = surfaceStrokeColor.copy(alpha = surfaceStrokeColor.alpha * borderAlpha),
-                                        radius = (size.minDimension - strokeWidthPx).coerceAtLeast(0f) * 0.5f,
-                                        style = Stroke(width = strokeWidthPx),
-                                    )
+                            ).drawWithCache {
+                                val strokeWidthPx = 1.dp.toPx()
+                                val strokeStyle = Stroke(width = strokeWidthPx)
+                                val borderRadius = (size.minDimension - strokeWidthPx).coerceAtLeast(0f) * 0.5f
+                                onDrawWithContent {
+                                    drawContent()
+                                    val borderAlpha = maxOf(browseBorderAlphaState.value, searchProgressState.value).coerceIn(0f, 1f)
+                                    if (borderAlpha > 0.001f) {
+                                        drawCircle(
+                                            color = surfaceStrokeColor.copy(alpha = surfaceStrokeColor.alpha * borderAlpha),
+                                            radius = borderRadius,
+                                            style = strokeStyle,
+                                        )
+                                    }
                                 }
                             }.onPlaced { coords ->
                                 if (!searching && !hideSidePills && searchProgressState.value < 0.01f && coords.isAttached) {
@@ -620,7 +625,7 @@ fun VibraDock(
                                 tint = VibraTheme.colors.floatingSurface,
                                 fallbackTint = VibraTheme.colors.floatingSurfaceFallback,
                             ).onPlaced { coords ->
-                                miniPlayerOriginInRoot = coords.positionInRoot()
+                                miniPlayerOriginInRoot.value = coords.positionInRoot()
                                 if (!scrubbing &&
                                     scrubExpandState.value < 0.01f &&
                                     !searching &&
@@ -649,7 +654,7 @@ fun VibraDock(
                             scrub = scrub,
                             canSeek = canSeek,
                             dockWidthPx = { dockWidthPx },
-                            pillOriginInRoot = { miniPlayerOriginInRoot },
+                            pillOriginInRoot = { miniPlayerOriginInRoot.value },
                             playerSheet = playerSheet,
                             playerProgress = playerProgress,
                             playbackProgress = playbackProgress,
@@ -1688,6 +1693,10 @@ private fun rememberGlyphSwapSpecs(): GlyphSwapSpecs {
         GlyphSwapSpecs(enterScale, fadeInSpec, fadeOutSpec, exitScale)
     }
 }
+
+private class DockOffsetHolder(
+    var value: Offset = Offset.Zero,
+)
 
 private const val KeyboardAfterReveal = 0.85f
 private const val MaxQueryLength = 200

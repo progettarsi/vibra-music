@@ -11,6 +11,7 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateBounds
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -28,8 +29,11 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Rect
@@ -73,6 +77,9 @@ import kotlinx.coroutines.launch
  *   • LiquidSheetState          – gesture + spring driven 0..1 progress used by the player.
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
+
+/** Exposes the active [MotionScheme] to Modifier.Node implementations without `composed {}`. */
+val LocalVibraMotionScheme = staticCompositionLocalOf<MotionScheme> { MotionScheme.expressive() }
 
 /** How far/fast an element travels; selects the matching spring token. */
 enum class LiquidSpeed { Fast, Default, Slow }
@@ -289,16 +296,46 @@ fun LiquidScope(content: @Composable LiquidScope.() -> Unit) {
  */
 @Stable
 class LiquidNudge internal constructor(
-    private val scope: CoroutineScope,
-    private val out: FiniteAnimationSpec<Float>,
-    private val back: FiniteAnimationSpec<Float>,
+    internal var scope: CoroutineScope? = null,
+    internal var out: FiniteAnimationSpec<Float>? = null,
+    internal var back: FiniteAnimationSpec<Float>? = null,
 ) {
-    internal val value = Animatable(0f)
+    private var animatable by mutableStateOf<Animatable<Float, AnimationVector1D>?>(null)
+    private var activeToken = 0
+    internal var isLayerActive by mutableStateOf(false)
+
+    val currentValue: Float
+        get() = animatable?.value ?: 0f
+
+    internal fun bind(
+        scope: CoroutineScope,
+        out: FiniteAnimationSpec<Float>,
+        back: FiniteAnimationSpec<Float>,
+    ) {
+        this.scope = scope
+        this.out = out
+        this.back = back
+    }
+
+    private fun ensureAnimatable(): Animatable<Float, AnimationVector1D> =
+        animatable ?: Animatable(0f).also { animatable = it }
 
     fun kick() {
-        scope.launch {
-            value.animateTo(1f, out)
-            value.animateTo(0f, back)
+        val activeScope = scope ?: return
+        val outSpec = out ?: return
+        val backSpec = back ?: return
+        val anim = ensureAnimatable()
+        val token = ++activeToken
+        isLayerActive = true
+        activeScope.launch {
+            try {
+                anim.animateTo(1f, outSpec)
+                anim.animateTo(0f, backSpec)
+            } finally {
+                if (token == activeToken && !anim.isRunning && kotlin.math.abs(anim.value) <= 0.0001f) {
+                    isLayerActive = false
+                }
+            }
         }
     }
 
@@ -308,12 +345,29 @@ class LiquidNudge internal constructor(
      * (Animatable cancels the previous animation), so press/release never fight.
      */
     fun press() {
-        scope.launch { value.animateTo(1f, out) }
+        val activeScope = scope ?: return
+        val outSpec = out ?: return
+        val anim = ensureAnimatable()
+        ++activeToken
+        isLayerActive = true
+        activeScope.launch { anim.animateTo(1f, outSpec) }
     }
 
     /** The bounce-back of [press], on the default spring whose overshoot gives the rebound. */
     fun release() {
-        scope.launch { value.animateTo(0f, back) }
+        val activeScope = scope ?: return
+        val backSpec = back ?: return
+        val anim = animatable ?: return
+        val token = ++activeToken
+        activeScope.launch {
+            try {
+                anim.animateTo(0f, backSpec)
+            } finally {
+                if (token == activeToken && !anim.isRunning && kotlin.math.abs(anim.value) <= 0.0001f) {
+                    isLayerActive = false
+                }
+            }
+        }
     }
 }
 
@@ -335,7 +389,7 @@ fun Modifier.nudge(
     shift: Dp = 0.dp,
 ): Modifier =
     graphicsLayer {
-        val v = nudge.value.value
+        val v = nudge.currentValue
         val scale = 1f - squash * v
         scaleX = scale
         scaleY = scale

@@ -364,12 +364,14 @@ class HomeViewModel
         val accountName: StateFlow<String> =
             combine(_accountName, spotifyAccountProfile) { ytName, (spName, _) ->
                 ytName.ifBlank { spName }
-            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+            }.distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
         private val _accountImageUrl = MutableStateFlow<String?>(null)
         val accountImageUrl: StateFlow<String?> =
             combine(_accountImageUrl, spotifyAccountProfile) { ytAvatar, (_, spAvatar) ->
                 ytAvatar?.takeIf { it.isNotBlank() } ?: spAvatar?.takeIf { it.isNotBlank() }
-            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+            }.distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
         private val _accountChannelsState = MutableStateFlow<AccountChannelsState>(AccountChannelsState.Empty)
         val accountChannelsState: StateFlow<AccountChannelsState> = _accountChannelsState.asStateFlow()
 
@@ -392,7 +394,7 @@ class HomeViewModel
                     forgottenFavorites = forgottenFavorites.orEmpty(),
                     keepListening = keepListening.orEmpty(),
                 )
-            }
+            }.distinctUntilChanged()
 
         private val remoteContent =
             combine(
@@ -415,7 +417,7 @@ class HomeViewModel
                 content.copy(accountImageUrl = accountImageUrl)
             }.combine(communitySection) { content, communitySection ->
                 content.copy(communitySection = communitySection)
-            }
+            }.distinctUntilChanged()
 
         private val homeContent =
             combine(
@@ -428,7 +430,7 @@ class HomeViewModel
                     remote = remoteContent,
                     selectedChip = selectedChip,
                 )
-            }
+            }.distinctUntilChanged()
 
         val screenState: StateFlow<HomeScreenState> =
             combine(
@@ -454,11 +456,13 @@ class HomeViewModel
                     isRefreshing = loadingState.first,
                     isLoadingMore = loadingState.second,
                 )
-            }.stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000),
-                initialValue = HomeScreenState.Loading,
-            )
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(5_000),
+                    initialValue = HomeScreenState.Loading,
+                )
 
         private var previousLoginState: Boolean? = null
         private var chipLoadJob: Job? = null

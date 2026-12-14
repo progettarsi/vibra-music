@@ -102,6 +102,10 @@ internal fun PlaybackFacade.snapshotMiniNowPlaying(): MiniNowPlaying {
 /** Collects only the flows the dock mini-player needs (lifecycle-aware). */
 @Composable
 fun PlaybackFacade.collectMiniNowPlaying(): MiniNowPlaying {
+    val coalesced = miniNowPlayingState
+    if (coalesced != null) {
+        return coalesced.collectAsStateWithLifecycle().value
+    }
     val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
     val playing by isPlaying.collectAsStateWithLifecycle()
     val state by playbackState.collectAsStateWithLifecycle()
@@ -127,6 +131,10 @@ fun PlaybackFacade.collectMiniNowPlaying(): MiniNowPlaying {
 /** Collects the playback flows into a [NowPlaying] snapshot (lifecycle-aware). */
 @Composable
 fun PlaybackFacade.collectNowPlaying(): NowPlaying {
+    val coalesced = nowPlayingState
+    if (coalesced != null) {
+        return coalesced.collectAsStateWithLifecycle().value
+    }
     val metadata by resolvedMediaMetadata.collectAsStateWithLifecycle()
     val playing by isPlaying.collectAsStateWithLifecycle()
     val state by playbackState.collectAsStateWithLifecycle()

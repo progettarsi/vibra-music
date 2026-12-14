@@ -76,7 +76,7 @@ internal fun ArtworkFlightScene(
     val squircleBounds = remember(squircle) { squircle.calculateBounds() }
     val cookieBounds = remember { cookiePolygon.calculateBounds() }
     val tailPaint = remember { Paint() }
-    val clipBuffers = remember { FlightClipBuffers() }
+    val clipRing = remember(morph, squircleBounds, cookieBounds) { FlightClipRingBuffer(morph, squircleBounds, cookieBounds) }
     Box(Modifier.fillMaxSize()
         .graphicsLayer {
             val f = frame()
@@ -94,15 +94,11 @@ internal fun ArtworkFlightScene(
                     val startCornerInSource =
                         if (pose.scale > 0.01f) containerCornerPxAtHalf / pose.scale else containerCornerPxAtHalf
                     shape =
-                        FlightClip(
+                        clipRing.next(
                             bounds = pose.cropInSource,
-                            morph = morph,
-                            squircleBounds = squircleBounds,
-                            cookieBounds = cookieBounds,
                             tail = f.tail,
                             angle = PlayerTransitionMath.effectiveFlightAngle(f.angle, f.tail),
                             startCornerPx = startCornerInSource,
-                            buffers = clipBuffers,
                         )
                 }
             } else {
@@ -131,27 +127,50 @@ internal fun ArtworkFlightScene(
         }, content = content)
 }
 
-private class FlightClipBuffers {
-    val androidPath = AndroidPath()
-    val composePath = androidPath.asComposePath()
-    val bounds = FloatArray(4)
-    val matrix = Matrix()
+private class FlightClipRingBuffer(
+    morph: Morph,
+    squircleBounds: FloatArray,
+    cookieBounds: FloatArray,
+) {
+    private val slots = Array(3) { FlightClipSlot(morph, squircleBounds, cookieBounds) }
+    private var cursor = 0
+
+    fun next(
+        bounds: Rect,
+        tail: Float,
+        angle: Float,
+        startCornerPx: Float,
+    ): Shape {
+        cursor = (cursor + 1) % slots.size
+        return slots[cursor].apply {
+            this.bounds = bounds
+            this.tail = tail
+            this.angle = angle
+            this.startCornerPx = startCornerPx
+        }
+    }
 }
 
 /**
  * 2-stage continuous clip from container-matched hardware `Outline.Rounded` (all 4 corners equally
  * rounded, zero rotation overhang) into the rotating MD3 `Cookie12Sided` of the Miniplayer.
+ * Three pre-allocated slots rotate round-robin so RenderThread never races `androidPath.rewind()`.
  */
-private class FlightClip(
-    val bounds: Rect,
-    val morph: Morph,
-    val squircleBounds: FloatArray,
-    val cookieBounds: FloatArray,
-    val tail: Float,
-    val angle: Float,
-    val startCornerPx: Float,
-    val buffers: FlightClipBuffers,
+private class FlightClipSlot(
+    private val morph: Morph,
+    private val squircleBounds: FloatArray,
+    private val cookieBounds: FloatArray,
 ) : Shape {
+    private val androidPath = AndroidPath()
+    private val composePath = androidPath.asComposePath()
+    private val boundsArray = FloatArray(4)
+    private val matrix = Matrix()
+
+    var bounds: Rect = Rect.Zero
+    var tail: Float = 0f
+    var angle: Float = 0f
+    var startCornerPx: Float = 0f
+
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         if (tail <= 0f) return Outline.Rectangle(bounds)
         val polyT = PlayerTransitionMath.flightPolygonFraction(tail)
@@ -173,16 +192,15 @@ private class FlightClip(
                 ),
             )
         }
-        buffers.androidPath.rewind()
-        morph.toPath(progress = polyT, path = buffers.androidPath)
-        val path = buffers.composePath
-        val b = buffers.bounds
+        androidPath.rewind()
+        morph.toPath(progress = polyT, path = androidPath)
+        val b = boundsArray
         for (i in 0..3) {
             b[i] = squircleBounds[i] + (cookieBounds[i] - squircleBounds[i]) * polyT
         }
         val bw = (b[2] - b[0]).coerceAtLeast(1e-3f)
         val bh = (b[3] - b[1]).coerceAtLeast(1e-3f)
-        buffers.matrix.apply {
+        matrix.apply {
             reset()
             translate(bounds.center.x, bounds.center.y)
             rotateZ(angle)
@@ -190,8 +208,8 @@ private class FlightClip(
             scale(bounds.width / bw, bounds.height / bh)
             translate(-b[0], -b[1])
         }
-        path.transform(buffers.matrix)
-        return Outline.Generic(path)
+        composePath.transform(matrix)
+        return Outline.Generic(composePath)
     }
 }
 

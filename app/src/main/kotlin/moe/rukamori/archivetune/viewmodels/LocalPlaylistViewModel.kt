@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -145,7 +146,9 @@ class LocalPlaylistViewModel
                         visibleSongs.sortedBy { it.song.song.totalPlayTime }
                     }
                 }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
-            }.stateIn(viewModelScope, SharingStarted.Eagerly, initialCached?.songs.orEmpty())
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, initialCached?.songs.orEmpty())
 
         init {
             viewModelScope.launch {
@@ -193,7 +196,9 @@ class LocalPlaylistViewModel
                 suggestions?.copy(
                     items = filteredItems.take(10),
                 )
-            }.stateIn(viewModelScope, SharingStarted.Lazily, null)
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
         private val _isLoadingSuggestions = MutableStateFlow(false)
         val isLoadingSuggestions = _isLoadingSuggestions.asStateFlow()

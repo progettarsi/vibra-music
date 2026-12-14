@@ -57,7 +57,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -475,7 +475,10 @@ fun VibraHomeScreen(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .vibraSharedBlurSource(screenChromeBlur),
+                                .vibraSharedBlurSource(
+                                    layer = screenChromeBlur,
+                                    enabled = { headerState.progress > 0.004f },
+                                ),
                     ) {
                         // ── Layer 0 + 0.5 + 1 recorded ONCE into backdropBlur (frozen once hero collapsed) ──
                         Box(
@@ -1411,7 +1414,7 @@ private fun MobileMorphingHomeHeader(
                 width = logoWidth,
                 height = logoHeight,
                 modifier =
-                    Modifier.onGloballyPositioned { coords ->
+                    Modifier.onPlaced { coords ->
                         if (scrollProgress() <= 0.001f || homeAnchors?.homeLogoBounds == null) {
                             homeAnchors?.updateHomeLogo(coords.boundsInRoot())
                         }
@@ -1568,7 +1571,7 @@ private fun MobileHeroPlayButtonHost(
                     iconSize = 26.dp,
                     useRealBlur = true,
                     modifier =
-                        Modifier.onGloballyPositioned { coords ->
+                        Modifier.onPlaced { coords ->
                             if (scrollProgress() <= 0.001f || homeAnchors?.heroPlayBounds == null) {
                                 homeAnchors?.updateHeroPlay(coords.boundsInRoot())
                             }

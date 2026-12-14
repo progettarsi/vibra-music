@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -174,26 +175,26 @@ class ArtistViewModel
             secondaryCoalescer.state
                 .map { it.appleArt }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.appleArt)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.appleArt)
 
         val artistLogo: StateFlow<TitleLogo?> =
             secondaryCoalescer.state
                 .map { it.artistLogo }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.artistLogo)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.artistLogo)
 
         // Vibra: upcoming announced release (iTunes pre-order + MusicBrainz fallback)
         val upcomingRelease: StateFlow<UpcomingRelease?> =
             secondaryCoalescer.state
                 .map { it.upcomingRelease }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.upcomingRelease)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.upcomingRelease)
 
         val popularTrackDurations: StateFlow<Map<String, Int>> =
             secondaryCoalescer.state
                 .map { it.popularTrackDurations }
                 .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, secondaryCoalescer.state.value.popularTrackDurations)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.popularTrackDurations)
 
         private var fetchJob: Job? = null
         private var enrichmentJob: Job? = null
@@ -231,14 +232,18 @@ class ArtistViewModel
                     database.artistSongsByCreateDateAsc(artistId).map {
                         it.filterExplicit(hideExplicit).filterVideo(hideVideo)
                     }
-                }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+                }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
         val libraryAlbums =
             context.dataStore.data
                 .map { it[HideExplicitKey] ?: false }
                 .distinctUntilChanged()
                 .flatMapLatest { hideExplicit ->
                     database.artistAlbumsPreview(artistId).map { it.filterExplicitAlbums(hideExplicit) }
-                }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+                }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
         // Anti-flicker fix: never trigger a transient Loading -> Local -> Remote flip while
         // the remote YouTube fetch is still in flight. Show local layout ONLY for truly local
@@ -246,7 +251,9 @@ class ArtistViewModel
         val showLocal: StateFlow<Boolean> =
             combine(libraryArtist, librarySongs, artistPage, _remoteFetchFailed) { artist, songs, page, failed ->
                 artist?.artist?.isLocal == true || (failed && page == null && songs.isNotEmpty())
-            }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
         init {
             viewModelScope.launch {

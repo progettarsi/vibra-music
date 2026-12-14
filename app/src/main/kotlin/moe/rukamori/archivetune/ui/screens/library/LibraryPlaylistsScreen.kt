@@ -591,10 +591,6 @@ fun LibraryPlaylistsScreen(
                         ReorderableItem(
                             state = reorderableState,
                             key = playlist.id,
-                            modifier =
-                                Modifier.graphicsLayer {
-                                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                                },
                         ) {
                             val isPinned = playlist.id in pinned
                             // A card lifted by a long press: the release that ends it is not a tap.

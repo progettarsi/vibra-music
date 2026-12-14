@@ -337,4 +337,52 @@ class PlaybackHardeningTest {
                 testScope.cancel()
             }
         }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun rapidSixSkipBurstExecutesEverySkipWithoutMidBurstVolumePop() =
+        kotlinx.coroutines.test.runTest {
+            val executedSkips = mutableListOf<Int>()
+            val volumeHistory = mutableListOf<Pair<Int, Float>>()
+            var latestVolume = 1f
+
+            val controller =
+                AudioMicroFadeController(
+                    scope = this,
+                    fadeInDurationMs = 160L,
+                    fadeOutDurationMs = 150L,
+                    frameIntervalMs = 16L,
+                    clockMs = { testScheduler.currentTime },
+                    delayFn = { step -> kotlinx.coroutines.delay(step) },
+                )
+
+            // Trigger 6 rapid skips separated by 32 ms, cancelling mid fade-out and early fade-in.
+            for (skipIndex in 1..6) {
+                controller.fadeSkip(
+                    wasPlaying = true,
+                    resolveTargetVolume = { 1f },
+                    applyVolume = { v ->
+                        latestVolume = v
+                        volumeHistory += skipIndex to v
+                    },
+                    performSkip = { executedSkips += skipIndex },
+                )
+                if (skipIndex < 6) {
+                    testScheduler.advanceTimeBy(32L)
+                    testScheduler.runCurrent()
+                }
+            }
+
+            // Finish the final fade-in completely.
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(listOf(1, 2, 3, 4, 5, 6), executedSkips)
+            // During skips 2..5 (cancelled mid-fade), volume must stay near 0 and never pop back to 1f.
+            val midBurstVolumes = volumeHistory.filter { it.first in 2..5 }.map { it.second }
+            assertTrue(
+                "Expected no mid-burst volume pop during rapid skips 2..5, got $midBurstVolumes",
+                midBurstVolumes.isNotEmpty() && midBurstVolumes.none { it > 0.05f },
+            )
+            assertEquals(1f, latestVolume, 1e-4f)
+        }
 }

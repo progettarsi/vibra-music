@@ -66,8 +66,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -771,6 +769,12 @@ private fun TopSongRecapCard(
     onLongClick: () -> Unit,
 ) {
     val imageModel = rememberShareSafeImageRequest(card.song.thumbnailUrl)
+    val blurredBackdrop =
+        app.vibra.ui.components.rememberPreBakedBlurredArtwork(
+            url = card.song.thumbnailUrl,
+            radius = 16,
+            sizePx = 144,
+        )
 
     Box(
         modifier =
@@ -781,15 +785,14 @@ private fun TopSongRecapCard(
                     onLongClick = onLongClick,
                 ),
     ) {
-        AsyncImage(
-            model = imageModel,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
-        )
+        if (blurredBackdrop != null) {
+            Image(
+                bitmap = blurredBackdrop,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Box(
             modifier =
                 Modifier

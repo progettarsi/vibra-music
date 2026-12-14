@@ -6,9 +6,9 @@
 package app.vibra.ui.blocks
 
 import app.vibra.ui.motion.expansionElement
+import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.clickable
@@ -251,6 +251,17 @@ private fun ForYouMosaic(
     val blurSupported =
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
             app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
+    val preBakedMosaic =
+        if (blurSupported) {
+            app.vibra.ui.components.rememberPreBakedBlurredMosaic(
+                urls = urls,
+                radius = 14,
+                tiltDeg = MosaicTilt,
+                overscan = MosaicOverscan,
+            )
+        } else {
+            null
+        }
     Box(
         modifier =
             modifier
@@ -263,33 +274,35 @@ private fun ForYouMosaic(
                     onClick()
                 },
     ) {
-        // The collage: two rows of three covers, oversized and tilted so no card edge or gap
-        // shows, then blurred as one layer in FULL mode (zero live blur in LITE mode).
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = MosaicOverscan
-                        scaleY = MosaicOverscan
-                        rotationZ = MosaicTilt
-                    }.then(
-                        if (blurSupported) {
-                            Modifier.blur(MosaicBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                        } else {
-                            Modifier
+        if (blurSupported && preBakedMosaic != null) {
+            Image(
+                bitmap = preBakedMosaic,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // LITE / pre-API 31 / initial pre-bake loading fallback: static unblurred tilted collage (zero live blur).
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = MosaicOverscan
+                            scaleY = MosaicOverscan
+                            rotationZ = MosaicTilt
                         },
-                    ),
-        ) {
-            urls.take(MosaicCovers).chunked(MosaicCovers / 2).forEach { row ->
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    row.forEach { url ->
-                        VibraArtwork(
-                            url = url,
-                            shape = androidx.compose.ui.graphics.RectangleShape,
-                            sizePx = 160,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
+            ) {
+                urls.take(MosaicCovers).chunked(MosaicCovers / 2).forEach { row ->
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        row.forEach { url ->
+                            VibraArtwork(
+                                url = url,
+                                shape = androidx.compose.ui.graphics.RectangleShape,
+                                sizePx = 160,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
                     }
                 }
             }
