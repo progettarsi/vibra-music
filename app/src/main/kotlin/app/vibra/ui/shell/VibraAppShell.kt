@@ -62,6 +62,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
@@ -352,8 +353,16 @@ fun VibraAppShell(
                     modifier =
                         Modifier
                             .fillMaxSize()
+                            .then(if (!chromeBlurEnabled) Modifier.clearAndSetSemantics {} else Modifier)
                             .graphicsLayer {
-                                val scale = VibraNavTransitions.overlayUnderScale(playerSheet.progress, reducedMotion)
+                                val p = playerSheet.progress
+                                if (p >= 0.999f) {
+                                    // Player is 100% opaque full screen: skip drawing background pages.
+                                    alpha = 0f
+                                    return@graphicsLayer
+                                }
+                                alpha = 1f
+                                val scale = VibraNavTransitions.overlayUnderScale(p, reducedMotion)
                                 if (scale < 0.9999f) {
                                     transformOrigin = TransformOrigin.Center
                                     scaleX = scale

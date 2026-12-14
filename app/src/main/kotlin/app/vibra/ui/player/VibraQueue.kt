@@ -1089,11 +1089,13 @@ private fun QueueGlassRow(
                     val reportedHeight = (placeable.height * factor).roundToInt()
                     layout(reportedWidth, reportedHeight) {
                         if (reportedHeight > 0) {
-                            placeable.place(-bleedPx, 0)
+                            if (factor < 0.999f) {
+                                placeable.placeWithLayer(-bleedPx, 0) { clip = true }
+                            } else {
+                                placeable.place(-bleedPx, 0)
+                            }
                         }
                     }
-                }.graphicsLayer {
-                    clip = collapseFactor.value < 0.999f
                 }.onSizeChanged { size ->
                     rowWidthPx = size.width.toFloat()
                 }.draggable(
@@ -1185,8 +1187,12 @@ private fun QueueGlassRow(
                     },
                 ),
     ) {
-        // Emerging right-side danger capsule & scaling/sliding trash icon (100% GPU layer/draw,
-        // zero allocations per frame, zero overlap behind the transparent song row).
+        val swipeVisible by remember(window.uid) {
+            derivedStateOf { offsetPx.value < -0.5f || isDismissing }
+        }
+        // Emerging right-side danger capsule & scaling/sliding trash icon (mounted only while
+        // swiping so resting/scrolling Queue rows allocate 0 extra graphicsLayers or vector icons).
+        if (swipeVisible) {
         Box(
             modifier =
                 Modifier
@@ -1273,6 +1279,7 @@ private fun QueueGlassRow(
                             rotationZ = QueueSwipeMath.ICON_ARMED_TILT_DEG * armed
                         },
             )
+        }
         }
 
         Row(

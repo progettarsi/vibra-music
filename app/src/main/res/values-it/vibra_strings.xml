@@ -179,7 +179,7 @@
     <string name="vibra_select_all">Seleziona tutto</string>
     <string name="vibra_deselect_all">Deseleziona tutto</string>
     <string name="vibra_pinned">Fissata</string>
-    <string name="vibra_pin_playlist">Fissa in alto</string>
+    <string name="vibra_pin_playlist">Fissa nel profilo</string>
     <string name="vibra_unpin_playlist">Rimuovi dai fissati</string>
     <plurals name="vibra_n_selected">
         <item quantity="one">%1$d selezionata</item>

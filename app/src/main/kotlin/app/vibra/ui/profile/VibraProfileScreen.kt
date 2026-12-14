@@ -83,7 +83,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -104,7 +103,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -225,7 +223,6 @@ fun VibraProfileScreen(
             ProfileLibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: ProfileLibraryFilter.All
         }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
-    var contextTarget by remember { mutableStateOf<ShelfTarget?>(null) }
 
     val gridState = rememberLazyGridState()
     val homeState by homeViewModel.screenState.collectAsStateWithLifecycle()
@@ -304,15 +301,6 @@ fun VibraProfileScreen(
         )
     }
 
-    contextTarget?.let { activeTarget ->
-        ProfileShelfContextModal(
-            target = activeTarget,
-            shelf = shelf,
-            actions = actions,
-            onDismiss = { contextTarget = null },
-        )
-    }
-
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ProfileBackdrop")
     val screenChromeBlur = rememberVibraSharedBlurLayer("ProfileChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
@@ -351,8 +339,11 @@ fun VibraProfileScreen(
     // Scroll-linked thresholds computed in derivedStateOf (0 per-frame recompositions)
     val hasLibraryContent = !library.isEmpty
     val libraryAnchorIndex = ProfileScrollLogic.computeLibraryAnchorIndex(shelf.placedTiles.size)
-    val compactHeaderHeightPx = with(density) { compactHeaderHeight.toPx().roundToInt() }
+    val compactHeaderHeightPxF = with(density) { compactHeaderHeight.toPx() }
+    val compactHeaderHeightPx = compactHeaderHeightPxF.roundToInt()
+    val morphDistancePx = with(density) { morphDistance.toPx() }
     val bottomDockPaddingPx = with(density) { bottomPadding.toPx().roundToInt() }
+    var editPanelHeightPx by remember { mutableIntStateOf(0) }
 
     val inLibraryHeaderMode by remember(
         gridState,
@@ -493,7 +484,15 @@ fun VibraProfileScreen(
                 }
 
                 // Layer 1 (zIndex = 1f): Unified 2-column LazyVerticalGrid (Header, Stats, Pinned Shelf, Full Library)
+                // Edit Profile is rendered as an overlay sibling while the grid translates purely in the GPU layer
+                // phase (`graphicsLayer { translationY }`), keeping every visible item mounted and preventing
+                // LazyVerticalGrid disposal/re-composition and `animateItem` cascades on Cancel/Save.
                 CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                    val keepEditMounted by remember(editing, editProgressState) {
+                        derivedStateOf {
+                            ProfileEditTransitionMath.shouldKeepEditMounted(editing, editProgressState.value)
+                        }
+                    }
                     Box(
                         modifier =
                             Modifier
@@ -517,109 +516,32 @@ fun VibraProfileScreen(
                             modifier =
                                 Modifier
                                     .fillMaxSize()
-                                    .nestedScroll(headerState.nestedScrollConnection),
-                        ) {
-                            // 1. Dynamic header spacer in view mode, or phased zero-clip Edit Profile morph
-                            // controlled by the single `editProgressState` spring (VibraMotion.screen()).
-                            // Container height collapses strictly AFTER Edit content completes its unbounded
-                            // fade+blur out (`p <= 0.50f`), eliminating bottom slicing on close.
-                            item(key = "profile_header", span = { GridItemSpan(2) }, contentType = "profile_header") {
-                                val keepEditMounted by remember(editing, editProgressState) {
-                                    derivedStateOf {
-                                        ProfileEditTransitionMath.shouldKeepEditMounted(editing, editProgressState.value)
-                                    }
-                                }
-                                if (!keepEditMounted) {
-                                    Spacer(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .vibraCollapsibleHeaderSpacer(
-                                                state = headerState,
-                                                compactHeight = compactHeaderHeight,
-                                                morphDistance = morphDistance,
-                                            ),
-                                    )
-                                } else {
-                                    val editSemanticsMod = if (editing) Modifier else Modifier.clearAndSetSemantics {}
-                                    Layout(
-                                        content = {
-                                            Spacer(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .vibraCollapsibleHeaderSpacer(
-                                                        state = headerState,
-                                                        compactHeight = compactHeaderHeight,
-                                                        morphDistance = morphDistance,
-                                                    ),
-                                            )
-                                            Box(
-                                                modifier =
-                                                    Modifier
-                                                        .fillMaxWidth()
-                                                        .then(editSemanticsMod)
-                                                        .vibraUnboundedBlurLayer(bleed = editBlurBleed) {
-                                                            val inT = ProfileEditTransitionMath.editContentAlpha(editProgressState.value)
-                                                            if (inT <= 0.001f) {
-                                                                alpha = 0f
-                                                                translationY = 10.dp.toPx()
-                                                                scaleX = 0.97f
-                                                                scaleY = 0.97f
-                                                                renderEffect = null
-                                                            } else {
-                                                                transformOrigin = TransformOrigin.Center
-                                                                alpha = inT
-                                                                translationY = 10.dp.toPx() * (1f - inT)
-                                                                val s = 0.97f + 0.03f * inT
-                                                                scaleX = s
-                                                                scaleY = s
-                                                                renderEffect =
-                                                                    if (realBlur && inT < 0.995f) {
-                                                                        cachedDetailBlurEffect((1f - inT) * editBlurMaxPx)
-                                                                    } else {
-                                                                        null
-                                                                    }
-                                                            }
-                                                        },
-                                            ) {
-                                                key(editSessionId) {
-                                                    ProfileEditHeaderSection(
-                                                        style = style,
-                                                        avatarUrl = effectiveAvatar,
-                                                        initialName = effectiveName,
-                                                        interactive = editing,
-                                                        onCancel = exitEditMode,
-                                                        onSaved = exitEditMode,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { measurables, constraints ->
-                                        val spacerPlaceable = measurables[0].measure(constraints)
-                                        val editPlaceable =
-                                            measurables[1].measure(
-                                                Constraints(
-                                                    minWidth = constraints.minWidth,
-                                                    maxWidth = constraints.maxWidth,
-                                                    minHeight = 0,
-                                                    maxHeight = Constraints.Infinity,
-                                                ),
-                                            )
+                                    .graphicsLayer {
                                         val p = editProgressState.value
-                                        val hFrac = ProfileEditTransitionMath.containerHeightFraction(p)
-                                        val expandedHeight = maxOf(spacerPlaceable.height, editPlaceable.height)
-                                        val currentHeight =
-                                            (spacerPlaceable.height + (expandedHeight - spacerPlaceable.height) * hFrac)
-                                                .roundToInt()
-                                                .coerceAtLeast(spacerPlaceable.height)
-                                        layout(constraints.maxWidth, currentHeight) {
-                                            spacerPlaceable.placeRelative(0, 0)
-                                            if (ProfileEditTransitionMath.editContentAlpha(p) > 0.001f) {
-                                                editPlaceable.placeRelative(0, 0)
-                                            }
+                                        if (p <= ProfileEditTransitionMath.MountedEpsilon || editPanelHeightPx <= 0) {
+                                            translationY = 0f
+                                        } else {
+                                            val hFrac = ProfileEditTransitionMath.containerHeightFraction(p)
+                                            val spacerHeightPx =
+                                                compactHeaderHeightPxF +
+                                                    morphDistancePx * (1f - headerState.progress.coerceIn(0f, 1f))
+                                            val pushDownPx = (editPanelHeightPx - spacerHeightPx).coerceAtLeast(0f)
+                                            translationY = pushDownPx * hFrac
                                         }
                                     }
-                                }
+                                    .nestedScroll(headerState.nestedScrollConnection),
+                        ) {
+                            // 1. Dynamic collapsible header spacer (constant layout height during Edit open/close)
+                            item(key = "profile_header", span = { GridItemSpan(2) }, contentType = "profile_header") {
+                                Spacer(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .vibraCollapsibleHeaderSpacer(
+                                            state = headerState,
+                                            compactHeight = compactHeaderHeight,
+                                            morphDistance = morphDistance,
+                                        ),
+                                )
                             }
 
                             // 2. Quick Statistics Bento (3-card morph source for Profile <-> Stats)
@@ -654,7 +576,7 @@ fun VibraProfileScreen(
                                 itemPlacementSpec = itemPlacementSpec,
                                 itemFadeSpec = itemFadeSpec,
                                 onOpenTarget = openShelfTarget,
-                                onOpenContextModal = { target -> if (!editing) contextTarget = target },
+                                onOpenMenu = { item -> if (!editing) actions.showMenu(item) },
                             )
 
                             // 4. Section B — Full Filterable Personal Library
@@ -673,8 +595,65 @@ fun VibraProfileScreen(
                                 navController = navController,
                                 actions = actions,
                                 onCreatePlaylist = onCreatePlaylistAction,
-                                onLongPressItem = { target -> if (!editing) contextTarget = target },
                             )
+                        }
+
+                        // Edit Profile overlay: phased unbounded fade+blur controlled by `editProgressState`.
+                        // Mounted outside LazyVerticalGrid so opening/cancelling Edit never alters grid layout
+                        // height or disposes/recomposes lower profile cards.
+                        if (keepEditMounted) {
+                            val editSemanticsMod = if (editing) Modifier else Modifier.clearAndSetSemantics {}
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.TopCenter)
+                                        .padding(
+                                            top = topPadding,
+                                            start = VibraDimens.Gutter,
+                                            end = VibraDimens.Gutter,
+                                        )
+                                        .onSizeChanged { size ->
+                                            if (size.height > 0) {
+                                                editPanelHeightPx = size.height
+                                            }
+                                        }
+                                        .then(editSemanticsMod)
+                                        .vibraUnboundedBlurLayer(bleed = editBlurBleed) {
+                                            val inT = ProfileEditTransitionMath.editContentAlpha(editProgressState.value)
+                                            if (inT <= 0.001f) {
+                                                alpha = 0f
+                                                translationY = 10.dp.toPx()
+                                                scaleX = 0.97f
+                                                scaleY = 0.97f
+                                                renderEffect = null
+                                            } else {
+                                                transformOrigin = TransformOrigin.Center
+                                                alpha = inT
+                                                translationY = 10.dp.toPx() * (1f - inT)
+                                                val s = 0.97f + 0.03f * inT
+                                                scaleX = s
+                                                scaleY = s
+                                                renderEffect =
+                                                    if (realBlur && inT < 0.995f) {
+                                                        cachedDetailBlurEffect((1f - inT) * editBlurMaxPx)
+                                                    } else {
+                                                        null
+                                                    }
+                                            }
+                                        },
+                            ) {
+                                key(editSessionId) {
+                                    ProfileEditHeaderSection(
+                                        style = style,
+                                        avatarUrl = effectiveAvatar,
+                                        initialName = effectiveName,
+                                        interactive = editing,
+                                        onCancel = exitEditMode,
+                                        onSaved = exitEditMode,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1288,6 +1267,7 @@ private fun ProfileEditHeaderSection(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
+                        enabled = interactive,
                         role = Role.Button,
                         onClick = launchPhotoPicker,
                     ),
@@ -1343,7 +1323,7 @@ private fun ProfileEditHeaderSection(
             modifier =
                 Modifier
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = launchPhotoPicker)
+                    .clickable(enabled = interactive, role = Role.Button, onClick = launchPhotoPicker)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
         )
 
@@ -1367,6 +1347,8 @@ private fun ProfileEditHeaderSection(
             BasicTextField(
                 value = draftName,
                 onValueChange = { draftName = it },
+                enabled = interactive,
+                readOnly = !interactive,
                 singleLine = true,
                 textStyle =
                     MaterialTheme.typography.titleMedium.copy(
@@ -1415,7 +1397,7 @@ private fun ProfileEditHeaderSection(
                                     } else {
                                         Modifier
                                     },
-                                ).clickable {
+                                ).clickable(enabled = interactive) {
                                     haptics.press()
                                     draftShape = shape
                                 },

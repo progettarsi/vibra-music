@@ -178,17 +178,52 @@ class VibraLibraryViewModel
                 .retainEagerIn(this, scope, emptyList())
 
         /** The week's most played music artist (podcast-filtered, 1:1 with Your Stats v2). */
-        val weekTopArtist = library.mostPlayedMusicArtists(weekAgo, limit = 1).retainIn(this, scope, emptyList())
+        val weekTopArtist =
+            library.mostPlayedMusicArtists(weekAgo, limit = 1)
+                .onEach { if (scope == null) ProfileQuickStatsCache.weekTopArtist = it }
+                .retainEagerIn(
+                    this,
+                    scope,
+                    if (scope == null) ProfileQuickStatsCache.weekTopArtist else emptyList(),
+                )
         val weekSongs = library.mostPlayedMusicSongsStats(weekAgo, limit = 500).retainIn(this, scope, emptyList())
         val weekMinutes =
             library.musicListeningEventsSince(weekAgo)
                 .map { events -> VibraStatsAnalytics.msToMinutes(events.sumOf { it.playTimeMs.coerceAtLeast(0L) }) }
-                .retainIn(this, scope, 0)
+                .onEach { if (scope == null) ProfileQuickStatsCache.weekMinutes = it }
+                .retainEagerIn(
+                    this,
+                    scope,
+                    if (scope == null) ProfileQuickStatsCache.weekMinutes else 0,
+                )
         val streakDays =
             library.distinctMusicListeningEpochDays()
                 .map { VibraStatsAnalytics.computeStreakDays(it) }
-                .retainIn(this, scope, 0)
+                .onEach { if (scope == null) ProfileQuickStatsCache.streakDays = it }
+                .retainEagerIn(
+                    this,
+                    scope,
+                    if (scope == null) ProfileQuickStatsCache.streakDays else 0,
+                )
     }
+
+/**
+ * Process-scoped snapshot of the Profile quick-stats bento (top artist, weekly minutes, streak).
+ *
+ * Profile is pushed/popped on the NavHost back stack, so its [VibraLibraryViewModel] is recreated
+ * on every reopen. Seeding the ViewModel's StateFlows from this cache eliminates the blank/loading
+ * flash on Frame 0 while Room still refreshes the live values immediately via [retainEagerIn].
+ */
+internal object ProfileQuickStatsCache {
+    @Volatile
+    var weekTopArtist: List<Artist> = emptyList()
+
+    @Volatile
+    var weekMinutes: Int = 0
+
+    @Volatile
+    var streakDays: Int = 0
+}
 
 /**
  * Immutable `#1` artist snapshot paired atomically with a specific [StatsPeriod].

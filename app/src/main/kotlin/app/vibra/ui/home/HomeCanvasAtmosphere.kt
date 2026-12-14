@@ -15,7 +15,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,9 +36,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -48,6 +52,7 @@ import app.vibra.ui.components.applyStackBlur
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.theme.VibraDimens
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -303,8 +308,12 @@ internal fun rememberHomePlayingGlowColor(): Color {
 }
 
 /**
- * Layer 0.75 — Soft circular atmospheric glow anchored at the bottom behind the lower Homepage
- * cards and side gutters, smoothly tinted from the currently playing track's artwork.
+ * Layer 0.75 — Soft elliptical atmospheric glow anchored at the bottom edge behind the Dock,
+ * smoothly tinted from the currently playing track's artwork.
+ *
+ * The glow center sits at the bottom edge of the viewport and its vertical reach extends above
+ * the Dock by the same distance as the space below the Dock (`navigationBars + DockBottomMargin`),
+ * keeping the top halo specular with the bottom dock clearance.
  *
  * Isolated in its own composable scope so track transitions NEVER recompose the Homepage feed.
  */
@@ -315,34 +324,48 @@ internal fun HomeBottomPlayingGlow(
     val animatedColor = rememberHomePlayingGlowColor()
     if (animatedColor.alpha <= 0.005f) return
 
+    val density = LocalDensity.current
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val dockBottomSpacePx = navBarBottomPx + with(density) { VibraDimens.DockBottomMargin.toPx() }
+    val dockHeightPx = with(density) { VibraDimens.DockHeight.toPx() }
+
     Box(
         modifier =
             modifier
                 .fillMaxSize()
                 .clearAndSetSemantics {}
                 .drawWithCache {
-                    val radius = maxOf(size.width * 0.88f, size.height * 0.40f)
-                    val center = Offset(size.width * 0.5f, size.height * 0.90f)
+                    val specularSpanPx = dockHeightPx + 2f * dockBottomSpacePx
+                    // Soft feathered tail (+15%) so the visible glow body ends cleanly at
+                    // dockTopY - dockBottomSpacePx (specular with the space below the dock).
+                    val radiusY = (specularSpanPx * 1.15f).coerceAtLeast(1f)
+                    val radiusX = maxOf(size.width * 0.96f, radiusY * 1.4f)
+                    val horizontalScale = radiusX / radiusY
+                    val center = Offset(size.width * 0.5f, size.height)
                     val brush =
-                        if (radius > 0f) {
+                        if (size.width > 0f && size.height > 0f) {
                             Brush.radialGradient(
-                                0.00f to animatedColor.copy(alpha = 0.20f),
-                                0.40f to animatedColor.copy(alpha = 0.10f),
-                                0.74f to animatedColor.copy(alpha = 0.03f),
+                                0.00f to animatedColor.copy(alpha = 0.14f),
+                                0.30f to animatedColor.copy(alpha = 0.12f),
+                                0.58f to animatedColor.copy(alpha = 0.08f),
+                                0.80f to animatedColor.copy(alpha = 0.035f),
+                                0.93f to animatedColor.copy(alpha = 0.010f),
                                 1.00f to Color.Transparent,
                                 center = center,
-                                radius = radius,
+                                radius = radiusY,
                             )
                         } else {
                             null
                         }
                     onDrawBehind {
                         if (brush != null) {
-                            drawCircle(
-                                brush = brush,
-                                radius = radius,
-                                center = center,
-                            )
+                            scale(scaleX = horizontalScale, scaleY = 1f, pivot = center) {
+                                drawCircle(
+                                    brush = brush,
+                                    radius = radiusY,
+                                    center = center,
+                                )
+                            }
                         }
                     }
                 },

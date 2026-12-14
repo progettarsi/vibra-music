@@ -178,8 +178,8 @@
     <string name="vibra_select_all">Select all</string>
     <string name="vibra_deselect_all">Deselect all</string>
     <string name="vibra_pinned">Pinned</string>
-    <string name="vibra_pin_playlist">Pin to top</string>
-    <string name="vibra_unpin_playlist">Unpin</string>
+    <string name="vibra_pin_playlist">Pin to profile</string>
+    <string name="vibra_unpin_playlist">Unpin from profile</string>
     <plurals name="vibra_n_selected">
         <item quantity="one">%1$d selected</item>
         <item quantity="other">%1$d selected</item>

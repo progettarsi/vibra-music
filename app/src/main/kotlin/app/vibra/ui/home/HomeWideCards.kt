@@ -197,8 +197,9 @@ internal fun HomeWideCoverCard(
                         },
                     ).graphicsLayer {
                         alpha = offlineAlpha
-                    }.clip(shape)
-                    .background(HomeCoverTileFallbackFill, shape),
+                        clip = true
+                        this.shape = shape
+                    }.background(HomeCoverTileFallbackFill, shape),
         ) {
             VibraArtwork(
                 url = artworkUrl,
@@ -465,9 +466,13 @@ internal fun HomeWideBleedCard(
                         onLongClick = {
                             onItemLongClick(block.card.target)
                         },
-                    ).graphicsLayer {
-                        alpha = offlineAlpha
-                    }.vibraGlassCard(
+                    ).then(
+                        if (offlineAlpha < 0.999f) {
+                            Modifier.graphicsLayer { alpha = offlineAlpha }
+                        } else {
+                            Modifier
+                        },
+                    ).vibraGlassCard(
                         shape = shape,
                         fill = cardFill,
                         stroke = colors.hairlineDivider,

@@ -29,7 +29,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -51,9 +50,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -68,7 +65,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -102,29 +106,19 @@ import app.vibra.library.defaultPinnedShelf
 import app.vibra.library.encodePinnedShelf
 import app.vibra.library.layoutPinnedShelf
 import app.vibra.library.moveShelfItem
-import app.vibra.library.pinShelfItem
 import app.vibra.library.setShelfItemSize
 import app.vibra.library.shouldShowPinnedSection
 import app.vibra.library.unpinShelfItem
 import app.vibra.ui.components.GroupedItemPosition
-import app.vibra.ui.components.LocalVibraModalHost
 import app.vibra.ui.components.RowBackground
 import app.vibra.ui.components.RowDurationText
 import app.vibra.ui.components.RowSubtitleText
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraChip
-import app.vibra.ui.components.VibraDialogDivider
-import app.vibra.ui.components.VibraDialogMediaHeader
-import app.vibra.ui.components.VibraDialogOptionRow
-import app.vibra.ui.components.VibraDialogQuickActionTile
-import app.vibra.ui.components.VibraDialogSection
-import app.vibra.ui.components.VibraDialogSheet
-import app.vibra.ui.components.VibraDialogTokens
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraMessageCard
-import app.vibra.ui.components.VibraModalEntry
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraRow
 import app.vibra.ui.components.VibraSectionHeader
@@ -186,20 +180,9 @@ internal class PinnedShelfController(
     val customized: Boolean,
     private val commit: (List<PinnedShelfEntry>) -> Unit,
 ) {
-    fun entryFor(kind: PinnedItemKind, id: String): PinnedShelfEntry? {
+    fun isPinned(kind: PinnedItemKind, id: String): Boolean {
         val key = "${kind.wire}:$id"
-        return entries.firstOrNull { it.stableKey == key }
-    }
-
-    fun indexOf(kind: PinnedItemKind, id: String): Int {
-        val key = "${kind.wire}:$id"
-        return entries.indexOfFirst { it.stableKey == key }
-    }
-
-    fun isPinned(kind: PinnedItemKind, id: String): Boolean = entryFor(kind, id) != null
-
-    fun pin(kind: PinnedItemKind, id: String, size: PinnedTileSize = PinnedTileSize.Compact) {
-        commit(pinShelfItem(entries, kind, id, size))
+        return entries.any { it.stableKey == key }
     }
 
     fun unpin(kind: PinnedItemKind, id: String) {
@@ -348,19 +331,64 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
 private fun Modifier.statsLowerLayer(
     contentDimAlpha: () -> Float,
     lowerExitProgress: () -> Float,
-): Modifier =
-    this.graphicsLayer {
-        val exit = lowerExitProgress()
-        val dim = contentDimAlpha()
-        if (exit <= 0.001f) {
-            translationY = 0f
-            alpha = dim
-        } else {
-            val eased = 1f - (1f - exit) * (1f - exit)
-            translationY = 96.dp.toPx() * eased
-            alpha = (dim * (1f - exit * 1.35f).coerceIn(0f, 1f))
+): Modifier = this.then(StatsLowerLayerElement(contentDimAlpha, lowerExitProgress))
+
+private class StatsLowerLayerElement(
+    private val contentDimAlpha: () -> Float,
+    private val lowerExitProgress: () -> Float,
+) : ModifierNodeElement<StatsLowerLayerNode>() {
+    override fun create(): StatsLowerLayerNode = StatsLowerLayerNode(contentDimAlpha, lowerExitProgress)
+
+    override fun update(node: StatsLowerLayerNode) {
+        node.contentDimAlpha = contentDimAlpha
+        node.lowerExitProgress = lowerExitProgress
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "statsLowerLayer"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is StatsLowerLayerElement) return false
+        return contentDimAlpha === other.contentDimAlpha && lowerExitProgress === other.lowerExitProgress
+    }
+
+    override fun hashCode(): Int =
+        31 * System.identityHashCode(contentDimAlpha) + System.identityHashCode(lowerExitProgress)
+}
+
+private class StatsLowerLayerNode(
+    var contentDimAlpha: () -> Float,
+    var lowerExitProgress: () -> Float,
+) : LayoutModifierNode, Modifier.Node() {
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val exit = lowerExitProgress()
+            val dim = contentDimAlpha()
+            if (exit <= 0.001f && dim >= 0.999f) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val e = lowerExitProgress()
+                    val d = contentDimAlpha()
+                    if (e <= 0.001f) {
+                        translationY = 0f
+                        alpha = d
+                    } else {
+                        val eased = 1f - (1f - e) * (1f - e)
+                        translationY = 96.dp.toPx() * eased
+                        alpha = (d * (1f - e * 1.35f).coerceIn(0f, 1f))
+                    }
+                }
+            }
         }
     }
+}
 
 internal fun LazyGridScope.profilePinnedShelfSection(
     shelf: PinnedShelfController,
@@ -374,7 +402,7 @@ internal fun LazyGridScope.profilePinnedShelfSection(
     itemPlacementSpec: FiniteAnimationSpec<IntOffset>,
     itemFadeSpec: FiniteAnimationSpec<Float>,
     onOpenTarget: (ShelfTarget) -> Unit,
-    onOpenContextModal: (ShelfTarget) -> Unit,
+    onOpenMenu: (LocalItem) -> Unit,
 ) {
     // Completely hide the Pinned section (0.dp, zero orphan header or placeholder) when empty.
     if (!shouldShowPinnedSection(shelf.placedTiles.size)) return
@@ -491,7 +519,7 @@ internal fun LazyGridScope.profilePinnedShelfSection(
             onMoveEarlier = { shelf.moveEarlier(placed.entry.kind, placed.entry.id) },
             onMoveLater = { shelf.moveLater(placed.entry.kind, placed.entry.id) },
             onUnpin = { shelf.unpin(placed.entry.kind, placed.entry.id) },
-            onOpenMore = { onOpenContextModal(target) },
+            onOpenMore = target.localItem?.let { item -> { onOpenMenu(item) } },
             modifier =
                 Modifier
                     .fillMaxWidth()
@@ -529,7 +557,7 @@ private fun PinnedShelfTile(
     onMoveEarlier: () -> Unit,
     onMoveLater: () -> Unit,
     onUnpin: () -> Unit,
-    onOpenMore: () -> Unit,
+    onOpenMore: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val radii = LocalVibraRadii.current
@@ -618,14 +646,16 @@ private fun PinnedShelfTile(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PinnedInlineIconChip(
-                        icon = VibraIcons.MenuDots,
-                        contentDescription = moreCd,
-                        onClick = {
-                            haptics.tick()
-                            onOpenMore()
-                        },
-                    )
+                    if (onOpenMore != null) {
+                        PinnedInlineIconChip(
+                            icon = VibraIcons.MenuDots,
+                            contentDescription = moreCd,
+                            onClick = {
+                                haptics.tick()
+                                onOpenMore()
+                            },
+                        )
+                    }
                     PinnedInlineIconChip(
                         icon = VibraIcons.Close,
                         contentDescription = unpinCd,
@@ -1127,7 +1157,6 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
     navController: NavController,
     actions: VibraItemActions,
     onCreatePlaylist: () -> Unit,
-    onLongPressItem: (ShelfTarget) -> Unit,
 ) {
     // Section B Header with compact dark-glass Create (+) shortcut that hands off smoothly
     // to the TopBar `Edit -> Create` morph (`headerSwapProgress: 0f -> 1f`).
@@ -1271,7 +1300,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
 
@@ -1296,7 +1325,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
 
@@ -1321,7 +1350,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
 
@@ -1383,7 +1412,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
         }
@@ -1409,7 +1438,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
         }
@@ -1435,7 +1464,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                     itemPlacementSpec = itemPlacementSpec,
                     itemFadeSpec = itemFadeSpec,
                     navController = navController,
-                    onLongPress = onLongPressItem,
+                    actions = actions,
                 )
             }
         }
@@ -1525,7 +1554,7 @@ private fun LazyGridScope.profilePlaylistRows(
     itemPlacementSpec: FiniteAnimationSpec<IntOffset>,
     itemFadeSpec: FiniteAnimationSpec<Float>,
     navController: NavController,
-    onLongPress: (ShelfTarget) -> Unit,
+    actions: VibraItemActions,
 ) {
     val count = playlists.size
     itemsIndexed(
@@ -1566,18 +1595,7 @@ private fun LazyGridScope.profilePlaylistRows(
                     enabled = enabled,
                     expansionShape = groupedGlassRowShape(pos, radii.glassCard),
                     onClick = { navController.navigate("local_playlist/${playlist.id}") },
-                    onLongClick = {
-                        onLongPress(
-                            ShelfTarget(
-                                kind = PinnedItemKind.Playlist,
-                                id = playlist.id,
-                                title = playlist.playlist.name,
-                                subtitle = subtitleText,
-                                artworkUrl = playlist.thumbnails.firstOrNull(),
-                                localItem = playlist,
-                            ),
-                        )
-                    },
+                    onLongClick = { actions.showMenu(playlist) },
                 ),
             modifier =
                 Modifier
@@ -1602,7 +1620,7 @@ private fun LazyGridScope.profileAlbumRows(
     itemPlacementSpec: FiniteAnimationSpec<IntOffset>,
     itemFadeSpec: FiniteAnimationSpec<Float>,
     navController: NavController,
-    onLongPress: (ShelfTarget) -> Unit,
+    actions: VibraItemActions,
 ) {
     val count = albums.size
     itemsIndexed(
@@ -1643,18 +1661,7 @@ private fun LazyGridScope.profileAlbumRows(
                     enabled = enabled,
                     expansionShape = groupedGlassRowShape(pos, radii.glassCard),
                     onClick = { navController.navigate("album/${album.id}") },
-                    onLongClick = {
-                        onLongPress(
-                            ShelfTarget(
-                                kind = PinnedItemKind.Album,
-                                id = album.id,
-                                title = album.album.title,
-                                subtitle = artistsText,
-                                artworkUrl = album.album.thumbnailUrl,
-                                localItem = album,
-                            ),
-                        )
-                    },
+                    onLongClick = { actions.showMenu(album) },
                 ),
             modifier =
                 Modifier
@@ -1679,7 +1686,7 @@ private fun LazyGridScope.profileArtistRows(
     itemPlacementSpec: FiniteAnimationSpec<IntOffset>,
     itemFadeSpec: FiniteAnimationSpec<Float>,
     navController: NavController,
-    onLongPress: (ShelfTarget) -> Unit,
+    actions: VibraItemActions,
 ) {
     val count = artists.size
     itemsIndexed(
@@ -1725,18 +1732,7 @@ private fun LazyGridScope.profileArtistRows(
                     enabled = enabled,
                     expansionShape = groupedGlassRowShape(pos, radii.glassCard),
                     onClick = { navController.navigate("artist/${artist.id}") },
-                    onLongClick = {
-                        onLongPress(
-                            ShelfTarget(
-                                kind = PinnedItemKind.Artist,
-                                id = artist.id,
-                                title = artist.artist.name,
-                                subtitle = artistSubtitle,
-                                artworkUrl = artist.artist.thumbnailUrl,
-                                localItem = artist,
-                            ),
-                        )
-                    },
+                    onLongClick = { actions.showMenu(artist) },
                 ),
             modifier =
                 Modifier
@@ -1944,169 +1940,6 @@ private fun LazyGridScope.profileFilterEmptyCard(
                     null
                 },
         )
-    }
-}
-
-/**
- * Long-press context sheet for both Pinned Shelf tiles and Section B library items.
- * Handles tile size (`Compact 1×1` / `Large 2×1`), deterministic reordering (`Move earlier` / `Move later`),
- * `Pin` / `Unpin`, and hand-off to standard media actions without modifying shared engine menus.
- */
-@Composable
-internal fun ProfileShelfContextModal(
-    target: ShelfTarget,
-    shelf: PinnedShelfController,
-    actions: VibraItemActions,
-    onDismiss: () -> Unit,
-) {
-    val modalHost = LocalVibraModalHost.current ?: return
-    val currentEntry = shelf.entryFor(target.kind, target.id)
-    val currentIndex = shelf.indexOf(target.kind, target.id)
-    val totalPinned = shelf.entries.size
-
-    val modalEntry =
-        VibraModalEntry(
-            id = "profile_shelf_context",
-            alignment = Alignment.BottomCenter,
-            onDismiss = onDismiss,
-            content = {
-                val artworkShape =
-                    if (target.kind == PinnedItemKind.Artist) CircleShape else VibraDialogTokens.BadgeShape
-                VibraDialogSheet {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
-                    ) {
-                        VibraDialogMediaHeader(
-                            title = target.title,
-                            subtitle = target.subtitle.ifBlank { target.kind.displayLabel() },
-                            artworkUrl = target.artworkUrl,
-                            artworkShape = artworkShape,
-                        )
-
-                        if (currentEntry != null) {
-                            // Format selector: Compact (1x1) vs Large (2x1)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
-                            ) {
-                                VibraDialogQuickActionTile(
-                                    label = stringResource(R.string.vibra_profile_tile_compact),
-                                    icon = { TileFormatGlyph(wide = false) },
-                                    selected = currentEntry.size == PinnedTileSize.Compact,
-                                    onClick = {
-                                        shelf.setSize(target.kind, target.id, PinnedTileSize.Compact)
-                                        onDismiss()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                VibraDialogQuickActionTile(
-                                    label = stringResource(R.string.vibra_profile_tile_wide),
-                                    icon = { TileFormatGlyph(wide = true) },
-                                    selected = currentEntry.size == PinnedTileSize.Wide,
-                                    onClick = {
-                                        shelf.setSize(target.kind, target.id, PinnedTileSize.Wide)
-                                        onDismiss()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-
-                            // Reorder, Unpin, and standard More Options
-                            VibraDialogSection(contentPadding = PaddingValues(vertical = 4.dp)) {
-                                VibraDialogOptionRow(
-                                    title = stringResource(R.string.vibra_profile_move_earlier),
-                                    iconRes = VibraIcons.Back,
-                                    enabled = currentIndex > 0,
-                                    onClick = { shelf.moveEarlier(target.kind, target.id) },
-                                )
-                                VibraDialogDivider(startIndent = 44.dp)
-                                VibraDialogOptionRow(
-                                    title = stringResource(R.string.vibra_profile_move_later),
-                                    iconRes = VibraIcons.ChevronRight,
-                                    enabled = currentIndex in 0 until (totalPinned - 1),
-                                    onClick = { shelf.moveLater(target.kind, target.id) },
-                                )
-                                VibraDialogDivider(startIndent = 44.dp)
-                                VibraDialogOptionRow(
-                                    title = stringResource(R.string.vibra_profile_unpin_from_shelf),
-                                    iconRes = VibraIcons.CloseCircle,
-                                    destructive = true,
-                                    onClick = {
-                                        shelf.unpin(target.kind, target.id)
-                                        onDismiss()
-                                    },
-                                )
-                                if (target.localItem != null) {
-                                    VibraDialogDivider(startIndent = 44.dp)
-                                    VibraDialogOptionRow(
-                                        title = stringResource(R.string.vibra_more_actions),
-                                        iconRes = VibraIcons.MenuDots,
-                                        onClick = {
-                                            onDismiss()
-                                            actions.showMenu(target.localItem)
-                                        },
-                                    )
-                                }
-                            }
-                        } else {
-                            // Quick actions for unpinned library items
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(VibraDialogTokens.SectionGap),
-                            ) {
-                                VibraDialogQuickActionTile(
-                                    label = stringResource(R.string.vibra_profile_pin_to_shelf),
-                                    iconRes = VibraIcons.Pin,
-                                    onClick = {
-                                        shelf.pin(target.kind, target.id, PinnedTileSize.Compact)
-                                        onDismiss()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (target.localItem != null) {
-                                    VibraDialogQuickActionTile(
-                                        label = stringResource(R.string.play),
-                                        iconRes = VibraIcons.Play,
-                                        onClick = {
-                                            onDismiss()
-                                            actions.play(target.localItem)
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-
-                            VibraDialogSection(contentPadding = PaddingValues(vertical = 4.dp)) {
-                                VibraDialogOptionRow(
-                                    title = "${stringResource(R.string.vibra_profile_pin_to_shelf)} · ${stringResource(R.string.vibra_profile_tile_wide)}",
-                                    leading = { TileFormatGlyph(wide = true) },
-                                    onClick = {
-                                        shelf.pin(target.kind, target.id, PinnedTileSize.Wide)
-                                        onDismiss()
-                                    },
-                                )
-                                if (target.localItem != null) {
-                                    VibraDialogDivider(startIndent = 44.dp)
-                                    VibraDialogOptionRow(
-                                        title = stringResource(R.string.vibra_more_actions),
-                                        iconRes = VibraIcons.MenuDots,
-                                        onClick = {
-                                            onDismiss()
-                                            actions.showMenu(target.localItem)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        )
-
-    SideEffect { modalHost.show(modalEntry) }
-    DisposableEffect(modalHost) {
-        onDispose { modalHost.dismiss("profile_shelf_context") }
     }
 }
 

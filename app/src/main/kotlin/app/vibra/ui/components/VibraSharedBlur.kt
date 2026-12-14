@@ -481,22 +481,40 @@ class VibraSharedBlurLayer(
             slot.quantizedSmallRadius != smallRadius ||
             !renderNodeHasDisplayList(slot.cachedTextureNode)
         ) {
-            val downscaledSrc =
-                getOrBakeDownscaledSource(
-                    src = src,
+            val dsKey = ((k.toLong() and 0xFL) shl 32) or (bgArgb.toLong() and 0xFFFFFFFFL)
+            val existingDownSrc = downscaledSources[dsKey]
+            val useSharedDownSrc =
+                slots.size > 1 ||
+                    (existingDownSrc != null && existingDownSrc.builtGeneration == currentGen)
+            if (useSharedDownSrc) {
+                val downscaledSrc =
+                    getOrBakeDownscaledSource(
+                        src = src,
+                        smallW = smallW,
+                        smallH = smallH,
+                        downscale = k,
+                        regionTopPx = regionTopPx,
+                        bgArgb = bgArgb,
+                    )
+                bakeSharedBlurSlot(
+                    slot = slot,
+                    downscaledSourceNode = downscaledSrc,
+                    smallW = smallW,
+                    smallH = smallH,
+                    smallRadius = smallRadius,
+                )
+            } else {
+                bakeSharedBlurSlotDirect(
+                    slot = slot,
+                    sourceNode = src,
                     smallW = smallW,
                     smallH = smallH,
                     downscale = k,
                     regionTopPx = regionTopPx,
                     bgArgb = bgArgb,
+                    smallRadius = smallRadius,
                 )
-            bakeSharedBlurSlot(
-                slot = slot,
-                downscaledSourceNode = downscaledSrc,
-                smallW = smallW,
-                smallH = smallH,
-                smallRadius = smallRadius,
-            )
+            }
             slot.builtGeneration = currentGen
             slot.width = smallW
             slot.height = smallH
@@ -614,7 +632,7 @@ fun Modifier.vibraSharedBlurSource(
         // redraws (e.g. scrolling Layer 1 inside screenChromeBlur) replay this layer's cached
         // display list WITHOUT re-invoking drawWithContent or bumping generation (zero feedback loop!).
         this
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 layer.updateHostCoordinates(coords)
             }
             .graphicsLayer { }
@@ -689,7 +707,7 @@ fun Modifier.vibraSharedBlurSample(
         val coordsHolder = remember { CoordinatesHolder() }
         val selfWindowPos = remember { mutableStateOf(Offset.Unspecified) }
         this
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 coordsHolder.coordinates = coords
                 val pos = if (coords.isAttached) coords.positionInWindow() else Offset.Unspecified
                 if (selfWindowPos.value != pos) selfWindowPos.value = pos
@@ -1097,6 +1115,54 @@ private fun bakeSharedBlurSlot(
     val innerCanvas = inner.beginRecording()
     try {
         innerCanvas.drawRenderNode(downscaledSourceNode as RenderNode)
+    } finally {
+        inner.endRecording()
+    }
+
+    val cached = slot.cachedTextureNode as RenderNode
+    cached.setPosition(0, 0, smallW, smallH)
+    cached.setClipToBounds(true)
+    cached.setUseCompositingLayer(true, BilinearLayerPaint)
+
+    val cacheCanvas = cached.beginRecording()
+    try {
+        cacheCanvas.drawRenderNode(inner)
+    } finally {
+        cached.endRecording()
+    }
+}
+
+/**
+ * Single-hop bake: scales [sourceNode] directly inside [SharedBlurSlot.innerBlurNode] without an
+ * intermediate `DownSrc` compositing FBO when no sibling consumer shares the unblurred downscale.
+ */
+@RequiresApi(Build.VERSION_CODES.S)
+private fun bakeSharedBlurSlotDirect(
+    slot: SharedBlurSlot,
+    sourceNode: Any,
+    smallW: Int,
+    smallH: Int,
+    downscale: Int,
+    regionTopPx: Int,
+    bgArgb: Int,
+    smallRadius: Float,
+) {
+    val inner = slot.innerBlurNode as RenderNode
+    inner.setPosition(0, 0, smallW, smallH)
+    inner.setClipToBounds(true)
+    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius))
+
+    val innerCanvas = inner.beginRecording()
+    try {
+        if ((bgArgb ushr 24) != 0) {
+            innerCanvas.drawColor(bgArgb)
+        }
+        val inv = 1f / downscale.toFloat()
+        innerCanvas.scale(inv, inv)
+        if (regionTopPx != 0) {
+            innerCanvas.translate(0f, -regionTopPx.toFloat())
+        }
+        innerCanvas.drawRenderNode(sourceNode as RenderNode)
     } finally {
         inner.endRecording()
     }

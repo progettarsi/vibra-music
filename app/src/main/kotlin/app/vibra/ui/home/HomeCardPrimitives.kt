@@ -199,8 +199,9 @@ internal fun HomeCoverTile(
                     onLongClick = onLongClick,
                 ).graphicsLayer {
                     alpha = offlineAlpha
-                }.clip(shape)
-                .background(HomeCoverTileFallbackFill, shape),
+                    clip = true
+                    this.shape = shape
+                }.background(HomeCoverTileFallbackFill, shape),
     ) {
         val (enrichKey, enrichAlias) = remember(card.id, card.target, card.title, card.subtitle) { card.enrichmentLookupKeys() }
         val resolvedArtworkUrl =

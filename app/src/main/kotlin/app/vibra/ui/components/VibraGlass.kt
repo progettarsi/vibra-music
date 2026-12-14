@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1031,7 +1032,9 @@ private class GroupedGlassClipNode(
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
             if (itemShape === RectangleShape) {
-                placeable.placeWithLayer(0, 0) { clip = true }
+                // Middle rows clip cheaply on the canvas in GroupedGlassDrawNode, avoiding a
+                // dedicated hardware RenderNode per scrolling row.
+                placeable.place(0, 0)
             } else {
                 placeable.placeWithLayer(0, 0) {
                     clip = true
@@ -1173,7 +1176,11 @@ private class GroupedGlassDrawNode(
         val strokePx = 1.dp.toPx()
 
         if (backingActive) {
-            drawContent()
+            if (position == GroupedItemPosition.Middle) {
+                clipRect { this@draw.drawContent() }
+            } else {
+                drawContent()
+            }
             if (showTopHairline && hairlineColor.alpha > 0f) {
                 val inset = 16.dp.toPx()
                 drawLine(
@@ -1189,7 +1196,11 @@ private class GroupedGlassDrawNode(
         if (resolvedFill.alpha > 0f) {
             drawRect(color = resolvedFill)
         }
-        drawContent()
+        if (position == GroupedItemPosition.Middle) {
+            clipRect { this@draw.drawContent() }
+        } else {
+            drawContent()
+        }
         if (showTopHairline && hairlineColor.alpha > 0f) {
             val inset = 16.dp.toPx()
             drawLine(

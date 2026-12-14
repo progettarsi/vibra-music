@@ -209,7 +209,9 @@ internal fun computeSingleBandGraduatedPlan(
 ): List<GraduatedBlurBandSpec> {
     if (edgeHeightPx <= 0 || maxRadiusPx <= 0.5f) return emptyList()
     val hF = edgeHeightPx.toFloat()
-    val downscale = 2
+    // 1/4 linear (1/16th pixels) is Nyquist-lossless for >= 24 px edge blur radii and reuses
+    // VibraSharedBlurLayer's k=4 downscaled texture (4x fewer AGSL fragments & 0 extra replay).
+    val downscale = if (maxRadiusPx >= 24f) 4 else 2
     val bandMaxSigmaFull = maxRadiusPx
     val padPx = ceil(2.2f * bandMaxSigmaFull).toInt().coerceAtLeast(downscale * 2)
     val captureStartPx: Int
@@ -341,7 +343,10 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
                 if (w <= 0 || h <= 0) return@drawBehind
 
                 val maxRadiusPx = maxBlurRadius.toPx()
-                val useSingleBand = fadeOuterEdge || backgroundColor.alpha < 0.99f
+                // Single-band k=4 graduated blur is Nyquist-lossless for >= 24 px radii (e.g. 15 dp
+                // on xxhdpi/xxxhdpi devices), reuses VibraSharedBlurLayer's k=4 downscaled texture
+                // with 0 extra full-source replays, and cuts per-frame edge OpsTasks by half.
+                val useSingleBand = fadeOuterEdge || backgroundColor.alpha < 0.99f || maxRadiusPx >= 24f
                 val plan =
                     if (useSingleBand) {
                         computeSingleBandGraduatedPlan(edge = edge, edgeHeightPx = h, maxRadiusPx = maxRadiusPx)
@@ -352,8 +357,13 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
 
                 val rel = host.localPositionOf(self, Offset.Zero)
                 val bgArgb = backgroundColor.toArgb()
+                val needsDownscaled4x = plan.any { it.downscale == 4 }
                 val downscaled4x =
-                    if (useSingleBand) null else layer.getOrBakeDownscaledSourceTexture(downscale = 4, backgroundColor = backgroundColor)
+                    if (needsDownscaled4x) {
+                        layer.getOrBakeDownscaledSourceTexture(downscale = 4, backgroundColor = backgroundColor)
+                    } else {
+                        null
+                    }
 
                 for (i in plan.indices) {
                     val band = plan[i]
@@ -563,8 +573,11 @@ private fun buildGraduatedBandEffect(
     fadeOuterEdge: Boolean = false,
 ): AndroidRenderEffect {
     val maxSigmaScaled = maxRadiusPx / band.downscale.toFloat()
-    val quantizedPre = VibraNativeBlurCache.quantizePx(band.preSigmaScaledPx)
-    val preEffect = VibraNativeBlurCache.get(quantizedPre)
+    // Skip the extra 2-pass hardware Gaussian pre-blur when residual sigma fits cleanly inside the
+    // 9-tap separable AGSL kernel (preSigmaScaledPx <= 2.2f, e.g. Band 0 of 2-band top fade),
+    // saving 2 offscreen FBO passes per frame with identical visual softness.
+    val quantizedPre = if (band.preSigmaScaledPx > 2.2f) VibraNativeBlurCache.quantizePx(band.preSigmaScaledPx) else 0f
+    val preEffect = if (quantizedPre > 0f) VibraNativeBlurCache.get(quantizedPre) else null
     val effectivePre = if (preEffect != null) quantizedPre else 0f
     val preSigmaSq = effectivePre * effectivePre
 

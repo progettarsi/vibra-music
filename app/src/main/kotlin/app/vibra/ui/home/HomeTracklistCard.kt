@@ -144,8 +144,13 @@ private fun HomeTrackRow(
                     onLongClick = {
                         onLongClick()
                     },
-                ).graphicsLayer { alpha = offlineAlpha }
-                .background(if (pressed) colors.tappedSurface else Color.Transparent, rowPressShape)
+                ).then(
+                    if (offlineAlpha < 0.999f) {
+                        Modifier.graphicsLayer { alpha = offlineAlpha }
+                    } else {
+                        Modifier
+                    },
+                ).background(if (pressed) colors.tappedSurface else Color.Transparent, rowPressShape)
                 .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

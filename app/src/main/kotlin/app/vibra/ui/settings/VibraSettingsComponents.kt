@@ -955,12 +955,12 @@ fun VibraSettingsDestructiveRow(
 }
 
 /**
- * Material 3 Expressive + Noir Glass pill switch (52×32 dp, r=16 dp):
- * - Track: smoked glass (`surface` + specular top sheen + `1 dp` glass rim) when OFF,
- *   luminous frosted white (`accent` 90% + crisp glass rim) when ON.
+ * Material 3 Expressive + Vibra Noir Glass pill switch (52×32 dp, r=16 dp):
+ * - Track: unified Vibra glass (`surface` / `tappedSurface` + `1 dp` `surfaceStroke` per DESIGN.md §7)
+ *   when OFF, luminous white (`accent` 90%) when ON — no specular gradient.
  * - Thumb: Material 3 Expressive morphing circle (`16 dp` OFF -> `24 dp` ON) that stretches
  *   horizontally into a tactile pill on press and reveals a crisp rounded checkmark when ON.
- * - 100% GPU `drawWithCache` + cached [Path] & [Brush] with spring-driven progress
+ * - 100% GPU `drawWithCache` + cached [Path] & [Stroke] with spring-driven progress
  *   (zero per-frame allocations, zero recompositions during animation).
  */
 @Composable
@@ -1003,22 +1003,13 @@ fun VibraSettingsSwitch(
                 ).drawWithCache {
                     val radius = size.height / 2f
                     val rimStrokePx = 1.dp.toPx()
-                    val thumbRimPx = 0.75.dp.toPx()
                     val trackInset = 4.dp.toPx()
                     val offTrackColor = colors.surface
+                    val offPressedTrackColor = colors.tappedSurface
                     val onTrackColor = colors.accent.copy(alpha = 0.90f)
-                    val offThumbColor = colors.accent.copy(alpha = 0.78f)
+                    val offThumbColor = colors.muted
                     val onThumbColor = colors.onAccent
-                    val offRimColor = colors.accent.copy(alpha = 0.24f)
-                    val onRimColor = colors.accent.copy(alpha = 0.38f)
-                    val glassSheenBrush =
-                        Brush.verticalGradient(
-                            0.00f to colors.accent.copy(alpha = 0.14f),
-                            0.45f to colors.accent.copy(alpha = 0.03f),
-                            1.00f to Color.Transparent,
-                            startY = 0f,
-                            endY = size.height,
-                        )
+                    val offStrokeColor = colors.surfaceStroke
                     val checkStroke =
                         Stroke(
                             width = 1.9.dp.toPx(),
@@ -1026,38 +1017,32 @@ fun VibraSettingsSwitch(
                             join = StrokeJoin.Round,
                         )
                     val rimStroke = Stroke(width = rimStrokePx)
-                    val thumbRimStroke = Stroke(width = thumbRimPx)
 
                     onDrawBehind {
                         val p = progressState.value.coerceIn(0f, 1f)
                         val pressP = pressState.value.coerceIn(0f, 1f)
 
-                        // 1. Glass track fill
-                        val trackColor = lerpColor(offTrackColor, onTrackColor, p)
+                        // 1. Unified Vibra glass track fill (no gradient)
+                        val currentOffTrack = lerpColor(offTrackColor, offPressedTrackColor, pressP)
+                        val trackColor = lerpColor(currentOffTrack, onTrackColor, p)
                         drawRoundRect(
                             color = trackColor,
                             size = size,
                             cornerRadius = CornerRadius(radius, radius),
                         )
 
-                        // 2. Subtle top specular glass sheen
-                        drawRoundRect(
-                            brush = glassSheenBrush,
-                            size = size,
-                            cornerRadius = CornerRadius(radius, radius),
-                        )
+                        // 2. Unified 1 dp Vibra glass border (surfaceStroke when OFF, fades out when ON)
+                        if (p < 0.999f) {
+                            drawRoundRect(
+                                color = offStrokeColor.copy(alpha = offStrokeColor.alpha * (1f - p)),
+                                topLeft = Offset(rimStrokePx / 2f, rimStrokePx / 2f),
+                                size = Size(size.width - rimStrokePx, size.height - rimStrokePx),
+                                cornerRadius = CornerRadius(radius - rimStrokePx / 2f, radius - rimStrokePx / 2f),
+                                style = rimStroke,
+                            )
+                        }
 
-                        // 3. Glass rim stroke
-                        val rimColor = lerpColor(offRimColor, onRimColor, p)
-                        drawRoundRect(
-                            color = rimColor,
-                            topLeft = Offset(rimStrokePx / 2f, rimStrokePx / 2f),
-                            size = Size(size.width - rimStrokePx, size.height - rimStrokePx),
-                            cornerRadius = CornerRadius(radius - rimStrokePx / 2f, radius - rimStrokePx / 2f),
-                            style = rimStroke,
-                        )
-
-                        // 4. Material 3 Expressive morphing thumb (16 dp OFF -> 24 dp ON + press stretch)
+                        // 3. Material 3 Expressive morphing thumb (16 dp OFF -> 24 dp ON + press stretch)
                         val baseDiameter = lerpFloat(16.dp.toPx(), 24.dp.toPx(), p)
                         val thumbHeight = (baseDiameter + 1.5.dp.toPx() * pressP).coerceAtMost(size.height - trackInset * 2f)
                         val thumbWidth = (thumbHeight + 4.dp.toPx() * pressP).coerceAtMost(size.width * 0.56f)
@@ -1078,16 +1063,7 @@ fun VibraSettingsSwitch(
                             cornerRadius = thumbCorner,
                         )
 
-                        // Delicate glass specular rim around the thumb
-                        drawRoundRect(
-                            color = colors.accent.copy(alpha = lerpFloat(0.28f, 0.16f, p)),
-                            topLeft = Offset(thumbTopLeft.x + thumbRimPx / 2f, thumbTopLeft.y + thumbRimPx / 2f),
-                            size = Size(thumbWidth - thumbRimPx, thumbHeight - thumbRimPx),
-                            cornerRadius = CornerRadius(thumbHeight / 2f - thumbRimPx / 2f, thumbHeight / 2f - thumbRimPx / 2f),
-                            style = thumbRimStroke,
-                        )
-
-                        // 5. Expressive checkmark inside ON thumb
+                        // 4. Expressive checkmark inside ON thumb
                         val checkP = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
                         if (checkP > 0.01f) {
                             val checkScale = 0.72f + 0.28f * checkP

@@ -970,7 +970,12 @@ fun VibraPlayerSheet(
                             .vibraSharedBlurSource(
                                 layer = playerSharedBlur,
                                 enabled = { sheet.isOpenOrOpening && playerChromeBlurEnabled },
-                                frozen = { sheet.progress < 0.995f || sheet.isDragging || coverSwipe.offsetPx != 0f },
+                                frozen = {
+                                    sheet.progress < 0.995f ||
+                                        sheet.isDragging ||
+                                        coverSwipe.offsetPx != 0f ||
+                                        (queueSheet.progress >= 0.995f && !queueSheet.isDragging)
+                                },
                             ),
                 ) {
                 // Full-bleed closing backdrop spanning 100% of the unified PlayerContainerShape width
