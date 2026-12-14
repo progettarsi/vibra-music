@@ -103,6 +103,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.ui.components.ArtworkAccent
+import app.vibra.ui.components.MarqueeScroll
+import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.SleepTimerPanelState
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
@@ -292,6 +294,7 @@ internal fun PlayerUnifiedTopBar(
     trackArtworkUrl: String?,
     onLeftClick: () -> Unit,
     onMoreClick: () -> Unit,
+    titleScroll: MarqueeScroll? = null,
     moreButtonModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
@@ -350,25 +353,26 @@ internal fun PlayerUnifiedTopBar(
                                 modifier = Modifier.size(28.dp),
                             )
                         }
-                        Text(
+                        VibraMarquee(
                             text = trackTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            scroll = titleScroll,
+                            follow = titleScroll != null,
+                            driveWhenIdle = true,
+                            paused = { lyricsProgress() < 0.05f },
                             modifier = Modifier.semantics { heading() },
                         )
                     }
                 }
                 if (showQueueCenter) {
-                    Text(
+                    VibraMarquee(
                         text = stringResource(R.string.vibra_queue_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        paused = { queueProgress() < 0.05f },
                         modifier =
                             Modifier
                                 .graphicsLayer {
@@ -523,6 +527,7 @@ internal fun PlayerSubScreenTopBar(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
     artworkUrl: String? = null,
+    titleScroll: MarqueeScroll? = null,
     moreContentDescription: String = stringResource(R.string.vibra_more),
 ) {
     val haptics = rememberVibraHaptics()
@@ -594,13 +599,14 @@ internal fun PlayerSubScreenTopBar(
                         modifier = Modifier.size(28.dp),
                     )
                 }
-                Text(
+                VibraMarquee(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    scroll = titleScroll,
+                    follow = titleScroll != null,
+                    driveWhenIdle = true,
                     modifier = Modifier.semantics { heading() },
                 )
             }

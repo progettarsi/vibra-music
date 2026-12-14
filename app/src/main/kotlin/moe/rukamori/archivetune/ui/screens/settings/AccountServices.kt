@@ -118,7 +118,7 @@ fun AccountServices(
                 item {
                     PreferenceEntry(
                         title = { Text(stringResource(R.string.lastfm_integration)) },
-                        icon = { Icon(painterResource(R.drawable.token), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_key), null) },
                         onClick = {
                             navController.navigate("settings/lastfm")
                         },
@@ -129,7 +129,7 @@ fun AccountServices(
                     SwitchPreference(
                         title = { Text(stringResource(R.string.listenbrainz_scrobbling)) },
                         description = stringResource(R.string.listenbrainz_scrobbling_description),
-                        icon = { Icon(painterResource(R.drawable.token), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_key), null) },
                         checked = listenBrainzEnabled,
                         onCheckedChange = onListenBrainzEnabledChange,
                     )
@@ -148,7 +148,7 @@ fun AccountServices(
                                 },
                             )
                         },
-                        icon = { Icon(painterResource(R.drawable.token), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_key), null) },
                         onClick = { showListenBrainzTokenEditor.value = true },
                     )
                 }
@@ -271,7 +271,7 @@ internal fun PreferenceGroupScope.spotifyAccountPreferences(
     item {
         PreferenceEntry(
             title = { Text(stringResource(R.string.action_logout)) },
-            icon = { Icon(painterResource(R.drawable.logout), null) },
+            icon = { Icon(painterResource(R.drawable.ic_solar_logout), null) },
             onClick = onLogoutClick,
             isEnabled = !state.isLoading,
         )

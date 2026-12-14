@@ -99,7 +99,7 @@ fun ArtistSeparatorsDialog(
         ) {
             VibraDialogHeader(
                 title = stringResource(R.string.artist_separators),
-                iconRes = R.drawable.artist,
+                iconRes = R.drawable.ic_solar_user,
             )
 
             // Removable separator chips + inline symbol input
@@ -139,7 +139,7 @@ fun ArtistSeparatorsDialog(
                             height = 48.dp,
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.add),
+                                painter = painterResource(R.drawable.ic_solar_add),
                                 contentDescription = stringResource(R.string.add_symbol),
                                 modifier = Modifier.size(18.dp),
                             )
@@ -209,7 +209,7 @@ private fun SeparatorChip(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.close),
+                painter = painterResource(R.drawable.ic_solar_close),
                 contentDescription = null,
                 tint = VibraNoir.Muted,
                 modifier = Modifier.size(13.dp),

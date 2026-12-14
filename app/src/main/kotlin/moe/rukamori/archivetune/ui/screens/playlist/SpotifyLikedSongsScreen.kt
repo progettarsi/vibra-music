@@ -113,7 +113,7 @@ private fun SpotifyLikedSongsContent(
         onBack = onNavigateUp,
         onBackLongClick = onNavigateHome,
         subtitle = subtitle,
-        fallbackIcon = R.drawable.favorite,
+        fallbackIcon = R.drawable.ic_solar_heart_bold,
         onPlay = if (canPlay) ({ onPlayAll(false) }) else null,
         onShuffle = if (canPlay) ({ onPlayAll(true) }) else null,
         isLoading = isLoading,
@@ -131,7 +131,7 @@ private fun SpotifyLikedSongsContent(
             SpotifyLikedSongsScreenState.Empty -> {
                 item(key = "empty", contentType = "empty") {
                     EmptyPlaceholder(
-                        icon = R.drawable.music_note,
+                        icon = R.drawable.ic_solar_music_note,
                         text = stringResource(R.string.spotify_no_tracks),
                     )
                 }

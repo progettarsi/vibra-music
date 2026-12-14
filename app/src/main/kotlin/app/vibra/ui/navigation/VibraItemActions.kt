@@ -5,6 +5,7 @@
 
 package app.vibra.ui.navigation
 
+import app.vibra.ui.theme.VibraIcons
 import moe.rukamori.archivetune.utils.isLocalMediaId
 
 import app.vibra.playback.lazyMediaItems
@@ -509,7 +510,7 @@ fun rememberVibraItemActions(
             showOfflineUnavailableToast = {
                 toastHost?.show(
                     text = unavailableOfflineMsg,
-                    iconRes = moe.rukamori.archivetune.R.drawable.offline,
+                    iconRes = VibraIcons.Offline,
                 )
             },
         )

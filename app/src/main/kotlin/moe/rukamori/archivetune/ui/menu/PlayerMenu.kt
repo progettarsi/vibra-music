@@ -201,7 +201,7 @@ fun PlayerMenu(
                 contentAlignment = Alignment.Center,
               ) {
                 Icon(
-                  painter = painterResource(R.drawable.music_note),
+                  painter = painterResource(R.drawable.ic_solar_music_note),
                   contentDescription = null,
                   tint = MaterialTheme.colorScheme.onSurfaceVariant,
                   modifier = Modifier.size(18.dp),
@@ -396,7 +396,7 @@ fun PlayerMenu(
                 },
                 leadingContent = {
                   Icon(
-                    painter = painterResource(R.drawable.offline),
+                    painter = painterResource(R.drawable.ic_solar_offline),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                   )
@@ -436,7 +436,7 @@ fun PlayerMenu(
               MediaMenuRow(
                 headlineContent = { Text(text = stringResource(R.string.action_download)) },
                 leadingContent = {
-                  Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+                  Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
                 },
                 modifier =
                   Modifier.clickable { startSongDownload(context, database, mediaMetadata) },
@@ -451,7 +451,7 @@ fun PlayerMenu(
             MediaMenuRow(
               headlineContent = { Text(text = stringResource(R.string.play_next)) },
               leadingContent = {
-                Icon(painter = painterResource(R.drawable.playlist_play), contentDescription = null)
+                Icon(painter = painterResource(R.drawable.ic_solar_playlist_play), contentDescription = null)
               },
               modifier =
                 Modifier.clickable {
@@ -472,7 +472,7 @@ fun PlayerMenu(
               },
               leadingContent = {
                 Icon(
-                  painter = painterResource(R.drawable.delete),
+                  painter = painterResource(R.drawable.ic_solar_trash),
                   contentDescription = null,
                   tint = MaterialTheme.colorScheme.error,
                 )
@@ -489,7 +489,7 @@ fun PlayerMenu(
           MediaMenuRow(
             headlineContent = { Text(text = stringResource(R.string.details)) },
             leadingContent = {
-              Icon(painter = painterResource(R.drawable.info), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_info_circle), contentDescription = null)
             },
             modifier =
               Modifier.clickable {
@@ -504,7 +504,7 @@ fun PlayerMenu(
             MediaMenuRow(
               headlineContent = { Text(text = stringResource(R.string.equalizer)) },
               leadingContent = {
-                Icon(painter = painterResource(R.drawable.equalizer), contentDescription = null)
+                Icon(painter = painterResource(R.drawable.ic_solar_soundwave), contentDescription = null)
               },
               modifier = Modifier.clickable { showEqualizerDialog = true },
               colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -513,7 +513,7 @@ fun PlayerMenu(
             MediaMenuRow(
               headlineContent = { Text(text = stringResource(R.string.vibra_menu_tempo_pitch)) },
               leadingContent = {
-                Icon(painter = painterResource(R.drawable.speed), contentDescription = null)
+                Icon(painter = painterResource(R.drawable.ic_solar_speedometer), contentDescription = null)
               },
               supportingContent = {
                 val playbackParameters by playerConnection.playbackParameters.collectAsStateWithLifecycle()
@@ -534,7 +534,7 @@ fun PlayerMenu(
 
         MediaMenuRow(
           headlineContent = { Text(stringResource(R.string.share)) },
-          leadingContent = { Icon(painterResource(R.drawable.share), null) },
+          leadingContent = { Icon(painterResource(R.drawable.ic_solar_share), null) },
           modifier =
             Modifier.clickable {
               if (isLocalMedia)
@@ -607,7 +607,7 @@ fun TempoPitchDialog(onDismiss: () -> Unit) {
         stringResource(R.string.vibra_menu_tempo_pitch),
         listOfNotNull(metadata?.title, metadata?.artists?.joinToString { it.name })
           .joinToString(" · "),
-        R.drawable.speed,
+        R.drawable.ic_solar_speedometer,
       )
       MenuCard {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {

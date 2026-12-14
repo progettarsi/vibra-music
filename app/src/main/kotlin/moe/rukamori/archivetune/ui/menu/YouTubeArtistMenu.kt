@@ -60,7 +60,7 @@ fun YouTubeArtistMenu(artist: ArtistItem, onDismiss: () -> Unit) {
         NewAction(
           icon = {
             Icon(
-              painter = painterResource(R.drawable.radio),
+              painter = painterResource(R.drawable.ic_solar_radio),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -79,7 +79,7 @@ fun YouTubeArtistMenu(artist: ArtistItem, onDismiss: () -> Unit) {
         NewAction(
           icon = {
             Icon(
-              painter = painterResource(R.drawable.shuffle),
+              painter = painterResource(R.drawable.ic_solar_shuffle),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -97,7 +97,7 @@ fun YouTubeArtistMenu(artist: ArtistItem, onDismiss: () -> Unit) {
       NewAction(
         icon = {
           Icon(
-            painter = painterResource(R.drawable.share),
+            painter = painterResource(R.drawable.ic_solar_share),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -147,9 +147,9 @@ fun YouTubeArtistMenu(artist: ArtistItem, onDismiss: () -> Unit) {
             painter =
               painterResource(
                 if (libraryArtist?.artist?.bookmarkedAt != null) {
-                  R.drawable.subscribed
+                  R.drawable.ic_solar_bell_bold
                 } else {
-                  R.drawable.subscribe
+                  R.drawable.ic_solar_bell
                 }
               ),
             contentDescription = null,

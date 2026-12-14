@@ -78,7 +78,7 @@ class MusicRecognitionTileService : TileService() {
                         }
                     }
             }
-            icon = Icon.createWithResource(this@MusicRecognitionTileService, R.drawable.mic)
+            icon = Icon.createWithResource(this@MusicRecognitionTileService, R.drawable.ic_solar_microphone)
             updateTile()
         }
     }

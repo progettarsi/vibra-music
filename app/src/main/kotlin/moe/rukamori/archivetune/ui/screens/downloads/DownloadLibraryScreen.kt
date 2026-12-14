@@ -247,7 +247,7 @@ private fun DownloadLibraryScreenContent(
                                 leadingIcon = {
                                     IconButton(onClick = onCloseSearch) {
                                         Icon(
-                                            painter = painterResource(R.drawable.arrow_back),
+                                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                             contentDescription = stringResource(R.string.back_button_desc),
                                         )
                                     }
@@ -257,7 +257,7 @@ private fun DownloadLibraryScreenContent(
                                         {
                                             IconButton(onClick = onClearQuery) {
                                                 Icon(
-                                                    painter = painterResource(R.drawable.close),
+                                                    painter = painterResource(R.drawable.ic_solar_close),
                                                     contentDescription = stringResource(R.string.close),
                                                 )
                                             }
@@ -283,7 +283,7 @@ private fun DownloadLibraryScreenContent(
                                     onLongClick = onBackToMain,
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.arrow_back),
+                                        painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                         contentDescription = null,
                                     )
                                 }
@@ -296,7 +296,7 @@ private fun DownloadLibraryScreenContent(
                                 )
                                 IconButton(onClick = onActivateSearch) {
                                     Icon(
-                                        painter = painterResource(R.drawable.search),
+                                        painter = painterResource(R.drawable.ic_solar_search),
                                         contentDescription = stringResource(R.string.search),
                                     )
                                 }
@@ -325,7 +325,7 @@ private fun DownloadLibraryScreenContent(
 
             is DownloadLibraryScreenState.Error -> {
                 EmptyPlaceholder(
-                    icon = R.drawable.error,
+                    icon = R.drawable.ic_solar_danger_triangle_bold,
                     text = stringResource(state.messageRes),
                     modifier = Modifier.padding(innerPadding),
                 )
@@ -404,7 +404,7 @@ private fun DownloadSortMenu(
     Box {
         IconButton(onClick = { menuExpanded = true }) {
             Icon(
-                painter = painterResource(R.drawable.tune),
+                painter = painterResource(R.drawable.ic_solar_tuning),
                 contentDescription = stringResource(R.string.sort_by_name),
             )
         }
@@ -421,9 +421,9 @@ private fun DownloadSortMenu(
                     Icon(
                         painterResource(
                             if (sortField == DownloadLibrarySortField.NAME) {
-                                R.drawable.radio_button_checked
+                                R.drawable.ic_solar_check_circle
                             } else {
-                                R.drawable.radio_button_unchecked
+                                R.drawable.ic_solar_circle
                             },
                         ),
                         contentDescription = null,
@@ -434,15 +434,15 @@ private fun DownloadSortMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sort_by_last_updated)) },
                 leadingIcon = {
-                    Icon(painterResource(R.drawable.calendar_today), contentDescription = null)
+                    Icon(painterResource(R.drawable.ic_solar_calendar), contentDescription = null)
                 },
                 trailingIcon = {
                     Icon(
                         painterResource(
                             if (sortField == DownloadLibrarySortField.DATE_MODIFIED) {
-                                R.drawable.radio_button_checked
+                                R.drawable.ic_solar_check_circle
                             } else {
-                                R.drawable.radio_button_unchecked
+                                R.drawable.ic_solar_circle
                             },
                         ),
                         contentDescription = null,
@@ -464,7 +464,7 @@ private fun DownloadSortMenu(
                     )
                 },
                 trailingIcon = {
-                    Icon(painterResource(R.drawable.arrow_forward), contentDescription = null)
+                    Icon(painterResource(R.drawable.ic_solar_arrow_right), contentDescription = null)
                 },
                 onClick = { sortOrderMenuExpanded = true },
             )
@@ -475,14 +475,14 @@ private fun DownloadSortMenu(
         ) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sort_order_ascending)) },
-                leadingIcon = { Icon(painterResource(R.drawable.arrow_upward), contentDescription = null) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_solar_arrow_up), contentDescription = null) },
                 trailingIcon = {
                     Icon(
                         painterResource(
                             if (sortOrder == DownloadLibrarySortOrder.ASCENDING) {
-                                R.drawable.radio_button_checked
+                                R.drawable.ic_solar_check_circle
                             } else {
-                                R.drawable.radio_button_unchecked
+                                R.drawable.ic_solar_circle
                             },
                         ),
                         contentDescription = null,
@@ -496,14 +496,14 @@ private fun DownloadSortMenu(
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sort_order_descending)) },
-                leadingIcon = { Icon(painterResource(R.drawable.arrow_downward), contentDescription = null) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_solar_arrow_down), contentDescription = null) },
                 trailingIcon = {
                     Icon(
                         painterResource(
                             if (sortOrder == DownloadLibrarySortOrder.DESCENDING) {
-                                R.drawable.radio_button_checked
+                                R.drawable.ic_solar_check_circle
                             } else {
-                                R.drawable.radio_button_unchecked
+                                R.drawable.ic_solar_circle
                             },
                         ),
                         contentDescription = null,
@@ -535,9 +535,9 @@ private fun DownloadTabs(
                         painter =
                             painterResource(
                                 if (tab == DownloadLibraryTab.DOWNLOADED) {
-                                    R.drawable.offline
+                                    R.drawable.ic_solar_offline
                                 } else {
-                                    R.drawable.download
+                                    R.drawable.ic_solar_download
                                 },
                             ),
                         contentDescription = null,
@@ -624,11 +624,11 @@ private fun DownloadSections(
         EmptyPlaceholder(
             icon =
                 if (query.isNotBlank()) {
-                    R.drawable.search
+                    R.drawable.ic_solar_search
                 } else if (inProgress) {
-                    R.drawable.download
+                    R.drawable.ic_solar_download
                 } else {
-                    R.drawable.offline
+                    R.drawable.ic_solar_offline
                 },
             text =
                 stringResource(
@@ -805,7 +805,7 @@ private fun DownloadSectionHeader(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (inProgress) {
                         PrimaryFilledIconButton(
-                            icon = if (section.paused) R.drawable.play else R.drawable.pause,
+                            icon = if (section.paused) R.drawable.ic_solar_play_bold else R.drawable.ic_solar_pause_bold,
                             contentDescription =
                                 stringResource(
                                     if (section.paused) R.string.resume_download else R.string.pause_download,
@@ -814,7 +814,7 @@ private fun DownloadSectionHeader(
                         )
                     }
                     PrimaryFilledIconButton(
-                        icon = if (inProgress) R.drawable.close else R.drawable.delete,
+                        icon = if (inProgress) R.drawable.ic_solar_close else R.drawable.ic_solar_trash,
                         contentDescription =
                             stringResource(if (inProgress) android.R.string.cancel else R.string.remove_download),
                         onClick = onRemove,
@@ -918,7 +918,7 @@ private fun DownloadEntry(
                             IconButton(onClick = onExpandToggle) {
                                 Icon(
                                     painter = painterResource(
-                                        if (isExpanded) R.drawable.expand_less else R.drawable.expand_more
+                                        if (isExpanded) R.drawable.ic_solar_alt_arrow_up else R.drawable.ic_solar_alt_arrow_down
                                     ),
                                     contentDescription = null,
                                 )
@@ -938,7 +938,7 @@ private fun DownloadEntry(
                         }
                     } else {
                         PrimaryFilledIconButton(
-                            icon = if (entry.paused) R.drawable.play else R.drawable.pause,
+                            icon = if (entry.paused) R.drawable.ic_solar_play_bold else R.drawable.ic_solar_pause_bold,
                             contentDescription =
                                 stringResource(
                                     if (entry.paused) R.string.resume_download else R.string.pause_download,
@@ -947,7 +947,7 @@ private fun DownloadEntry(
                         )
                     }
                     PrimaryFilledIconButton(
-                        icon = if (inProgress) R.drawable.close else R.drawable.delete,
+                        icon = if (inProgress) R.drawable.ic_solar_close else R.drawable.ic_solar_trash,
                         contentDescription =
                             stringResource(if (inProgress) android.R.string.cancel else R.string.remove_download),
                         onClick = onRemove,
@@ -1007,7 +1007,7 @@ private fun DownloadEntry(
                                     )
                                 }
                                 PrimaryFilledIconButton(
-                                    icon = R.drawable.delete,
+                                    icon = R.drawable.ic_solar_trash,
                                     contentDescription = stringResource(R.string.remove_download),
                                     onClick = { onRemoveChild(child) },
                                 )
@@ -1061,16 +1061,16 @@ private fun DownloadMediaType.titleRes(): Int =
 
 private fun DownloadMediaType.iconRes(): Int =
     when (this) {
-        DownloadMediaType.PLAYLIST -> R.drawable.queue_music
-        DownloadMediaType.ALBUM -> R.drawable.album
-        DownloadMediaType.SONG -> R.drawable.music_note
+        DownloadMediaType.PLAYLIST -> R.drawable.ic_solar_list
+        DownloadMediaType.ALBUM -> R.drawable.ic_solar_vinyl
+        DownloadMediaType.SONG -> R.drawable.ic_solar_music_note
     }
 
 private fun DownloadEntryUiModel.placeholderIcon(): Int =
     when {
-        destinationRoute?.startsWith("album/") == true -> R.drawable.album
-        destinationRoute != null -> R.drawable.queue_music
-        else -> R.drawable.music_note
+        destinationRoute?.startsWith("album/") == true -> R.drawable.ic_solar_vinyl
+        destinationRoute != null -> R.drawable.ic_solar_list
+        else -> R.drawable.ic_solar_music_note
     }
 
 private fun DownloadLibraryScreenState.selectedTab(): DownloadLibraryTab =

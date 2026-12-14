@@ -88,7 +88,7 @@ fun NavigationTitle(
 
         if (onClick != null) {
             Icon(
-                painter = painterResource(R.drawable.arrow_forward),
+                painter = painterResource(R.drawable.ic_solar_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )

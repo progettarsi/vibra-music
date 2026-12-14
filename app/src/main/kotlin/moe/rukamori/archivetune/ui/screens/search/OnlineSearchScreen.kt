@@ -565,7 +565,7 @@ private fun RecentSearches(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.history),
+                        painter = painterResource(R.drawable.ic_solar_history),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
@@ -582,7 +582,7 @@ private fun RecentSearches(
                 }
                 IconButton(onClick = { onDelete(entry) }, modifier = Modifier.size(RecentChipHeight)) {
                     Icon(
-                        painter = painterResource(R.drawable.close),
+                        painter = painterResource(R.drawable.ic_solar_close),
                         contentDescription = stringResource(R.string.remove_from_history),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
@@ -693,7 +693,7 @@ private fun Completions(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(if (completion.fromHistory) R.drawable.history else R.drawable.search),
+                        painter = painterResource(if (completion.fromHistory) R.drawable.ic_solar_history else R.drawable.ic_solar_search),
                         contentDescription = null,
                         tint = quiet,
                         modifier = Modifier.size(20.dp),
@@ -718,7 +718,7 @@ private fun Completions(
                 }
                 IconButton(onClick = { onFill(completion.text) }) {
                     Icon(
-                        painter = painterResource(R.drawable.arrow_top_left),
+                        painter = painterResource(R.drawable.ic_solar_arrow_left_up),
                         contentDescription = stringResource(R.string.vibra_search_complete, completion.text),
                         tint = quiet,
                         modifier = Modifier.size(18.dp),
@@ -817,7 +817,7 @@ private fun BestResult(
                     if (playable) {
                         VibraPrimaryButton(
                             text = stringResource(R.string.play),
-                            icon = R.drawable.play,
+                            icon = R.drawable.ic_solar_play_bold,
                             onClick = onPlay,
                             height = BestActionHeight,
                         )
@@ -855,7 +855,7 @@ private fun NoResults(modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.search),
+                painter = painterResource(R.drawable.ic_solar_search),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp),

@@ -207,7 +207,7 @@ private fun BrowseScreenContent(
                 MediaDetailStatePanel(
                     title = stringResource(R.string.no_results_found),
                     description = stringResource(R.string.browse_empty_description),
-                    iconRes = R.drawable.music_note,
+                    iconRes = R.drawable.ic_solar_music_note,
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
@@ -216,7 +216,7 @@ private fun BrowseScreenContent(
                 MediaDetailStatePanel(
                     title = stringResource(R.string.browse_load_failed),
                     description = stringResource(state.messageResId),
-                    iconRes = R.drawable.error,
+                    iconRes = R.drawable.ic_solar_danger_triangle_bold,
                     actionLabel = stringResource(R.string.retry),
                     onAction = onRetry,
                     modifier = Modifier.align(Alignment.Center),
@@ -241,7 +241,7 @@ private fun BrowseScreenContent(
                     onLongClick = onBackToMain,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.arrow_back),
+                        painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                         contentDescription = stringResource(R.string.back_button_desc),
                     )
                 }

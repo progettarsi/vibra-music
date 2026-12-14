@@ -302,7 +302,7 @@ fun InfoLabel(text: String) =
     modifier = Modifier.padding(horizontal = 8.dp),
   ) {
     Icon(
-      painter = painterResource(id = R.drawable.info),
+      painter = painterResource(id = R.drawable.ic_solar_info_circle),
       contentDescription = null,
       tint = VibraNoir.Secondary,
       modifier = Modifier.padding(4.dp).size(18.dp),
@@ -545,7 +545,7 @@ fun EditPlaylistDialog(
         ControlSheetHeader(
           stringResource(R.string.edit_playlist),
           initialName,
-          R.drawable.edit,
+          R.drawable.ic_solar_pen,
         )
       }
 

@@ -4,12 +4,13 @@
  */
 package app.vibra.benchmark
 
+import android.content.Intent
 import androidx.benchmark.macro.BaselineProfileMode
 import androidx.benchmark.macro.CompilationMode
+import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.MacrobenchmarkScope
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.StartupTimingMetric
-import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,48 +25,109 @@ import org.junit.runner.RunWith
 
 private const val TargetPackage = "vibra.music.com.benchmark"
 
-/** Prerequisite: complete optional onboarding and seed a playable queue in the benchmark app. */
-private fun MacrobenchmarkScope.homePlayerSearchJourney() {
+private val HomeReadyPattern = Pattern.compile("Search|Cerca|Account|Settings|Impostazioni|Open player|Apri il player")
+private val AccountPattern = Pattern.compile("Account|Settings|Impostazioni|Open your profile")
+private val SearchPattern = Pattern.compile("Search|Cerca")
+private val OpenPlayerPattern = Pattern.compile("Open player|Apri il player")
+private val NextTrackPattern = Pattern.compile("Next track|Brano successivo")
+private val BackPattern = Pattern.compile("Back|Indietro|Close search|Chiudi ricerca")
+
+/** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
+private fun MacrobenchmarkScope.bootstrapBenchmarkState() {
+    val setupIntent =
+        Intent().apply {
+            setClassName(TargetPackage, "app.vibra.startup.StartupBenchmarkSetupActivity")
+            putExtra("experiment", "combined")
+            putExtra("bootstrap", true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    startActivityAndWait(setupIntent)
+    device.waitForIdle()
+}
+
+private fun MacrobenchmarkScope.waitForHomeReady(timeoutMs: Long = 15_000L) {
+    val ready = device.wait(Until.hasObject(By.desc(HomeReadyPattern)), timeoutMs)
+    check(ready) { "Home dock never became visible in $TargetPackage within ${timeoutMs}ms" }
+}
+
+/**
+ * Full v2+redesign critical user journey for Baseline Profile collection:
+ * Home scroll/fling -> Profile/Library -> Search -> Player (if queue active) + skip.
+ */
+private fun MacrobenchmarkScope.vibraCriticalUserJourney() {
     pressHome()
     startActivityAndWait()
-    val player = device.wait(Until.findObject(By.desc(Pattern.compile("Open player|Apri il player"))), 15_000)
-    checkNotNull(player) { "Seed the benchmark app queue and finish onboarding before collecting profiles" }
+    waitForHomeReady()
+
     val width = device.displayWidth
     val height = device.displayHeight
-    device.swipe(width / 2, height * 3 / 4, width / 2, height / 3, 30)
+
+    // 1. Home scroll & fling (exercises Home blocks, VibraHomeHeaderGrid, Modifier.Node cards, shared blur).
+    repeat(3) {
+        device.swipe(width / 2, (height * 0.76f).toInt(), width / 2, (height * 0.28f).toInt(), 18)
+        device.waitForIdle()
+    }
+    device.swipe(width / 2, (height * 0.30f).toInt(), width / 2, (height * 0.78f).toInt(), 18)
     device.waitForIdle()
-    player.click()
-    device.waitForIdle()
-    device.pressBack()
-    val search = device.wait(Until.findObject(By.desc(Pattern.compile("Search|Cerca"))), 10_000)
-    checkNotNull(search) { "Search action was not reachable after closing the player" }
-    search.click()
-    val field = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)
-    checkNotNull(field) { "Search field did not open" }
-    field.text = "Miles Davis"
-    device.pressEnter()
-    device.waitForIdle()
+
+    // 2. Account -> Profile & integrated Library scroll -> Back transition.
+    device.findObject(By.desc(AccountPattern))?.let { accountBtn ->
+        accountBtn.click()
+        device.waitForIdle()
+        repeat(2) {
+            device.swipe(width / 2, (height * 0.74f).toInt(), width / 2, (height * 0.30f).toInt(), 20)
+            device.waitForIdle()
+        }
+        device.pressBack()
+        device.waitForIdle()
+    }
+
+    // 3. Search overlay + Mood cards + query input + close.
+    device.findObject(By.desc(SearchPattern))?.let { searchBtn ->
+        searchBtn.click()
+        device.waitForIdle()
+        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5_000)?.let { field ->
+            field.text = "Miles Davis"
+            device.pressEnter()
+            device.waitForIdle()
+        }
+        device.findObject(By.desc(BackPattern))?.click() ?: device.pressBack()
+        device.waitForIdle()
+    }
+
+    // 4. Full Player open/close & rapid skip journey (when a queue is seeded).
+    device.wait(Until.findObject(By.desc(OpenPlayerPattern)), 3_000)?.let { miniPlayer ->
+        miniPlayer.click()
+        device.waitForIdle()
+        device.wait(Until.findObject(By.desc(NextTrackPattern)), 3_000)?.let { nextBtn ->
+            nextBtn.click()
+            device.waitForIdle()
+        }
+        device.pressBack()
+        device.waitForIdle()
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
 class BaselineProfileGenerator {
     @get:Rule val rule = BaselineProfileRule()
 
-    @Test fun startupHome() {
+    @Test
+    fun startupHome() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
         rule.collect(packageName = TargetPackage, includeInStartupProfile = true, maxIterations = 5) {
+            bootstrapBenchmarkState()
             pressHome()
             startActivityAndWait()
-            check(device.wait(Until.hasObject(By.res("home_content")), 15_000)) {
-                "Home never became usable; finish onboarding and seed the benchmark fixture"
-            }
+            waitForHomeReady()
         }
     }
 
-    @Test fun startupHomePlayerSearch() {
+    @Test
+    fun startupHomePlayerSearch() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
         rule.collect(packageName = TargetPackage, includeInStartupProfile = false, maxIterations = 5) {
-            homePlayerSearchJourney()
+            vibraCriticalUserJourney()
         }
     }
 }
@@ -75,10 +137,15 @@ class StartupBenchmark {
     @get:Rule val rule = MacrobenchmarkRule()
 
     @Test fun coldWithoutProfile() = measure(CompilationMode.None(), StartupMode.COLD)
+
     @Test fun coldWithProfile() = measure(CompilationMode.Partial(BaselineProfileMode.Require), StartupMode.COLD)
+
     @Test fun warmWithProfile() = measure(CompilationMode.Partial(BaselineProfileMode.Require), StartupMode.WARM)
 
-    private fun measure(compilation: CompilationMode, startup: StartupMode) {
+    private fun measure(
+        compilation: CompilationMode,
+        startup: StartupMode,
+    ) {
         assumeFalse(BuildConfig.GENERATE_PROFILE)
         rule.measureRepeated(
             packageName = TargetPackage,
@@ -86,10 +153,13 @@ class StartupBenchmark {
             compilationMode = compilation,
             startupMode = startup,
             iterations = 10,
-            setupBlock = { pressHome() },
+            setupBlock = {
+                bootstrapBenchmarkState()
+                pressHome()
+            },
         ) {
             startActivityAndWait()
-            check(device.wait(Until.hasObject(By.res("home_content")), 15_000)) { "Home content timed out" }
+            waitForHomeReady()
         }
     }
 }

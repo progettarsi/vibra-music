@@ -146,7 +146,7 @@ private fun RestoreBackupFileScreen(
         is BackupScreenState.Error -> {
             DefaultDialog(
                 onDismiss = onNavigateBack,
-                icon = { Icon(painterResource(R.drawable.error), null) },
+                icon = { Icon(painterResource(R.drawable.ic_solar_danger_triangle_bold), null) },
                 title = { Text(stringResource(R.string.restore_failed)) },
                 buttons = {
                     VibraDialogButton(primary = true, onClick = onNavigateBack, shapes = ButtonDefaults.shapes()) {
@@ -293,10 +293,10 @@ private fun RestoreOptionsDialog(
                 }
             val iconRes =
                 when (category) {
-                    BackupCategory.LIBRARY -> R.drawable.library_music
-                    BackupCategory.ACCOUNT -> R.drawable.account
-                    BackupCategory.SETTINGS -> R.drawable.settings
-                    BackupCategory.DOWNLOADS -> R.drawable.download
+                    BackupCategory.LIBRARY -> R.drawable.ic_solar_music_library
+                    BackupCategory.ACCOUNT -> R.drawable.ic_solar_user_circle
+                    BackupCategory.SETTINGS -> R.drawable.ic_solar_settings_bold
+                    BackupCategory.DOWNLOADS -> R.drawable.ic_solar_download
                 }
             Surface(
                 modifier = Modifier.fillMaxWidth(),

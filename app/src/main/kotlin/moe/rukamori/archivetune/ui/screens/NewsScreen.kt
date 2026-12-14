@@ -164,7 +164,7 @@ fun NewsScreen(
                                         },
                                     ) {
                                         Icon(
-                                            painter = painterResource(R.drawable.arrow_back),
+                                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                             contentDescription = stringResource(R.string.back_button_desc),
                                         )
                                     }
@@ -176,7 +176,7 @@ fun NewsScreen(
                                                 onClick = { viewModel.searchQuery.value = "" },
                                             ) {
                                                 Icon(
-                                                    painter = painterResource(R.drawable.close),
+                                                    painter = painterResource(R.drawable.ic_solar_close),
                                                     contentDescription = stringResource(R.string.close),
                                                 )
                                             }
@@ -209,7 +209,7 @@ fun NewsScreen(
                                 onLongClick = navController::backToMain,
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.arrow_back),
+                                    painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                     contentDescription = stringResource(R.string.back_button_desc),
                                 )
                             }
@@ -217,13 +217,13 @@ fun NewsScreen(
                         actions = {
                             IconButton(onClick = { isSearchActive = true }) {
                                 Icon(
-                                    painter = painterResource(R.drawable.search),
+                                    painter = painterResource(R.drawable.ic_solar_search),
                                     contentDescription = stringResource(R.string.search),
                                 )
                             }
                             IconButton(onClick = { viewModel.fetchNews() }) {
                                 Icon(
-                                    painter = painterResource(R.drawable.sync),
+                                    painter = painterResource(R.drawable.ic_solar_refresh),
                                     contentDescription = stringResource(R.string.news_retry),
                                 )
                             }
@@ -373,7 +373,7 @@ private fun NewsListHeader(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        painter = painterResource(R.drawable.newspaper),
+                        painter = painterResource(R.drawable.ic_solar_document_text),
                         contentDescription = null,
                         modifier = Modifier.size(26.dp),
                     )
@@ -800,7 +800,7 @@ private fun NewsEmptyState(
     modifier: Modifier = Modifier,
 ) {
     NewsStatePanel(
-        icon = R.drawable.newspaper,
+        icon = R.drawable.ic_solar_document_text,
         title =
             stringResource(
                 if (isSearching) R.string.news_no_results_title else R.string.news_empty_title,
@@ -821,7 +821,7 @@ private fun NewsErrorState(
     modifier: Modifier = Modifier,
 ) {
     NewsStatePanel(
-        icon = R.drawable.info,
+        icon = R.drawable.ic_solar_info_circle,
         title = stringResource(R.string.news_error_title),
         description = stringResource(R.string.news_error_desc),
         iconColor = MaterialTheme.colorScheme.error,

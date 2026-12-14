@@ -111,7 +111,7 @@ fun PlayingIndicatorBox(
                 )
             } else {
                 Icon(
-                    painter = painterResource(R.drawable.play),
+                    painter = painterResource(R.drawable.ic_solar_play_bold),
                     contentDescription = null,
                     tint = color,
                 )

@@ -155,16 +155,16 @@ class BuildOnboardingUiStateUseCase
 
         private fun OnboardingPermissionId.iconResId(): Int =
             when (this) {
-                OnboardingPermissionId.NOTIFICATIONS -> R.drawable.music_note
-                OnboardingPermissionId.LOCAL_AUDIO -> R.drawable.storage
-                OnboardingPermissionId.MICROPHONE -> R.drawable.mic
-                OnboardingPermissionId.DEVICE_AUDIO_CAPTURE -> R.drawable.screenshot
-                OnboardingPermissionId.BLUETOOTH_CONNECT -> R.drawable.bluetooth
-                OnboardingPermissionId.NETWORK -> R.drawable.wifi_proxy
-                OnboardingPermissionId.PLAYBACK_SERVICE -> R.drawable.library_music
-                OnboardingPermissionId.AUDIO_SETTINGS -> R.drawable.settings
-                OnboardingPermissionId.APP_INSTALLATION -> R.drawable.download
-                OnboardingPermissionId.BLUETOOTH_SCAN -> R.drawable.bluetooth
+                OnboardingPermissionId.NOTIFICATIONS -> R.drawable.ic_solar_music_note
+                OnboardingPermissionId.LOCAL_AUDIO -> R.drawable.ic_solar_sd_card
+                OnboardingPermissionId.MICROPHONE -> R.drawable.ic_solar_microphone
+                OnboardingPermissionId.DEVICE_AUDIO_CAPTURE -> R.drawable.ic_solar_camera
+                OnboardingPermissionId.BLUETOOTH_CONNECT -> R.drawable.ic_solar_bluetooth
+                OnboardingPermissionId.NETWORK -> R.drawable.ic_solar_wi_fi_router
+                OnboardingPermissionId.PLAYBACK_SERVICE -> R.drawable.ic_solar_music_library
+                OnboardingPermissionId.AUDIO_SETTINGS -> R.drawable.ic_solar_settings_bold
+                OnboardingPermissionId.APP_INSTALLATION -> R.drawable.ic_solar_download
+                OnboardingPermissionId.BLUETOOTH_SCAN -> R.drawable.ic_solar_bluetooth
             }
 
         private companion object {
@@ -182,13 +182,13 @@ class BuildOnboardingUiStateUseCase
                         id = OnboardingPageId.PERMISSIONS,
                         titleResId = R.string.onboarding_permissions_title,
                         subtitleResId = R.string.onboarding_permissions_subtitle,
-                        iconResId = R.drawable.security,
+                        iconResId = R.drawable.ic_solar_shield,
                     ),
                     OnboardingPageUiModel(
                         id = OnboardingPageId.LOGIN,
                         titleResId = R.string.onboarding_login_title,
                         subtitleResId = R.string.onboarding_login_subtitle,
-                        iconResId = R.drawable.login,
+                        iconResId = R.drawable.ic_solar_login,
                     ),
                     // Vibra: ArchiveTune's community page (its GitHub/Discord/Telegram and
                     // donation links) is not shown; this independent fork has no affiliation.
@@ -200,19 +200,19 @@ class BuildOnboardingUiStateUseCase
                         id = "library",
                         titleResId = R.string.onboarding_login_library_title,
                         descriptionResId = R.string.onboarding_login_library_desc,
-                        iconResId = R.drawable.library_music,
+                        iconResId = R.drawable.ic_solar_music_library,
                     ),
                     OnboardingLoginBenefitUiModel(
                         id = "history",
                         titleResId = R.string.onboarding_login_history_title,
                         descriptionResId = R.string.onboarding_login_history_desc,
-                        iconResId = R.drawable.history,
+                        iconResId = R.drawable.ic_solar_history,
                     ),
                     OnboardingLoginBenefitUiModel(
                         id = "playback",
                         titleResId = R.string.onboarding_login_playback_title,
                         descriptionResId = R.string.onboarding_login_playback_desc,
-                        iconResId = R.drawable.bolt,
+                        iconResId = R.drawable.ic_solar_bolt,
                     ),
                 )
 

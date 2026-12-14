@@ -386,7 +386,7 @@ private fun PodcastScreenContent(
         onBack = if (isSearching) onCloseSearch else onBack,
         onBackLongClick = onBackLongClick,
         subtitle = subtitle,
-        fallbackIcon = R.drawable.mic,
+        fallbackIcon = R.drawable.ic_solar_microphone,
         onPlay = if (uiState != null && uiState.visibleEpisodes.isNotEmpty()) onPlayAll else null,
         playLabel = resumeLabel,
         onShuffle = null,
@@ -417,7 +417,7 @@ private fun PodcastScreenContent(
                     MediaDetailStatePanel(
                         title = stringResource(R.string.episodes),
                         description = stringResource(R.string.podcast_has_no_episodes),
-                        iconRes = R.drawable.mic,
+                        iconRes = R.drawable.ic_solar_microphone,
                         modifier = Modifier.fillParentMaxHeight(0.72f),
                     )
                 }
@@ -428,7 +428,7 @@ private fun PodcastScreenContent(
                     MediaDetailStatePanel(
                         title = stringResource(R.string.podcast),
                         description = stringResource(state.messageResId),
-                        iconRes = R.drawable.error,
+                        iconRes = R.drawable.ic_solar_danger_triangle_bold,
                         actionLabel = stringResource(R.string.retry),
                         onAction = onRetry,
                         modifier = Modifier.fillParentMaxHeight(0.72f),
@@ -497,7 +497,7 @@ private fun PodcastScreenContent(
                         MediaDetailStatePanel(
                             title = stringResource(R.string.episodes),
                             description = stringResource(messageResId),
-                            iconRes = R.drawable.error,
+                            iconRes = R.drawable.ic_solar_danger_triangle_bold,
                             actionLabel = if (loaded.canLoadMore) stringResource(R.string.retry) else null,
                             onAction = if (loaded.canLoadMore) onLoadMore else null,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -650,7 +650,7 @@ private fun VibraPodcastEpisodeRow(
                 url = episode.thumbnailUrl,
                 shape = radii.glassThumbShape,
                 sizePx = SmallArtworkPx,
-                fallbackIcon = R.drawable.mic,
+                fallbackIcon = R.drawable.ic_solar_microphone,
                 entityKey = episode.id,
                 modifier = Modifier.size(EpisodeArtworkSize),
             )

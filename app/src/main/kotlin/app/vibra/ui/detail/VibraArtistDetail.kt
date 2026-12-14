@@ -725,7 +725,7 @@ private fun ArtistHeroBackdrop(
                     VibraArtwork(
                         url = prevUrl,
                         shape = RectangleShape,
-                        fallbackIcon = R.drawable.artist,
+                        fallbackIcon = VibraIcons.User,
                         sizePx = artworkSizePx,
                         ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
                         participateInExpansionFlight = false,
@@ -745,7 +745,7 @@ private fun ArtistHeroBackdrop(
             VibraArtwork(
                 url = currentPortrait,
                 shape = RectangleShape,
-                fallbackIcon = R.drawable.artist,
+                fallbackIcon = VibraIcons.User,
                 sizePx = artworkSizePx,
                 placeholderUrl = openingPreview?.thumbnailUrl,
                 placeholderSizePx = openingPreview?.sizePx,
@@ -1194,7 +1194,7 @@ private fun MorphingArtistHeader(
                     url = avatarUrl,
                     shape = CircleShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.artist,
+                    fallbackIcon = VibraIcons.User,
                     participateInExpansionFlight = false,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1625,7 +1625,7 @@ fun ArtistUpcomingReleaseCard(
                 url = release.artworkUrl,
                 shape = coverShape,
                 sizePx = 420,
-                fallbackIcon = R.drawable.album,
+                fallbackIcon = VibraIcons.Album,
                 ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1835,7 +1835,7 @@ fun ArtistLatestReleaseCard(
                 url = release.thumbnailUrl,
                 shape = coverShape,
                 sizePx = 420,
-                fallbackIcon = R.drawable.album,
+                fallbackIcon = VibraIcons.Album,
                 ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1949,7 +1949,7 @@ fun ArtistPopularGlassCard(
                         url = track.thumbnailUrl,
                         shape = thumbShape,
                         sizePx = SmallArtworkPx,
-                        fallbackIcon = R.drawable.music_note,
+                        fallbackIcon = VibraIcons.MusicNote,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (track.isActive) {
@@ -2245,7 +2245,7 @@ private fun ArtistDiscographyPrimaryCover(
             url = tile.artworkUrl,
             shape = RectangleShape,
             sizePx = 540,
-            fallbackIcon = R.drawable.album,
+            fallbackIcon = VibraIcons.Album,
             modifier = Modifier.fillMaxSize(),
         )
         Box(

@@ -64,7 +64,7 @@ fun ArtistMenu(originalArtist: Artist, coroutineScope: CoroutineScope, onDismiss
         NewAction(
           icon = {
             Icon(
-              painter = painterResource(R.drawable.play),
+              painter = painterResource(R.drawable.ic_solar_play_bold),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -90,7 +90,7 @@ fun ArtistMenu(originalArtist: Artist, coroutineScope: CoroutineScope, onDismiss
         NewAction(
           icon = {
             Icon(
-              painter = painterResource(R.drawable.shuffle),
+              painter = painterResource(R.drawable.ic_solar_shuffle),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -119,7 +119,7 @@ fun ArtistMenu(originalArtist: Artist, coroutineScope: CoroutineScope, onDismiss
         NewAction(
           icon = {
             Icon(
-              painter = painterResource(R.drawable.share),
+              painter = painterResource(R.drawable.ic_solar_share),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -174,9 +174,9 @@ fun ArtistMenu(originalArtist: Artist, coroutineScope: CoroutineScope, onDismiss
             painter =
               painterResource(
                 if (artist.artist.bookmarkedAt != null) {
-                  R.drawable.subscribed
+                  R.drawable.ic_solar_bell_bold
                 } else {
-                  R.drawable.subscribe
+                  R.drawable.ic_solar_bell
                 }
               ),
             contentDescription = null,

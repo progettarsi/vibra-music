@@ -348,7 +348,7 @@ private fun PlaybackErrorHeader(
             color = MaterialTheme.colorScheme.errorContainer,
         ) {
             Icon(
-                painter = painterResource(R.drawable.error),
+                painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.padding(14.dp),
@@ -426,7 +426,7 @@ private fun PlaybackErrorReportingHint(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
-                painter = painterResource(R.drawable.info),
+                painter = painterResource(R.drawable.ic_solar_info_circle),
                 contentDescription = null,
                 modifier = remember { Modifier.size(24.dp) },
             )
@@ -460,33 +460,33 @@ private fun PlaybackErrorActions(
     ) {
         OutlinedButton(onClick = onClose) {
             PlaybackErrorActionContent(
-                icon = R.drawable.close,
+                icon = R.drawable.ic_solar_close,
                 label = closeText,
             )
         }
         if (showLoginAction) {
             OutlinedButton(onClick = onLogin) {
                 PlaybackErrorActionContent(
-                    icon = R.drawable.login,
+                    icon = R.drawable.ic_solar_login,
                     label = loginText,
                 )
             }
         }
         if (onNext != null) {
             OutlinedButton(onClick = onNext) {
-                PlaybackErrorActionContent(icon = R.drawable.skip_next,
+                PlaybackErrorActionContent(icon = R.drawable.ic_solar_skip_next_bold,
                     label = stringResource(R.string.vibra_playback_next))
             }
         }
         FilledTonalButton(onClick = onCopy) {
             PlaybackErrorActionContent(
-                icon = R.drawable.select_all,
+                icon = R.drawable.ic_solar_checklist,
                 label = copyText,
             )
         }
         Button(onClick = onRetry) {
             PlaybackErrorActionContent(
-                icon = R.drawable.replay,
+                icon = R.drawable.ic_solar_restart_bold,
                 label = retryText,
             )
         }

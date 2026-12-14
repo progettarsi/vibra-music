@@ -51,7 +51,7 @@ class MusicRecognitionNotificationManager
                 alert = true,
             ).setProgress(0, 0, true)
                 .addAction(
-                    R.drawable.close,
+                    R.drawable.ic_solar_close,
                     context.getString(R.string.cancel),
                     cancelPendingIntent(),
                 ).build()
@@ -64,7 +64,7 @@ class MusicRecognitionNotificationManager
                 alert = false,
             ).setProgress(0, 0, true)
                 .addAction(
-                    R.drawable.close,
+                    R.drawable.ic_solar_close,
                     context.getString(R.string.cancel),
                     cancelPendingIntent(),
                 ).build()
@@ -178,7 +178,7 @@ class MusicRecognitionNotificationManager
         ): NotificationCompat.Builder =
             NotificationCompat
                 .Builder(context, ChannelId)
-                .setSmallIcon(R.drawable.mic)
+                .setSmallIcon(R.drawable.ic_solar_microphone)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setSubText(context.getString(status))

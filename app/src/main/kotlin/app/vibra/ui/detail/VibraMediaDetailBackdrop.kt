@@ -5,6 +5,7 @@
 
 package app.vibra.ui.detail
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -220,7 +221,7 @@ fun VibraMediaDetailBackdrop(
     palette: DetailBackdropPalette,
     scrollProgress: () -> Float,
     pullProgress: () -> Float = { 0f },
-    @DrawableRes fallbackIcon: Int = R.drawable.music_note,
+    @DrawableRes fallbackIcon: Int = VibraIcons.MusicNote,
     isLoading: Boolean = false,
     motionVideoUrl: String? = null,
     motionFallbackUrl: String? = null,

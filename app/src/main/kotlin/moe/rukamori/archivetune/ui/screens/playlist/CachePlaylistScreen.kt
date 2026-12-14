@@ -191,7 +191,7 @@ fun CachePlaylistScreen(
                         add(
                             DetailOptionItem(
                                 label = stringResource(R.string.vibra_detail_select_songs),
-                                icon = R.drawable.select_all,
+                                icon = R.drawable.ic_solar_checklist,
                                 onClick = {
                                     wrappedSongs.forEach { it.isSelected = false }
                                     selection = true
@@ -288,7 +288,7 @@ fun CachePlaylistScreen(
             } else {
                 null
             },
-        fallbackIcon = R.drawable.music_note,
+        fallbackIcon = R.drawable.ic_solar_music_note,
         onPlay =
             if (filteredSongs.isEmpty()) {
                 null
@@ -319,14 +319,14 @@ fun CachePlaylistScreen(
         if (filteredSongs.isEmpty() && !isSearching) {
             item(key = "cache_empty") {
                 EmptyPlaceholder(
-                    icon = R.drawable.music_note,
+                    icon = R.drawable.ic_solar_music_note,
                     text = stringResource(R.string.playlist_is_empty),
                 )
             }
         } else if (filteredSongs.isEmpty() && isSearching) {
             item(key = "cache_search_empty") {
                 EmptyPlaceholder(
-                    icon = R.drawable.search,
+                    icon = R.drawable.ic_solar_search,
                     text = stringResource(R.string.no_results_found),
                 )
             }

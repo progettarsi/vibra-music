@@ -58,13 +58,13 @@ fun ThumbnailCornerRadiusSelectorButton(
         description = stringResource(id = R.string.corner_radius, thumbnailCornerRadius.roundToInt()),
         icon = {
             Icon(
-                painter = painterResource(id = R.drawable.image),
+                painter = painterResource(id = R.drawable.ic_solar_gallery),
                 contentDescription = null,
             )
         },
         trailingContent = {
             Icon(
-                painter = painterResource(R.drawable.arrow_forward),
+                painter = painterResource(R.drawable.ic_solar_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )
@@ -359,7 +359,7 @@ fun ThumbnailCornerRadiusModal(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    painter = painterResource(R.drawable.check),
+                                    painter = painterResource(R.drawable.ic_solar_check),
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )

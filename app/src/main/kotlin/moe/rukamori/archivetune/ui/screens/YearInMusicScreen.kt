@@ -559,7 +559,7 @@ private fun EmptyRecapCard(
         applySafeContentInsets = applySafeContentInsets,
     ) {
         IconBadge(
-            icon = R.drawable.stats,
+            icon = R.drawable.ic_solar_chart_2,
             background = RecapRed,
             tint = RecapCream,
             modifier = Modifier.size(78.dp),
@@ -735,14 +735,14 @@ private fun TotalsRecapCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RecapStatRow(
-                icon = R.drawable.play,
+                icon = R.drawable.ic_solar_play_bold,
                 label = stringResource(R.string.year_in_music_plays_label),
                 value = card.totalSongsPlayed.toString(),
                 color = RecapCream,
             )
             card.topSong?.let {
                 RecapStatRow(
-                    icon = R.drawable.music_note,
+                    icon = R.drawable.ic_solar_music_note,
                     label = stringResource(R.string.year_in_music_top_track),
                     value = it.title,
                     color = RecapRed,
@@ -750,7 +750,7 @@ private fun TotalsRecapCard(
             }
             card.topArtist?.let {
                 RecapStatRow(
-                    icon = R.drawable.artist,
+                    icon = R.drawable.ic_solar_user,
                     label = stringResource(R.string.top_artists),
                     value = it.artist.name,
                     color = RecapGreen,
@@ -842,7 +842,7 @@ private fun TopSongRecapCard(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RecapChip(
-                    icon = R.drawable.play,
+                    icon = R.drawable.ic_solar_play_bold,
                     text =
                         pluralStringResource(
                             R.plurals.n_time,
@@ -852,7 +852,7 @@ private fun TopSongRecapCard(
                     color = RecapRed,
                 )
                 RecapChip(
-                    icon = R.drawable.timer,
+                    icon = R.drawable.ic_solar_stopwatch,
                     text = makeTimeString(card.song.timeListened),
                     color = RecapYellow,
                 )
@@ -1687,7 +1687,7 @@ private fun RecapShareButton(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(R.drawable.share),
+                        painter = painterResource(R.drawable.ic_solar_share),
                         contentDescription = null,
                     )
                 }

@@ -5,6 +5,7 @@
 
 package app.vibra.modules.mochy
 
+import app.vibra.ui.theme.VibraIcons
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -208,7 +209,7 @@ private fun SignInScaffold(
                 },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
-                        Icon(painterResource(R.drawable.arrow_back), contentDescription = null)
+                        Icon(painterResource(VibraIcons.Back), contentDescription = null)
                     }
                 },
             )

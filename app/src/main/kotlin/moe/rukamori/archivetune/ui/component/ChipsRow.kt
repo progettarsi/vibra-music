@@ -86,7 +86,7 @@ fun <E> ChipsRow(
                 leadingIcon = {
                     if (isSelected) {
                         Icon(
-                            painter = painterResource(R.drawable.done),
+                            painter = painterResource(R.drawable.ic_solar_check),
                             contentDescription = null,
                             modifier = Modifier.size(FilterChipDefaults.IconSize),
                         )
@@ -158,7 +158,7 @@ fun <Int> ChoiceChipsRow(
                 },
                 trailingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.expand_more),
+                        painter = painterResource(R.drawable.ic_solar_alt_arrow_down),
                         contentDescription = null,
                         modifier = Modifier.graphicsLayer(rotationZ = rotationAnimation),
                     )

@@ -5,6 +5,7 @@
 
 package app.vibra.ui.blocks
 
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.motion.expansionElement
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.graphicsLayer
@@ -342,7 +343,7 @@ private fun ForYouMosaic(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.play),
+                painter = painterResource(VibraIcons.Play),
                 contentDescription = null,
                 tint = Color.Black,
                 modifier = Modifier.size(26.dp),
@@ -674,7 +675,7 @@ private fun CollectionTile(
             VibraArtwork(
                 url = entry.thumbnailUrl,
                 shape = if (entry.circular) CircleShape else insetRoundedShape(tileShape, 10.dp),
-                fallbackIcon = R.drawable.queue_music,
+                fallbackIcon = VibraIcons.Playlist,
                 contentDescription = entry.title,
                 modifier = Modifier.fillMaxWidth().aspectRatio(1f),
             )
@@ -715,7 +716,7 @@ fun BlockExpandToggle(
         Text(text = if (expanded) stringResource(R.string.vibra_show_less) else stringResource(R.string.vibra_show_all, count))
         Spacer(Modifier.width(8.dp))
         Icon(
-            painter = painterResource(R.drawable.expand_more),
+            painter = painterResource(VibraIcons.ChevronDown),
             contentDescription = null,
             modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = turn },
         )
@@ -848,7 +849,7 @@ fun CoverBlock(
             VibraArtwork(url = entry.thumbnailUrl, shape = VibraShapes.InnerArtwork, contentDescription = entry.title, modifier = Modifier.fillMaxSize())
             if (onPlay != null) {
                 Icon(
-                    painter = painterResource(R.drawable.play),
+                    painter = painterResource(VibraIcons.Play),
                     contentDescription = stringResource(R.string.play),
                     tint = Color.White,
                     modifier =
@@ -912,7 +913,7 @@ fun PlaylistBlock(
                 VibraArtwork(
                     url = thumbnailUrl,
                     shape = shape,
-                    fallbackIcon = R.drawable.queue_music,
+                    fallbackIcon = VibraIcons.Playlist,
                     modifier = Modifier.weight(1f).aspectRatio(1f),
                 )
                 Text(
@@ -929,7 +930,7 @@ fun PlaylistBlock(
                 VibraArtwork(
                     url = thumbnailUrl,
                     shape = shape,
-                    fallbackIcon = R.drawable.queue_music,
+                    fallbackIcon = VibraIcons.Playlist,
                     modifier = Modifier.fillMaxHeight().aspectRatio(1f),
                 )
                 Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
@@ -949,7 +950,7 @@ fun PlaylistBlock(
                         if (onPlay != null) {
                             VibraPrimaryButton(
                                 text = stringResource(R.string.play),
-                                icon = R.drawable.play,
+                                icon = VibraIcons.Play,
                                 onClick = onPlay,
                                 height = 40.dp,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -957,7 +958,7 @@ fun PlaylistBlock(
                         }
                         if (onMore != null) {
                             VibraFilledIconButton(
-                                icon = R.drawable.more_horiz,
+                                icon = VibraIcons.MenuDots,
                                 contentDescription = stringResource(R.string.vibra_more),
                                 onClick = onMore,
                                 size = 40.dp,
@@ -1011,7 +1012,7 @@ fun PlaylistsBlock(
                 VibraArtwork(
                     url = first.thumbnailUrl,
                     shape = insetRoundedShape(concentricRoundedCornerShape(32.dp, 10.dp), 12.dp),
-                    fallbackIcon = R.drawable.queue_music,
+                    fallbackIcon = VibraIcons.Playlist,
                     modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                 )
                 Text(
@@ -1032,7 +1033,7 @@ fun PlaylistsBlock(
                                 VibraArtwork(
                                     url = entry.thumbnailUrl,
                                     shape = concentricRoundedCornerShape(32.dp, 10.dp),
-                                    fallbackIcon = R.drawable.queue_music,
+                                    fallbackIcon = VibraIcons.Playlist,
                                     contentDescription = entry.title,
                                     modifier =
                                         Modifier
@@ -1077,7 +1078,7 @@ fun BlockTitle(
         )
         if (onClick != null) {
             Icon(
-                painter = painterResource(R.drawable.arrow_forward),
+                painter = painterResource(VibraIcons.ChevronRight),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),

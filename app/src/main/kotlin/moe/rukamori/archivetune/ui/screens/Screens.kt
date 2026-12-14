@@ -21,29 +21,29 @@ sealed class Screens(
 ) {
     object Home : Screens(
         titleId = R.string.home,
-        iconIdInactive = R.drawable.home_outlined,
-        iconIdActive = R.drawable.home_filled,
+        iconIdInactive = R.drawable.ic_solar_home,
+        iconIdActive = R.drawable.ic_solar_home_bold,
         route = "home",
     )
 
     object Search : Screens(
         titleId = R.string.search,
-        iconIdInactive = R.drawable.search,
-        iconIdActive = R.drawable.search,
+        iconIdInactive = R.drawable.ic_solar_search,
+        iconIdActive = R.drawable.ic_solar_search,
         route = "search",
     )
 
     object Library : Screens(
         titleId = R.string.filter_library,
-        iconIdInactive = R.drawable.library_outlined,
-        iconIdActive = R.drawable.library_filled,
+        iconIdInactive = R.drawable.ic_solar_music_library,
+        iconIdActive = R.drawable.ic_solar_music_library_bold,
         route = "library",
     )
 
     object MoodAndGenres : Screens(
         titleId = R.string.mood_and_genres,
-        iconIdInactive = R.drawable.style,
-        iconIdActive = R.drawable.style,
+        iconIdInactive = R.drawable.ic_solar_magic_wand,
+        iconIdActive = R.drawable.ic_solar_magic_wand,
         route = "mood_and_genres",
     )
 

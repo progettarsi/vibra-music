@@ -71,9 +71,9 @@ enum class MediaCardKind {
         get() =
             when (this) {
                 Song -> VibraIcons.MusicNote
-                Album -> R.drawable.album
+                Album -> VibraIcons.Album
                 Playlist -> VibraIcons.List
-                Artist -> R.drawable.person
+                Artist -> VibraIcons.User
                 Podcast -> VibraIcons.Mic
             }
 
@@ -81,10 +81,10 @@ enum class MediaCardKind {
     val defaultFallbackIcon: Int
         get() =
             when (this) {
-                Song -> R.drawable.music_note
-                Album -> R.drawable.album
-                Playlist -> R.drawable.queue_music
-                Artist -> R.drawable.artist
+                Song -> VibraIcons.MusicNote
+                Album -> VibraIcons.Album
+                Playlist -> VibraIcons.Playlist
+                Artist -> VibraIcons.User
                 Podcast -> VibraIcons.Mic
             }
 }

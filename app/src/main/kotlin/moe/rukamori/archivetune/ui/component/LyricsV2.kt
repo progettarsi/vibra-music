@@ -877,7 +877,7 @@ fun LyricsV2(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(id = R.drawable.close),
+                                painter = painterResource(id = R.drawable.ic_solar_close),
                                 contentDescription = stringResource(R.string.cancel),
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp),
@@ -920,7 +920,7 @@ fun LyricsV2(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                painter = painterResource(id = R.drawable.share),
+                                painter = painterResource(id = R.drawable.ic_solar_share),
                                 contentDescription = stringResource(R.string.share_selected),
                                 tint = Color.Black,
                                 modifier = Modifier.size(20.dp),
@@ -947,7 +947,7 @@ fun LyricsV2(
             ) {
                 app.vibra.ui.components.VibraDialogHeader(
                     title = stringResource(R.string.share_lyrics),
-                    iconRes = R.drawable.share,
+                    iconRes = R.drawable.ic_solar_share,
                 )
 
                 app.vibra.ui.components.VibraDialogSection(
@@ -958,7 +958,7 @@ fun LyricsV2(
                 ) {
                     app.vibra.ui.components.VibraDialogOptionRow(
                         title = stringResource(R.string.share_as_text),
-                        iconRes = R.drawable.share,
+                        iconRes = R.drawable.ic_solar_share,
                         onClick = {
                             shareLyricsAsText(
                                 context = context,
@@ -971,7 +971,7 @@ fun LyricsV2(
                     app.vibra.ui.components.VibraDialogDivider(startIndent = 48.dp)
                     app.vibra.ui.components.VibraDialogOptionRow(
                         title = stringResource(R.string.share_as_image),
-                        iconRes = R.drawable.share,
+                        iconRes = R.drawable.ic_solar_share,
                         onClick = {
                             shareDialogData = Triple(lyricsText, songTitle, artists)
                             showShareImageDialog = true

@@ -195,7 +195,7 @@ fun LibraryArtistsScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.person),
+                                        painter = painterResource(id = R.drawable.ic_solar_user),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(16.dp),
@@ -281,7 +281,7 @@ fun LibraryArtistsScreen(
                                     modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.more_vert),
+                                        painter = painterResource(id = R.drawable.ic_solar_menu_dots_vertical),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.size(16.dp),
@@ -320,7 +320,7 @@ fun LibraryArtistsScreen(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                                 Icon(
-                                    painter = painterResource(id = R.drawable.arrow_forward),
+                                    painter = painterResource(id = R.drawable.ic_solar_arrow_right),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp),
@@ -412,7 +412,7 @@ fun LibraryArtistsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(
-                                    painter = painterResource(id = R.drawable.expand_more),
+                                    painter = painterResource(id = R.drawable.ic_solar_alt_arrow_down),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
@@ -456,7 +456,7 @@ fun LibraryArtistsScreen(
                             Icon(
                                 painter =
                                     painterResource(
-                                        id = if (sortDescending) R.drawable.arrow_downward else R.drawable.arrow_upward,
+                                        id = if (sortDescending) R.drawable.ic_solar_arrow_down else R.drawable.ic_solar_arrow_up,
                                     ),
                                 contentDescription =
                                     if (sortDescending) {
@@ -504,7 +504,7 @@ fun LibraryArtistsScreen(
                     contentType = "library_empty_state",
                 ) {
                     LibraryEmptyState(
-                        iconRes = R.drawable.artist,
+                        iconRes = R.drawable.ic_solar_user,
                         actionLabelRes = R.string.search_yt_music,
                         onAction = openSearch,
                     )
@@ -596,7 +596,7 @@ fun LibraryArtistsScreen(
                             ),
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.play),
+                            painter = painterResource(id = R.drawable.ic_solar_play_bold),
                             contentDescription = null,
                             modifier = Modifier.size(12.dp),
                         )

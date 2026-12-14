@@ -23,21 +23,21 @@ fun buildSettingsGroups(
     context: Context,
 ): List<SettingsGroup> {
     val playbackTopics = listOf(
-        Triple("player", R.drawable.music_note, R.string.settings_playback_audio),
-        Triple("lyrics", R.drawable.lyrics, R.string.lyrics),
-        Triple("modules", R.drawable.discover_tune, R.string.vibra_modules_title),
+        Triple("player", R.drawable.ic_solar_music_note, R.string.settings_playback_audio),
+        Triple("lyrics", R.drawable.ic_solar_chat_round, R.string.lyrics),
+        Triple("modules", R.drawable.ic_solar_tuning_2, R.string.vibra_modules_title),
     )
     val libraryTopics = listOf(
-        Triple("storage", R.drawable.storage, R.string.settings_downloads_storage),
-        Triple("backup_restore", R.drawable.backup, R.string.backup_restore),
-        Triple("privacy", R.drawable.security, R.string.settings_privacy_history),
+        Triple("storage", R.drawable.ic_solar_sd_card, R.string.settings_downloads_storage),
+        Triple("backup_restore", R.drawable.ic_solar_cloud_upload, R.string.backup_restore),
+        Triple("privacy", R.drawable.ic_solar_shield, R.string.settings_privacy_history),
     )
     val appTopics = listOf(
-        Triple("account", R.drawable.account, R.string.account),
-        Triple("homepage", R.drawable.home_filled, R.string.vibra_settings_homepage),
-        Triple("appearance", R.drawable.palette, R.string.appearance),
-        Triple("about", R.drawable.info, R.string.about),
-        Triple("advanced", R.drawable.tune, R.string.settings_advanced),
+        Triple("account", R.drawable.ic_solar_user_circle, R.string.account),
+        Triple("homepage", R.drawable.ic_solar_home_bold, R.string.vibra_settings_homepage),
+        Triple("appearance", R.drawable.ic_solar_palette, R.string.appearance),
+        Triple("about", R.drawable.ic_solar_info_circle, R.string.about),
+        Triple("advanced", R.drawable.ic_solar_tuning, R.string.settings_advanced),
     )
     @Composable
     fun toGroup(titleRes: Int, items: List<Triple<String, Int, Int>>) = SettingsGroup(

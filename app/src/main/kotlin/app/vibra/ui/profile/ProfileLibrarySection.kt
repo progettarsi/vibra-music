@@ -787,7 +787,7 @@ private fun PinnedCompactTileBody(
                 url = resolvedArtistArtwork,
                 shape = CircleShape,
                 sizePx = 360,
-                fallbackIcon = R.drawable.person,
+                fallbackIcon = VibraIcons.User,
                 modifier =
                     Modifier
                         .fillMaxWidth(0.56f)
@@ -1546,7 +1546,7 @@ private fun LazyGridScope.profilePlaylistRows(
                     url = playlist.thumbnails.firstOrNull(),
                     shape = radii.glassThumbShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.queue_music,
+                    fallbackIcon = VibraIcons.Playlist,
                     modifier = Modifier.fillMaxSize(),
                 )
             },
@@ -1554,7 +1554,7 @@ private fun LazyGridScope.profilePlaylistRows(
             trailing = {
                 if (isPinned) {
                     Icon(
-                        painter = painterResource(R.drawable.push_pin),
+                        painter = painterResource(VibraIcons.Pin),
                         contentDescription = stringResource(R.string.vibra_pinned),
                         tint = VibraNoir.Secondary,
                         modifier = Modifier.size(15.dp),
@@ -1623,7 +1623,7 @@ private fun LazyGridScope.profileAlbumRows(
                     url = album.album.thumbnailUrl,
                     shape = radii.glassThumbShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.album,
+                    fallbackIcon = VibraIcons.Album,
                     modifier = Modifier.fillMaxSize(),
                 )
             },
@@ -1631,7 +1631,7 @@ private fun LazyGridScope.profileAlbumRows(
             trailing = {
                 if (isPinned) {
                     Icon(
-                        painter = painterResource(R.drawable.push_pin),
+                        painter = painterResource(VibraIcons.Pin),
                         contentDescription = stringResource(R.string.vibra_pinned),
                         tint = VibraNoir.Secondary,
                         modifier = Modifier.size(15.dp),
@@ -1705,7 +1705,7 @@ private fun LazyGridScope.profileArtistRows(
                     url = artist.artist.thumbnailUrl,
                     shape = CircleShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.person,
+                    fallbackIcon = VibraIcons.User,
                     modifier = Modifier.fillMaxSize(),
                 )
             },
@@ -1713,7 +1713,7 @@ private fun LazyGridScope.profileArtistRows(
             trailing = {
                 if (isPinned) {
                     Icon(
-                        painter = painterResource(R.drawable.push_pin),
+                        painter = painterResource(VibraIcons.Pin),
                         contentDescription = stringResource(R.string.vibra_pinned),
                         tint = VibraNoir.Secondary,
                         modifier = Modifier.size(15.dp),
@@ -1785,7 +1785,7 @@ private fun LazyGridScope.profileSavedSongRows(
                     url = song.song.thumbnailUrl,
                     shape = radii.glassThumbShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.music_note,
+                    fallbackIcon = VibraIcons.MusicNote,
                     modifier = Modifier.fillMaxSize(),
                 )
             },
@@ -2057,7 +2057,7 @@ internal fun ProfileShelfContextModal(
                             ) {
                                 VibraDialogQuickActionTile(
                                     label = stringResource(R.string.vibra_profile_pin_to_shelf),
-                                    iconRes = R.drawable.push_pin,
+                                    iconRes = VibraIcons.Pin,
                                     onClick = {
                                         shelf.pin(target.kind, target.id, PinnedTileSize.Compact)
                                         onDismiss()
@@ -2151,8 +2151,8 @@ private val PinnedItemKind.badgeIconRes: Int
     get() =
         when (this) {
             PinnedItemKind.Playlist -> VibraIcons.List
-            PinnedItemKind.Album -> R.drawable.album
-            PinnedItemKind.Artist -> R.drawable.person
+            PinnedItemKind.Album -> VibraIcons.Album
+            PinnedItemKind.Artist -> VibraIcons.User
             PinnedItemKind.Liked -> VibraIcons.HeartFilled
         }
 
@@ -2160,9 +2160,9 @@ private val PinnedItemKind.badgeIconRes: Int
 private val PinnedItemKind.fallbackIconRes: Int
     get() =
         when (this) {
-            PinnedItemKind.Playlist -> R.drawable.queue_music
-            PinnedItemKind.Album -> R.drawable.album
-            PinnedItemKind.Artist -> R.drawable.person
+            PinnedItemKind.Playlist -> VibraIcons.Playlist
+            PinnedItemKind.Album -> VibraIcons.Album
+            PinnedItemKind.Artist -> VibraIcons.User
             PinnedItemKind.Liked -> VibraIcons.HeartFilled
         }
 

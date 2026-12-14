@@ -20,10 +20,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,15 +34,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.vibra.ui.theme.VibraIcons
 import moe.rukamori.archivetune.network.NetworkBannerUiState
 
 private data class NetworkBannerVisuals(
     val message: String,
-    val icon: ImageVector,
+    @DrawableRes val iconRes: Int,
     val containerColor: Color,
     val contentColor: Color,
 )
@@ -67,7 +66,7 @@ fun NetworkStatusBanner(
             -> {
                 NetworkBannerVisuals(
                     message = "No internet connection",
-                    icon = Icons.Default.CloudOff,
+                    iconRes = VibraIcons.Offline,
                     containerColor = Color(0xFF7F1D1D),
                     contentColor = Color.White,
                 )
@@ -76,7 +75,7 @@ fun NetworkStatusBanner(
             NetworkBannerUiState.BackOnline -> {
                 NetworkBannerVisuals(
                     message = "Back online",
-                    icon = Icons.Default.CloudDone,
+                    iconRes = VibraIcons.CloudCheck,
                     containerColor = Color(0xFF1E8E3E),
                     contentColor = Color.White,
                 )
@@ -115,7 +114,7 @@ fun NetworkStatusBanner(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = visuals.icon,
+                    painter = painterResource(visuals.iconRes),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = visuals.contentColor,

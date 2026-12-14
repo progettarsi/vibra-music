@@ -96,7 +96,7 @@ inline fun <reified T : Enum<T>> SortHeader(
                                 .widthIn(min = SplitButtonDefaults.MediumContainerHeight),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_downward),
+                            painter = painterResource(R.drawable.ic_solar_arrow_down),
                             contentDescription =
                                 stringResource(
                                     if (sortDescending) {
@@ -145,9 +145,9 @@ inline fun <reified T : Enum<T>> SortHeader(
                             painter =
                                 painterResource(
                                     if (sortType == type) {
-                                        R.drawable.radio_button_checked
+                                        R.drawable.ic_solar_check_circle
                                     } else {
-                                        R.drawable.radio_button_unchecked
+                                        R.drawable.ic_solar_circle
                                     },
                                 ),
                             contentDescription = null,

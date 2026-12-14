@@ -86,7 +86,7 @@ sealed interface DetailTrackLeading {
     @Immutable
     data class Thumbnail(
         val artworkUrl: String?,
-        @DrawableRes val fallbackIcon: Int = R.drawable.music_note,
+        @DrawableRes val fallbackIcon: Int = VibraIcons.MusicNote,
     ) : DetailTrackLeading
 
     /** Album / chart row: fixed-width centered track number (`1`, `2`, `3`…). */

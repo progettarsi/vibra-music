@@ -442,8 +442,8 @@ internal fun HomeSpotifyFallbackSheet(
         val openIcon =
             when (item) {
                 is SpotifyHomeFeedItem.Playlist -> VibraIcons.List
-                is SpotifyHomeFeedItem.Album -> R.drawable.album
-                is SpotifyHomeFeedItem.Artist -> R.drawable.person
+                is SpotifyHomeFeedItem.Album -> VibraIcons.Album
+                is SpotifyHomeFeedItem.Artist -> VibraIcons.User
             }
         MediaMenuRow(
             headlineContent = { Text(openLabel) },

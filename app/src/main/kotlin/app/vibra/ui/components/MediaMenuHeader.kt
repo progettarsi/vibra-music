@@ -11,8 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -260,8 +258,9 @@ fun MediaMenuActions(
         icon = {
           when (action.id) {
             MenuActionId.Enqueue ->
-              Icon(painterResource(R.drawable.playlist_add), null, Modifier.size(22.dp))
-            MenuActionId.Playlist -> Icon(Icons.Rounded.AddBox, null, Modifier.size(22.dp))
+              Icon(painterResource(VibraIcons.PlaylistAdd), null, Modifier.size(22.dp))
+            MenuActionId.Playlist ->
+              Icon(painterResource(VibraIcons.AddSquare), null, Modifier.size(22.dp))
             else -> action.icon()
           }
         },
@@ -361,7 +360,7 @@ fun MediaMenuNavigationRow(onArtist: (() -> Unit)?, onAlbum: (() -> Unit)?) {
   if (onArtist == null && onAlbum == null) return
   MediaMenuRow(
     headlineContent = { Text(stringResource(R.string.vibra_menu_go_to)) },
-    leadingContent = { Icon(painterResource(R.drawable.arrow_forward), null, Modifier.size(20.dp)) },
+    leadingContent = { Icon(painterResource(VibraIcons.ChevronRight), null, Modifier.size(20.dp)) },
     trailingContent = {
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (onArtist != null) VibraDialogPillBadge(stringResource(R.string.vibra_menu_artist), onClick = onArtist)

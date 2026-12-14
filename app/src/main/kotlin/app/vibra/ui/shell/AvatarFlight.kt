@@ -5,6 +5,7 @@
 
 package app.vibra.ui.shell
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -180,7 +181,7 @@ internal fun AvatarFlightOverlay(
                 url = source.url,
                 shape = androidx.compose.ui.graphics.RectangleShape,
                 sizePx = 720,
-                fallbackIcon = R.drawable.person,
+                fallbackIcon = VibraIcons.User,
                 modifier = Modifier.fillMaxSize(),
             )
         }

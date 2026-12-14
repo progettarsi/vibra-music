@@ -290,7 +290,7 @@ private fun ListeningInsightsHeader(
             WidgetControlButton(
                 modifier = GlanceModifier.size(48.dp),
                 action = playPauseAction(),
-                icon = if (playbackState.isPlaying) R.drawable.pause else R.drawable.play,
+                icon = if (playbackState.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                 contentDescription =
                     context.getString(
                         if (playbackState.isPlaying) R.string.widget_pause else R.string.play,

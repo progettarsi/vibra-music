@@ -108,7 +108,7 @@ class ExoDownloadService :
         val built =
             Notification
                 .Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.download)
+                .setSmallIcon(R.drawable.ic_solar_download)
                 .setContentTitle(getString(R.string.downloading))
                 .setContentText(contentText)
                 .setProgress(
@@ -120,7 +120,7 @@ class ExoDownloadService :
                 .addAction(
                     Notification.Action
                         .Builder(
-                            Icon.createWithResource(this, R.drawable.close),
+                            Icon.createWithResource(this, R.drawable.ic_solar_close),
                             getString(android.R.string.cancel),
                             PendingIntent.getService(
                                 this,
@@ -153,7 +153,7 @@ class ExoDownloadService :
                 val notification =
                     notificationHelper.buildDownloadFailedNotification(
                         context,
-                        R.drawable.error,
+                        R.drawable.ic_solar_danger_triangle_bold,
                         null,
                         Util.fromUtf8Bytes(download.request.data),
                     )

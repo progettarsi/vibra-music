@@ -259,7 +259,7 @@ private fun TrackCard(
                             text = stringResource(R.string.vibra_media_info_on_phone),
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             textColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            icon = R.drawable.storage,
+                            icon = R.drawable.ic_solar_sd_card,
                         )
                     }
                     overview.forEach { detail ->
@@ -269,7 +269,7 @@ private fun TrackCard(
                         InfoPill(
                             text = value,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            icon = if (duration) R.drawable.vibra_schedule else R.drawable.album,
+                            icon = if (duration) R.drawable.ic_solar_clock_circle else R.drawable.ic_solar_vinyl,
                             modifier = width.copyValue(stringResource(detail.labelRes), value, onCopy),
                         )
                     }
@@ -467,7 +467,7 @@ private fun MediaIdTile(value: String, onCopy: (String) -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(R.drawable.copy),
+                painterResource(R.drawable.ic_solar_copy),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -510,7 +510,7 @@ private fun DescriptionCard(state: MediaInfoState<String>) {
                         Text(stringResource(if (expanded) R.string.vibra_media_info_show_less else R.string.vibra_media_info_show_all))
                         Spacer(Modifier.width(6.dp))
                         Icon(
-                            painterResource(if (expanded) R.drawable.expand_less else R.drawable.expand_more),
+                            painterResource(if (expanded) R.drawable.ic_solar_alt_arrow_up else R.drawable.ic_solar_alt_arrow_down),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )

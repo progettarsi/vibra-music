@@ -474,7 +474,7 @@ fun HistoryScreen(
                             Icon(
                                 painter =
                                     painterResource(
-                                        if (selectionCount > 0) R.drawable.close else R.drawable.arrow_back,
+                                        if (selectionCount > 0) R.drawable.ic_solar_close else R.drawable.ic_solar_alt_arrow_left,
                                     ),
                                 contentDescription = null,
                             )
@@ -486,7 +486,7 @@ fun HistoryScreen(
                                 onLongClick = {},
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.search),
+                                    painter = painterResource(R.drawable.ic_solar_search),
                                     contentDescription = null,
                                 )
                             }
@@ -498,7 +498,7 @@ fun HistoryScreen(
             HideOnScrollFAB(
                 visible = !showSearchBar && selectionCount == 0 && currentVisibleCount > 0,
                 lazyListState = activeListState,
-                icon = R.drawable.shuffle,
+                icon = R.drawable.ic_solar_shuffle,
                 label = stringResource(R.string.shuffle),
                 onClick = {
                     if (historySource == HistorySource.REMOTE) {
@@ -558,7 +558,7 @@ fun HistoryScreen(
                             },
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.arrow_back),
+                                painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                 contentDescription = null,
                             )
                         }
@@ -570,7 +570,7 @@ fun HistoryScreen(
                                 onLongClick = {},
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.close),
+                                    painter = painterResource(R.drawable.ic_solar_close),
                                     contentDescription = null,
                                 )
                             }
@@ -684,7 +684,7 @@ private fun LocalHistoryFeed(
                             if (isSearchActive) R.string.history_no_results_desc else R.string.history_local_empty_desc,
                         ),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    icon = if (isSearchActive) R.drawable.search else R.drawable.history,
+                    icon = if (isSearchActive) R.drawable.ic_solar_search else R.drawable.ic_solar_history,
                 )
             }
         } else {
@@ -730,7 +730,7 @@ private fun LocalHistoryFeed(
                                     },
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.more_vert),
+                                        painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                                         contentDescription = null,
                                     )
                                 }
@@ -822,7 +822,7 @@ private fun RemoteHistoryFeed(
                         title = stringResource(R.string.history_remote_empty_title),
                         description = stringResource(R.string.history_remote_empty_desc),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        icon = R.drawable.history,
+                        icon = R.drawable.ic_solar_history,
                     )
                 }
             }
@@ -835,7 +835,7 @@ private fun RemoteHistoryFeed(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         actionLabel = stringResource(R.string.retry),
                         onActionClick = onRetry,
-                        icon = R.drawable.history,
+                        icon = R.drawable.ic_solar_history,
                     )
                 }
             }
@@ -847,7 +847,7 @@ private fun RemoteHistoryFeed(
                             title = stringResource(R.string.history_no_results_title),
                             description = stringResource(R.string.history_no_results_desc),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            icon = R.drawable.search,
+                            icon = R.drawable.ic_solar_search,
                         )
                     }
                 } else {
@@ -886,7 +886,7 @@ private fun RemoteHistoryFeed(
                                             onClick = { onSongMenu(song) },
                                         ) {
                                             Icon(
-                                                painter = painterResource(R.drawable.more_vert),
+                                                painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                                                 contentDescription = null,
                                             )
                                         }
@@ -942,7 +942,7 @@ private fun HistorySourceDock(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                painter = painterResource(R.drawable.history),
+                                painter = painterResource(R.drawable.ic_solar_history),
                                 contentDescription = null,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -1259,7 +1259,7 @@ private fun BoxScope.HistorySelectionToolbar(
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.more_vert),
+                        painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                         contentDescription = stringResource(R.string.more_options),
                     )
                 }
@@ -1270,7 +1270,7 @@ private fun BoxScope.HistorySelectionToolbar(
                 ),
         ) {
             HistoryToolbarAction(
-                icon = if (allVisibleSelected) R.drawable.deselect else R.drawable.select_all,
+                icon = if (allVisibleSelected) R.drawable.ic_solar_close_square else R.drawable.ic_solar_checklist,
                 label = stringResource(if (allVisibleSelected) R.string.clear_selection else R.string.select),
                 onClick = onToggleAll,
             )

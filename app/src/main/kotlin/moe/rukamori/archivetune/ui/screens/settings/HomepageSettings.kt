@@ -63,7 +63,7 @@ fun HomepageSettings(navController: NavController) {
                 title = stringResource(R.string.vibra_settings_homepage),
                 navigationIcon = {
                     IconButton(onClick = navController::navigateUp, onLongClick = navController::backToMain) {
-                        Icon(painterResource(R.drawable.arrow_back), stringResource(R.string.back_button_desc))
+                        Icon(painterResource(R.drawable.ic_solar_alt_arrow_left), stringResource(R.string.back_button_desc))
                     }
                 },
             )
@@ -88,7 +88,7 @@ fun HomepageSettings(navController: NavController) {
                                 HomeStyle.VIBRA -> stringResource(R.string.vibra_home_style_vibra_desc)
                                 HomeStyle.CLASSIC -> stringResource(R.string.vibra_home_style_classic_desc)
                             },
-                        icon = { Icon(painterResource(R.drawable.home_filled), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_home_bold), null) },
                         selectedValue = homeStyle,
                         onValueSelected = onHomeStyleChange,
                         valueText = {
@@ -107,7 +107,7 @@ fun HomepageSettings(navController: NavController) {
                         SwitchPreference(
                             title = { Text(stringResource(R.string.vibra_home_show_section_titles_title)) },
                             description = stringResource(R.string.vibra_home_show_section_titles_desc),
-                            icon = { Icon(painterResource(R.drawable.text_fields), null) },
+                            icon = { Icon(painterResource(R.drawable.ic_solar_text_bold), null) },
                             checked = showSectionTitles,
                             onCheckedChange = onShowSectionTitlesChange,
                         )
@@ -116,7 +116,7 @@ fun HomepageSettings(navController: NavController) {
                         SwitchPreference(
                             title = { Text(stringResource(R.string.vibra_home_separate_podcasts_title)) },
                             description = stringResource(R.string.vibra_home_separate_podcasts_desc),
-                            icon = { Icon(painterResource(R.drawable.mic), null) },
+                            icon = { Icon(painterResource(R.drawable.ic_solar_microphone), null) },
                             checked = separatePodcasts,
                             onCheckedChange = onSeparatePodcastsChange,
                         )

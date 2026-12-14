@@ -576,7 +576,7 @@ private fun ArtistOrbitItem(
                 shape = CircleShape,
                 contentDescription = artist.name,
                 sizePx = SmallArtworkPx,
-                fallbackIcon = R.drawable.artist,
+                fallbackIcon = VibraIcons.User,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(
@@ -723,7 +723,7 @@ fun HomeSongsFeaturedCard(
             cornerRadius = radii.glassCard,
             titleSize = 17.sp,
             titleWeight = FontWeight.Bold,
-            fallbackIcon = R.drawable.music_note,
+            fallbackIcon = VibraIcons.MusicNote,
             trailing = {
                 Box(
                     modifier =
@@ -756,7 +756,7 @@ fun HomeSongsFeaturedCard(
                 cornerRadius = radii.glassRow,
                 titleSize = 15.sp,
                 titleWeight = FontWeight.SemiBold,
-                fallbackIcon = R.drawable.music_note,
+                fallbackIcon = VibraIcons.MusicNote,
                 trailing =
                     song.duration?.takeIf { it.isNotBlank() }?.let { dur ->
                         {

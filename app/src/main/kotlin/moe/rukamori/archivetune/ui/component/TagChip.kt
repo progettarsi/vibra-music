@@ -148,7 +148,7 @@ fun TagChip(
             {
                 if (selected) {
                     Icon(
-                        painter = painterResource(R.drawable.check),
+                        painter = painterResource(R.drawable.ic_solar_check),
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(12.dp),
@@ -175,7 +175,7 @@ fun TagChip(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.close),
+                        painter = painterResource(R.drawable.ic_solar_close),
                         contentDescription = null,
                         tint = contentColor,
                         modifier = Modifier.size(14.dp),

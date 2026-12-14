@@ -366,7 +366,6 @@ dependencies {
     debugImplementation(libs.leakcanary.android)
     add("nightlyImplementation", libs.leakcanary.android)
     implementation(libs.compose.animation)
-    implementation(libs.compose.material.icons.extended)
     implementation(libs.compose.reorderable)
 
     implementation(libs.viewmodel)

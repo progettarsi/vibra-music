@@ -203,7 +203,7 @@ fun AccountScreen(
                 onLongClick = navController::backToMain,
             ) {
                 Icon(
-                    painterResource(R.drawable.arrow_back),
+                    painterResource(R.drawable.ic_solar_alt_arrow_left),
                     contentDescription = null,
                 )
             }

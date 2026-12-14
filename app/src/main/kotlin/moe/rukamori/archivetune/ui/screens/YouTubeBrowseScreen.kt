@@ -180,7 +180,7 @@ fun YouTubeBrowseScreen(
         val scrimDistance = ScrimDistance
         TopScrim(Modifier.graphicsLayer { alpha = scrimAlpha(listState, scrimDistance.toPx()) })
         VibraGlyphButton(
-            icon = R.drawable.arrow_back,
+            icon = R.drawable.ic_solar_alt_arrow_left,
             contentDescription = stringResource(R.string.vibra_back),
             onClick = { navController.navigateUp() },
             modifier = Modifier.padding(top = topPadding + 4.dp, start = 8.dp),
@@ -209,7 +209,7 @@ private fun BrowseHeader(
             Spacer(Modifier.height(16.dp))
             VibraPrimaryButton(
                 text = stringResource(if (radioLoading) R.string.vibra_radio_loading else R.string.start_radio),
-                icon = R.drawable.radio,
+                icon = R.drawable.ic_solar_radio,
                 onClick = onStartRadio,
                 loading = radioLoading,
                 height = RadioButtonHeight,

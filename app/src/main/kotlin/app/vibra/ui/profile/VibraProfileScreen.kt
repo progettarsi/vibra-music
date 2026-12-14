@@ -993,7 +993,7 @@ private fun MorphingProfileHeader(
                 )
             } else {
                 Icon(
-                    painter = painterResource(R.drawable.person),
+                    painter = painterResource(VibraIcons.User),
                     contentDescription = null,
                     tint = VibraNoir.Accent,
                     modifier = Modifier.size(44.dp),
@@ -1310,7 +1310,7 @@ private fun ProfileEditHeaderSection(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(R.drawable.person),
+                        painter = painterResource(VibraIcons.User),
                         contentDescription = null,
                         tint = VibraNoir.Accent,
                         modifier = Modifier.size(50.dp),

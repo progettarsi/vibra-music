@@ -360,13 +360,13 @@ private fun SearchEntryField(
                 },
                 leadingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.search),
+                        painter = painterResource(R.drawable.ic_solar_search),
                         contentDescription = null,
                     )
                 },
                 trailingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.language),
+                        painter = painterResource(R.drawable.ic_solar_global),
                         contentDescription = null,
                     )
                 },
@@ -403,8 +403,8 @@ private fun SearchDiscoveryTabs(
                         painter =
                             painterResource(
                                 when (tab) {
-                                    SearchDiscoveryTab.EXPLORE -> R.drawable.explore_outlined
-                                    SearchDiscoveryTab.SUGGESTIONS -> R.drawable.auto_awesome
+                                    SearchDiscoveryTab.EXPLORE -> R.drawable.ic_solar_compass
+                                    SearchDiscoveryTab.SUGGESTIONS -> R.drawable.ic_solar_magic_wand
                                 },
                             ),
                         contentDescription = null,
@@ -751,7 +751,7 @@ private fun YouTubeSongMenuButton(
         },
     ) {
         Icon(
-            painter = painterResource(R.drawable.more_vert),
+            painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
             contentDescription = null,
         )
     }
@@ -806,7 +806,7 @@ private fun SearchStateMessage(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.search_off),
+                painter = painterResource(R.drawable.ic_solar_search),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline,
             )

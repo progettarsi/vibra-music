@@ -250,7 +250,7 @@ fun LibraryMixScreen(
                             ShortcutCard(
                                 title = stringResource(R.string.liked),
                                 countText = "$likedSongsCount ${stringResource(R.string.tracks_label)}",
-                                iconRes = R.drawable.favorite,
+                                iconRes = R.drawable.ic_solar_heart_bold,
                                 containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                                 iconColor = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.weight(1f),
@@ -261,7 +261,7 @@ fun LibraryMixScreen(
                             ShortcutCard(
                                 title = stringResource(R.string.offline_shortcut),
                                 countText = stringResource(R.string.downloaded_desc),
-                                iconRes = R.drawable.offline,
+                                iconRes = R.drawable.ic_solar_offline,
                                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
                                 iconColor = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f),
@@ -277,7 +277,7 @@ fun LibraryMixScreen(
                             ShortcutCard(
                                 title = stringResource(R.string.cached),
                                 countText = stringResource(R.string.instant_playback),
-                                iconRes = R.drawable.cached,
+                                iconRes = R.drawable.ic_solar_refresh,
                                 containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
                                 iconColor = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.weight(1f),
@@ -288,7 +288,7 @@ fun LibraryMixScreen(
                             ShortcutCard(
                                 title = stringResource(R.string.local_files),
                                 countText = stringResource(R.string.on_device),
-                                iconRes = R.drawable.snippet_folder,
+                                iconRes = R.drawable.ic_solar_folder_files,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
                                 iconColor = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.weight(1f),
@@ -303,7 +303,7 @@ fun LibraryMixScreen(
                             ShortcutCard(
                                 title = topPlaylistTitle,
                                 countText = stringResource(R.string.all_time),
-                                iconRes = R.drawable.trending_up,
+                                iconRes = R.drawable.ic_solar_graph_up,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
                                 iconColor = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.weight(1f),
@@ -372,7 +372,7 @@ fun LibraryMixScreen(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(
-                                                    painter = painterResource(id = R.drawable.play),
+                                                    painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.onPrimary,
                                                     modifier = Modifier.size(14.dp),
@@ -533,7 +533,7 @@ fun LibraryMixScreen(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(
-                                                    painter = painterResource(id = R.drawable.play),
+                                                    painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.onPrimary,
                                                     modifier = Modifier.size(14.dp),
@@ -595,7 +595,7 @@ fun LibraryMixScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                painter = painterResource(id = R.drawable.expand_more),
+                                                painter = painterResource(id = R.drawable.ic_solar_alt_arrow_down),
                                                 contentDescription = stringResource(R.string.more_playlists_desc),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(24.dp),
@@ -703,7 +703,7 @@ fun LibraryMixScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                painter = painterResource(id = R.drawable.add),
+                                                painter = painterResource(id = R.drawable.ic_solar_add),
                                                 contentDescription = stringResource(R.string.more_label),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(24.dp),
@@ -1010,7 +1010,7 @@ private fun TopMixesHeader(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(id = R.drawable.sync),
+                        painter = painterResource(id = R.drawable.ic_solar_refresh),
                         contentDescription = stringResource(R.string.library_top_mixes_refresh),
                         modifier = Modifier.size(20.dp),
                     )
@@ -1111,7 +1111,7 @@ private fun LibraryTopMixCard(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.play),
+                        painter = painterResource(id = R.drawable.ic_solar_play_bold),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1188,7 +1188,7 @@ private fun MostPlayedAlbumSpotlightCard(
                         )
                     } else {
                         Icon(
-                            painter = painterResource(id = R.drawable.album),
+                            painter = painterResource(id = R.drawable.ic_solar_vinyl),
                             contentDescription = null,
                             tint = primaryColor,
                             modifier = Modifier.size(28.dp),
@@ -1208,7 +1208,7 @@ private fun MostPlayedAlbumSpotlightCard(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.star),
+                            painter = painterResource(id = R.drawable.ic_solar_star),
                             contentDescription = null,
                             tint = primaryColor,
                             modifier = Modifier.size(10.dp),
@@ -1264,7 +1264,7 @@ private fun MostPlayedAlbumSpotlightCard(
                     modifier = Modifier.height(36.dp),
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.play),
+                        painter = painterResource(id = R.drawable.ic_solar_play_bold),
                         contentDescription = null,
                         modifier = Modifier.size(14.dp),
                     )
@@ -1285,7 +1285,7 @@ private fun MostPlayedAlbumSpotlightCard(
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.shuffle),
+                        painter = painterResource(id = R.drawable.ic_solar_shuffle),
                         contentDescription = stringResource(R.string.shuffle),
                         modifier = Modifier.size(16.dp),
                     )

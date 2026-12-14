@@ -157,7 +157,7 @@ fun SpeedDialGridItem(
 
                 if (item !is SongItem) {
                     Icon(
-                        painter = painterResource(R.drawable.navigate_next),
+                        painter = painterResource(R.drawable.ic_solar_alt_arrow_right),
                         contentDescription = null,
                         tint = foregroundColor,
                         modifier = Modifier.size(24.dp),
@@ -167,7 +167,7 @@ fun SpeedDialGridItem(
 
             if (isPinned) {
                 Icon(
-                    painter = painterResource(R.drawable.bookmark_filled),
+                    painter = painterResource(R.drawable.ic_solar_bookmark_bold),
                     contentDescription = null,
                     tint = foregroundColor,
                     modifier =

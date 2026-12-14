@@ -122,7 +122,7 @@ fun MusicRecognitionDetailsScreen(
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_back),
+                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = stringResource(R.string.back_button_desc),
                         )
                     }

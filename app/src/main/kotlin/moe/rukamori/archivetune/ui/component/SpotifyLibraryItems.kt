@@ -111,7 +111,7 @@ fun SpotifyTrackListItem(
     badges: @Composable RowScope.() -> Unit = {
         if (track.explicit) {
             Icon(
-                painter = painterResource(R.drawable.explicit),
+                painter = painterResource(R.drawable.ic_solar_explicit),
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
@@ -146,7 +146,7 @@ fun SpotifyTrackListItem(
                 isActive = isActive,
                 isPlaying = isPlaying,
                 shape = app.vibra.ui.theme.VibraShapes.RowThumbnail,
-                placeholderIconRes = if (showSongIconPlaceholder) R.drawable.music_note else null,
+                placeholderIconRes = if (showSongIconPlaceholder) R.drawable.ic_solar_music_note else null,
                 modifier = Modifier.size(ListThumbnailSize),
             )
         },

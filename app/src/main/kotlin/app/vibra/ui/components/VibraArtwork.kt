@@ -5,6 +5,7 @@
 
 package app.vibra.ui.components
 
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.motion.ExpansionArtworkContent
 import app.vibra.ui.shell.LocalPageFlight
@@ -95,7 +96,7 @@ fun VibraArtwork(
     sizePx: Int = 544,
     placeholderUrl: String? = null,
     placeholderSizePx: Int? = null,
-    @DrawableRes fallbackIcon: Int = R.drawable.music_note,
+    @DrawableRes fallbackIcon: Int = VibraIcons.MusicNote,
     containerColor: Color = Color.Transparent,
     primaryArtwork: Boolean = false,
     participateInExpansionFlight: Boolean = true,

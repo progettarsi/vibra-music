@@ -317,7 +317,7 @@ fun AddToPlaylistDialog(
                   contentAlignment = Alignment.Center,
                 ) {
                   Icon(
-                    painterResource(R.drawable.add),
+                    painterResource(R.drawable.ic_solar_add),
                     null,
                     Modifier.size(20.dp),
                     tint = app.vibra.ui.theme.VibraNoir.Accent,
@@ -416,7 +416,7 @@ internal fun PlaylistMembershipRow(
           )
         } else {
           Icon(
-            painterResource(R.drawable.queue_music),
+            painterResource(R.drawable.ic_solar_list),
             contentDescription = null,
             tint = app.vibra.ui.theme.VibraNoir.Muted,
           )
@@ -448,7 +448,7 @@ internal fun PlaylistMembershipRow(
       ) {
         if (checked)
           Icon(
-            painterResource(R.drawable.check),
+            painterResource(R.drawable.ic_solar_check),
             null,
             Modifier.size(16.dp),
             tint = app.vibra.ui.theme.VibraNoir.OnAccent,

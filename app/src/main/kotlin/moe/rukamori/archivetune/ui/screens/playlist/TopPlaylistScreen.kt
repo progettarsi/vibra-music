@@ -225,7 +225,7 @@ fun TopPlaylistScreen(
                         add(
                             DetailOptionItem(
                                 label = stringResource(R.string.vibra_detail_select_songs),
-                                icon = R.drawable.select_all,
+                                icon = R.drawable.ic_solar_checklist,
                                 onClick = {
                                     wrappedSongs.forEach { it.isSelected = false }
                                     selection = true
@@ -359,7 +359,7 @@ fun TopPlaylistScreen(
         onBack = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
         subtitle = subtitle,
-        fallbackIcon = R.drawable.music_note,
+        fallbackIcon = R.drawable.ic_solar_music_note,
         onPlay =
             loadedSongs?.takeIf { it.isNotEmpty() }?.let { list ->
                 {
@@ -411,7 +411,7 @@ fun TopPlaylistScreen(
         } else if (loadedSongs.isEmpty()) {
             item(key = "top_empty") {
                 EmptyPlaceholder(
-                    icon = R.drawable.music_note,
+                    icon = R.drawable.ic_solar_music_note,
                     text = stringResource(R.string.playlist_is_empty),
                 )
             }

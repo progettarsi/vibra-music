@@ -233,7 +233,7 @@ fun OnlineSearchResult(
                 if (longClick != null) {
                     IconButton(onClick = longClick) {
                         Icon(
-                            painter = painterResource(R.drawable.more_vert),
+                            painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                             contentDescription = null,
                         )
                     }
@@ -329,17 +329,17 @@ fun OnlineSearchResult(
                 },
                 icons =
                     buildMap {
-                        put(null, R.drawable.search)
-                        put(FILTER_SONG, R.drawable.music_note)
+                        put(null, R.drawable.ic_solar_search)
+                        put(FILTER_SONG, R.drawable.ic_solar_music_note)
                         if (viewModel.hasExternalSearchModules) {
-                            put(YouTube.SearchFilter(OnlineSearchViewModel.EXTERNAL_FILTER_VALUE), R.drawable.tune)
+                            put(YouTube.SearchFilter(OnlineSearchViewModel.EXTERNAL_FILTER_VALUE), R.drawable.ic_solar_tuning)
                         }
-                        put(FILTER_VIDEO, R.drawable.slow_motion_video)
-                        put(FILTER_ALBUM, R.drawable.album)
-                        put(FILTER_ARTIST, R.drawable.person)
-                        put(FILTER_PODCAST, R.drawable.mic)
-                        put(FILTER_COMMUNITY_PLAYLIST, R.drawable.queue_music)
-                        put(FILTER_FEATURED_PLAYLIST, R.drawable.playlist_play)
+                        put(FILTER_VIDEO, R.drawable.ic_solar_speedometer)
+                        put(FILTER_ALBUM, R.drawable.ic_solar_vinyl)
+                        put(FILTER_ARTIST, R.drawable.ic_solar_user)
+                        put(FILTER_PODCAST, R.drawable.ic_solar_microphone)
+                        put(FILTER_COMMUNITY_PLAYLIST, R.drawable.ic_solar_list)
+                        put(FILTER_FEATURED_PLAYLIST, R.drawable.ic_solar_playlist_play)
                     },
             )
         }
@@ -390,7 +390,7 @@ fun OnlineSearchResult(
                 } else if (viewModel.externalLoaded && tracks.isEmpty()) {
                     item(key = "ext_empty", contentType = "empty") {
                         EmptyPlaceholder(
-                            icon = R.drawable.search,
+                            icon = R.drawable.ic_solar_search,
                             text = stringResource(R.string.no_results_found),
                         )
                     }
@@ -452,7 +452,7 @@ fun OnlineSearchResult(
                 if (allModeSections.isEmpty() && isAllModeLoaded && viewModel.allModeFailure() == null) {
                     item(key = "empty_all", contentType = "empty") {
                         EmptyPlaceholder(
-                            icon = R.drawable.search,
+                            icon = R.drawable.ic_solar_search,
                             text = stringResource(R.string.no_results_found),
                         )
                     }
@@ -478,7 +478,7 @@ fun OnlineSearchResult(
                 if (itemsPage?.items?.isEmpty() == true) {
                     item(key = "empty_filtered", contentType = "empty") {
                         EmptyPlaceholder(
-                            icon = R.drawable.search,
+                            icon = R.drawable.ic_solar_search,
                             text = stringResource(R.string.no_results_found),
                         )
                     }
@@ -497,7 +497,7 @@ fun OnlineSearchResult(
                     MediaDetailStatePanel(
                         title = stringResource(R.string.browse_load_failed),
                         description = stringResource(failure),
-                        iconRes = R.drawable.error,
+                        iconRes = R.drawable.ic_solar_danger_triangle_bold,
                         actionLabel = stringResource(R.string.retry),
                         onAction = viewModel::retry,
                         modifier = Modifier.fillParentMaxSize(),

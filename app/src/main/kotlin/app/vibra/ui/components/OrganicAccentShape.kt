@@ -5,6 +5,7 @@
 
 package app.vibra.ui.components
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -113,14 +114,14 @@ fun OrganicArtistAvatar(
                 url = artworkUrl,
                 shape = RectangleShape,
                 sizePx = sizePx,
-                fallbackIcon = R.drawable.person,
+                fallbackIcon = VibraIcons.User,
                 participateInExpansionFlight = participateInExpansionFlight,
                 entityKey = entityKey,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
             Icon(
-                painter = painterResource(R.drawable.person),
+                painter = painterResource(VibraIcons.User),
                 contentDescription = null,
                 tint = VibraNoir.Secondary,
                 modifier = Modifier.size((size * 0.34f).coerceAtLeast(24.dp)),

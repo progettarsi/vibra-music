@@ -810,7 +810,7 @@ private fun DockLeadingContent(leading: DockLeading) {
                         url = slot.avatarUrl,
                         shape = CircleShape,
                         sizePx = 180,
-                        fallbackIcon = R.drawable.person,
+                        fallbackIcon = VibraIcons.User,
                         modifier =
                             Modifier
                                 .fillMaxSize()
@@ -820,7 +820,7 @@ private fun DockLeadingContent(leading: DockLeading) {
                     )
                 } else {
                     Icon(
-                        painter = painterResource(R.drawable.person),
+                        painter = painterResource(VibraIcons.User),
                         contentDescription = null,
                         tint = VibraNoir.Accent,
                         modifier = Modifier.size(26.dp),
@@ -947,7 +947,7 @@ private fun MiniPlayer(
     // Always reset the shared marquee scroll when the track changes, even while the mini-player
     // text is hidden (e.g. Search mode), so neither the pill nor FlyingMiniText inherits a stale offset.
     LaunchedEffect(metadata?.id, metadata?.title) {
-        titleScroll.offset.snapTo(0f)
+        titleScroll.reset()
     }
 
     val scope = rememberCoroutineScope()

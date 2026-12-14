@@ -127,7 +127,7 @@ fun SettingsScreen(
                         onLongClick = navController::backToMain,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_back),
+                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = stringResource(R.string.back_button_desc),
                         )
                     }
@@ -267,7 +267,7 @@ private fun SettingsAccountHeaderCard(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.account),
+                painter = painterResource(R.drawable.ic_solar_user_circle),
                 contentDescription = null,
                 tint = app.vibra.ui.theme.VibraNoir.Accent,
                 modifier = Modifier.size(22.dp),

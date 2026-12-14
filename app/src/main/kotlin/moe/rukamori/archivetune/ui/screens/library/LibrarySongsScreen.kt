@@ -258,7 +258,7 @@ fun LibrarySongsScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
-                            painter = painterResource(id = R.drawable.expand_more),
+                            painter = painterResource(id = R.drawable.ic_solar_alt_arrow_down),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
@@ -307,7 +307,7 @@ fun LibrarySongsScreen(
                     Icon(
                         painter =
                             painterResource(
-                                id = if (sortDescending) R.drawable.arrow_downward else R.drawable.arrow_upward,
+                                id = if (sortDescending) R.drawable.ic_solar_arrow_down else R.drawable.ic_solar_arrow_up,
                             ),
                         contentDescription =
                             if (sortDescending) {
@@ -403,7 +403,7 @@ fun LibrarySongsScreen(
                                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                 ) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.play),
+                                        painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -422,7 +422,7 @@ fun LibrarySongsScreen(
                 if (filteredSongs.isEmpty()) {
                     item(key = "songs_empty", contentType = "library_empty_state") {
                         LibraryEmptyState(
-                            iconRes = R.drawable.music_note,
+                            iconRes = R.drawable.ic_solar_music_note,
                             actionLabelRes = R.string.search_yt_music,
                             onAction = openSearch,
                         )
@@ -532,7 +532,7 @@ fun LibrarySongsScreen(
                         ) {
                             if (isActive && isPlaying) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.graphic_eq),
+                                    painter = painterResource(id = R.drawable.ic_solar_soundwave),
                                     contentDescription = stringResource(R.string.playing_desc),
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(16.dp),
@@ -578,7 +578,7 @@ fun LibrarySongsScreen(
                                 modifier = Modifier.size(24.dp),
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.more_vert),
+                                    painter = painterResource(id = R.drawable.ic_solar_menu_dots_vertical),
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                 )

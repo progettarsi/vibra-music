@@ -1242,7 +1242,7 @@ private fun StatsTopArtistCircle(
             url = resolvedArtistThumb,
             shape = CircleShape,
             sizePx = SmallArtworkPx,
-            fallbackIcon = R.drawable.person,
+            fallbackIcon = VibraIcons.User,
             entityKey = artist.id,
             modifier = Modifier.size(76.dp),
         )
@@ -1441,7 +1441,7 @@ private fun StatsAlbumCoverTile(
             url = resolvedAlbumThumb,
             shape = shape,
             sizePx = artworkSizePx,
-            fallbackIcon = R.drawable.album,
+            fallbackIcon = VibraIcons.Album,
             entityKey = album.id,
             modifier = Modifier.fillMaxSize(),
         )

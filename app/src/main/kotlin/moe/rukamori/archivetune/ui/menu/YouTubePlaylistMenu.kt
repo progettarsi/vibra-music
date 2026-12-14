@@ -245,7 +245,7 @@ fun YouTubePlaylistMenu(
           headlineContent = { Text(text = stringResource(R.string.already_in_playlist)) },
           leadingContent = {
             Image(
-              painter = painterResource(R.drawable.close),
+              painter = painterResource(R.drawable.ic_solar_close),
               contentDescription = null,
               colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
               modifier = Modifier.size(ListThumbnailSize),
@@ -312,7 +312,7 @@ fun YouTubePlaylistMenu(
               id = MenuActionId.Play,
               icon = {
                 Icon(
-                  painter = painterResource(R.drawable.play),
+                  painter = painterResource(R.drawable.ic_solar_play_bold),
                   contentDescription = null,
                   modifier = Modifier.size(24.dp),
                 )
@@ -331,7 +331,7 @@ fun YouTubePlaylistMenu(
               id = MenuActionId.Shuffle,
               icon = {
                 Icon(
-                  painter = painterResource(R.drawable.shuffle),
+                  painter = painterResource(R.drawable.ic_solar_shuffle),
                   contentDescription = null,
                   modifier = Modifier.size(24.dp),
                 )
@@ -358,7 +358,7 @@ fun YouTubePlaylistMenu(
               id = MenuActionId.Radio,
               icon = {
                 Icon(
-                  painter = painterResource(R.drawable.radio),
+                  painter = painterResource(R.drawable.ic_solar_radio),
                   contentDescription = null,
                   modifier = Modifier.size(24.dp),
                 )
@@ -382,7 +382,7 @@ fun YouTubePlaylistMenu(
           id = MenuActionId.Download,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.offline),
+              painter = painterResource(R.drawable.ic_solar_offline),
               contentDescription = null,
               tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -406,7 +406,7 @@ fun YouTubePlaylistMenu(
         NewAction(
           id = MenuActionId.Download,
           icon = {
-            Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
           },
           text = stringResource(R.string.action_download),
           onClick = {
@@ -437,7 +437,7 @@ fun YouTubePlaylistMenu(
       NewAction(
         id = MenuActionId.PlayNext,
         icon = {
-          Icon(painter = painterResource(R.drawable.playlist_play), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_playlist_play), contentDescription = null)
         },
         text = playNextText,
         onClick = {
@@ -456,7 +456,7 @@ fun YouTubePlaylistMenu(
       NewAction(
         id = MenuActionId.Enqueue,
         icon = {
-          Icon(painter = painterResource(R.drawable.queue_music), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_list), contentDescription = null)
         },
         text = addToQueueText,
         onClick = {
@@ -475,7 +475,7 @@ fun YouTubePlaylistMenu(
       NewAction(
         id = MenuActionId.Playlist,
         icon = {
-          Icon(painter = painterResource(R.drawable.add_box), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_add_square_bold), contentDescription = null)
         },
         text = addToPlaylistText,
         onClick = { showChoosePlaylistDialog = true },
@@ -508,9 +508,9 @@ fun YouTubePlaylistMenu(
                 painter =
                   painterResource(
                     if (dbPlaylist?.playlist?.bookmarkedAt != null) {
-                      R.drawable.favorite
+                      R.drawable.ic_solar_heart_bold
                     } else {
-                      R.drawable.favorite_border
+                      R.drawable.ic_solar_heart
                     }
                   ),
                 contentDescription = stringResource(R.string.vibra_toggle_saved),
@@ -532,7 +532,7 @@ fun YouTubePlaylistMenu(
       MediaMenuRow(
         headlineContent = { Text(text = importPlaylistText) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.add), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_add), contentDescription = null)
         },
         modifier = Modifier.clickable { showImportPlaylistDialog = true },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -541,7 +541,7 @@ fun YouTubePlaylistMenu(
       MediaMenuRow(
         headlineContent = { Text(text = ytSyncText) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.sync), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_refresh), contentDescription = null)
         },
         trailingContent = {
           val checked = dbPlaylist?.playlist?.isAutoSync ?: false
@@ -671,7 +671,7 @@ fun YouTubePlaylistMenu(
         MediaMenuRow(
           headlineContent = { Text(text = shareText) },
           leadingContent = {
-            Icon(painter = painterResource(R.drawable.share), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_share), contentDescription = null)
           },
           modifier =
             Modifier.clickable {
@@ -708,7 +708,7 @@ fun YouTubePlaylistMenu(
         MediaMenuRow(
           headlineContent = { Text(text = selectText) },
           leadingContent = {
-            Icon(painter = painterResource(R.drawable.select_all), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_checklist), contentDescription = null)
           },
           modifier =
             Modifier.clickable {

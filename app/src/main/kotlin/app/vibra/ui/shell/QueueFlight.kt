@@ -5,6 +5,7 @@
 
 package app.vibra.ui.shell
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -227,7 +228,7 @@ fun QueueFlightOverlay(
                     url = request.artworkUrl,
                     shape = thumbShape,
                     sizePx = SmallArtworkPx,
-                    fallbackIcon = R.drawable.music_note,
+                    fallbackIcon = VibraIcons.MusicNote,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

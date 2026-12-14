@@ -149,7 +149,7 @@ fun ArtistSongsScreen(
                     onClick = { onSortTypeChange(nextSortType) },
                 )
                 VibraGlassIconButton(
-                    icon = if (sortDescending) R.drawable.arrow_downward else R.drawable.arrow_upward,
+                    icon = if (sortDescending) R.drawable.ic_solar_arrow_down else R.drawable.ic_solar_arrow_up,
                     contentDescription = stringResource(R.string.vibra_detail_sort),
                     size = 44.dp,
                     iconSize = 16.dp,

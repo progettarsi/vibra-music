@@ -1314,7 +1314,7 @@ class MainActivity : ComponentActivity() {
 
         AlertDialog(
             onDismissRequest = { pendingBackupRestoreUri = null },
-            icon = { Icon(painterResource(R.drawable.restore), null) },
+            icon = { Icon(painterResource(R.drawable.ic_solar_cloud_download), null) },
             title = { Text(stringResource(R.string.restore_options_title)) },
             text = {
                 Column {

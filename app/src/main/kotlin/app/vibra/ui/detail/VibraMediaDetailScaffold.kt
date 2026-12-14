@@ -229,7 +229,7 @@ fun VibraMediaDetailScaffold(
     onBackLongClick: (() -> Unit)? = null,
     subtitle: String? = null,
     annotatedSubtitle: AnnotatedString? = null,
-    @DrawableRes fallbackIcon: Int = R.drawable.music_note,
+    @DrawableRes fallbackIcon: Int = VibraIcons.MusicNote,
     onPlay: (() -> Unit)? = null,
     playLabel: String? = null,
     onShuffle: (() -> Unit)? = null,
@@ -1124,7 +1124,7 @@ private fun DetailSelectionTopBar(
                 )
             }
             VibraGlassIconButton(
-                icon = if (mode.allSelected) R.drawable.deselect else R.drawable.select_all,
+                icon = if (mode.allSelected) VibraIcons.CloseSquare else VibraIcons.Checklist,
                 contentDescription = stringResource(R.string.select),
                 onClick = mode.onToggleSelectAll,
                 size = VibraDimens.TopBarButtonHeight,

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -82,6 +83,7 @@ fun VibraMarquee(
     initialDelayMillis: Long = 2_200,
     scroll: MarqueeScroll? = null,
     follow: Boolean = false,
+    driveWhenIdle: Boolean = false,
     paused: () -> Boolean = { false },
     home: () -> Float = { 0f },
 ) {
@@ -93,19 +95,32 @@ fun VibraMarquee(
             !app.vibra.ui.motion.LocalAmbientMotion.current
     var textWidth by remember { mutableIntStateOf(0) }
     var containerWidth by remember { mutableIntStateOf(0) }
-    val ownOffset = remember(text) { Animatable(0f) }
-    val offset = scroll?.offset ?: ownOffset
-    val currentOffset by rememberUpdatedState(offset)
+    val ownProgress = remember(text) { Animatable(0f) }
+    val progress = scroll?.progress ?: ownProgress
+    val currentProgress by rememberUpdatedState(progress)
     val gapPx = with(density) { gap.toPx() }
     val overflow by remember { derivedStateOf { textWidth > containerWidth && containerWidth > 0 } }
     val isPaused by rememberUpdatedState(paused)
     val homeFraction by rememberUpdatedState(home)
-    // Where the text is drawn: the scroll, pulled [home] of the way back to the start.
-    // Always 0f when the text fits (prevents a stale shared MarqueeScroll from pushing a
-    // short title off-screen when no second copy is placed) and clamped to [-travel, 0f].
+    // Primary (non-following) marquees advertise when they are actively driving [scroll],
+    // so narrower followers with [driveWhenIdle] = true can sync when the primary overflows
+    // and seamlessly drive the marquee themselves when the primary fits without scrolling.
+    val isLeader = scroll != null && !follow && overflow && !animationsDisabled
+    DisposableEffect(scroll, isLeader) {
+        if (isLeader) {
+            scroll.acquireDriver()
+            onDispose { scroll.releaseDriver() }
+        } else {
+            onDispose {}
+        }
+    }
+    val shouldFollow = follow && (!driveWhenIdle || scroll?.isDriven == true)
+    // Where the text is drawn: the shared cycle progress mapped to this copy's travel, pulled
+    // [home] of the way back to the start. Always 0f when the text fits (prevents a stale shared
+    // MarqueeScroll from pushing a short title off-screen when no second copy is placed).
     val shownOffset = {
-        resolveMarqueeShownOffset(
-            rawOffset = currentOffset.value,
+        resolveMarqueeShownOffsetForProgress(
+            rawProgress = currentProgress.value,
             textWidth = textWidth,
             containerWidth = containerWidth,
             gapPx = gapPx,
@@ -113,30 +128,30 @@ fun VibraMarquee(
         )
     }
 
-    LaunchedEffect(text, overflow, textWidth, animationsDisabled, offset, follow) {
-        if (follow) return@LaunchedEffect
-        offset.snapTo(0f)
+    LaunchedEffect(text, overflow, textWidth, animationsDisabled, progress, shouldFollow) {
+        if (shouldFollow) return@LaunchedEffect
+        progress.snapTo(0f)
         if (!overflow || animationsDisabled) return@LaunchedEffect
         val travel = textWidth + gapPx
         // The eased curve averages ~15 % slower than linear; stretch to keep the speed.
-        val durationMs = (travel / with(density) { velocity.toPx() } * 1150f).roundToInt()
+        val durationMs = (travel / with(density) { velocity.toPx() } * 1150f).roundToInt().coerceAtLeast(1)
         snapshotFlow { isPaused() }.collectLatest { pausedNow ->
             if (pausedNow) {
                 snapshotFlow { homeFraction() >= 1f }.first { it }
-                offset.snapTo(0f)
+                progress.snapTo(0f)
                 return@collectLatest
             }
-            if (offset.value != 0f) {
+            if (progress.value != 0f) {
                 // Resumed mid-scroll: carry on from there.
-                val left = ((travel + offset.value) / travel * durationMs).roundToInt().coerceAtLeast(1)
-                offset.animateTo(-travel, tween(left, easing = MarqueeEasing))
-                offset.snapTo(0f)
+                val left = ((1f - progress.value) * durationMs).roundToInt().coerceAtLeast(1)
+                progress.animateTo(1f, tween(left, easing = MarqueeEasing))
+                progress.snapTo(0f)
             }
             while (true) {
                 delay(initialDelayMillis)
-                offset.animateTo(-travel, tween(durationMs, easing = MarqueeEasing))
+                progress.animateTo(1f, tween(durationMs, easing = MarqueeEasing))
                 // The copy now sits exactly where the original started: jumping back is invisible.
-                offset.snapTo(0f)
+                progress.snapTo(0f)
             }
         }
     }
@@ -303,10 +318,53 @@ internal fun resolveMarqueeShownOffset(
     return raw + (start - raw) * pull
 }
 
-/** Scroll position shared by two copies of one marquee; see [VibraMarquee]. */
+/**
+ * Maps a shared normalized cycle [rawProgress] (`0f..1f` of one `textWidth + gap` cycle) to this
+ * marquee's pixel translation, keeping marquees at different font sizes or widths strictly in phase.
+ */
+internal fun resolveMarqueeShownOffsetForProgress(
+    rawProgress: Float,
+    textWidth: Int,
+    containerWidth: Int,
+    gapPx: Float,
+    homeFraction: Float,
+): Float {
+    if (textWidth <= containerWidth || containerWidth <= 0) return 0f
+    val travel = textWidth + gapPx
+    if (travel <= 0f) return 0f
+    return resolveMarqueeShownOffset(
+        rawOffset = -rawProgress.coerceIn(0f, 1f) * travel,
+        textWidth = textWidth,
+        containerWidth = containerWidth,
+        gapPx = gapPx,
+        homeFraction = homeFraction,
+    )
+}
+
+/**
+ * Scroll position (`0f..1f` normalized cycle progress) shared by multiple copies of one marquee,
+ * including copies with different font sizes or container widths; see [VibraMarquee].
+ */
 @Stable
 class MarqueeScroll {
-    internal val offset = Animatable(0f)
+    internal val progress = Animatable(0f)
+    private var activeDrivers by mutableIntStateOf(0)
+
+    /** `true` while a primary (non-following) marquee is overflowing and driving [progress]. */
+    val isDriven: Boolean
+        get() = activeDrivers > 0
+
+    internal fun acquireDriver() {
+        activeDrivers++
+    }
+
+    internal fun releaseDriver() {
+        activeDrivers = (activeDrivers - 1).coerceAtLeast(0)
+    }
+
+    suspend fun reset() {
+        progress.snapTo(0f)
+    }
 }
 
 /** Gentle ease-in-out (sine-like) for the scroll loop. */

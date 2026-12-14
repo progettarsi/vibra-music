@@ -103,7 +103,7 @@ fun VibraTrackSubtitleRow(
             ) {
                 if (isExplicit) {
                     Icon(
-                        painter = painterResource(R.drawable.explicit),
+                        painter = painterResource(VibraIcons.Explicit),
                         contentDescription = null,
                         tint = badgeColor,
                         modifier = Modifier.size(explicitBadgeSize),

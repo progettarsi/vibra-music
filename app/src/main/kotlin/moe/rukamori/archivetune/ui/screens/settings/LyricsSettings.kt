@@ -246,7 +246,7 @@ fun LyricsSettings(
                 onLongClick = navController::backToMain,
             ) {
                 Icon(
-                    painterResource(R.drawable.arrow_back),
+                    painterResource(R.drawable.ic_solar_alt_arrow_left),
                     contentDescription = null,
                 )
             }
@@ -263,7 +263,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_click_change)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsClick,
                     onCheckedChange = onLyricsClickChange,
                 )
@@ -271,7 +271,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_auto_scroll)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsScroll,
                     onCheckedChange = onLyricsScrollChange,
                 )
@@ -281,7 +281,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_betterlyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableBetterLyrics,
                     onCheckedChange = onEnableBetterLyricsChange,
                 )
@@ -290,7 +290,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_betterlyrics_portato)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableBetterLyricsPortato,
                     onCheckedChange = onEnableBetterLyricsPortatoChange,
                 )
@@ -299,7 +299,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_youlyplus_lyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableYouLyPlusLyrics,
                     onCheckedChange = onEnableYouLyPlusLyricsChange,
                 )
@@ -308,7 +308,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_lrclib)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableLrclib,
                     onCheckedChange = onEnableLrclibChange,
                 )
@@ -317,7 +317,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_kugou)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableKugou,
                     onCheckedChange = onEnableKugouChange,
                 )
@@ -326,7 +326,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_unison_lyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableUnisonLyrics,
                     onCheckedChange = onEnableUnisonLyricsChange,
                 )
@@ -335,7 +335,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_simpmusic_lyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableSimpMusicLyrics,
                     onCheckedChange = onEnableSimpMusicLyricsChange,
                 )
@@ -344,7 +344,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_megalobiz_lyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enableMegalobizLyrics,
                     onCheckedChange = onEnableMegalobizLyricsChange,
                 )
@@ -353,7 +353,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.enable_paxsenix_lyrics)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enablePaxsenixLyrics,
                     onCheckedChange = onEnablePaxsenixLyricsChange,
                 )
@@ -368,7 +368,7 @@ fun LyricsSettings(
                         } else {
                             stringResource(R.string.paxsenix_api_key_configured)
                         },
-                    icon = { Icon(painterResource(R.drawable.token), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_key), null) },
                     onClick = { showPaxsenixApiKeyDialog = true },
                 )
             }
@@ -376,7 +376,7 @@ fun LyricsSettings(
             item(visible = enablePaxsenixLyrics) {
                 PreferenceEntry(
                     title = { Text(stringResource(R.string.paxsenix_stats)) },
-                    icon = { Icon(painterResource(R.drawable.stats), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chart_2), null) },
                     onClick = { showPaxsenixStatsDialog = true },
                 )
             }
@@ -384,7 +384,7 @@ fun LyricsSettings(
             item(visible = enablePaxsenixLyrics) {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.paxsenix_apple_music)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enablePaxsenixAppleMusicLyrics,
                     onCheckedChange = onEnablePaxsenixAppleMusicLyricsChange,
                 )
@@ -393,7 +393,7 @@ fun LyricsSettings(
             item(visible = enablePaxsenixLyrics) {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.paxsenix_spotify)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enablePaxsenixSpotifyLyrics,
                     onCheckedChange = onEnablePaxsenixSpotifyLyricsChange,
                 )
@@ -402,7 +402,7 @@ fun LyricsSettings(
             item(visible = enablePaxsenixLyrics) {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.paxsenix_musixmatch)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = enablePaxsenixMusixmatchLyrics,
                     onCheckedChange = onEnablePaxsenixMusixmatchLyricsChange,
                 )
@@ -412,7 +412,7 @@ fun LyricsSettings(
                 PreferenceEntry(
                     title = { Text(stringResource(R.string.set_first_lyrics_provider)) },
                     description = providerOrder.firstOrNull()?.displayName(),
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     onClick = { showProviderOrderDialog = true },
                 )
             }
@@ -422,7 +422,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_romanize_japanese)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsRomanizeJapanese,
                     onCheckedChange = onLyricsRomanizeJapaneseChange,
                 )
@@ -431,7 +431,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_romanize_korean)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsRomanizeKorean,
                     onCheckedChange = onLyricsRomanizeKoreanChange,
                 )
@@ -440,7 +440,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_romanize_chinese)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsRomanizeChinese,
                     onCheckedChange = onLyricsRomanizeChineseChange,
                 )
@@ -449,7 +449,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_romanize_hindi)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsRomanizeHindi,
                     onCheckedChange = onLyricsRomanizeHindiChange,
                 )
@@ -458,7 +458,7 @@ fun LyricsSettings(
             item {
                 SwitchPreference(
                     title = { Text(stringResource(R.string.lyrics_romanize_other_languages)) },
-                    icon = { Icon(painterResource(R.drawable.lyrics), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
                     checked = lyricsRomanizeOtherLanguages,
                     onCheckedChange = onLyricsRomanizeOtherLanguagesChange,
                 )
@@ -469,7 +469,7 @@ fun LyricsSettings(
             item {
                 PreferenceEntry(
                     title = { Text(stringResource(R.string.clear_lyrics_cache)) },
-                    icon = { Icon(painterResource(R.drawable.delete), null) },
+                    icon = { Icon(painterResource(R.drawable.ic_solar_trash), null) },
                     onClick = { showClearLyricsDialog = true },
                 )
             }
@@ -585,7 +585,7 @@ private fun LyricsProviderOrderDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
-                                painter = painterResource(R.drawable.drag_handle),
+                                painter = painterResource(R.drawable.ic_solar_reorder),
                                 contentDescription = null,
                                 tint = contentColor.copy(alpha = 0.6f),
                                 modifier =
@@ -631,7 +631,7 @@ private fun PaxsenixStatsDialog(
     DefaultDialog(
         onDismiss = onDismiss,
         title = { Text(stringResource(R.string.paxsenix_stats)) },
-        icon = { Icon(painterResource(R.drawable.stats), contentDescription = null) },
+        icon = { Icon(painterResource(R.drawable.ic_solar_chart_2), contentDescription = null) },
         buttons = {
             if (state is PaxsenixStatsState.Error) {
                 VibraDialogButton(onClick = onRetry) {
@@ -671,7 +671,7 @@ private fun PaxsenixStatsDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        painterResource(R.drawable.error),
+                        painterResource(R.drawable.ic_solar_danger_triangle_bold),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(32.dp),

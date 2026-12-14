@@ -239,7 +239,7 @@ fun libraryBlocks(
         val text = stringResource(R.string.vibra_library_empty)
         blocks +=
             VibraBlock(key = "library_empty", relevance = 0.6f, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { _, modifier ->
-                EmptyBlock(text = text, icon = R.drawable.library_music, shape = VibraShapes.Cookie9, modifier = modifier)
+                EmptyBlock(text = text, icon = VibraIcons.MusicLibrary, shape = VibraShapes.Cookie9, modifier = modifier)
             }
         return blocks
     }
@@ -768,7 +768,7 @@ fun VibraLibraryScreen(
                                                         url = playlist.thumbnails.firstOrNull(),
                                                         shape = radii.glassThumbShape,
                                                         sizePx = app.vibra.ui.components.SmallArtworkPx,
-                                                        fallbackIcon = R.drawable.queue_music,
+                                                        fallbackIcon = VibraIcons.Playlist,
                                                         modifier = Modifier.fillMaxSize(),
                                                     )
                                                 },
@@ -801,7 +801,7 @@ fun VibraLibraryScreen(
                                                         url = playlist.thumbnails.firstOrNull(),
                                                         shape = radii.glassThumbShape,
                                                         sizePx = app.vibra.ui.components.SmallArtworkPx,
-                                                        fallbackIcon = R.drawable.queue_music,
+                                                        fallbackIcon = VibraIcons.Playlist,
                                                         modifier = Modifier.fillMaxSize(),
                                                     )
                                                 },
@@ -854,7 +854,7 @@ fun VibraLibraryScreen(
                                                 url = resolvedAlbumThumb,
                                                 shape = radii.glassThumbShape,
                                                 sizePx = app.vibra.ui.components.SmallArtworkPx,
-                                                fallbackIcon = R.drawable.album,
+                                                fallbackIcon = VibraIcons.Album,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
                                         },
@@ -901,7 +901,7 @@ fun VibraLibraryScreen(
                                                 url = resolvedArtistThumb,
                                                 shape = androidx.compose.foundation.shape.CircleShape,
                                                 sizePx = app.vibra.ui.components.SmallArtworkPx,
-                                                fallbackIcon = R.drawable.person,
+                                                fallbackIcon = VibraIcons.User,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
                                         },
@@ -1277,10 +1277,10 @@ fun libraryShortcutBlocks(
 ): List<VibraBlock> {
     val items =
         listOf(
-            Triple(R.drawable.music_note, R.string.songs) { openList(LibraryFilter.SONGS) },
-            Triple(R.drawable.offline, R.string.vibra_downloaded) { navController.navigate("auto_playlist/downloaded") },
-            Triple(R.drawable.history, R.string.history) { navController.navigate("history") },
-            Triple(R.drawable.storage, R.string.vibra_device_music) { navController.navigate("local_songs") },
+            Triple(VibraIcons.MusicNote, R.string.songs) { openList(LibraryFilter.SONGS) },
+            Triple(VibraIcons.Offline, R.string.vibra_downloaded) { navController.navigate("auto_playlist/downloaded") },
+            Triple(VibraIcons.History, R.string.history) { navController.navigate("history") },
+            Triple(VibraIcons.Storage, R.string.vibra_device_music) { navController.navigate("local_songs") },
         )
     return listOf(
         VibraBlock(key = "shortcuts", relevance = 0.6f, minSize = BlockSize.Medium, maxSize = BlockSize.Medium) { _, modifier ->

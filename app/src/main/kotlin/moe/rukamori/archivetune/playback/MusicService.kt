@@ -4136,7 +4136,7 @@ class MusicService :
                                     R.string.action_like
                                 },
                             ),
-                        ).setIconResId(if (currentSong.value?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border)
+                        ).setIconResId(if (currentSong.value?.song?.liked == true) R.drawable.ic_solar_heart_bold else R.drawable.ic_solar_heart)
                         .setSessionCommand(CommandToggleLike)
                         .setEnabled(currentSong.value != null)
                         .build(),
@@ -4153,10 +4153,10 @@ class MusicService :
                             ),
                         ).setIconResId(
                             when (player.repeatMode) {
-                                REPEAT_MODE_OFF -> R.drawable.repeat
-                                REPEAT_MODE_ONE -> R.drawable.repeat_one_on
-                                REPEAT_MODE_ALL -> R.drawable.repeat_on
-                                else -> R.drawable.repeat
+                                REPEAT_MODE_OFF -> R.drawable.ic_solar_repeat
+                                REPEAT_MODE_ONE -> R.drawable.ic_solar_repeat_one
+                                REPEAT_MODE_ALL -> R.drawable.ic_solar_repeat
+                                else -> R.drawable.ic_solar_repeat
                             },
                         ).setSessionCommand(CommandToggleRepeatMode)
                         .build(),
@@ -4191,14 +4191,14 @@ class MusicService :
                             getString(if (currentSong.value?.song?.liked == true) R.string.action_remove_like else R.string.action_like),
                         )
                         .setIconResId(
-                            if (currentSong.value?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border,
+                            if (currentSong.value?.song?.liked == true) R.drawable.ic_solar_heart_bold else R.drawable.ic_solar_heart,
                         )
                         .setSessionCommand(CommandToggleLike)
                         .setEnabled(currentSong.value != null)
                         .build()
                     AndroidAutoCustomAction.START_RADIO -> CommandButton.Builder()
                         .setDisplayName(getString(R.string.start_radio))
-                        .setIconResId(R.drawable.radio)
+                        .setIconResId(R.drawable.ic_solar_radio)
                         .setSessionCommand(CommandToggleStartRadio)
                         .setEnabled(currentSong.value != null && currentMediaMetadata.value?.isPodcast != true)
                         .build()
@@ -4206,7 +4206,7 @@ class MusicService :
                         .setDisplayName(
                             getString(if (player.shuffleModeEnabled) R.string.action_shuffle_off else R.string.action_shuffle_on),
                         )
-                        .setIconResId(if (player.shuffleModeEnabled) R.drawable.shuffle_on else R.drawable.shuffle)
+                        .setIconResId(if (player.shuffleModeEnabled) R.drawable.ic_solar_shuffle else R.drawable.ic_solar_shuffle)
                         .setSessionCommand(CommandToggleShuffle)
                         .build()
                     AndroidAutoCustomAction.REPEAT -> CommandButton.Builder()
@@ -4221,9 +4221,9 @@ class MusicService :
                         )
                         .setIconResId(
                             when (player.repeatMode) {
-                                REPEAT_MODE_ONE -> R.drawable.repeat_one_on
-                                REPEAT_MODE_ALL -> R.drawable.repeat_on
-                                else -> R.drawable.repeat
+                                REPEAT_MODE_ONE -> R.drawable.ic_solar_repeat_one
+                                REPEAT_MODE_ALL -> R.drawable.ic_solar_repeat
+                                else -> R.drawable.ic_solar_repeat
                             },
                         )
                         .setSessionCommand(CommandToggleRepeatMode)

@@ -339,7 +339,7 @@ fun AlbumScreen(
         onBack = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
         annotatedSubtitle = annotatedSubtitle,
-        fallbackIcon = R.drawable.album,
+        fallbackIcon = R.drawable.ic_solar_vinyl,
         onPlay =
             loadedAlbum?.takeIf { visibleSongs.isNotEmpty() }?.let { album ->
                 {
@@ -525,7 +525,7 @@ fun AlbumScreen(
                         MediaDetailStatePanel(
                             title = stringResource(R.string.empty_album),
                             description = stringResource(R.string.empty_album_desc),
-                            iconRes = R.drawable.album,
+                            iconRes = R.drawable.ic_solar_vinyl,
                             modifier = Modifier.fillParentMaxHeight(0.72f),
                         )
                     }
@@ -542,7 +542,7 @@ fun AlbumScreen(
                                 stringResource(
                                     if (state.isNotFound) R.string.album_not_found_desc else R.string.error_unknown,
                                 ),
-                            iconRes = R.drawable.error,
+                            iconRes = R.drawable.ic_solar_danger_triangle_bold,
                             actionLabel = stringResource(R.string.retry),
                             onAction = retry,
                             modifier = Modifier.fillParentMaxHeight(0.72f),

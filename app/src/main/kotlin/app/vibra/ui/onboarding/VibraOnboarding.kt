@@ -486,7 +486,7 @@ private fun ImportScene(
         ImportSourceCard(
             title = stringResource(R.string.vibra_onb_account_youtube),
             subtitle = stringResource(R.string.vibra_onb_account_youtube_note),
-            iconRes = R.drawable.account,
+            iconRes = VibraIcons.UserCircle,
             connected = state.youTubeConnected,
             loading = state.loadingYouTube,
             actionLabel = stringResource(R.string.vibra_connect),
@@ -506,7 +506,7 @@ private fun ImportScene(
         ImportSourceCard(
             title = stringResource(R.string.vibra_onboarding_restore_backup),
             subtitle = stringResource(R.string.vibra_onboarding_restore_backup_desc),
-            iconRes = R.drawable.backup,
+            iconRes = VibraIcons.CloudUpload,
             connected = state.backupRestored,
             loading = false,
             actionLabel = stringResource(R.string.vibra_onboarding_restore_action),
@@ -1305,7 +1305,7 @@ private fun HowItWorksDockCard() {
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.account),
+                            painter = painterResource(VibraIcons.UserCircle),
                             contentDescription = null,
                             tint = colors.accent,
                             modifier = Modifier.size(19.dp),

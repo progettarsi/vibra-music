@@ -522,6 +522,10 @@ fun VibraPlayerSheet(
     // Transport, Bottom Row, Lyrics) samples ONE downscaled GPU texture (0 cost when parked or static).
     val playerHazeState = rememberHazeState()
     val playerSharedBlur = rememberVibraSharedBlurLayer("PlayerBackdrop", minCaptureIntervalMs = 32L)
+    val playerTitleScroll = remember { MarqueeScroll() }
+    LaunchedEffect(metadata.id, metadata.title) {
+        playerTitleScroll.reset()
+    }
     LaunchedEffect(playerSharedBlur, sheet) {
         snapshotFlow { sheet.isOpenOrOpening }
             .distinctUntilChanged()
@@ -1276,6 +1280,7 @@ fun VibraPlayerSheet(
                             measureSlot()
                         },
                         titleFlight = titleFlight,
+                        titleScroll = playerTitleScroll,
                         coverGesture = coverSwipeGesture,
                         lyricsProgress = lyrics,
                         queueProgress = queueProgress,
@@ -1333,6 +1338,7 @@ fun VibraPlayerSheet(
                     openProgress = queueProgress,
                     bottomControlsInset = LyricsControlsInset,
                     shown = { sheet.isOpenOrOpening && queueSheet.isOpenOrOpening },
+                    titleScroll = playerTitleScroll,
                     onTopEdgeFractionChange = { queueTopEdgeFraction.floatValue = it },
                     modifier =
                         Modifier
@@ -1423,6 +1429,7 @@ fun VibraPlayerSheet(
                 queueOpen = queueSheet.isOpenOrOpening,
                 trackTitle = metadata.title,
                 trackArtworkUrl = metadata.thumbnailUrl,
+                titleScroll = playerTitleScroll,
                 onLeftClick = {
                     when {
                         lyricsVisible -> lyricsVisible = false
@@ -1543,6 +1550,7 @@ private fun PlayerUnifiedTopBarHost(
     queueOpen: Boolean,
     trackTitle: String,
     trackArtworkUrl: String?,
+    titleScroll: MarqueeScroll,
     onLeftClick: () -> Unit,
     onMoreClick: () -> Unit,
     moreButtonModifier: Modifier,
@@ -1561,6 +1569,7 @@ private fun PlayerUnifiedTopBarHost(
             queueOpen = queueOpen,
             trackTitle = trackTitle,
             trackArtworkUrl = trackArtworkUrl,
+            titleScroll = titleScroll,
             onLeftClick = onLeftClick,
             onMoreClick = onMoreClick,
             moreButtonModifier = moreButtonModifier,
@@ -1791,7 +1800,7 @@ private fun FlyingCover(
             // A track without artwork (often a local file) shows the themed placeholder, not
             // an empty backdrop.
             val isFullRenderMode = app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
-            if (url == null) app.vibra.ui.components.ArtworkPlaceholder(R.drawable.music_note)
+            if (url == null) app.vibra.ui.components.ArtworkPlaceholder(VibraIcons.MusicNote)
             listOfNotNull(url, fadingUrl?.takeIf { it != url }).forEach { layerUrl ->
                 key(layerUrl) {
                     val sourceLayer = artworkLayers[layerUrl] ?: rememberGraphicsLayer()
@@ -1874,6 +1883,7 @@ private fun PlayerContent(
     onCoverSlot: (LayoutCoordinates) -> Unit,
     onTitleSlot: (LayoutCoordinates) -> Unit,
     titleFlight: TitleFlight,
+    titleScroll: MarqueeScroll,
     coverGesture: Modifier,
     lyricsProgress: () -> Float,
     queueProgress: () -> Float,
@@ -1987,6 +1997,7 @@ private fun PlayerContent(
                         ),
                     navController = navController,
                     sheet = sheet,
+                    titleScroll = titleScroll,
                     isPodcast = metadata.isPodcast,
                     modifier = baseTitleModifier,
                 )
@@ -2000,6 +2011,7 @@ private fun PlayerContent(
                         artists = outArtists,
                         navController = navController,
                         sheet = sheet,
+                        titleScroll = if (!incomingInteractive) titleScroll else null,
                         interactive = !incomingInteractive,
                         modifier = Modifier.zIndex(if (incomingInteractive) 0f else 1f),
                         titleModifier =
@@ -2046,6 +2058,7 @@ private fun PlayerContent(
                         artists = inArtists,
                         navController = navController,
                         sheet = sheet,
+                        titleScroll = if (incomingInteractive) titleScroll else null,
                         interactive = incomingInteractive,
                         modifier = Modifier.zIndex(if (incomingInteractive) 1f else 0f),
                         titleModifier =
@@ -2101,6 +2114,7 @@ private fun PlayerContent(
                     ),
                 navController = navController,
                 sheet = sheet,
+                titleScroll = titleScroll,
                 isPodcast = metadata.isPodcast,
                 modifier = baseTitleModifier,
             )
@@ -2422,7 +2436,7 @@ private fun NoArtworkMark(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painter = painterResource(R.drawable.music_note),
+            painter = painterResource(VibraIcons.MusicNote),
             contentDescription = null,
             tint = palette.onBackdrop.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxSize(0.36f),
@@ -2438,6 +2452,7 @@ private fun PlayerTitleBlock(
     navController: NavController,
     sheet: LiquidSheetState,
     modifier: Modifier = Modifier,
+    titleScroll: MarqueeScroll? = null,
     isPodcast: Boolean = false,
     interactive: Boolean = true,
     titleModifier: Modifier = Modifier,
@@ -2450,6 +2465,7 @@ private fun PlayerTitleBlock(
             style = app.vibra.ui.theme.VibraDynamicType.scaled(VibraTextStyles.PlayerTitle, LocalDensity.current.fontScale),
             color = palette.onBackdrop,
             modifier = titleModifier.fillMaxWidth(),
+            scroll = titleScroll,
             // Closing, it is drawn back to its start before it cross-fades into the mini-player
             // text, which rests there.
             paused = { !sheet.isExpanded },
@@ -2816,7 +2832,7 @@ internal fun SleepTimerButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(painter = painterResource(R.drawable.bedtime), contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
+        Icon(painter = painterResource(VibraIcons.MoonSleep), contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
         if (active && label.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
             Text(text = label, style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1)

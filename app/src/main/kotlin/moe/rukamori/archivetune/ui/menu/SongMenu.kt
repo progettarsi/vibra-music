@@ -182,7 +182,7 @@ fun SongMenu(
 
   if (showEditDialog) {
     TextFieldDialog(
-      icon = { Icon(painter = painterResource(R.drawable.edit), contentDescription = null) },
+      icon = { Icon(painter = painterResource(R.drawable.ic_solar_pen), contentDescription = null) },
       title = { Text(text = stringResource(R.string.edit_song)) },
       textFields =
         listOf(
@@ -265,7 +265,7 @@ fun SongMenu(
           headlineContent = { Text(text = stringResource(R.string.already_in_playlist)) },
           leadingContent = {
             Image(
-              painter = painterResource(R.drawable.close),
+              painter = painterResource(R.drawable.ic_solar_close),
               contentDescription = null,
               colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
               modifier = Modifier.size(ListThumbnailSize),
@@ -354,7 +354,7 @@ fun SongMenu(
               id = MenuActionId.Radio,
               icon = {
                 Icon(
-                  painter = painterResource(R.drawable.radio),
+                  painter = painterResource(R.drawable.ic_solar_radio),
                   contentDescription = null,
                   modifier = Modifier.size(24.dp),
                 )
@@ -372,7 +372,7 @@ fun SongMenu(
             id = MenuActionId.PlayNext,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.playlist_play),
+                painter = painterResource(R.drawable.ic_solar_playlist_play),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
               )
@@ -391,7 +391,7 @@ fun SongMenu(
             id = MenuActionId.Enqueue,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.queue_music),
+                painter = painterResource(R.drawable.ic_solar_list),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
               )
@@ -434,7 +434,7 @@ fun SongMenu(
             id = MenuActionId.Playlist,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.add_box),
+                painter = painterResource(R.drawable.ic_solar_add_square_bold),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
               )
@@ -448,7 +448,7 @@ fun SongMenu(
             id = MenuActionId.Share,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.share),
+                painter = painterResource(R.drawable.ic_solar_share),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
               )
@@ -475,7 +475,7 @@ fun SongMenu(
             id = MenuActionId.Edit,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.edit),
+                painter = painterResource(R.drawable.ic_solar_pen),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
               )
@@ -499,7 +499,7 @@ fun SongMenu(
             id = MenuActionId.Download,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.offline),
+                painter = painterResource(R.drawable.ic_solar_offline),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 contentDescription = null,
               )
@@ -537,7 +537,7 @@ fun SongMenu(
           NewAction(
             id = MenuActionId.Download,
             icon = {
-              Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
             },
             text = stringResource(R.string.action_download),
             onClick = {
@@ -694,9 +694,9 @@ fun SongMenu(
             painter =
               painterResource(
                 if (song.song.inLibrary == null) {
-                  R.drawable.library_add
+                  R.drawable.ic_solar_add_folder
                 } else {
-                  R.drawable.library_add_check
+                  R.drawable.ic_solar_check_circle
                 }
               ),
             contentDescription = null,
@@ -718,7 +718,7 @@ fun SongMenu(
           headlineContent = { Text(text = stringResource(R.string.refetch)) },
           leadingContent = {
             Icon(
-              painter = painterResource(R.drawable.sync),
+              painter = painterResource(R.drawable.ic_solar_refresh),
               contentDescription = null,
               modifier = Modifier.graphicsLayer { rotationZ = rotationAnimation },
             )
@@ -742,7 +742,7 @@ fun SongMenu(
       MediaMenuRow(
         headlineContent = { Text(text = stringResource(R.string.details)) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.info), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_info_circle), contentDescription = null)
         },
         modifier =
           Modifier.clickable {
@@ -767,7 +767,7 @@ fun SongMenu(
             },
             leadingContent = {
               Icon(
-                painter = painterResource(R.drawable.delete),
+                painter = painterResource(R.drawable.ic_solar_trash),
                 tint = MaterialTheme.colorScheme.error,
                 contentDescription = null,
               )
@@ -786,7 +786,7 @@ fun SongMenu(
             headlineContent = { Text(text = stringResource(R.string.change_song_source)) },
             supportingContent = { Text(text = stringResource(R.string.change_song_source_desc)) },
             leadingContent = {
-              Icon(painter = painterResource(R.drawable.swap_horiz), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_transfer_horizontal), contentDescription = null)
             },
             modifier =
               Modifier.clickable {
@@ -807,7 +807,7 @@ fun SongMenu(
             },
             leadingContent = {
               Icon(
-                painter = painterResource(R.drawable.delete),
+                painter = painterResource(R.drawable.ic_solar_trash),
                 tint = MaterialTheme.colorScheme.error,
                 contentDescription = null,
               )
@@ -837,7 +837,7 @@ fun SongMenu(
             },
             leadingContent = {
               Icon(
-                painter = painterResource(R.drawable.delete),
+                painter = painterResource(R.drawable.ic_solar_trash),
                 tint = MaterialTheme.colorScheme.error,
                 contentDescription = null,
               )

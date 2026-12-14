@@ -379,7 +379,7 @@ public fun PlaylistMenu(
           id = MenuActionId.Play,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.play),
+              painter = painterResource(R.drawable.ic_solar_play_bold),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -398,7 +398,7 @@ public fun PlaylistMenu(
           id = MenuActionId.Shuffle,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.shuffle),
+              painter = painterResource(R.drawable.ic_solar_shuffle),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -428,7 +428,7 @@ public fun PlaylistMenu(
             id = MenuActionId.Download,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.offline),
+                painter = painterResource(R.drawable.ic_solar_offline),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
               )
@@ -452,7 +452,7 @@ public fun PlaylistMenu(
           NewAction(
             id = MenuActionId.Download,
             icon = {
-              Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
             },
             text = stringResource(R.string.action_download),
             onClick = {
@@ -472,7 +472,7 @@ public fun PlaylistMenu(
       NewAction(
         id = MenuActionId.PlayNext,
         icon = {
-          Icon(painter = painterResource(R.drawable.playlist_play), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_playlist_play), contentDescription = null)
         },
         text = playNextText,
         onClick = {
@@ -483,7 +483,7 @@ public fun PlaylistMenu(
       NewAction(
         id = MenuActionId.Enqueue,
         icon = {
-          Icon(painter = painterResource(R.drawable.queue_music), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_list), contentDescription = null)
         },
         text = addToQueueText,
         onClick = {
@@ -494,7 +494,7 @@ public fun PlaylistMenu(
       playlist.playlist.browseId?.let { browseId ->
         NewAction(
           id = MenuActionId.Radio,
-          icon = { Icon(painterResource(R.drawable.radio), null) },
+          icon = { Icon(painterResource(R.drawable.ic_solar_radio), null) },
           text = startRadioText,
           onClick = {
             coroutineScope.launch(Dispatchers.IO) {
@@ -534,9 +534,9 @@ public fun PlaylistMenu(
                 painter =
                   painterResource(
                     if (dbPlaylist?.playlist?.bookmarkedAt != null) {
-                      R.drawable.favorite
+                      R.drawable.ic_solar_heart_bold
                     } else {
-                      R.drawable.favorite_border
+                      R.drawable.ic_solar_heart
                     }
                   ),
                 contentDescription = stringResource(R.string.vibra_toggle_saved),
@@ -563,7 +563,7 @@ public fun PlaylistMenu(
           )
         },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.push_pin), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_pin), contentDescription = null)
         },
         modifier =
           Modifier.clickable {
@@ -580,7 +580,7 @@ public fun PlaylistMenu(
       MediaMenuRow(
         headlineContent = { Text(text = stringResource(R.string.edit)) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.edit), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_pen), contentDescription = null)
         },
         modifier = Modifier.clickable { showEditDialog = true },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -590,7 +590,7 @@ public fun PlaylistMenu(
       MediaMenuRow(
         headlineContent = { Text(text = stringResource(R.string.sync_playlist)) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.sync), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_refresh), contentDescription = null)
         },
         modifier =
           Modifier.clickable {
@@ -617,7 +617,7 @@ public fun PlaylistMenu(
         MediaMenuRow(
           headlineContent = { Text(text = stringResource(R.string.vibra_spotify_unlink_playlist)) },
           leadingContent = {
-            Icon(painter = painterResource(R.drawable.close), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_close), contentDescription = null)
           },
           modifier =
             Modifier.clickable {
@@ -642,7 +642,7 @@ public fun PlaylistMenu(
       MediaMenuRow(
         headlineContent = { Text(text = shareText) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.share), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_share), contentDescription = null)
         },
         modifier =
           Modifier.clickable {
@@ -697,7 +697,7 @@ public fun PlaylistMenu(
         MediaMenuRow(
           headlineContent = { Text(text = stringResource(R.string.vibra_detail_select_songs)) },
           leadingContent = {
-            Icon(painter = painterResource(R.drawable.select_all), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_checklist), contentDescription = null)
           },
           modifier =
             Modifier.clickable {
@@ -712,7 +712,7 @@ public fun PlaylistMenu(
         MediaMenuRow(
           headlineContent = { Text(text = stringResource(R.string.manage_tags)) },
           leadingContent = {
-            Icon(painter = painterResource(R.drawable.style), contentDescription = null)
+            Icon(painter = painterResource(R.drawable.ic_solar_magic_wand), contentDescription = null)
           },
           modifier = Modifier.clickable { showAssignTagsDialog = true },
           colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -728,7 +728,7 @@ public fun PlaylistMenu(
         },
         leadingContent = {
           Icon(
-            painter = painterResource(R.drawable.delete),
+            painter = painterResource(R.drawable.ic_solar_trash),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
           )

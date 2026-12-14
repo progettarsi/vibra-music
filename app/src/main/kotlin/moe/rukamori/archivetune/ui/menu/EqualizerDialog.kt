@@ -317,7 +317,7 @@ private fun EqualizerContent(
     ControlSheetHeader(
       stringResource(R.string.equalizer),
       stringResource(R.string.vibra_menu_profile, menuDisplayText(selectedName)),
-      R.drawable.equalizer,
+      R.drawable.ic_solar_soundwave,
       trailing = {
         VibraSwitch(
           checked = model.enabled,
@@ -353,7 +353,7 @@ private fun EqualizerContent(
           primary = false,
           height = 40.dp,
         ) {
-          Icon(painterResource(R.drawable.add), null, Modifier.size(16.dp))
+          Icon(painterResource(R.drawable.ic_solar_add), null, Modifier.size(16.dp))
           Text(stringResource(R.string.save))
         }
         repeat(model.presets.size) { index ->
@@ -638,13 +638,13 @@ private fun ProfileRow(
   VibraDialogOptionRow(
     title = profile.name.ifBlank { stringResource(R.string.eq_imported_profile) },
     subtitle = stringResource(R.string.eq_custom_profile),
-    iconRes = if (profile.isSelected) R.drawable.check else R.drawable.equalizer,
+    iconRes = if (profile.isSelected) R.drawable.ic_solar_check else R.drawable.ic_solar_soundwave,
     onClick = { onApply(profile.id) },
     trailing = {
       Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         IconButton(onClick = { onExport(profile.id) }) {
           Icon(
-            painter = painterResource(R.drawable.share),
+            painter = painterResource(R.drawable.ic_solar_share),
             contentDescription = stringResource(R.string.export),
             tint = app.vibra.ui.theme.VibraNoir.Muted,
             modifier = Modifier.size(18.dp),
@@ -652,7 +652,7 @@ private fun ProfileRow(
         }
         IconButton(onClick = { onDelete(profile.id) }) {
           Icon(
-            painter = painterResource(R.drawable.delete),
+            painter = painterResource(R.drawable.ic_solar_trash),
             contentDescription = stringResource(R.string.delete),
             tint = app.vibra.ui.theme.VibraNoir.Danger,
             modifier = Modifier.size(18.dp),

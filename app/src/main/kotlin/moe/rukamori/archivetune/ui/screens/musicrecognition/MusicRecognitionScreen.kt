@@ -268,7 +268,7 @@ private fun MusicRecognitionContent(
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_back),
+                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = stringResource(R.string.back_button_desc),
                         )
                     }
@@ -276,13 +276,13 @@ private fun MusicRecognitionContent(
                 actions = {
                     FilledTonalIconButton(onClick = onShowHistory) {
                         Icon(
-                            painter = painterResource(R.drawable.history),
+                            painter = painterResource(R.drawable.ic_solar_history),
                             contentDescription = stringResource(R.string.music_recognition_history),
                         )
                     }
                     FilledTonalIconButton(onClick = onShowSettings) {
                         Icon(
-                            painter = painterResource(R.drawable.settings),
+                            painter = painterResource(R.drawable.ic_solar_settings_bold),
                             contentDescription = stringResource(R.string.music_recognition_settings),
                         )
                     }
@@ -404,9 +404,9 @@ private fun RecognitionTaskState(
         }
     val icon =
         when (phase) {
-            RecognitionPhaseUi.Listening -> R.drawable.listening
-            RecognitionPhaseUi.Processing -> R.drawable.cached
-            null -> R.drawable.mic
+            RecognitionPhaseUi.Listening -> R.drawable.ic_solar_soundwave
+            RecognitionPhaseUi.Processing -> R.drawable.ic_solar_refresh
+            null -> R.drawable.ic_solar_microphone
         }
     val heroShape = MaterialShapes.Cookie9Sided.toShape()
 
@@ -494,7 +494,7 @@ private fun RecognitionTaskState(
                 shapes = ButtonDefaults.shapes(),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.mic),
+                    painter = painterResource(R.drawable.ic_solar_microphone),
                     contentDescription = null,
                     modifier = Modifier.size(ButtonDefaults.IconSize),
                 )
@@ -569,7 +569,7 @@ private fun RecognitionErrorState(
                 Icon(
                     painter =
                         painterResource(
-                            if (isPermissionError) R.drawable.mic else R.drawable.search_off,
+                            if (isPermissionError) R.drawable.ic_solar_microphone else R.drawable.ic_solar_search,
                         ),
                     contentDescription = null,
                     modifier = Modifier.size(44.dp),
@@ -736,13 +736,13 @@ fun ResultIdentity(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             track.album?.takeIf(String::isNotBlank)?.let {
-                MetadataPill(iconRes = R.drawable.album, text = it)
+                MetadataPill(iconRes = R.drawable.ic_solar_vinyl, text = it)
             }
             track.metadata.takeIf(String::isNotBlank)?.let {
-                MetadataPill(iconRes = R.drawable.info, text = it)
+                MetadataPill(iconRes = R.drawable.ic_solar_info_circle, text = it)
             }
             track.isrc?.let {
-                MetadataPill(iconRes = R.drawable.link, text = it)
+                MetadataPill(iconRes = R.drawable.ic_solar_link, text = it)
             }
         }
     }
@@ -765,7 +765,7 @@ fun ResultSupportingContent(
     ) {
         track.lyricsPreview?.let { lyrics ->
             ResultInformationBlock(
-                iconRes = R.drawable.lyrics,
+                iconRes = R.drawable.ic_solar_chat_round,
                 title = stringResource(R.string.music_recognition_lyrics_preview),
                 body = lyrics,
             )
@@ -773,7 +773,7 @@ fun ResultSupportingContent(
 
         track.label?.let { label ->
             ResultInformationBlock(
-                iconRes = R.drawable.info,
+                iconRes = R.drawable.ic_solar_info_circle,
                 title = label,
                 body = null,
             )
@@ -789,7 +789,7 @@ fun ResultSupportingContent(
                 shapes = ButtonDefaults.shapes(),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.link),
+                    painter = painterResource(R.drawable.ic_solar_link),
                     contentDescription = null,
                     modifier = Modifier.size(ButtonDefaults.IconSize),
                 )
@@ -868,7 +868,7 @@ fun ResultActions(
                 ),
         ) {
             Icon(
-                painter = painterResource(R.drawable.replay),
+                painter = painterResource(R.drawable.ic_solar_restart_bold),
                 contentDescription = null,
                 modifier = Modifier.size(ButtonDefaults.IconSize),
             )
@@ -893,7 +893,7 @@ fun ResultActions(
                 ),
         ) {
             Icon(
-                painter = painterResource(R.drawable.search),
+                painter = painterResource(R.drawable.ic_solar_search),
                 contentDescription = null,
                 modifier = Modifier.size(ButtonDefaults.IconSize),
             )
@@ -985,7 +985,7 @@ private fun MusicRecognitionSettingsBottomSheet(
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(
-                        painter = painterResource(R.drawable.close),
+                        painter = painterResource(R.drawable.ic_solar_close),
                         contentDescription = stringResource(R.string.close),
                     )
                 }
@@ -998,7 +998,7 @@ private fun MusicRecognitionSettingsBottomSheet(
                 description = description,
                 icon = {
                     Icon(
-                        painter = painterResource(R.drawable.mic),
+                        painter = painterResource(R.drawable.ic_solar_microphone),
                         contentDescription = null,
                     )
                 },
@@ -1059,7 +1059,7 @@ private fun RecognitionHistoryBottomSheet(
                     )
                     IconButton(onClick = onDismiss) {
                         Icon(
-                            painter = painterResource(R.drawable.close),
+                            painter = painterResource(R.drawable.ic_solar_close),
                             contentDescription = stringResource(R.string.close),
                         )
                     }
@@ -1078,7 +1078,7 @@ private fun RecognitionHistoryBottomSheet(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.search),
+                                    painter = painterResource(R.drawable.ic_solar_search),
                                     contentDescription = null,
                                 )
                             },
@@ -1087,7 +1087,7 @@ private fun RecognitionHistoryBottomSheet(
                                     {
                                         IconButton(onClick = clearQuery) {
                                             Icon(
-                                                painter = painterResource(R.drawable.close),
+                                                painter = painterResource(R.drawable.ic_solar_close),
                                                 contentDescription = stringResource(R.string.clear),
                                             )
                                         }
@@ -1109,7 +1109,7 @@ private fun RecognitionHistoryBottomSheet(
                 when {
                     state.allItems.items.isEmpty() -> {
                         RecognitionHistoryEmptyState(
-                            iconRes = R.drawable.history,
+                            iconRes = R.drawable.ic_solar_history,
                             title = stringResource(R.string.music_recognition_history_empty_title),
                             body = stringResource(R.string.music_recognition_history_empty_body),
                         )
@@ -1117,7 +1117,7 @@ private fun RecognitionHistoryBottomSheet(
 
                     state.filteredItems.items.isEmpty() -> {
                         RecognitionHistoryEmptyState(
-                            iconRes = R.drawable.search_off,
+                            iconRes = R.drawable.ic_solar_search,
                             title = stringResource(R.string.music_recognition_history_no_results_title),
                             body = stringResource(R.string.music_recognition_history_no_results_body),
                         )
@@ -1225,14 +1225,14 @@ private fun RecognitionHistoryListItem(
                 if (shazamUrl != null) {
                     IconButton(onClick = openShazamAction) {
                         Icon(
-                            painter = painterResource(R.drawable.link),
+                            painter = painterResource(R.drawable.ic_solar_link),
                             contentDescription = stringResource(R.string.music_recognition_open_shazam),
                         )
                     }
                 }
                 IconButton(onClick = searchAction) {
                     Icon(
-                        painter = painterResource(R.drawable.search),
+                        painter = painterResource(R.drawable.ic_solar_search),
                         contentDescription = stringResource(R.string.search),
                     )
                 }
@@ -1333,7 +1333,7 @@ fun CoverArt(
         } else {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    painter = painterResource(R.drawable.music_note),
+                    painter = painterResource(R.drawable.ic_solar_music_note),
                     contentDescription = null,
                     modifier = Modifier.size(displaySize / 3),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,

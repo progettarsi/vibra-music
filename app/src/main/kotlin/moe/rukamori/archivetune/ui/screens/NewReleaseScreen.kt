@@ -36,12 +36,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.QueueMusic
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.motion.VibraButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -122,7 +118,7 @@ fun NewReleaseScreen(
                         onLongClick = navController::backToMain,
                     ) {
                         Icon(
-                            painterResource(R.drawable.arrow_back),
+                            painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = null,
                         )
                     }
@@ -188,7 +184,7 @@ fun NewReleaseScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                painter = painterResource(R.drawable.error),
+                                painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(48.dp),
@@ -245,27 +241,27 @@ fun NewReleaseScreen(
 @Immutable
 private enum class NewReleaseTab(
     @StringRes val titleRes: Int,
-    val icon: ImageVector,
+    @DrawableRes val iconRes: Int,
     val contentType: String,
 ) {
     All(
         titleRes = R.string.filter_all,
-        icon = Icons.Outlined.LibraryMusic,
+        iconRes = VibraIcons.MusicLibrary,
         contentType = "new_release_all_grid_item",
     ),
     Albums(
         titleRes = R.string.albums,
-        icon = Icons.Outlined.Album,
+        iconRes = VibraIcons.Album,
         contentType = "new_release_album_grid_item",
     ),
     Singles(
         titleRes = R.string.singles,
-        icon = Icons.Outlined.MusicNote,
+        iconRes = VibraIcons.MusicNote,
         contentType = "new_release_single_grid_item",
     ),
     Ep(
         titleRes = R.string.ep,
-        icon = Icons.Outlined.QueueMusic,
+        iconRes = VibraIcons.Playlist,
         contentType = "new_release_ep_grid_item",
     ),
 }
@@ -546,7 +542,7 @@ private fun NewReleaseTabs(
                 onClick = { onTabSelected(tab) },
                 icon = {
                     Icon(
-                        imageVector = tab.icon,
+                        painter = painterResource(tab.iconRes),
                         contentDescription = title,
                         modifier = Modifier.size(24.dp),
                     )

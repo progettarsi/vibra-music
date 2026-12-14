@@ -208,7 +208,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
           headlineContent = { Text(text = stringResource(R.string.already_in_playlist)) },
           leadingContent = {
             Image(
-              painter = painterResource(R.drawable.close),
+              painter = painterResource(R.drawable.ic_solar_close),
               contentDescription = null,
               colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
               modifier = Modifier.size(ListThumbnailSize),
@@ -270,7 +270,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
         id = MenuActionId.Play,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.play),
+            painter = painterResource(R.drawable.ic_solar_play_bold),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -289,7 +289,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
         id = MenuActionId.Shuffle,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.shuffle),
+            painter = painterResource(R.drawable.ic_solar_shuffle),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -308,7 +308,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
         id = MenuActionId.Share,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.share),
+            painter = painterResource(R.drawable.ic_solar_share),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -336,7 +336,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
             id = MenuActionId.Download,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.offline),
+                painter = painterResource(R.drawable.ic_solar_offline),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
               )
@@ -378,7 +378,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
           NewAction(
             id = MenuActionId.Download,
             icon = {
-              Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
             },
             text = stringResource(R.string.action_download),
             onClick = {
@@ -400,7 +400,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
       NewAction(
         id = MenuActionId.PlayNext,
         icon = {
-          Icon(painter = painterResource(R.drawable.playlist_play), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_playlist_play), contentDescription = null)
         },
         text = stringResource(R.string.play_next),
         onClick = {
@@ -411,7 +411,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
       NewAction(
         id = MenuActionId.Enqueue,
         icon = {
-          Icon(painter = painterResource(R.drawable.queue_music), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_list), contentDescription = null)
         },
         text = stringResource(R.string.add_to_queue),
         onClick = {
@@ -422,7 +422,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
       NewAction(
         id = MenuActionId.Playlist,
         icon = {
-          Icon(painter = painterResource(R.drawable.add_box), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_add_square_bold), contentDescription = null)
         },
         text = stringResource(R.string.add_to_playlist),
         onClick = { showChoosePlaylistDialog = true },
@@ -450,8 +450,8 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
             Icon(
               painter =
                 painterResource(
-                  if (album?.album?.bookmarkedAt != null) R.drawable.favorite
-                  else R.drawable.favorite_border
+                  if (album?.album?.bookmarkedAt != null) R.drawable.ic_solar_heart_bold
+                  else R.drawable.ic_solar_heart
                 ),
               contentDescription = stringResource(R.string.vibra_toggle_saved),
             )
@@ -470,7 +470,7 @@ fun YouTubeAlbumMenu(albumItem: AlbumItem, navController: NavController, onDismi
       MediaMenuRow(
         headlineContent = { Text(text = stringResource(R.string.view_artist)) },
         leadingContent = {
-          Icon(painter = painterResource(R.drawable.artist), contentDescription = null)
+          Icon(painter = painterResource(R.drawable.ic_solar_user), contentDescription = null)
         },
         modifier =
           Modifier.clickable {

@@ -131,7 +131,7 @@ fun SettingsProfileHeader(
                     Icon(
                         painter =
                             painterResource(
-                                if (state.isLoggedIn) R.drawable.account else R.drawable.login,
+                                if (state.isLoggedIn) R.drawable.ic_solar_user_circle else R.drawable.ic_solar_login,
                             ),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -163,7 +163,7 @@ fun SettingsProfileHeader(
             }
 
             Icon(
-                painter = painterResource(R.drawable.navigate_next),
+                painter = painterResource(R.drawable.ic_solar_alt_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.5f),
                 modifier = Modifier.size(SettingsDimensions.ChevronSize),
@@ -202,7 +202,7 @@ fun SettingsPermissionBanner(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.security),
+                    painter = painterResource(R.drawable.ic_solar_shield),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(SettingsDimensions.BannerIconInnerSize),
@@ -417,7 +417,7 @@ fun SettingsRow(
             Spacer(modifier = Modifier.width(4.dp))
 
             Icon(
-                painter = painterResource(R.drawable.navigate_next),
+                painter = painterResource(R.drawable.ic_solar_alt_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                 modifier = Modifier.size(SettingsDimensions.ChevronSize),

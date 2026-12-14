@@ -7,6 +7,7 @@
 
 package app.vibra.ui.home
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -354,7 +355,7 @@ fun HomeHorizontalFadeCard(
      * - `1.0f` (large Mix / Playlist hero cards): rich, immersive cover-tinted glass.
      */
     tintStrength: Float = 0.18f,
-    @DrawableRes fallbackIcon: Int = R.drawable.music_note,
+    @DrawableRes fallbackIcon: Int = VibraIcons.MusicNote,
     trailing: (@Composable () -> Unit)? = null,
     bottomAction: (@Composable () -> Unit)? = null,
 ) {
@@ -808,7 +809,7 @@ fun HomeVerticalBecauseSection(
                                     url = artist.artworkUrl,
                                     shape = CircleShape,
                                     sizePx = SmallArtworkPx,
-                                    fallbackIcon = R.drawable.artist,
+                                    fallbackIcon = VibraIcons.User,
                                     modifier =
                                         Modifier
                                             .size(36.dp)

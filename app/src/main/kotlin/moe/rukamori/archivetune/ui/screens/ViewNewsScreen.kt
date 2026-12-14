@@ -130,7 +130,7 @@ fun ViewNewsScreen(
                         onLongClick = navController::backToMain,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_back),
+                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = stringResource(R.string.back_button_desc),
                         )
                     }
@@ -509,7 +509,7 @@ private fun ViewNewsErrorState(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            painter = painterResource(R.drawable.info),
+                            painter = painterResource(R.drawable.ic_solar_info_circle),
                             contentDescription = null,
                             modifier = Modifier.size(44.dp),
                         )

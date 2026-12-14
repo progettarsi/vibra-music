@@ -124,7 +124,7 @@ fun PrivacySettings(
                         onLongClick = navController::backToMain,
                     ) {
                         Icon(
-                            painterResource(R.drawable.arrow_back),
+                            painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = null,
                         )
                     }
@@ -144,7 +144,7 @@ fun PrivacySettings(
                 item {
                     SwitchPreference(
                         title = { Text(stringResource(R.string.pause_listen_history)) },
-                        icon = { Icon(painterResource(R.drawable.history), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_history), null) },
                         checked = pauseListenHistory,
                         onCheckedChange = onPauseListenHistoryChange,
                     )
@@ -153,7 +153,7 @@ fun PrivacySettings(
                 item {
                     PreferenceEntry(
                         title = { Text(stringResource(R.string.clear_listen_history)) },
-                        icon = { Icon(painterResource(R.drawable.delete_history), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_eraser), null) },
                         onClick = { showClearListenHistoryDialog = true },
                     )
                 }
@@ -171,7 +171,7 @@ fun PrivacySettings(
                 item {
                     SwitchPreference(
                         title = { Text(stringResource(R.string.pause_search_history)) },
-                        icon = { Icon(painterResource(R.drawable.search_off), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_search), null) },
                         checked = pauseSearchHistory,
                         onCheckedChange = onPauseSearchHistoryChange,
                     )
@@ -180,7 +180,7 @@ fun PrivacySettings(
                 item {
                     PreferenceEntry(
                         title = { Text(stringResource(R.string.clear_search_history)) },
-                        icon = { Icon(painterResource(R.drawable.clear_all), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_eraser), null) },
                         onClick = { showClearSearchHistoryDialog = true },
                     )
                 }
@@ -195,7 +195,7 @@ fun PrivacySettings(
                     SwitchPreference(
                         title = { Text(stringResource(R.string.disable_screenshot)) },
                         description = stringResource(R.string.disable_screenshot_desc),
-                        icon = { Icon(painterResource(R.drawable.screenshot), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_camera), null) },
                         checked = disableScreenshot,
                         onCheckedChange = onDisableScreenshotChange,
                     )
@@ -224,7 +224,7 @@ private fun ResetListeningStatsPreference(
     PreferenceEntry(
         title = { Text(stringResource(R.string.reset_listening_stats)) },
         description = description,
-        icon = { Icon(painterResource(R.drawable.delete_history), contentDescription = null) },
+        icon = { Icon(painterResource(R.drawable.ic_solar_eraser), contentDescription = null) },
         isEnabled = !isResetting,
         onClick = onRequestReset,
     )

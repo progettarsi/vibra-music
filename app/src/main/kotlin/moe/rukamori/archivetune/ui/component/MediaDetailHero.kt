@@ -115,7 +115,7 @@ public fun MediaDetailHero(
     val artworkSizePx = if (isLoading) openingPreview?.sizePx ?: MediaDetailHeroArtworkSizePx else MediaDetailHeroArtworkSizePx
     // Albums keep a rounded square (Figma 33:203); collections get the expressive pentagon
     // used by the playlist screen's "Shape Set".
-    val coverShape: Shape = if (playlistId != null) app.vibra.ui.components.rememberPlaylistCoverShape(playlistId) else if (fallbackIcon == R.drawable.album) VibraShapes.AlbumCover else VibraShapes.Pentagon
+    val coverShape: Shape = if (playlistId != null) app.vibra.ui.components.rememberPlaylistCoverShape(playlistId) else if (fallbackIcon == R.drawable.ic_solar_vinyl) VibraShapes.AlbumCover else VibraShapes.Pentagon
 
     Box(modifier = modifier.fillMaxWidth()) {
         // Pre-blurred cached cover wash melting into #171717
@@ -350,7 +350,7 @@ public fun MediaDetailPrimaryActions(
                     }
                     onToggleAdd?.let { toggleAdd ->
                         MediaDetailIconAction(
-                            icon = if (isAdded) R.drawable.done else R.drawable.add,
+                            icon = if (isAdded) R.drawable.ic_solar_check else R.drawable.ic_solar_add,
                             contentDescription = if (isAdded) removeContentDescription else addContentDescription,
                             contentColor = onPrimary,
                             onClick = toggleAdd,
@@ -411,7 +411,7 @@ private fun MediaDetailOverflowAction(
     var expanded by remember { mutableStateOf(false) }
     Box {
         MediaDetailIconAction(
-            icon = R.drawable.more_horiz,
+            icon = R.drawable.ic_solar_menu_dots_bold,
             contentDescription = R.string.vibra_more,
             contentColor = onPrimary,
             onClick = { expanded = true },

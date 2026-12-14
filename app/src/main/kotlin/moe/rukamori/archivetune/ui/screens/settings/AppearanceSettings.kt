@@ -94,7 +94,7 @@ fun AppearanceSettings(navController: NavController) {
     Scaffold(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background, topBar = {
         moe.rukamori.archivetune.ui.component.EnginePageTopBar(title = stringResource(R.string.appearance), navigationIcon = {
             IconButton(onClick = navController::navigateUp, onLongClick = navController::backToMain) {
-                Icon(painterResource(R.drawable.arrow_back), stringResource(R.string.back_button_desc))
+                Icon(painterResource(R.drawable.ic_solar_alt_arrow_left), stringResource(R.string.back_button_desc))
             }
         })
     }) { padding ->
@@ -106,7 +106,7 @@ fun AppearanceSettings(navController: NavController) {
                     EnumListPreference(
                         title = { Text(stringResource(R.string.vibra_rounding_title)) },
                         description = stringResource(R.string.vibra_rounding_description),
-                        icon = { Icon(painterResource(R.drawable.palette), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_palette), null) },
                         selectedValue = roundingMode,
                         onValueSelected = onRoundingModeChange,
                         valueText = { when (it) {
@@ -118,24 +118,24 @@ fun AppearanceSettings(navController: NavController) {
                 item {
                     // Every row carries an icon, so all titles start on the same line.
                     SwitchPreference(title = { Text(stringResource(R.string.pure_black)) },
-                        icon = { Icon(painterResource(R.drawable.contrast), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_colour_tuning), null) },
                         checked = pureBlack, onCheckedChange = onPureBlackChange)
                 }
                 item {
                     // Vibra: one switch for all motion — animations, Canvas and music videos.
                     SwitchPreference(title = { Text(stringResource(R.string.vibra_reduce_motion)) },
                         description = stringResource(R.string.vibra_reduce_motion_desc),
-                        icon = { Icon(painterResource(R.drawable.animation), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_layers), null) },
                         checked = disableAnimations, onCheckedChange = onDisableAnimationsChange)
                 }
                 item {
                     SwitchPreference(title = { Text(stringResource(R.string.haptics)) },
-                        icon = { Icon(painterResource(R.drawable.vibration), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_smartphone_vibration), null) },
                         checked = enableHapticFeedback, onCheckedChange = onEnableHapticFeedbackChange)
                 }
                 item {
                     EnumListPreference(title = { Text(stringResource(R.string.font_preference)) },
-                        icon = { Icon(painterResource(R.drawable.text_fields), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_text_bold), null) },
                         selectedValue = fontPreference, onValueSelected = onFontPreferenceSelected,
                         valueText = { when(it) {
                             AppFontPreference.DEFAULT -> stringResource(R.string.font_preference_default)
@@ -146,7 +146,7 @@ fun AppearanceSettings(navController: NavController) {
                 item(visible = fontPreference == AppFontPreference.CUSTOM) {
                     PreferenceEntry(title = { Text(stringResource(R.string.custom_font)) },
                         description = customFontName.ifBlank { stringResource(R.string.custom_font_desc) },
-                        icon = { Icon(painterResource(R.drawable.edit), null) },
+                        icon = { Icon(painterResource(R.drawable.ic_solar_pen), null) },
                         onClick = pickCustomFont)
                 }
             }

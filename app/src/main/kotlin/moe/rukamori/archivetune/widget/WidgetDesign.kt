@@ -182,7 +182,7 @@ internal fun WidgetArtwork(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    provider = ImageProvider(R.drawable.music_note),
+                    provider = ImageProvider(R.drawable.ic_solar_music_note),
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Fit,
                     colorFilter = ColorFilter.tint(palette.onSurfaceVariant),
@@ -296,7 +296,7 @@ internal fun WidgetExpressiveControlPill(
             WidgetControlButton(
                 modifier = GlanceModifier.size(44.dp),
                 action = skipPreviousAction(),
-                icon = R.drawable.skip_previous,
+                icon = R.drawable.ic_solar_skip_previous_bold,
                 contentDescription = context.getString(R.string.widget_previous),
                 backgroundColor = ColorProvider(Color.Transparent),
                 contentColor = palette.onSecondaryContainer,
@@ -308,7 +308,7 @@ internal fun WidgetExpressiveControlPill(
                         .defaultWeight()
                         .height(44.dp),
                 action = playPauseAction(),
-                icon = if (state.isPlaying) R.drawable.pause else R.drawable.play,
+                icon = if (state.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                 contentDescription =
                     context.getString(
                         if (state.isPlaying) R.string.widget_pause else R.string.play,
@@ -321,7 +321,7 @@ internal fun WidgetExpressiveControlPill(
             WidgetControlButton(
                 modifier = GlanceModifier.size(44.dp),
                 action = skipNextAction(),
-                icon = R.drawable.skip_next,
+                icon = R.drawable.ic_solar_skip_next_bold,
                 contentDescription = context.getString(R.string.next),
                 backgroundColor = ColorProvider(Color.Transparent),
                 contentColor = palette.onSecondaryContainer,

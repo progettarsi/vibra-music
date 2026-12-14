@@ -308,7 +308,7 @@ fun SpotifyPlaylistScreen(
         onBack = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
         subtitle = subtitle,
-        fallbackIcon = R.drawable.queue_music,
+        fallbackIcon = R.drawable.ic_solar_list,
         onPlay = if (tracks.isNotEmpty()) ({ playPlaylist() }) else null,
         onShuffle = if (tracks.isNotEmpty()) ({ playPlaylist(shuffled = true) }) else null,
         trailingHeroAction =
@@ -367,7 +367,7 @@ fun SpotifyPlaylistScreen(
         if (!state.isLoading && state.errorMessage == null && filteredTracks.isEmpty()) {
             item(key = "empty") {
                 EmptyPlaceholder(
-                    icon = R.drawable.music_note,
+                    icon = R.drawable.ic_solar_music_note,
                     text =
                         stringResource(
                             if (query.text.isBlank()) R.string.spotify_no_tracks else R.string.ai_model_no_results,

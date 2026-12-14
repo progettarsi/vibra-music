@@ -598,7 +598,7 @@ fun LocalPlaylistScreen(
         onBack = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
         subtitle = subtitle,
-        fallbackIcon = R.drawable.queue_music,
+        fallbackIcon = R.drawable.ic_solar_list,
         onPlay =
             if (currentPlaylist == null || songs.isEmpty()) {
                 null
@@ -717,7 +717,7 @@ fun LocalPlaylistScreen(
         } else if (currentPlaylist.songCount == 0 && currentPlaylist.playlist.remoteSongCount == 0) {
             item(key = "playlist_empty") {
                 EmptyPlaceholder(
-                    icon = R.drawable.music_note,
+                    icon = R.drawable.ic_solar_music_note,
                     text = stringResource(R.string.playlist_is_empty),
                 )
             }
@@ -728,7 +728,7 @@ fun LocalPlaylistScreen(
             if (activeList.isEmpty() && isSearching) {
                 item(key = "playlist_search_empty") {
                     EmptyPlaceholder(
-                        icon = R.drawable.search,
+                        icon = R.drawable.ic_solar_search,
                         text = stringResource(R.string.no_results_found),
                     )
                 }

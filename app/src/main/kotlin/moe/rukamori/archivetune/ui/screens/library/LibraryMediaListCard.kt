@@ -137,7 +137,7 @@ fun LibraryMediaListCard(
 
         if (selected != null) {
             Icon(
-                painter = painterResource(if (selected) R.drawable.radio_button_checked else R.drawable.radio_button_unchecked),
+                painter = painterResource(if (selected) R.drawable.ic_solar_check_circle else R.drawable.ic_solar_circle),
                 contentDescription = null,
                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 8.dp).size(24.dp),
@@ -155,7 +155,7 @@ fun LibraryMediaListCard(
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.play),
+                painter = painterResource(R.drawable.ic_solar_play_bold),
                 contentDescription = stringResource(R.string.play),
                 modifier = Modifier.size(16.dp),
             )
@@ -168,7 +168,7 @@ fun LibraryMediaListCard(
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.more_vert),
+                painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                 contentDescription = stringResource(R.string.options_label),
             )
         }
@@ -181,7 +181,7 @@ fun LibraryMediaListCard(
 @Composable
 internal fun SyncedMark(modifier: Modifier = Modifier) {
     Icon(
-        painter = painterResource(R.drawable.cloud),
+        painter = painterResource(R.drawable.ic_solar_cloud),
         contentDescription = stringResource(R.string.youtube_synced),
         modifier = modifier.size(14.dp),
         tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),

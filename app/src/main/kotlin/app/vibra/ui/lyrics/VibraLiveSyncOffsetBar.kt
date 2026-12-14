@@ -5,6 +5,7 @@
 
 package app.vibra.ui.lyrics
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -112,7 +113,7 @@ internal fun VibraLiveSyncOffsetBar(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.check),
+                painter = painterResource(VibraIcons.Check),
                 contentDescription = stringResource(android.R.string.ok),
                 tint = Color.White,
                 modifier = Modifier.size(18.dp),

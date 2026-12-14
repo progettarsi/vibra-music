@@ -183,7 +183,7 @@ fun LyricsMenu(
   if (showEditDialog) {
     TextFieldDialog(
       onDismiss = { showEditDialog = false },
-      icon = { Icon(painter = painterResource(R.drawable.edit), contentDescription = null) },
+      icon = { Icon(painter = painterResource(R.drawable.ic_solar_pen), contentDescription = null) },
       title = { Text(text = mediaMetadataProvider().title) },
       initialTextFieldValue = TextFieldValue(lyricsProvider()?.lyrics.orEmpty()),
       singleLine = false,
@@ -348,7 +348,7 @@ fun LyricsMenu(
         tempLyricsSyncOffset = shownSyncOffset.toFloat().coerceIn(-5000f, 5000f)
         showLyricsSyncOffsetDialog = false
       },
-      icon = { Icon(painter = painterResource(R.drawable.speed), contentDescription = null) },
+      icon = { Icon(painter = painterResource(R.drawable.ic_solar_speedometer), contentDescription = null) },
       title = { Text(stringResource(R.string.lyrics_sync_offset)) },
       buttons = {
         VibraDialogButton(
@@ -475,7 +475,7 @@ fun LyricsMenu(
       ) {
         app.vibra.ui.components.VibraDialogHeader(
           title = stringResource(R.string.translate),
-          iconRes = R.drawable.translate,
+          iconRes = R.drawable.ic_solar_global,
         )
         Column(
           modifier = Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -659,7 +659,7 @@ fun LyricsMenu(
         id = MenuActionId.Edit,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.edit),
+            painter = painterResource(R.drawable.ic_solar_pen),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -671,7 +671,7 @@ fun LyricsMenu(
         id = MenuActionId.Refresh,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.cached),
+            painter = painterResource(R.drawable.ic_solar_refresh),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -683,7 +683,7 @@ fun LyricsMenu(
         id = MenuActionId.Translate,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.translate),
+            painter = painterResource(R.drawable.ic_solar_global),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -696,7 +696,7 @@ fun LyricsMenu(
         id = MenuActionId.LyricsSync,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.speed),
+            painter = painterResource(R.drawable.ic_solar_speedometer),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -715,7 +715,7 @@ fun LyricsMenu(
         id = MenuActionId.Search,
         icon = {
           Icon(
-            painter = painterResource(R.drawable.search),
+            painter = painterResource(R.drawable.ic_solar_search),
             contentDescription = null,
             modifier = Modifier.size(24.dp),
           )
@@ -743,7 +743,7 @@ fun LyricsMenu(
   ) {
     MediaMenuRow(
       headlineContent = { Text(stringResource(R.string.vibra_menu_lyrics_sync)) },
-      leadingContent = { Icon(painterResource(R.drawable.timer), null) },
+      leadingContent = { Icon(painterResource(R.drawable.ic_solar_stopwatch), null) },
       modifier = Modifier.clickable {
         if (onOpenLiveSyncOffset != null) {
           onDismiss()
@@ -762,7 +762,7 @@ fun LyricsMenu(
             modifier = Modifier.size(32.dp),
           ) {
             Icon(
-              painterResource(R.drawable.remove),
+              painterResource(R.drawable.ic_solar_minus_circle),
               stringResource(R.string.vibra_menu_decrease),
               Modifier.size(18.dp),
             )
@@ -779,7 +779,7 @@ fun LyricsMenu(
             modifier = Modifier.size(32.dp),
           ) {
             Icon(
-              painterResource(R.drawable.add),
+              painterResource(R.drawable.ic_solar_add),
               stringResource(R.string.vibra_menu_increase),
               Modifier.size(18.dp),
             )
@@ -789,7 +789,7 @@ fun LyricsMenu(
     )
     MediaMenuRow(
       headlineContent = { Text(stringResource(R.string.vibra_menu_show_translation)) },
-      leadingContent = { Icon(painterResource(R.drawable.lyrics), null) },
+      leadingContent = { Icon(painterResource(R.drawable.ic_solar_chat_round), null) },
       trailingContent = {
         Switch(checked = showTranslations, onCheckedChange = null, enabled = hasTranslations)
       },
@@ -936,7 +936,7 @@ private fun LyricsSearchResultHeader(
       ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
           Icon(
-            painter = painterResource(R.drawable.manage_search),
+            painter = painterResource(R.drawable.ic_solar_search),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.size(30.dp),
@@ -969,7 +969,7 @@ private fun LyricsSearchResultHeader(
       if (isSearchComplete) {
         IconButton(onClick = onRefetch, modifier = Modifier.size(48.dp)) {
           Icon(
-            painter = painterResource(R.drawable.cached),
+            painter = painterResource(R.drawable.ic_solar_refresh),
             contentDescription = stringResource(R.string.refetch),
             tint = MaterialTheme.colorScheme.onPrimaryContainer,
           )
@@ -977,7 +977,7 @@ private fun LyricsSearchResultHeader(
       }
       IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
         Icon(
-          painter = painterResource(R.drawable.close),
+          painter = painterResource(R.drawable.ic_solar_close),
           contentDescription = stringResource(R.string.close),
           tint = MaterialTheme.colorScheme.onPrimaryContainer,
         )
@@ -1058,7 +1058,7 @@ private fun LyricsSearchResultItem(
         IconButton(onClick = onExpandedChange, modifier = Modifier.size(48.dp)) {
           Icon(
             painter =
-              painterResource(if (isExpanded) R.drawable.expand_less else R.drawable.expand_more),
+              painterResource(if (isExpanded) R.drawable.ic_solar_alt_arrow_up else R.drawable.ic_solar_alt_arrow_down),
             contentDescription = stringResource(R.string.details),
             tint = contentColor,
           )
@@ -1075,13 +1075,13 @@ private fun LyricsSearchResultItem(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         LyricsSearchMetadataPill(
-          icon = R.drawable.info,
+          icon = R.drawable.ic_solar_info_circle,
           text = lyricsType,
           isExpanded = isExpanded,
           modifier = Modifier.weight(1f),
         )
         LyricsSearchMetadataPill(
-          icon = R.drawable.text_fields,
+          icon = R.drawable.ic_solar_text_bold,
           text = stats,
           isExpanded = isExpanded,
           modifier = Modifier.weight(1f),
@@ -1095,9 +1095,9 @@ private fun LyricsSearchResultItem(
 private fun LyricsSearchTypeIcon(result: LyricsSearchResultUiModel, isExpanded: Boolean) {
   val icon =
     when {
-      result.isWordSynced -> R.drawable.lyrics
-      result.isLineSynced -> R.drawable.sync
-      else -> R.drawable.format_align_left
+      result.isWordSynced -> R.drawable.ic_solar_chat_round
+      result.isLineSynced -> R.drawable.ic_solar_refresh
+      else -> R.drawable.ic_solar_align_left
     }
   val containerColor =
     if (isExpanded) {
@@ -1224,7 +1224,7 @@ private fun LyricsSearchFooterLoading() {
 @Composable
 private fun LyricsSearchEmptyContent() {
   LyricsSearchMessageContent(
-    icon = R.drawable.search_off,
+    icon = R.drawable.ic_solar_search,
     text = stringResource(R.string.lyrics_not_found),
     containerColor = MaterialTheme.colorScheme.errorContainer,
     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -1234,7 +1234,7 @@ private fun LyricsSearchEmptyContent() {
 @Composable
 private fun LyricsSearchErrorContent(messageResId: Int) {
   LyricsSearchMessageContent(
-    icon = R.drawable.error,
+    icon = R.drawable.ic_solar_danger_triangle_bold,
     text = stringResource(messageResId),
     containerColor = MaterialTheme.colorScheme.errorContainer,
     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -1320,7 +1320,7 @@ private fun SearchLyricsInputDialog(
 private fun LyricsSearchInputHeader(onDismiss: () -> Unit) {
   app.vibra.ui.components.VibraDialogHeader(
     title = stringResource(R.string.search_lyrics),
-    iconRes = R.drawable.search,
+    iconRes = R.drawable.ic_solar_search,
   )
 }
 
@@ -1339,7 +1339,7 @@ private fun LyricsSearchInputFields(
       value = titleField,
       onValueChange = onTitleFieldChange,
       label = stringResource(R.string.song_title),
-      iconResId = R.drawable.music_note,
+      iconResId = R.drawable.ic_solar_music_note,
       imeAction = ImeAction.Next,
       onSearch = onSearch,
     )
@@ -1347,7 +1347,7 @@ private fun LyricsSearchInputFields(
       value = artistField,
       onValueChange = onArtistFieldChange,
       label = stringResource(R.string.song_artists),
-      iconResId = R.drawable.artist,
+      iconResId = R.drawable.ic_solar_user,
       imeAction = ImeAction.Search,
       onSearch = onSearch,
     )
@@ -1392,7 +1392,7 @@ private fun LyricsSearchTextField(
         {
           IconButton(onClick = { onValueChange(TextFieldValue()) }) {
             Icon(
-              painter = painterResource(R.drawable.close),
+              painter = painterResource(R.drawable.ic_solar_close),
               contentDescription = stringResource(R.string.clear),
             )
           }
@@ -1422,7 +1422,7 @@ private fun LyricsSearchInputActions(onSearchOnline: () -> Unit, onSearch: () ->
       contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
     ) {
       Icon(
-        painter = painterResource(R.drawable.language),
+        painter = painterResource(R.drawable.ic_solar_global),
         contentDescription = null,
         modifier = Modifier.size(ButtonDefaults.IconSize),
       )
@@ -1432,7 +1432,7 @@ private fun LyricsSearchInputActions(onSearchOnline: () -> Unit, onSearch: () ->
 
     Button(onClick = onSearch, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
       Icon(
-        painter = painterResource(R.drawable.search),
+        painter = painterResource(R.drawable.ic_solar_search),
         contentDescription = null,
         modifier = Modifier.size(ButtonDefaults.IconSize),
       )

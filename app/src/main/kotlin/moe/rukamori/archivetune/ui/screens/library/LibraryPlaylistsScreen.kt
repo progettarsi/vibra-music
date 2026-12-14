@@ -352,7 +352,7 @@ fun LibraryPlaylistsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
-                                painter = painterResource(id = R.drawable.expand_more),
+                                painter = painterResource(id = R.drawable.ic_solar_alt_arrow_down),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -399,7 +399,7 @@ fun LibraryPlaylistsScreen(
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
-                                painter = painterResource(id = R.drawable.arrow_downward),
+                                painter = painterResource(id = R.drawable.ic_solar_arrow_down),
                                 contentDescription =
                                     stringResource(
                                         if (sortDescending) {
@@ -424,7 +424,7 @@ fun LibraryPlaylistsScreen(
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.select_all),
+                            painter = painterResource(R.drawable.ic_solar_checklist),
                             contentDescription = stringResource(R.string.vibra_select_playlists),
                         )
                     }
@@ -450,7 +450,7 @@ fun LibraryPlaylistsScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(id = R.drawable.queue_music),
+                                painter = painterResource(id = R.drawable.ic_solar_list),
                                 contentDescription = stringResource(R.string.list_view),
                                 tint = if (!isGridView) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -466,7 +466,7 @@ fun LibraryPlaylistsScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(id = R.drawable.album),
+                                painter = painterResource(id = R.drawable.ic_solar_vinyl),
                                 contentDescription = stringResource(R.string.grid_view),
                                 tint = if (isGridView) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -486,7 +486,7 @@ fun LibraryPlaylistsScreen(
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.add),
+                            painter = painterResource(id = R.drawable.ic_solar_add),
                             contentDescription = stringResource(R.string.create_playlist),
                             modifier = Modifier.size(18.dp),
                         )
@@ -519,7 +519,7 @@ fun LibraryPlaylistsScreen(
                             contentType = "library_empty_state",
                         ) {
                             LibraryEmptyState(
-                                iconRes = R.drawable.add,
+                                iconRes = R.drawable.ic_solar_add,
                                 actionLabelRes = R.string.create_playlist,
                                 onAction = createPlaylist,
                             )
@@ -576,7 +576,7 @@ fun LibraryPlaylistsScreen(
                     if (listPlaylists.isEmpty()) {
                         item(key = "playlists_empty", contentType = "library_empty_state") {
                             LibraryEmptyState(
-                                iconRes = R.drawable.add,
+                                iconRes = R.drawable.ic_solar_add,
                                 actionLabelRes = R.string.create_playlist,
                                 onAction = createPlaylist,
                             )
@@ -829,7 +829,7 @@ fun PlaylistListCard(
                     modifier = dragHandleModifier.size(36.dp),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.drag_handle),
+                        painter = painterResource(R.drawable.ic_solar_reorder),
                         contentDescription = null,
                     )
                 }
@@ -842,7 +842,7 @@ fun PlaylistListCard(
             {
                 if (isDownloaded) {
                     Icon(
-                        painter = painterResource(R.drawable.offline),
+                        painter = painterResource(R.drawable.ic_solar_offline),
                         contentDescription = stringResource(R.string.downloaded_desc),
                         modifier = Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.primary,
@@ -883,7 +883,7 @@ fun PlaylistListCard(
 @Composable
 private fun PinnedMark(modifier: Modifier = Modifier) {
     Icon(
-        painter = painterResource(R.drawable.push_pin),
+        painter = painterResource(R.drawable.ic_solar_pin),
         contentDescription = stringResource(R.string.vibra_pinned),
         modifier = modifier.size(14.dp),
         tint = MaterialTheme.colorScheme.primary,
@@ -904,7 +904,7 @@ private fun PlaylistSelectionBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onClose) {
-            Icon(painterResource(R.drawable.close), stringResource(R.string.close))
+            Icon(painterResource(R.drawable.ic_solar_close), stringResource(R.string.close))
         }
         Text(
             text = pluralStringResource(R.plurals.vibra_n_selected, count, count),
@@ -913,13 +913,13 @@ private fun PlaylistSelectionBar(
         )
         IconButton(onClick = onSelectAll) {
             Icon(
-                painterResource(if (allSelected) R.drawable.deselect else R.drawable.select_all),
+                painterResource(if (allSelected) R.drawable.ic_solar_close_square else R.drawable.ic_solar_checklist),
                 stringResource(if (allSelected) R.string.vibra_deselect_all else R.string.vibra_select_all),
             )
         }
         IconButton(onClick = onDelete, enabled = count > 0) {
             Icon(
-                painterResource(R.drawable.delete),
+                painterResource(R.drawable.ic_solar_trash),
                 stringResource(R.string.delete),
                 tint = if (count > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
             )
@@ -991,7 +991,7 @@ fun PlaylistGridCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.offline),
+                        painter = painterResource(R.drawable.ic_solar_offline),
                         contentDescription = stringResource(R.string.downloaded_desc),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(16.dp),
@@ -1010,7 +1010,7 @@ fun PlaylistGridCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.push_pin),
+                        painter = painterResource(R.drawable.ic_solar_pin),
                         contentDescription = stringResource(R.string.vibra_pinned),
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(16.dp),
@@ -1019,7 +1019,7 @@ fun PlaylistGridCard(
             }
             if (selected != null) {
                 Icon(
-                    painter = painterResource(if (selected) R.drawable.radio_button_checked else R.drawable.radio_button_unchecked),
+                    painter = painterResource(if (selected) R.drawable.ic_solar_check_circle else R.drawable.ic_solar_circle),
                     contentDescription = null,
                     tint = if (selected) MaterialTheme.colorScheme.primary else Color.White,
                     modifier = Modifier.align(Alignment.Center).size(36.dp),
@@ -1038,7 +1038,7 @@ fun PlaylistGridCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(id = R.drawable.play),
+                    painter = painterResource(id = R.drawable.ic_solar_play_bold),
                     contentDescription = stringResource(R.string.play),
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(16.dp),

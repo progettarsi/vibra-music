@@ -136,7 +136,7 @@ fun LazyGridScope.DownloadGridMenu(
     when (state) {
         Download.STATE_COMPLETED -> {
             GridMenuItem(
-                icon = R.drawable.offline,
+                icon = R.drawable.ic_solar_offline,
                 title = R.string.remove_download,
                 onClick = onRemoveDownload,
             )
@@ -156,7 +156,7 @@ fun LazyGridScope.DownloadGridMenu(
 
         else -> {
             GridMenuItem(
-                icon = R.drawable.download,
+                icon = R.drawable.ic_solar_download,
                 title = R.string.action_download,
                 onClick = onDownload,
             )
@@ -188,7 +188,7 @@ fun LazyGridScope.SleepTimerGridMenu(
                 contentAlignment = Alignment.Center,
                 content = {
                     Icon(
-                        painterResource(R.drawable.bedtime),
+                        painterResource(R.drawable.ic_solar_moon_sleep),
                         contentDescription = null,
                         modifier = Modifier.alpha(if (enabled) 1f else 0.5f),
                     )

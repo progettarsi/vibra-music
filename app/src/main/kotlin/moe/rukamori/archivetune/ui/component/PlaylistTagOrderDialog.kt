@@ -78,7 +78,7 @@ fun PlaylistTagOrderDialog(
         ) {
             VibraDialogHeader(
                 title = stringResource(R.string.arrange_playlist_tags),
-                iconRes = R.drawable.drag_handle,
+                iconRes = R.drawable.ic_solar_reorder,
             )
 
             VibraDialogSection(
@@ -153,7 +153,7 @@ fun PlaylistTagOrderDialog(
                                             modifier = Modifier.weight(1f),
                                         )
                                         Icon(
-                                            painter = painterResource(R.drawable.drag_handle),
+                                            painter = painterResource(R.drawable.ic_solar_reorder),
                                             contentDescription = null,
                                             tint = if (isDragging) VibraNoir.Accent else VibraNoir.Secondary,
                                             modifier = Modifier.size(20.dp).draggableHandle(),

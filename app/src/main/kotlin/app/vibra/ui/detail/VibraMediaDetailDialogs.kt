@@ -117,7 +117,7 @@ fun <T : Enum<T>> VibraDetailSortDialog(
                 ) {
                     SortDirectionSegment(
                         label = stringResource(R.string.sort_ascending),
-                        iconRes = R.drawable.arrow_upward,
+                        iconRes = VibraIcons.ArrowUp,
                         selected = !sortDescending,
                         onClick = {
                             if (sortDescending) {
@@ -129,7 +129,7 @@ fun <T : Enum<T>> VibraDetailSortDialog(
                     )
                     SortDirectionSegment(
                         label = stringResource(R.string.sort_descending),
-                        iconRes = R.drawable.arrow_downward,
+                        iconRes = VibraIcons.ArrowDown,
                         selected = sortDescending,
                         onClick = {
                             if (!sortDescending) {

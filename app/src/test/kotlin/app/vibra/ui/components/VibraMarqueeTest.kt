@@ -89,4 +89,66 @@ class VibraMarqueeTest {
             )
         assertEquals(-600f, shown, 0.001f)
     }
+
+    @Test
+    fun `shared normalized progress keeps marquees of different font sizes strictly in phase`() {
+        val progress = 0.5f
+        val gapPx = 150f
+        // Standard player title (larger font -> wider text)
+        val playerOffset =
+            resolveMarqueeShownOffsetForProgress(
+                rawProgress = progress,
+                textWidth = 1050,
+                containerWidth = 800,
+                gapPx = gapPx,
+                homeFraction = 0f,
+            )
+        // Compact topbar / queue title (smaller font -> narrower text)
+        val topBarOffset =
+            resolveMarqueeShownOffsetForProgress(
+                rawProgress = progress,
+                textWidth = 650,
+                containerWidth = 420,
+                gapPx = gapPx,
+                homeFraction = 0f,
+            )
+        // Both sit at exact midpoint (-0.5 * travel) of their respective cycles
+        assertEquals(-600f, playerOffset, 0.001f)
+        assertEquals(-400f, topBarOffset, 0.001f)
+    }
+
+    @Test
+    fun `shared normalized progress returns zero when follower fits without overflowing`() {
+        val shown =
+            resolveMarqueeShownOffsetForProgress(
+                rawProgress = 0.65f,
+                textWidth = 300,
+                containerWidth = 500,
+                gapPx = 150f,
+                homeFraction = 0f,
+            )
+        assertEquals(0f, shown, 0.001f)
+    }
+
+    @Test
+    fun `shared normalized progress clamps out-of-range values to full cycle bounds`() {
+        val start =
+            resolveMarqueeShownOffsetForProgress(
+                rawProgress = -0.25f,
+                textWidth = 600,
+                containerWidth = 400,
+                gapPx = 100f,
+                homeFraction = 0f,
+            )
+        val end =
+            resolveMarqueeShownOffsetForProgress(
+                rawProgress = 1.5f,
+                textWidth = 600,
+                containerWidth = 400,
+                gapPx = 100f,
+                homeFraction = 0f,
+            )
+        assertEquals(0f, start, 0.001f)
+        assertEquals(-700f, end, 0.001f)
+    }
 }

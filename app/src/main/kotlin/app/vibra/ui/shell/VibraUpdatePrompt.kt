@@ -5,6 +5,7 @@
 
 package app.vibra.ui.shell
 
+import app.vibra.ui.theme.VibraIcons
 import android.os.Build
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,7 +32,7 @@ internal fun VibraUpdatePrompt() {
     val offered = release ?: return
     DefaultDialog(
         onDismiss = VibraUpdates::postpone,
-        icon = { Icon(painterResource(R.drawable.update), contentDescription = null) },
+        icon = { Icon(painterResource(VibraIcons.Refresh), contentDescription = null) },
         title = { Text(stringResource(R.string.vibra_update_title, offered.versionName)) },
         buttons = {
             VibraDialogButton(onClick = VibraUpdates::postpone) {

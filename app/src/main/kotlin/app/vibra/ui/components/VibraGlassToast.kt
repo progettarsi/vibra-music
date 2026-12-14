@@ -301,7 +301,7 @@ fun VibraOfflineBannerPill(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            painter = painterResource(R.drawable.offline),
+            painter = painterResource(VibraIcons.Offline),
             contentDescription = null,
             tint = colors.muted,
             modifier = Modifier.size(15.dp),

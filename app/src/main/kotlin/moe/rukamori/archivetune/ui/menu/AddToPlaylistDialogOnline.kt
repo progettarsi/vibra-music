@@ -273,7 +273,7 @@ fun AddToPlaylistDialogOnline(
           .heightIn(max = app.vibra.ui.components.vibraDialogNaturalMaxHeight()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        ControlSheetHeader(stringResource(R.string.add_to_playlist), "", R.drawable.add_box)
+        ControlSheetHeader(stringResource(R.string.add_to_playlist), "", R.drawable.ic_solar_add_square_bold)
         MenuCard(Modifier.weight(1f, fill = false)) {
           if (available.size > 8)
             androidx.compose.material3.TextField(
@@ -292,7 +292,7 @@ fun AddToPlaylistDialogOnline(
             item {
               MediaMenuRow(
                 headlineContent = { Text(stringResource(R.string.new_playlist)) },
-                leadingContent = { Icon(painterResource(R.drawable.add), null) },
+                leadingContent = { Icon(painterResource(R.drawable.ic_solar_add), null) },
                 modifier = Modifier.clickable { showCreatePlaylistDialog = true },
               )
             }

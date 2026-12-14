@@ -6,10 +6,15 @@
 package app.vibra.ui.player
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -32,18 +36,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -61,26 +63,29 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,11 +99,13 @@ import app.vibra.playback.QueueEntry
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
@@ -108,15 +115,18 @@ import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.motion.reorderWobble
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
+import app.vibra.ui.theme.VibraTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.player.QueueDragInfo
 import moe.rukamori.archivetune.ui.player.logicalDragDestinationFor
-import moe.rukamori.archivetune.utils.makeTimeString
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -141,6 +151,7 @@ fun VibraQueuePanel(
     bottomControlsInset: Dp,
     shown: () -> Boolean,
     modifier: Modifier = Modifier,
+    titleScroll: MarqueeScroll? = null,
     onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val resources = LocalResources.current
@@ -203,7 +214,7 @@ fun VibraQueuePanel(
             emptyList()
         }
 
-    val onRemoveEntry: (QueueEntry) -> Unit = { window ->
+    val onRemoveEntry: (QueueEntry) -> Boolean = { window ->
         val removal = connection.removeQueueEntries(listOf(window))
         if (removal != null) {
             haptics.confirm()
@@ -218,6 +229,9 @@ fun VibraQueuePanel(
             } else {
                 connection.discardQueueRemoval(removal)
             }
+            true
+        } else {
+            false
         }
     }
 
@@ -482,6 +496,7 @@ fun VibraQueuePanel(
                             entry = currentEntry,
                             openProgress = openProgress,
                             isClosing = isClosingQueue,
+                            titleScroll = titleScroll,
                         )
                     }
                 }
@@ -521,7 +536,7 @@ fun VibraQueuePanel(
                                 },
                                 onRemove = { onRemoveEntry(entry) },
                                 dragHandleModifier =
-                                    Modifier.longPressDraggableHandle(
+                                    Modifier.draggableHandle(
                                         onDragStarted = { haptics.longPress() },
                                     ),
                             )
@@ -568,7 +583,7 @@ fun VibraQueuePanel(
                                 },
                                 onRemove = { onRemoveEntry(entry) },
                                 dragHandleModifier =
-                                    Modifier.longPressDraggableHandle(
+                                    Modifier.draggableHandle(
                                         onDragStarted = { haptics.longPress() },
                                     ),
                             )
@@ -759,6 +774,7 @@ private fun NowPlayingGlassCard(
     entry: QueueEntry,
     openProgress: () -> Float,
     isClosing: () -> Boolean,
+    titleScroll: MarqueeScroll? = null,
 ) {
     val metadata = entry.metadata
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
@@ -785,14 +801,16 @@ private fun NowPlayingGlassCard(
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            VibraMarquee(
                 text = metadata.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontSize = 15.sp,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                scroll = titleScroll,
+                follow = titleScroll != null,
+                driveWhenIdle = true,
+                paused = { openProgress() < 0.05f },
+                modifier = Modifier.fillMaxWidth(),
             )
             Text(
                 text = metadata.artists.joinToString { it.name },
@@ -808,28 +826,199 @@ private fun NowPlayingGlassCard(
     }
 }
 
+/**
+ * Pure, JVM-testable kinematics for Queue row swipe-to-remove:
+ * - Red danger capsule emerges strictly from the right edge (never bleeding behind the transparent row)
+ * - Trash icon fades, scales, and slides smoothly in from the right side, with an armed pop past threshold
+ * - Non-saveable state guarantees re-added / undone songs with the same `uid` always start settled at `0f`
+ */
+internal object QueueSwipeMath {
+    const val THRESHOLD_FRACTION: Float = 0.34f
+    const val POST_THRESHOLD_RESISTANCE: Float = 0.84f
+    const val HYSTERESIS_FACTOR: Float = 0.86f
+    const val ICON_BASE_SCALE_MIN: Float = 0.48f
+    const val ICON_ARMED_SCALE_BOOST: Float = 0.16f
+    const val ICON_ARMED_TILT_DEG: Float = -8f
+
+    fun commitThresholdPx(
+        rowWidthPx: Float,
+        minPx: Float,
+        maxPx: Float,
+    ): Float {
+        if (rowWidthPx <= 0f) return minPx
+        return (rowWidthPx * THRESHOLD_FRACTION).coerceIn(minPx, maxPx)
+    }
+
+    fun applyDragDelta(
+        currentOffsetPx: Float,
+        deltaPx: Float,
+        rowWidthPx: Float,
+        thresholdPx: Float,
+    ): Float {
+        val maxPull = rowWidthPx.coerceAtLeast(thresholdPx)
+        val effectiveDelta =
+            if (deltaPx < 0f && -currentOffsetPx > thresholdPx) {
+                deltaPx * POST_THRESHOLD_RESISTANCE
+            } else {
+                deltaPx
+            }
+        return (currentOffsetPx + effectiveDelta).coerceIn(-maxPull, 0f)
+    }
+
+    fun shouldCommitDismiss(
+        offsetPx: Float,
+        velocityPxPerSec: Float,
+        thresholdPx: Float,
+        flingVelocityPxPerSec: Float,
+        minFlingDistancePx: Float,
+    ): Boolean {
+        val dragPx = (-offsetPx).coerceAtLeast(0f)
+        if (dragPx >= thresholdPx) return true
+        return velocityPxPerSec <= -flingVelocityPxPerSec && dragPx >= minFlingDistancePx
+    }
+
+    fun revealWidthPx(
+        dragPx: Float,
+        gapPx: Float,
+    ): Float {
+        if (dragPx <= 0f) return 0f
+        val effectiveGap = if (gapPx <= 0f) 0f else gapPx * (dragPx / (gapPx * 4f)).coerceIn(0f, 1f)
+        return (dragPx - effectiveGap).coerceAtLeast(0f)
+    }
+
+    fun revealAlpha(
+        dragPx: Float,
+        thresholdPx: Float,
+    ): Float {
+        if (dragPx <= 0f) return 0f
+        val ramp = (thresholdPx * 0.35f).coerceAtLeast(1f)
+        return smootherstep((dragPx / ramp).coerceIn(0f, 1f))
+    }
+
+    fun iconAlpha(
+        dragPx: Float,
+        startPx: Float,
+        fullPx: Float,
+    ): Float {
+        if (dragPx <= startPx) return 0f
+        val span = (fullPx - startPx).coerceAtLeast(1f)
+        return smootherstep(((dragPx - startPx) / span).coerceIn(0f, 1f))
+    }
+
+    fun iconScale(
+        dragPx: Float,
+        startPx: Float,
+        fullPx: Float,
+        armedProgress: Float,
+    ): Float {
+        val t = iconAlpha(dragPx, startPx, fullPx)
+        val base = ICON_BASE_SCALE_MIN + (1f - ICON_BASE_SCALE_MIN) * t
+        return base + ICON_ARMED_SCALE_BOOST * armedProgress.coerceIn(0f, 1f)
+    }
+
+    fun iconSlideOffsetPx(
+        dragPx: Float,
+        startPx: Float,
+        fullPx: Float,
+        maxSlidePx: Float,
+    ): Float {
+        val t = iconAlpha(dragPx, startPx, fullPx)
+        return (1f - t) * maxSlidePx
+    }
+
+    fun iconCenterFromRightPx(
+        revealWidthPx: Float,
+        restingInsetPx: Float,
+    ): Float {
+        if (revealWidthPx <= 0f) return 0f
+        val halfReveal = revealWidthPx * 0.5f
+        val extra = (revealWidthPx - restingInsetPx * 2f).coerceAtLeast(0f) * 0.14f
+        return minOf(halfReveal, restingInsetPx + extra)
+    }
+
+    fun rowSwipeAlpha(
+        dragPx: Float,
+        rowWidthPx: Float,
+    ): Float {
+        if (rowWidthPx <= 0f || dragPx <= 0f) return 1f
+        val fraction = (dragPx / rowWidthPx).coerceIn(0f, 1f)
+        if (fraction <= 0.55f) return 1f
+        val t = ((fraction - 0.55f) / 0.45f).coerceIn(0f, 1f)
+        return (1f - smootherstep(t) * 0.85f).coerceIn(0f, 1f)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueGlassRow(
     window: QueueEntry,
     isDragging: Boolean,
     onClick: () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: () -> Boolean,
     modifier: Modifier = Modifier,
     dragHandleModifier: Modifier = Modifier,
 ) {
     val metadata = window.metadata
-    val dismissState =
-        rememberSwipeToDismissBoxState(
-            confirmValueChange = { value ->
-                if (value == SwipeToDismissBoxValue.EndToStart) {
-                    onRemove()
-                    true
-                } else {
-                    false
-                }
-            },
+    val haptics = rememberVibraHaptics()
+    val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    val density = LocalDensity.current
+
+    // Non-saveable swipe state keyed strictly on `window.uid`:
+    // when an entry is removed and later restored (Undo) with the same uid, it always starts
+    // fresh and settled at 0f instead of restoring a stale EndToStart state.
+    val offsetPx = remember(window.uid) { Animatable(0f) }
+    val collapseFactor = remember(window.uid) { Animatable(1f) }
+    val exitFade = remember(window.uid) { Animatable(1f) }
+    var rowWidthPx by remember(window.uid) { mutableFloatStateOf(0f) }
+    var dragAccumulatorPx by remember(window.uid) { mutableFloatStateOf(0f) }
+    var isDismissing by remember(window.uid) { mutableStateOf(false) }
+    var isArmed by remember(window.uid) { mutableStateOf(false) }
+
+    val armedProgressState =
+        animateFloatAsState(
+            targetValue = if (isArmed) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "queueSwipeArmed",
         )
+
+    LaunchedEffect(isDragging) {
+        if (isDragging && !isDismissing && offsetPx.value != 0f) {
+            isArmed = false
+            dragAccumulatorPx = 0f
+            offsetPx.snapTo(0f)
+        }
+    }
+
+    val minThresholdPx = with(density) { 96.dp.toPx() }
+    val maxThresholdPx = with(density) { 156.dp.toPx() }
+    val flingVelocityPx = with(density) { 820.dp.toPx() }
+    val minFlingDistancePx = with(density) { 36.dp.toPx() }
+    val revealGapPx = with(density) { 8.dp.toPx() }
+    val iconStartPx = with(density) { 16.dp.toPx() }
+    val iconFullPx = with(density) { 64.dp.toPx() }
+    val iconMaxSlidePx = with(density) { 18.dp.toPx() }
+    val iconRestingInsetPx = with(density) { 32.dp.toPx() }
+    val iconHalfSizePx = with(density) { 10.dp.toPx() }
+
+    val draggableState =
+        rememberDraggableState { delta ->
+            if (isDragging || isDismissing) return@rememberDraggableState
+            val threshold = QueueSwipeMath.commitThresholdPx(rowWidthPx, minThresholdPx, maxThresholdPx)
+            val next = QueueSwipeMath.applyDragDelta(dragAccumulatorPx, delta, rowWidthPx, threshold)
+            dragAccumulatorPx = next
+            val dragPx = -next
+            if (!isArmed && dragPx >= threshold) {
+                isArmed = true
+                haptics.tick()
+            } else if (isArmed && dragPx < threshold * QueueSwipeMath.HYSTERESIS_FACTOR) {
+                isArmed = false
+                haptics.tick()
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetPx.snapTo(next) }
+        }
+
     val reorderLabel = stringResource(R.string.vibra_reorder)
     val interactionSource = remember(window.uid) { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -841,6 +1030,12 @@ private fun QueueGlassRow(
         )
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val rowShape = radii.glassRowShape
+    val cornerRadiusDp = radii.glassRow
+    val vibraColors = VibraTheme.colors
+    val dangerBright = vibraColors.mixRed
+    val dangerDeep = remember(dangerBright) { lerp(dangerBright, Color(0xFF7A1022), 0.38f) }
+    val dangerBorderBase = vibraColors.dangerSoft
+
     val rowBg by animateColorAsState(
         targetValue =
             when {
@@ -856,62 +1051,230 @@ private fun QueueGlassRow(
         animationSpec = Liquid.effects(),
         label = "queueRowStroke",
     )
+    val handleTint by animateColorAsState(
+        targetValue = if (isDragging) Color.White else PlayerGlassTokens.SecondaryInk,
+        animationSpec = Liquid.effects(),
+        label = "queueHandleTint",
+    )
     val highlightBleed = 10.dp
 
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
+    Box(
         modifier =
-            modifier.layout { measurable, constraints ->
-                val bleedPx = highlightBleed.roundToPx()
-                val widenedMax =
-                    if (constraints.hasBoundedWidth) {
-                        constraints.maxWidth + bleedPx * 2
-                    } else {
-                        constraints.maxWidth
+            modifier
+                .layout { measurable, constraints ->
+                    val bleedPx = highlightBleed.roundToPx()
+                    val widenedMax =
+                        if (constraints.hasBoundedWidth) {
+                            constraints.maxWidth + bleedPx * 2
+                        } else {
+                            constraints.maxWidth
+                        }
+                    val widenedMin =
+                        if (constraints.hasBoundedWidth) {
+                            (constraints.minWidth + bleedPx * 2).coerceAtMost(widenedMax)
+                        } else {
+                            constraints.minWidth
+                        }
+                    val placeable =
+                        measurable.measure(
+                            constraints.copy(minWidth = widenedMin, maxWidth = widenedMax),
+                        )
+                    val reportedWidth =
+                        if (constraints.hasBoundedWidth) {
+                            constraints.maxWidth
+                        } else {
+                            (placeable.width - bleedPx * 2).coerceAtLeast(0)
+                        }
+                    val factor = collapseFactor.value.coerceIn(0f, 1f)
+                    val reportedHeight = (placeable.height * factor).roundToInt()
+                    layout(reportedWidth, reportedHeight) {
+                        if (reportedHeight > 0) {
+                            placeable.place(-bleedPx, 0)
+                        }
                     }
-                val widenedMin =
-                    if (constraints.hasBoundedWidth) {
-                        (constraints.minWidth + bleedPx * 2).coerceAtMost(widenedMax)
-                    } else {
-                        constraints.minWidth
-                    }
-                val placeable =
-                    measurable.measure(
-                        constraints.copy(minWidth = widenedMin, maxWidth = widenedMax),
-                    )
-                val reportedWidth =
-                    if (constraints.hasBoundedWidth) {
-                        constraints.maxWidth
-                    } else {
-                        (placeable.width - bleedPx * 2).coerceAtLeast(0)
-                    }
-                layout(reportedWidth, placeable.height) {
-                    placeable.place(-bleedPx, 0)
-                }
-            },
-        backgroundContent = {
-            if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .clip(rowShape)
-                            .background(Color(0xFFD93848).copy(alpha = 0.72f))
-                            .padding(end = 22.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Icon(
-                        painter = painterResource(VibraIcons.Trash),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        },
+                }.graphicsLayer {
+                    clip = collapseFactor.value < 0.999f
+                }.onSizeChanged { size ->
+                    rowWidthPx = size.width.toFloat()
+                }.draggable(
+                    state = draggableState,
+                    orientation = Orientation.Horizontal,
+                    enabled = !isDragging && !isDismissing,
+                    onDragStarted = {
+                        dragAccumulatorPx = offsetPx.value
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetPx.stop() }
+                    },
+                    onDragStopped = { velocity ->
+                        if (isDismissing) return@draggable
+                        val threshold =
+                            QueueSwipeMath.commitThresholdPx(rowWidthPx, minThresholdPx, maxThresholdPx)
+                        val commit =
+                            QueueSwipeMath.shouldCommitDismiss(
+                                offsetPx = dragAccumulatorPx,
+                                velocityPxPerSec = velocity,
+                                thresholdPx = threshold,
+                                flingVelocityPxPerSec = flingVelocityPx,
+                                minFlingDistancePx = minFlingDistancePx,
+                            )
+                        if (commit) {
+                            isDismissing = true
+                            isArmed = true
+                            scope.launch {
+                                val targetX = -rowWidthPx.coerceAtLeast(minThresholdPx)
+                                if (reducedMotion) {
+                                    offsetPx.snapTo(targetX)
+                                    exitFade.snapTo(0f)
+                                    collapseFactor.snapTo(0f)
+                                } else {
+                                    offsetPx.animateTo(
+                                        targetValue = targetX,
+                                        initialVelocity = velocity.coerceAtMost(0f),
+                                        animationSpec = spring(dampingRatio = 0.96f, stiffness = 540f),
+                                    )
+                                    coroutineScope {
+                                        launch {
+                                            exitFade.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(dampingRatio = 1f, stiffness = 680f),
+                                            )
+                                        }
+                                        launch {
+                                            collapseFactor.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(dampingRatio = 0.96f, stiffness = 560f),
+                                            )
+                                        }
+                                    }
+                                }
+                                val removed = latestOnRemove()
+                                if (!removed) {
+                                    isDismissing = false
+                                    isArmed = false
+                                    dragAccumulatorPx = 0f
+                                    exitFade.snapTo(1f)
+                                    if (reducedMotion) {
+                                        collapseFactor.snapTo(1f)
+                                        offsetPx.snapTo(0f)
+                                    } else {
+                                        collapseFactor.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 480f),
+                                        )
+                                        offsetPx.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            isArmed = false
+                            dragAccumulatorPx = 0f
+                            scope.launch {
+                                if (reducedMotion) {
+                                    offsetPx.snapTo(0f)
+                                } else {
+                                    offsetPx.animateTo(
+                                        targetValue = 0f,
+                                        initialVelocity = velocity,
+                                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ),
     ) {
+        // Emerging right-side danger capsule & scaling/sliding trash icon (100% GPU layer/draw,
+        // zero allocations per frame, zero overlap behind the transparent song row).
+        Box(
+            modifier =
+                Modifier
+                    .matchParentSize()
+                    .clearAndSetSemantics {}
+                    .drawWithCache {
+                        val targetCornerPx = cornerRadiusDp.toPx()
+                        val strokeWidthPx = 1.dp.toPx()
+                        val strokeStyle = Stroke(width = strokeWidthPx)
+                        val dangerBrush =
+                            Brush.horizontalGradient(
+                                0.00f to dangerDeep,
+                                0.65f to dangerBright,
+                                1.00f to dangerBright,
+                                startX = 0f,
+                                endX = size.width.coerceAtLeast(1f),
+                            )
+                        onDrawBehind {
+                            val dragPx = (-offsetPx.value).coerceAtLeast(0f)
+                            if (dragPx <= 0.5f) return@onDrawBehind
+                            val fade = exitFade.value.coerceIn(0f, 1f)
+                            if (fade <= 0.005f) return@onDrawBehind
+                            val revealW = QueueSwipeMath.revealWidthPx(dragPx, revealGapPx).coerceAtMost(size.width)
+                            if (revealW <= 1f) return@onDrawBehind
+                            val threshold =
+                                QueueSwipeMath.commitThresholdPx(size.width, minThresholdPx, maxThresholdPx)
+                            val revealAlpha = QueueSwipeMath.revealAlpha(dragPx, threshold) * fade
+                            val armed = armedProgressState.value
+                            val fillAlpha = revealAlpha * (0.76f + 0.16f * armed)
+                            val borderAlpha = revealAlpha * (0.22f + 0.24f * armed)
+                            val r = minOf(targetCornerPx, revealW * 0.5f, size.height * 0.5f)
+                            val cornerRadius = CornerRadius(r, r)
+                            val left = (size.width - revealW).coerceAtLeast(0f)
+                            val pillSize = Size(revealW, size.height)
+                            drawRoundRect(
+                                brush = dangerBrush,
+                                topLeft = Offset(left, 0f),
+                                size = pillSize,
+                                cornerRadius = cornerRadius,
+                                alpha = fillAlpha,
+                            )
+                            val inset = strokeWidthPx * 0.5f
+                            if (revealW > strokeWidthPx * 2f && size.height > strokeWidthPx * 2f) {
+                                val innerR = (r - inset).coerceAtLeast(0f)
+                                drawRoundRect(
+                                    color = dangerBorderBase.copy(alpha = borderAlpha),
+                                    topLeft = Offset(left + inset, inset),
+                                    size = Size(revealW - strokeWidthPx, size.height - strokeWidthPx),
+                                    cornerRadius = CornerRadius(innerR, innerR),
+                                    style = strokeStyle,
+                                )
+                            }
+                        }
+                    },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Icon(
+                painter = painterResource(VibraIcons.Trash),
+                contentDescription = null,
+                tint = Color.White,
+                modifier =
+                    Modifier
+                        .size(20.dp)
+                        .graphicsLayer {
+                            val dragPx = (-offsetPx.value).coerceAtLeast(0f)
+                            val fade = exitFade.value.coerceIn(0f, 1f)
+                            val iconA = QueueSwipeMath.iconAlpha(dragPx, iconStartPx, iconFullPx) * fade
+                            alpha = iconA
+                            if (iconA <= 0.005f) return@graphicsLayer
+                            val revealW = QueueSwipeMath.revealWidthPx(dragPx, revealGapPx)
+                            val centerFromRight =
+                                QueueSwipeMath.iconCenterFromRightPx(revealW, iconRestingInsetPx)
+                            val slideIn =
+                                QueueSwipeMath.iconSlideOffsetPx(dragPx, iconStartPx, iconFullPx, iconMaxSlidePx)
+                            // Aligned CenterEnd: icon's right edge starts at container's right edge,
+                            // so shifting by -(centerFromRight - iconHalfSizePx) centers it inside the pill.
+                            translationX = -(centerFromRight - iconHalfSizePx).coerceAtLeast(0f) + slideIn
+                            val exitScale = 0.82f + 0.18f * fade
+                            val armed = armedProgressState.value
+                            val s =
+                                QueueSwipeMath.iconScale(dragPx, iconStartPx, iconFullPx, armed) * exitScale
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = QueueSwipeMath.ICON_ARMED_TILT_DEG * armed
+                        },
+            )
+        }
+
         Row(
             modifier =
                 Modifier
@@ -920,6 +1283,9 @@ private fun QueueGlassRow(
                         val scale = 1f + 0.03f * lift
                         scaleX = scale
                         scaleY = scale
+                        translationX = offsetPx.value
+                        val dragPx = (-offsetPx.value).coerceAtLeast(0f)
+                        alpha = QueueSwipeMath.rowSwipeAlpha(dragPx, rowWidthPx)
                         shadowElevation = 14.dp.toPx() * lift
                         shape = rowShape
                         clip = false
@@ -934,7 +1300,11 @@ private fun QueueGlassRow(
                     ).combinedClickable(
                         interactionSource = interactionSource,
                         indication = null,
-                        onClick = onClick,
+                        onClick = {
+                            if (!isDismissing && offsetPx.value > -2f) {
+                                onClick()
+                            }
+                        },
                     ).padding(horizontal = highlightBleed, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -942,10 +1312,7 @@ private fun QueueGlassRow(
                 url = metadata.thumbnailUrl,
                 shape = radii.glassThumbShape,
                 sizePx = SmallArtworkPx,
-                modifier =
-                    dragHandleModifier
-                        .size(44.dp)
-                        .semantics { contentDescription = reorderLabel },
+                modifier = Modifier.size(44.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -966,15 +1333,19 @@ private fun QueueGlassRow(
                     color = PlayerGlassTokens.SecondaryInk,
                 )
             }
-            if (metadata.duration > 0) {
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = makeTimeString(metadata.duration * 1000L),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = PlayerGlassTokens.MutedInk,
-                    maxLines = 1,
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier =
+                    dragHandleModifier
+                        .size(width = 36.dp, height = 44.dp)
+                        .semantics { contentDescription = reorderLabel },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.DragHandle),
+                    contentDescription = null,
+                    tint = handleTint,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }

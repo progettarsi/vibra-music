@@ -350,13 +350,13 @@ fun LibraryScreen(
                             }
                         val iconRes =
                             when (filter) {
-                                LibraryFilter.LIBRARY -> R.drawable.graphic_eq
-                                LibraryFilter.PLAYLISTS -> R.drawable.queue_music
-                                LibraryFilter.PODCASTS -> R.drawable.mic
+                                LibraryFilter.LIBRARY -> R.drawable.ic_solar_soundwave
+                                LibraryFilter.PLAYLISTS -> R.drawable.ic_solar_list
+                                LibraryFilter.PODCASTS -> R.drawable.ic_solar_microphone
                                 LibraryFilter.SPOTIFY -> R.drawable.spotify_icon
-                                LibraryFilter.SONGS -> R.drawable.music_note
-                                LibraryFilter.ARTISTS -> R.drawable.person
-                                LibraryFilter.ALBUMS -> R.drawable.album
+                                LibraryFilter.SONGS -> R.drawable.ic_solar_music_note
+                                LibraryFilter.ARTISTS -> R.drawable.ic_solar_user
+                                LibraryFilter.ALBUMS -> R.drawable.ic_solar_vinyl
                             }
                         ExpressiveTabChip(
                             label = label,
@@ -396,7 +396,7 @@ private fun PlaylistTagFilterRow(
             PlaylistTagFilterChip(
                 label = stringResource(R.string.filter_all),
                 selected = selectedTagIds.isEmpty(),
-                iconRes = R.drawable.filter_alt,
+                iconRes = R.drawable.ic_solar_filter,
                 onClick = { onSelectedTagIdsChange(emptySet()) },
             )
         }
@@ -429,7 +429,7 @@ private fun PlaylistTagFilterRow(
             PlaylistTagFilterChip(
                 label = stringResource(R.string.manage_tags),
                 selected = false,
-                iconRes = R.drawable.add,
+                iconRes = R.drawable.ic_solar_add,
                 onClick = onManageTagsClick,
             )
         }

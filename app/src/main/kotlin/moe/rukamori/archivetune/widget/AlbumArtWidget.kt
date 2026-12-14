@@ -158,7 +158,7 @@ private fun AlbumArtControls(
                 WidgetControlButton(
                     modifier = GlanceModifier.size(44.dp),
                     action = skipPreviousAction(),
-                    icon = R.drawable.skip_previous,
+                    icon = R.drawable.ic_solar_skip_previous_bold,
                     contentDescription = context.getString(R.string.widget_previous),
                     backgroundColor = ColorProvider(Color.Transparent),
                     contentColor = palette.onSecondaryContainer,
@@ -168,7 +168,7 @@ private fun AlbumArtControls(
                 WidgetControlButton(
                     modifier = GlanceModifier.size(56.dp),
                     action = playPauseAction(),
-                    icon = if (state.isPlaying) R.drawable.pause else R.drawable.play,
+                    icon = if (state.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                     contentDescription =
                         context.getString(
                             if (state.isPlaying) R.string.widget_pause else R.string.play,
@@ -182,7 +182,7 @@ private fun AlbumArtControls(
                 WidgetControlButton(
                     modifier = GlanceModifier.size(44.dp),
                     action = skipNextAction(),
-                    icon = R.drawable.skip_next,
+                    icon = R.drawable.ic_solar_skip_next_bold,
                     contentDescription = context.getString(R.string.next),
                     backgroundColor = ColorProvider(Color.Transparent),
                     contentColor = palette.onSecondaryContainer,
@@ -196,7 +196,7 @@ private fun AlbumArtControls(
                         .padding(bottom = 8.dp)
                         .size(52.dp),
                 action = playPauseAction(),
-                icon = if (state.isPlaying) R.drawable.pause else R.drawable.play,
+                icon = if (state.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                 contentDescription =
                     context.getString(
                         if (state.isPlaying) R.string.widget_pause else R.string.play,

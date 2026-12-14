@@ -89,7 +89,7 @@ fun ChartsScreen(
                         onLongClick = { navController.backToMain() },
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.arrow_back),
+                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = null,
                         )
                     }
@@ -261,7 +261,7 @@ fun ChartsScreen(
                                                     },
                                                 ) {
                                                     Icon(
-                                                        painter = painterResource(R.drawable.more_vert),
+                                                        painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                                                         contentDescription = null,
                                                     )
                                                 }

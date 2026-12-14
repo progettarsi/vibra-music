@@ -246,7 +246,7 @@ fun LibraryAlbumsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
-                                painter = painterResource(id = R.drawable.expand_more),
+                                painter = painterResource(id = R.drawable.ic_solar_alt_arrow_down),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -287,7 +287,7 @@ fun LibraryAlbumsScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.offline),
+                                        painter = painterResource(R.drawable.ic_solar_offline),
                                         contentDescription = null,
                                     )
                                 },
@@ -308,7 +308,7 @@ fun LibraryAlbumsScreen(
                         Icon(
                             painter =
                                 painterResource(
-                                    id = if (sortDescending) R.drawable.arrow_downward else R.drawable.arrow_upward,
+                                    id = if (sortDescending) R.drawable.ic_solar_arrow_down else R.drawable.ic_solar_arrow_up,
                                 ),
                             contentDescription =
                                 if (sortDescending) {
@@ -343,7 +343,7 @@ fun LibraryAlbumsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.queue_music),
+                            painter = painterResource(id = R.drawable.ic_solar_list),
                             contentDescription = stringResource(R.string.list_view),
                             tint = if (!isGridView) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
@@ -359,7 +359,7 @@ fun LibraryAlbumsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.album),
+                            painter = painterResource(id = R.drawable.ic_solar_vinyl),
                             contentDescription = stringResource(R.string.grid_view),
                             tint = if (isGridView) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
@@ -462,7 +462,7 @@ fun LibraryAlbumsScreen(
                                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                                         ) {
                                             Icon(
-                                                painter = painterResource(id = R.drawable.play),
+                                                painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -485,7 +485,7 @@ fun LibraryAlbumsScreen(
                                             },
                                         ) {
                                             Icon(
-                                                painter = painterResource(id = R.drawable.more_vert),
+                                                painter = painterResource(id = R.drawable.ic_solar_menu_dots_vertical),
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                             )
@@ -503,7 +503,7 @@ fun LibraryAlbumsScreen(
                             contentType = "library_empty_state",
                         ) {
                             LibraryEmptyState(
-                                iconRes = R.drawable.album,
+                                iconRes = R.drawable.ic_solar_vinyl,
                                 actionLabelRes = R.string.search_yt_music,
                                 onAction = openSearch,
                             )
@@ -564,7 +564,7 @@ fun LibraryAlbumsScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.play),
+                                        painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(12.dp),
@@ -599,7 +599,7 @@ fun LibraryAlbumsScreen(
                     if (filteredAlbums.isEmpty()) {
                         item(key = "albums_empty", contentType = "library_empty_state") {
                             LibraryEmptyState(
-                                iconRes = R.drawable.album,
+                                iconRes = R.drawable.ic_solar_vinyl,
                                 actionLabelRes = R.string.search_yt_music,
                                 onAction = openSearch,
                             )
@@ -672,7 +672,7 @@ fun LibraryAlbumsScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.play),
+                                    painter = painterResource(id = R.drawable.ic_solar_play_bold),
                                     contentDescription = stringResource(R.string.play),
                                     modifier = Modifier.size(16.dp),
                                 )

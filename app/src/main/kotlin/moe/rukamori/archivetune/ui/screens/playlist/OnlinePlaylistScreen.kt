@@ -372,7 +372,7 @@ fun OnlinePlaylistScreen(
         onBack = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
         annotatedSubtitle = annotatedSubtitle,
-        fallbackIcon = R.drawable.queue_music,
+        fallbackIcon = R.drawable.ic_solar_list,
         onPlay =
             headerPlaylist?.playEndpoint?.let { playEndpoint ->
                 { playerConnection.playQueue(YouTubeQueue.playlist(playEndpoint)) }
@@ -447,7 +447,7 @@ fun OnlinePlaylistScreen(
                     MediaDetailStatePanel(
                         title = stringResource(R.string.empty_playlist),
                         description = stringResource(R.string.empty_playlist_desc),
-                        iconRes = R.drawable.playlist_online,
+                        iconRes = R.drawable.ic_solar_list,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 32.dp),
                     )
                 }
@@ -540,7 +540,7 @@ fun OnlinePlaylistScreen(
                         } else {
                             error ?: stringResource(R.string.playlist_not_found_desc)
                         },
-                    iconRes = if (isPrivatePlaylist) null else R.drawable.error,
+                    iconRes = if (isPrivatePlaylist) null else R.drawable.ic_solar_danger_triangle_bold,
                     imageRes = if (isPrivatePlaylist) R.drawable.anime_blank else null,
                     actionLabel = if (error != null && !isPrivatePlaylist) stringResource(R.string.retry) else null,
                     onAction = if (error != null && !isPrivatePlaylist) retry else null,

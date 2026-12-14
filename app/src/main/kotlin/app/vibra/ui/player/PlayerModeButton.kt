@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.theme.VibraIcons
 import kotlin.math.sin
 import moe.rukamori.archivetune.R
 
@@ -67,19 +68,21 @@ internal fun PlayerModeButton(
         Box(Modifier.size(24.dp).graphicsLayer {
             val arc = sin(activation.value.coerceIn(0f, 1f) * Math.PI).toFloat()
             val mark = sin(one.value.coerceIn(0f, 1f) * Math.PI).toFloat()
-            rotationZ = (if (icon == R.drawable.shuffle) -8f else 8f) * arc
+            rotationZ = (if (icon == VibraIcons.Shuffle) -8f else 8f) * arc
             scaleX = 1f - 0.06f * maxOf(arc, mark)
             scaleY = scaleX
         }) {
-            Icon(
-                painterResource(icon),
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(24.dp),
-            )
-            if (icon == R.drawable.repeat) {
+            if (icon == VibraIcons.Repeat) {
                 Icon(
-                    painterResource(R.drawable.vibra_repeat_one_mark),
+                    painterResource(VibraIcons.Repeat),
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(24.dp).graphicsLayer {
+                        alpha = 1f - one.value
+                    },
+                )
+                Icon(
+                    painterResource(VibraIcons.RepeatOne),
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(24.dp).graphicsLayer {
@@ -87,6 +90,13 @@ internal fun PlayerModeButton(
                         scaleX = 0.8f + 0.2f * one.value
                         scaleY = scaleX
                     },
+                )
+            } else {
+                Icon(
+                    painterResource(icon),
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }

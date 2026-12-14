@@ -142,7 +142,7 @@ private fun AssignTagsContent(
     ) {
         VibraDialogHeader(
             title = stringResource(R.string.assign_tags),
-            iconRes = R.drawable.style,
+            iconRes = R.drawable.ic_solar_magic_wand,
             trailing = selectedBadge?.let { badge -> { VibraDialogPillBadge(label = badge) } },
         )
 
@@ -172,7 +172,7 @@ private fun AssignTagsContent(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.style),
+                            painter = painterResource(R.drawable.ic_solar_magic_wand),
                             contentDescription = null,
                             tint = VibraNoir.Secondary,
                             modifier = Modifier.size(30.dp),
@@ -199,7 +199,7 @@ private fun AssignTagsContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.error),
+                            painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                             contentDescription = null,
                             tint = VibraNoir.Danger,
                             modifier = Modifier.size(22.dp),
@@ -313,7 +313,7 @@ private fun AssignTagChip(
     ) {
         if (selected) {
             Icon(
-                painter = painterResource(R.drawable.check),
+                painter = painterResource(R.drawable.ic_solar_check),
                 contentDescription = null,
                 tint = textColor,
                 modifier = Modifier.size(15.dp),
@@ -365,7 +365,7 @@ private fun AssignTagsToPlaylistsDialog(
         ) {
             VibraDialogHeader(
                 title = stringResource(R.string.assign_tags_to_playlists),
-                iconRes = R.drawable.style,
+                iconRes = R.drawable.ic_solar_magic_wand,
                 trailing = { VibraDialogPillBadge(label = selectedBadge) },
             )
 
@@ -427,7 +427,7 @@ private fun AssignPlaylistRow(
     VibraDialogOptionRow(
         title = playlist.name,
         subtitle = pluralStringResource(R.plurals.n_song, playlist.songCount, playlist.songCount),
-        iconRes = R.drawable.queue_music,
+        iconRes = R.drawable.ic_solar_list,
         onClick = onClick,
         trailing = {
             Box(
@@ -442,7 +442,7 @@ private fun AssignPlaylistRow(
             ) {
                 if (selected) {
                     Icon(
-                        painter = painterResource(R.drawable.check),
+                        painter = painterResource(R.drawable.ic_solar_check),
                         contentDescription = null,
                         tint = VibraNoir.OnAccent,
                         modifier = Modifier.size(15.dp),

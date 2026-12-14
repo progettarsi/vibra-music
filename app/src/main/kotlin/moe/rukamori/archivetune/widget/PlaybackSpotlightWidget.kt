@@ -123,7 +123,7 @@ private fun PlaybackSpotlightOverlay(
                             .padding(bottom = 8.dp)
                             .size(54.dp),
                     action = playPauseAction(),
-                    icon = if (state.isPlaying) R.drawable.pause else R.drawable.play,
+                    icon = if (state.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                     contentDescription =
                         context.getString(
                             if (state.isPlaying) R.string.widget_pause else R.string.play,
@@ -200,7 +200,7 @@ private fun PlaybackSpotlightOverlay(
                         WidgetControlButton(
                             modifier = GlanceModifier.size(52.dp),
                             action = playPauseAction(),
-                            icon = if (state.isPlaying) R.drawable.pause else R.drawable.play,
+                            icon = if (state.isPlaying) R.drawable.ic_solar_pause_bold else R.drawable.ic_solar_play_bold,
                             contentDescription =
                                 context.getString(
                                     if (state.isPlaying) R.string.widget_pause else R.string.play,

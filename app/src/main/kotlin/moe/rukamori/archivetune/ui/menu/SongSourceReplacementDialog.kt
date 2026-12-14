@@ -146,7 +146,7 @@ fun SongSourceReplacementDialog(
             VibraDialogHeader(
                 title = stringResource(R.string.change_song_source),
                 subtitle = stringResource(R.string.change_song_source_desc),
-                iconRes = R.drawable.swap_horiz,
+                iconRes = R.drawable.ic_solar_transfer_horizontal,
             )
 
             // Current source comparison card

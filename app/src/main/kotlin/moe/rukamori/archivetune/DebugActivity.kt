@@ -206,7 +206,7 @@ private fun CrashReportScaffold(
                 onClick = onShareAll,
                 icon = {
                     Icon(
-                        painter = painterResource(R.drawable.share),
+                        painter = painterResource(R.drawable.ic_solar_share),
                         contentDescription = null,
                     )
                 },
@@ -226,13 +226,13 @@ private fun CrashReportScaffold(
                 actions = {
                     IconButton(onClick = onCopyAll) {
                         Icon(
-                            painter = painterResource(R.drawable.select_all),
+                            painter = painterResource(R.drawable.ic_solar_checklist),
                             contentDescription = null,
                         )
                     }
                     IconButton(onClick = onClose) {
                         Icon(
-                            painter = painterResource(R.drawable.close),
+                            painter = painterResource(R.drawable.ic_solar_close),
                             contentDescription = null,
                         )
                     }
@@ -272,7 +272,7 @@ private fun CrashReportScaffold(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.error),
+                            painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(22.dp),

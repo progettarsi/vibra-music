@@ -140,7 +140,7 @@ private fun TagsManagementContent(
         VibraDialogHeader(
             title = stringResource(R.string.manage_tags),
             subtitle = stringResource(R.string.manage_playlist_tags_desc),
-            iconRes = R.drawable.style,
+            iconRes = R.drawable.ic_solar_magic_wand,
             trailing = countBadge?.let { count -> { VibraDialogPillBadge(label = count) } },
         )
 
@@ -170,7 +170,7 @@ private fun TagsManagementContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.style),
+                            painter = painterResource(R.drawable.ic_solar_magic_wand),
                             contentDescription = null,
                             tint = VibraNoir.Secondary,
                             modifier = Modifier.size(30.dp),
@@ -195,7 +195,7 @@ private fun TagsManagementContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.error),
+                            painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                             contentDescription = null,
                             tint = VibraNoir.Danger,
                             modifier = Modifier.size(22.dp),
@@ -242,7 +242,7 @@ private fun TagsManagementContent(
         VibraDialogFooter(
             primaryLabel = stringResource(R.string.add_tag),
             onPrimaryClick = onAddTag,
-            primaryIconRes = R.drawable.add,
+            primaryIconRes = R.drawable.ic_solar_add,
             secondaryLabel = stringResource(R.string.close),
             onSecondaryClick = onDismiss,
             modifier = Modifier.padding(top = 2.dp),
@@ -275,7 +275,7 @@ private fun EditableTagRow(
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 IconButton(onClick = onChangeColor, modifier = Modifier.size(38.dp)) {
                     Icon(
-                        painter = painterResource(R.drawable.palette),
+                        painter = painterResource(R.drawable.ic_solar_palette),
                         contentDescription = stringResource(R.string.choose_color),
                         tint = VibraNoir.Muted,
                         modifier = Modifier.size(18.dp),
@@ -283,7 +283,7 @@ private fun EditableTagRow(
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
                     Icon(
-                        painter = painterResource(R.drawable.delete),
+                        painter = painterResource(R.drawable.ic_solar_trash),
                         contentDescription = stringResource(R.string.delete),
                         tint = VibraNoir.Danger,
                         modifier = Modifier.size(18.dp),
@@ -321,7 +321,7 @@ private fun AddEditTagDialog(
         ) {
             VibraDialogHeader(
                 title = title,
-                iconRes = if (editor.tagId == null) R.drawable.add else R.drawable.edit,
+                iconRes = if (editor.tagId == null) R.drawable.ic_solar_add else R.drawable.ic_solar_pen,
             )
 
             VibraDialogSection(contentPadding = PaddingValues(14.dp)) {
@@ -358,7 +358,7 @@ private fun AddEditTagDialog(
                         },
                         trailing = {
                             Icon(
-                                painter = painterResource(R.drawable.palette),
+                                painter = painterResource(R.drawable.ic_solar_palette),
                                 contentDescription = null,
                                 tint = VibraNoir.Secondary,
                                 modifier = Modifier.size(18.dp),
@@ -400,7 +400,7 @@ private fun PlaylistTagColorPickerDialog(
         ) {
             VibraDialogHeader(
                 title = stringResource(R.string.choose_color),
-                iconRes = R.drawable.palette,
+                iconRes = R.drawable.ic_solar_palette,
             )
 
             VibraDialogSection(contentPadding = PaddingValues(16.dp)) {
@@ -470,7 +470,7 @@ private fun PlaylistTagColorSwatch(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.check),
+                    painter = painterResource(R.drawable.ic_solar_check),
                     contentDescription = null,
                     tint = VibraNoir.Accent,
                     modifier = Modifier.size(14.dp),

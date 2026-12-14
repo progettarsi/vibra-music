@@ -411,7 +411,7 @@ fun <T> ListPreference(
         },
         trailingContent = {
             Icon(
-                painter = painterResource(R.drawable.arrow_forward),
+                painter = painterResource(R.drawable.ic_solar_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
@@ -478,7 +478,7 @@ fun <T : Any> MultiSelectListPreference(
         },
         trailingContent = {
             Icon(
-                painter = painterResource(R.drawable.arrow_forward),
+                painter = painterResource(R.drawable.ic_solar_arrow_right),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
@@ -766,7 +766,7 @@ private fun PreferenceSelectionOption(
             if (selected) {
                 Spacer(Modifier.width(16.dp))
                 Icon(
-                    painter = painterResource(R.drawable.check),
+                    painter = painterResource(R.drawable.ic_solar_check),
                     contentDescription = null,
                     tint = contentColor,
                     modifier = Modifier.size(28.dp),
@@ -1148,7 +1148,7 @@ fun CrossfadeSliderPreference(
         modifier = modifier,
         title = { Text(stringResource(R.string.audio_crossfade_title)) },
         description = descriptionText,
-        icon = { Icon(painterResource(R.drawable.graphic_eq), null) },
+        icon = { Icon(painterResource(R.drawable.ic_solar_soundwave), null) },
         onClick = { if (isEnabled) showDialog = true },
         isEnabled = isEnabled,
     )

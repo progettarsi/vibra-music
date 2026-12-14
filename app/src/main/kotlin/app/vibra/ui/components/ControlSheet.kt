@@ -1,6 +1,7 @@
 /* Vibra (2026) — GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori). */
 package app.vibra.ui.components
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +78,7 @@ fun ControlSliderRow(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        painterResource(R.drawable.remove),
+        painterResource(VibraIcons.MinusCircle),
         stringResource(R.string.vibra_menu_decrease),
         tint = VibraNoir.Accent.copy(alpha = if (decEnabled) 1f else 0.35f),
         modifier = Modifier.size(18.dp),
@@ -109,7 +110,7 @@ fun ControlSliderRow(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        painterResource(R.drawable.add),
+        painterResource(VibraIcons.Add),
         stringResource(R.string.vibra_menu_increase),
         tint = VibraNoir.Accent.copy(alpha = if (incEnabled) 1f else 0.35f),
         modifier = Modifier.size(18.dp),

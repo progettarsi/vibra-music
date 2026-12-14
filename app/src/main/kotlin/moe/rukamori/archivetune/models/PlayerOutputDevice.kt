@@ -8,26 +8,21 @@
 package moe.rukamori.archivetune.models
 
 import android.media.AudioDeviceInfo
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Cable
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.Usb
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.graphics.vector.ImageVector
+import app.vibra.ui.theme.VibraIcons
 
 enum class PlayerOutputDevice(
-    val imageVector: ImageVector,
+    @DrawableRes val iconRes: Int,
     val isProduct: Boolean,
     val defaultName: String,
 ) {
-    Bluetooth(Icons.Rounded.Bluetooth, isProduct = true, defaultName = "Bluetooth"),
-    Usb(Icons.Rounded.Usb, isProduct = true, defaultName = "USB"),
-    Headset(Icons.Rounded.Headphones, isProduct = false, defaultName = "Headset"),
-    Hdmi(Icons.Rounded.Cable, isProduct = false, defaultName = "HDMI"),
-    BuiltinSpeaker(Icons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
-    Unknown(Icons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
+    Bluetooth(VibraIcons.Bluetooth, isProduct = true, defaultName = "Bluetooth"),
+    Usb(VibraIcons.Usb, isProduct = true, defaultName = "USB"),
+    Headset(VibraIcons.Headphones, isProduct = false, defaultName = "Headset"),
+    Hdmi(VibraIcons.Plug, isProduct = false, defaultName = "HDMI"),
+    BuiltinSpeaker(VibraIcons.Speaker, isProduct = false, defaultName = "Speaker"),
+    Unknown(VibraIcons.Speaker, isProduct = false, defaultName = "Speaker"),
     ;
 
     companion object {

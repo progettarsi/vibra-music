@@ -7,6 +7,7 @@
 
 package app.vibra.ui.home
 
+import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -162,7 +163,7 @@ private fun HomeTrackRow(
                 shape = RectangleShape,
                 contentDescription = track.title,
                 sizePx = SmallArtworkPx,
-                fallbackIcon = R.drawable.music_note,
+                fallbackIcon = VibraIcons.MusicNote,
                 participateInExpansionFlight = false,
                 modifier = Modifier.size(VibraDimens.RowThumbnail),
             )

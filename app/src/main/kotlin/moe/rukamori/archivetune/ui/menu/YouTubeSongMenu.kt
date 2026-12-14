@@ -223,7 +223,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           id = MenuActionId.Radio,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.radio),
+              painter = painterResource(R.drawable.ic_solar_radio),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -238,7 +238,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           id = MenuActionId.PlayNext,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.playlist_play),
+              painter = painterResource(R.drawable.ic_solar_playlist_play),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -255,7 +255,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           id = MenuActionId.Enqueue,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.queue_music),
+              painter = painterResource(R.drawable.ic_solar_list),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -296,7 +296,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           id = MenuActionId.Playlist,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.add_box),
+              painter = painterResource(R.drawable.ic_solar_add_square_bold),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -308,7 +308,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           id = MenuActionId.Share,
           icon = {
             Icon(
-              painter = painterResource(R.drawable.share),
+              painter = painterResource(R.drawable.ic_solar_share),
               contentDescription = null,
               modifier = Modifier.size(24.dp),
             )
@@ -337,7 +337,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
             id = MenuActionId.Download,
             icon = {
               Icon(
-                painter = painterResource(R.drawable.offline),
+                painter = painterResource(R.drawable.ic_solar_offline),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
               )
@@ -375,7 +375,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           NewAction(
             id = MenuActionId.Download,
             icon = {
-              Icon(painter = painterResource(R.drawable.download), contentDescription = null)
+              Icon(painter = painterResource(R.drawable.ic_solar_download), contentDescription = null)
             },
             text = stringResource(R.string.action_download),
             onClick = {
@@ -519,9 +519,9 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
           painter =
             painterResource(
               if (librarySong?.song?.inLibrary != null) {
-                R.drawable.library_add_check
+                R.drawable.ic_solar_check_circle
               } else {
-                R.drawable.library_add
+                R.drawable.ic_solar_add_folder
               }
             ),
           contentDescription = null,
@@ -570,7 +570,7 @@ fun YouTubeSongMenu(song: SongItem, navController: NavController, onDismiss: () 
     MediaMenuRow(
       headlineContent = { Text(text = stringResource(R.string.details)) },
       leadingContent = {
-        Icon(painter = painterResource(R.drawable.info), contentDescription = null)
+        Icon(painter = painterResource(R.drawable.ic_solar_info_circle), contentDescription = null)
       },
       modifier =
         Modifier.clickable {

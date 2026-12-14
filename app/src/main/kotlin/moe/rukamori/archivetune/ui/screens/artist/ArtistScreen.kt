@@ -588,7 +588,7 @@ fun ArtistScreen(
                         MediaDetailStatePanel(
                             title = stringResource(R.string.vibra_artist_blocked_title),
                             description = stringResource(R.string.vibra_artist_blocked_desc),
-                            iconRes = R.drawable.block,
+                            iconRes = R.drawable.ic_solar_forbidden_circle,
                             modifier = Modifier.fillParentMaxHeight(0.55f),
                         )
                     }
@@ -914,7 +914,7 @@ private fun ArtistOverflowSheet(
                     headlineContent = { Text(text = stringResource(R.string.copy_link)) },
                     leadingContent = {
                         Icon(
-                            painter = painterResource(R.drawable.copy),
+                            painter = painterResource(R.drawable.ic_solar_copy),
                             contentDescription = null,
                             modifier = Modifier.size(22.dp),
                         )
@@ -931,7 +931,7 @@ private fun ArtistOverflowSheet(
                 },
                 leadingContent = {
                     Icon(
-                        painter = painterResource(R.drawable.block),
+                        painter = painterResource(R.drawable.ic_solar_forbidden_circle),
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
                     )

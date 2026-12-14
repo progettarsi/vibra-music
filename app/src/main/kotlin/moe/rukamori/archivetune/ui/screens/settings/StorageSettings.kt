@@ -258,7 +258,7 @@ fun StorageSettings(
                         onLongClick = navController::backToMain,
                     ) {
                         Icon(
-                            painterResource(R.drawable.arrow_back),
+                            painterResource(R.drawable.ic_solar_alt_arrow_left),
                             contentDescription = null,
                         )
                     }
@@ -312,7 +312,7 @@ fun StorageSettings(
                         description = stringResource(R.string.size_used, formatFileSize(downloadCacheSize)),
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_download),
+                                painter = painterResource(R.drawable.ic_solar_download),
                                 contentDescription = null,
                             )
                         },
@@ -351,7 +351,7 @@ fun StorageSettings(
                             },
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_music),
+                                painter = painterResource(R.drawable.ic_solar_music_note),
                                 contentDescription = null,
                             )
                         },
@@ -417,7 +417,7 @@ fun StorageSettings(
                             },
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.image),
+                                painter = painterResource(R.drawable.ic_solar_gallery),
                                 contentDescription = null,
                             )
                         },
@@ -499,7 +499,7 @@ private fun StorageFolderSection(
                         description = stringResource(R.string.please_wait),
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.snippet_folder),
+                                painter = painterResource(R.drawable.ic_solar_folder_files),
                                 contentDescription = null,
                             )
                         },
@@ -519,7 +519,7 @@ private fun StorageFolderSection(
                         description = stringResource(state.messageResId),
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.error),
+                                painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                                 contentDescription = null,
                             )
                         },
@@ -560,7 +560,7 @@ private fun StorageFolderPreference(
         description = stringResource(R.string.storage_location_free, formatFileSize(folder.availableBytes)),
         icon = {
             Icon(
-                painter = painterResource(R.drawable.snippet_folder),
+                painter = painterResource(R.drawable.ic_solar_folder_files),
                 contentDescription = null,
             )
         },
@@ -745,7 +745,7 @@ private fun StorageLocationOptionRow(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.storage),
+                painter = painterResource(R.drawable.ic_solar_sd_card),
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
             )
@@ -772,7 +772,7 @@ private fun StorageLocationOptionRow(
             if (selected) {
                 Spacer(Modifier.width(16.dp))
                 Icon(
-                    painter = painterResource(R.drawable.check),
+                    painter = painterResource(R.drawable.ic_solar_check),
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
                 )

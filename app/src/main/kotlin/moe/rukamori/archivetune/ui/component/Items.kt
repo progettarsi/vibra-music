@@ -338,7 +338,7 @@ fun GridItem(
 private fun SongSourceIcon(isLocal: Boolean) {
     val color = if (isLocal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
     Icon(
-        painter = painterResource(if (isLocal) R.drawable.playlist_local else R.drawable.playlist_online),
+        painter = painterResource(if (isLocal) R.drawable.ic_solar_playlist else R.drawable.ic_solar_list),
         contentDescription =
             stringResource(
                 if (isLocal) R.string.playlist_source_local else R.string.playlist_source_online,
@@ -409,7 +409,7 @@ fun SongListItem(
                     isActive = isActive,
                     isPlaying = isPlaying,
                     shape = app.vibra.ui.theme.VibraShapes.RowThumbnail,
-                    placeholderIconRes = if (showSongIconPlaceholder) R.drawable.music_note else null,
+                    placeholderIconRes = if (showSongIconPlaceholder) R.drawable.ic_solar_music_note else null,
                     maxSizePx = 200,
                     modifier = Modifier.size(ListThumbnailSize),
                 )
@@ -512,7 +512,7 @@ fun ArtistListItem(
     badges: @Composable RowScope.() -> Unit = {
         if (artist.artist.bookmarkedAt != null) {
             Icon(
-                painter = painterResource(R.drawable.favorite),
+                painter = painterResource(R.drawable.ic_solar_heart_bold),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier =
@@ -779,10 +779,10 @@ fun PlaylistListItem(
             placeHolder = {
                 val painter =
                     when (playlist.playlist.name) {
-                        stringResource(R.string.liked) -> R.drawable.favorite_border
-                        stringResource(R.string.offline) -> R.drawable.offline
-                        stringResource(R.string.cached_playlist) -> R.drawable.cached
-                        else -> if (autoPlaylist) R.drawable.trending_up else R.drawable.queue_music
+                        stringResource(R.string.liked) -> R.drawable.ic_solar_heart
+                        stringResource(R.string.offline) -> R.drawable.ic_solar_offline
+                        stringResource(R.string.cached_playlist) -> R.drawable.ic_solar_refresh
+                        else -> if (autoPlaylist) R.drawable.ic_solar_graph_up else R.drawable.ic_solar_list
                     }
                 Icon(
                     painter = painterResource(painter),
@@ -852,10 +852,10 @@ fun PlaylistGridItem(
             placeHolder = {
                 val painter =
                     when (playlist.playlist.name) {
-                        stringResource(R.string.liked) -> R.drawable.favorite_border
-                        stringResource(R.string.offline) -> R.drawable.offline
-                        stringResource(R.string.cached_playlist) -> R.drawable.cached
-                        else -> if (autoPlaylist) R.drawable.trending_up else R.drawable.queue_music
+                        stringResource(R.string.liked) -> R.drawable.ic_solar_heart
+                        stringResource(R.string.offline) -> R.drawable.ic_solar_offline
+                        stringResource(R.string.cached_playlist) -> R.drawable.ic_solar_refresh
+                        else -> if (autoPlaylist) R.drawable.ic_solar_graph_up else R.drawable.ic_solar_list
                     }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -903,10 +903,10 @@ private fun playlistPlaceholderIcon(
     autoPlaylist: Boolean,
 ): Int =
     when (playlist.playlist.name) {
-        stringResource(R.string.liked) -> R.drawable.favorite_border
-        stringResource(R.string.offline) -> R.drawable.offline
-        stringResource(R.string.cached_playlist) -> R.drawable.cached
-        else -> if (autoPlaylist) R.drawable.trending_up else R.drawable.queue_music
+        stringResource(R.string.liked) -> R.drawable.ic_solar_heart
+        stringResource(R.string.offline) -> R.drawable.ic_solar_offline
+        stringResource(R.string.cached_playlist) -> R.drawable.ic_solar_refresh
+        else -> if (autoPlaylist) R.drawable.ic_solar_graph_up else R.drawable.ic_solar_list
     }
 
 @Composable
@@ -1805,7 +1805,7 @@ fun ItemThumbnail(
                         .background(Color.Black.copy(alpha = 0.5f)),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.done),
+                    painter = painterResource(R.drawable.ic_solar_check),
                     contentDescription = null,
                 )
             }
@@ -1903,7 +1903,7 @@ fun LocalThumbnail(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(R.drawable.play),
+                        painter = painterResource(R.drawable.ic_solar_play_bold),
                         contentDescription = null,
                         tint = Color.White,
                     )
@@ -1930,7 +1930,7 @@ fun LocalThumbnail(
                             .background(Color.Black.copy(alpha = 0.6f)),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.play),
+                        painter = painterResource(R.drawable.ic_solar_play_bold),
                         contentDescription = null,
                         tint = Color.White,
                     )
@@ -1957,7 +1957,7 @@ fun LocalThumbnail(
                             .background(Color.Black.copy(alpha = ActiveBoxAlpha)),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.play),
+                        painter = painterResource(R.drawable.ic_solar_play_bold),
                         contentDescription = null,
                         tint = Color.White,
                     )
@@ -2081,7 +2081,7 @@ fun BoxScope.OverlayPlayButton(visible: Boolean) {
                     .background(Color.Black.copy(alpha = ActiveBoxAlpha)),
         ) {
             Icon(
-                painter = painterResource(R.drawable.play),
+                painter = painterResource(R.drawable.ic_solar_play_bold),
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(20.dp),
@@ -2116,7 +2116,7 @@ fun BoxScope.AlbumPlayButton(
                     ),
         ) {
             Icon(
-                painter = painterResource(R.drawable.play),
+                painter = painterResource(R.drawable.ic_solar_play_bold),
                 contentDescription = null,
                 tint = Color.White,
             )
@@ -2175,14 +2175,14 @@ fun SwipeToSongBox(
             val (iconRes, bg, tint, align) =
                 if (offset.value > 0) {
                     Quadruple(
-                        R.drawable.playlist_play,
+                        R.drawable.ic_solar_playlist_play,
                         MaterialTheme.colorScheme.secondary,
                         MaterialTheme.colorScheme.onSecondary,
                         Alignment.CenterStart,
                     )
                 } else {
                     Quadruple(
-                        R.drawable.queue_music,
+                        R.drawable.ic_solar_list,
                         MaterialTheme.colorScheme.primary,
                         MaterialTheme.colorScheme.onPrimary,
                         Alignment.CenterEnd,
@@ -2248,7 +2248,7 @@ private object Icon {
     @Composable
     fun Favorite() {
         Icon(
-            painter = painterResource(R.drawable.favorite),
+            painter = painterResource(R.drawable.ic_solar_heart_bold),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
             modifier =
@@ -2261,7 +2261,7 @@ private object Icon {
     @Composable
     fun Library() {
         Icon(
-            painter = painterResource(R.drawable.library_add_check),
+            painter = painterResource(R.drawable.ic_solar_check_circle),
             contentDescription = null,
             modifier =
                 Modifier
@@ -2278,7 +2278,7 @@ private object Icon {
         when (state) {
             STATE_COMPLETED -> {
                 Icon(
-                    painter = painterResource(R.drawable.offline),
+                    painter = painterResource(R.drawable.ic_solar_offline),
                     contentDescription = null,
                     modifier =
                         Modifier
@@ -2320,7 +2320,7 @@ private object Icon {
     @Composable
     fun Explicit() {
         Icon(
-            painter = painterResource(R.drawable.explicit),
+            painter = painterResource(R.drawable.ic_solar_explicit),
             contentDescription = null,
             modifier =
                 Modifier

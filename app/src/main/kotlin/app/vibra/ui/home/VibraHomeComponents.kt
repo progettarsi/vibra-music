@@ -204,7 +204,7 @@ fun HomeSongsCard(
                 cornerRadius = rowRadius,
                 titleSize = 15.5.sp,
                 titleWeight = FontWeight.SemiBold,
-                fallbackIcon = R.drawable.music_note,
+                fallbackIcon = VibraIcons.MusicNote,
                 trailing =
                     song.duration?.takeIf { it.isNotBlank() }?.let { dur ->
                         {
@@ -373,7 +373,7 @@ fun HomeMixGridCard(
             titleWeight = FontWeight.Bold,
             titleMaxLines = 2,
             tintStrength = 1.0f,
-            fallbackIcon = R.drawable.queue_music,
+            fallbackIcon = VibraIcons.Playlist,
             bottomAction = {
                 Row(
                     modifier =
@@ -423,7 +423,7 @@ fun HomeMixGridCard(
                             onLongClick = entry.onLongClick,
                             kind = MediaCardKind.Playlist,
                             cornerRadius = cardRadius,
-                            fallbackIcon = R.drawable.queue_music,
+                            fallbackIcon = VibraIcons.Playlist,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
@@ -712,7 +712,7 @@ fun HomeUpcomingReleasesCard(
                         url = release.artworkUrl,
                         shape = coverShape,
                         sizePx = SmallArtworkPx,
-                        fallbackIcon = R.drawable.album,
+                        fallbackIcon = VibraIcons.Album,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

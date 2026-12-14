@@ -177,7 +177,7 @@ private fun BoxScope.LibraryPodcastsContent(
             MediaDetailStatePanel(
                 title = stringResource(R.string.podcast),
                 description = stringResource(R.string.browse_empty_description),
-                iconRes = R.drawable.mic,
+                iconRes = R.drawable.ic_solar_microphone,
                 actionLabel = stringResource(R.string.retry),
                 onAction = onRetry,
                 modifier = Modifier.align(Alignment.Center),
@@ -188,7 +188,7 @@ private fun BoxScope.LibraryPodcastsContent(
             MediaDetailStatePanel(
                 title = stringResource(R.string.podcast),
                 description = stringResource(state.messageResId),
-                iconRes = R.drawable.error,
+                iconRes = R.drawable.ic_solar_danger_triangle_bold,
                 actionLabel = stringResource(R.string.retry),
                 onAction = onRetry,
                 modifier = Modifier.align(Alignment.Center),
@@ -258,7 +258,7 @@ private fun PodcastLibraryMenu(
             headlineContent = { Text(stringResource(R.string.remove_from_library)) },
             leadingContent = {
                 Icon(
-                    painter = painterResource(R.drawable.library_add_check),
+                    painter = painterResource(R.drawable.ic_solar_check_circle),
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
                 )

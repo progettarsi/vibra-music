@@ -279,7 +279,7 @@ private fun SyncPlaylistSection(
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Icon(
-      painter = painterResource(R.drawable.sync),
+      painter = painterResource(R.drawable.ic_solar_refresh),
       contentDescription = null,
       tint =
         if (data.syncRequested) {

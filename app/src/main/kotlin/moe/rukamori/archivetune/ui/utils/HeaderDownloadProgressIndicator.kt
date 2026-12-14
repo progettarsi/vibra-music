@@ -26,7 +26,7 @@ fun HeaderDownloadProgressIndicator(
     progress: Float,
     paused: Boolean,
     modifier: Modifier = Modifier,
-    icon: Int = R.drawable.list,
+    icon: Int = R.drawable.ic_solar_list,
 ) {
     val boundedProgress =
         remember(progress) {

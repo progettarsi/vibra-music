@@ -101,23 +101,26 @@ Debug builds use the existing Android debug signing configuration.
 Both test-only target variants expose shell profiling; no Android permission was added.
 
 The optional `:baselineprofile` module uses Macrobenchmark directly (no Gradle profile plugin).
-Enable it with `-PenableBaselineProfiles=true`. It needs its Maven dependencies on first use. Use API 34+ to preserve the seeded queue/onboarding through compilation resets; profile collection otherwise requires API 33+, or a rooted API 28+ device.
+Enable it with `-PenableBaselineProfiles=true`. Flavors default to `foss` + `arm64` (override with `-PbaselineDistribution=gms -PbaselineAbi=universal`). Use API 34+ to preserve the seeded queue/onboarding through compilation resets; profile collection otherwise requires API 33+, or a rooted API 28+ device.
 The default app build does not resolve that device-only toolchain. The test APK is self-instrumenting so it can kill and restart the target. The full interactive journey contributes to the Baseline Profile, not the startup-only DEX layout profile.
 
-1. Build/install `:app:assembleGmsMobileUniversalNonMinifiedBenchmark`.
-2. Complete onboarding by skipping sign-in and seed a playable queue in `vibra.music.com.benchmark`.
-   The generator deliberately fails when the queue/search journey is unavailable; it does not
-   silently generate a startup-only profile and call the full journey verified.
-3. Run `./gradlew -PenableBaselineProfiles=true :baselineprofile:connectedNonMinifiedBenchmarkAndroidTest`
-   with `-Pandroid.testInstrumentationRunnerArguments.class=app.vibra.benchmark.BaselineProfileGenerator`.
-4. Copy the generated human-readable baseline profile from the connected test output into
-   `app/src/main/baseline-prof.txt` (and the startup profile, if generated, into
-   `app/src/main/startup-prof.txt`). Inspect the actual output paths printed by the runner.
-5. Build `:app:assembleGmsMobileUniversalBenchmark` and run
-   `:baselineprofile:connectedBenchmarkAndroidTest` with runner class
-   `-Pandroid.testInstrumentationRunnerArguments.class=app.vibra.benchmark.StartupBenchmark` and the same `-PenableBaselineProfiles=true` flag.
-   The profile-required case fails if no packaged profile is available. On an emulator only, add
-   `-Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR` to opt into diagnostic timings; these do not represent phone performance.
+### One-command regeneration (Windows / PowerShell)
+
+```powershell
+.\scripts\regenerate_baseline_profile.ps1 -Distribution foss -Abi arm64 -SuppressEmulatorError
+```
+
+The script targets the isolated `vibra.music.com.benchmark` package (never touching `vibra.music.com` or `vibra.music.com.beta`), automatically bootstraps onboarding via `StartupBenchmarkSetupActivity`, runs `BaselineProfileGenerator`, invokes `:baselineprofile:syncBaselineProfile` to merge/deduplicate/LF-normalize HRF rules into `app/src/main/baseline-prof.txt` while preserving core anchor rules, and validates R8 ART profile compilation (`:app:compileFossMobileArm64ReleaseArtProfile -PvibraBeta=true`).
+
+A manual/monthly GitHub Actions workflow is also available at `.github/workflows/baseline-profile.yml` (uploads the regenerated `baseline-prof.txt` as an artifact without auto-pushing).
+
+### Manual steps
+
+1. Build/install `:app:installFossMobileArm64NonMinifiedBenchmark`.
+2. Bootstrap onboarding (or seed a playable queue for the full Player/Skip journey) in `vibra.music.com.benchmark`.
+3. Run `./gradlew -PenableBaselineProfiles=true :baselineprofile:connectedNonMinifiedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.vibra.benchmark.BaselineProfileGenerator`.
+4. Run `./gradlew -PenableBaselineProfiles=true :baselineprofile:syncBaselineProfile` to merge the generated human-readable baseline profile into `app/src/main/baseline-prof.txt` (and `app/src/main/startup-prof.txt` when emitted).
+5. Build `:app:assembleFossMobileArm64Benchmark` and run `:baselineprofile:connectedBenchmarkAndroidTest` with runner class `-Pandroid.testInstrumentationRunnerArguments.class=app.vibra.benchmark.StartupBenchmark` and `-PenableBaselineProfiles=true`. On an emulator only, add `-Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR`.
 6. On the same emulator, compare debug and benchmark cold starts using ten repetitions of
    `adb shell am force-stop PACKAGE` then
    `adb shell am start -W -n PACKAGE/moe.rukamori.archivetune.MainActivity`.

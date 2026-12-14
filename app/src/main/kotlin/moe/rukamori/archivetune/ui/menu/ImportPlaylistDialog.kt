@@ -88,7 +88,7 @@ fun ImportPlaylistDialog(
 
     if (isVisible) {
         TextFieldDialog(
-            icon = { Icon(painter = painterResource(R.drawable.add), contentDescription = null) },
+            icon = { Icon(painter = painterResource(R.drawable.ic_solar_add), contentDescription = null) },
             title = { Text(text = stringResource(R.string.import_playlist)) },
             initialTextFieldValue = TextFieldValue(text = playlistTitle),
             autoFocus = false,

@@ -289,7 +289,7 @@ internal fun StatsWrappedExportDialog(
                 primary = false,
                 height = 50.dp,
             ) {
-                Icon(painterResource(R.drawable.download), contentDescription = null, Modifier.size(18.dp))
+                Icon(painterResource(VibraIcons.Download), contentDescription = null, Modifier.size(18.dp))
                 Text(
                     stringResource(R.string.vibra_lyrics_save),
                     style = MaterialTheme.typography.titleSmall,
@@ -307,7 +307,7 @@ internal fun StatsWrappedExportDialog(
                 primary = true,
                 height = 50.dp,
             ) {
-                Icon(painterResource(R.drawable.vibra_share_nodes), contentDescription = null, Modifier.size(18.dp))
+                Icon(painterResource(VibraIcons.Share), contentDescription = null, Modifier.size(18.dp))
                 Text(
                     stringResource(R.string.vibra_lyrics_share),
                     style = MaterialTheme.typography.titleSmall,

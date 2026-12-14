@@ -353,7 +353,7 @@ fun LocalSongScreen(
                                         },
                                     ) {
                                         Icon(
-                                            painter = painterResource(R.drawable.arrow_back),
+                                            painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                             contentDescription = stringResource(R.string.back_button_desc),
                                         )
                                     }
@@ -363,7 +363,7 @@ fun LocalSongScreen(
                                         {
                                             IconButton(onClick = { query = "" }) {
                                                 Icon(
-                                                    painter = painterResource(R.drawable.close),
+                                                    painter = painterResource(R.drawable.ic_solar_close),
                                                     contentDescription = stringResource(R.string.close),
                                                 )
                                             }
@@ -394,7 +394,7 @@ fun LocalSongScreen(
                         navigationIcon = {
                             IconButton(onClick = navController::navigateUp) {
                                 Icon(
-                                    painter = painterResource(R.drawable.arrow_back),
+                                    painter = painterResource(R.drawable.ic_solar_alt_arrow_left),
                                     contentDescription = null,
                                 )
                             }
@@ -402,13 +402,13 @@ fun LocalSongScreen(
                         actions = {
                             IconButton(onClick = { isSearchActive = true }) {
                                 Icon(
-                                    painter = painterResource(R.drawable.search),
+                                    painter = painterResource(R.drawable.ic_solar_search),
                                     contentDescription = stringResource(R.string.search),
                                 )
                             }
                             IconButton(onClick = { showScanSheet = true }) {
                                 Icon(
-                                    painter = painterResource(R.drawable.settings),
+                                    painter = painterResource(R.drawable.ic_solar_settings_bold),
                                     contentDescription = stringResource(R.string.settings),
                                 )
                             }
@@ -506,7 +506,7 @@ fun LocalSongScreen(
                                 },
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.more_vert),
+                                    painter = painterResource(R.drawable.ic_solar_menu_dots_vertical),
                                     contentDescription = null,
                                 )
                             }
@@ -626,7 +626,7 @@ private fun LocalSongControlsCard(
             enabled = shuffleEnabled,
         ) {
             Icon(
-                painter = painterResource(R.drawable.shuffle),
+                painter = painterResource(R.drawable.ic_solar_shuffle),
                 contentDescription = stringResource(R.string.shuffle),
             )
         }
@@ -657,7 +657,7 @@ private fun LocalSongEmptyState(query: String) {
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
         ) {
             Icon(
-                painter = painterResource(if (query.isBlank()) R.drawable.music_note else R.drawable.search),
+                painter = painterResource(if (query.isBlank()) R.drawable.ic_solar_music_note else R.drawable.ic_solar_search),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp),
@@ -729,11 +729,11 @@ private fun LocalSongScanSheet(
 
     val heroIcon =
         when {
-            scanState.isScanning -> R.drawable.sync
-            hasError -> R.drawable.error
-            !hasStoragePermission -> R.drawable.security
-            hasSummary -> R.drawable.done
-            else -> R.drawable.library_music
+            scanState.isScanning -> R.drawable.ic_solar_refresh
+            hasError -> R.drawable.ic_solar_danger_triangle_bold
+            !hasStoragePermission -> R.drawable.ic_solar_shield
+            hasSummary -> R.drawable.ic_solar_check
+            else -> R.drawable.ic_solar_music_library
         }
 
     val heroTint =
@@ -898,7 +898,7 @@ private fun LocalSongScanSheet(
             ) {
                 Column(modifier = Modifier.padding(6.dp)) {
                     ScanSheetInfoRow(
-                        iconRes = R.drawable.storage,
+                        iconRes = R.drawable.ic_solar_sd_card,
                         title = stringResource(R.string.permission_storage_title),
                         description = stringResource(R.string.permission_storage_desc),
                         trailing = {
@@ -919,7 +919,7 @@ private fun LocalSongScanSheet(
                                     Icon(
                                         painter =
                                             painterResource(
-                                                if (hasStoragePermission) R.drawable.done else R.drawable.close,
+                                                if (hasStoragePermission) R.drawable.ic_solar_check else R.drawable.ic_solar_close,
                                             ),
                                         contentDescription = null,
                                         tint =
@@ -957,7 +957,7 @@ private fun LocalSongScanSheet(
                     )
 
                     ScanSheetInfoRow(
-                        iconRes = R.drawable.info,
+                        iconRes = R.drawable.ic_solar_info_circle,
                         title = stringResource(R.string.local_songs_latest_scan),
                         description = statusText,
                         trailing = null,
@@ -991,7 +991,7 @@ private fun LocalSongScanSheet(
                     )
 
                     LocalSongScanSettingCard(
-                        iconRes = R.drawable.timer,
+                        iconRes = R.drawable.ic_solar_stopwatch,
                         title = stringResource(R.string.local_songs_scan_duration_title),
                         description = stringResource(R.string.local_songs_scan_duration_desc),
                     ) {
@@ -1012,7 +1012,7 @@ private fun LocalSongScanSheet(
                     }
 
                     LocalSongScanSettingCard(
-                        iconRes = R.drawable.snippet_folder,
+                        iconRes = R.drawable.ic_solar_folder_files,
                         title = stringResource(R.string.local_songs_scan_included_folders_title),
                         description = stringResource(R.string.local_songs_scan_included_folders_desc),
                         actionLabel = stringResource(R.string.local_songs_scan_included_folders_add),
@@ -1055,7 +1055,7 @@ private fun LocalSongScanSheet(
                     }
 
                     LocalSongScanSettingCard(
-                        iconRes = R.drawable.snippet_folder,
+                        iconRes = R.drawable.ic_solar_folder_files,
                         title = stringResource(R.string.local_songs_scan_folders_title),
                         description = stringResource(R.string.local_songs_scan_folders_desc),
                         actionLabel = stringResource(R.string.local_songs_scan_folders_add),
@@ -1149,7 +1149,7 @@ private fun LocalSongScanSheet(
                             Icon(
                                 painter =
                                     painterResource(
-                                        if (hasStoragePermission) R.drawable.sync else R.drawable.security,
+                                        if (hasStoragePermission) R.drawable.ic_solar_refresh else R.drawable.ic_solar_shield,
                                     ),
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp),
@@ -1189,7 +1189,7 @@ private fun LocalSongScanSheet(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.error),
+                            painter = painterResource(R.drawable.ic_solar_danger_triangle_bold),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(20.dp),
@@ -1276,7 +1276,7 @@ private fun LocalSongScanSettingCard(
                                         .combinedClickable(onClick = onActionClick),
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.add),
+                                    painter = painterResource(R.drawable.ic_solar_add),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.size(16.dp),
@@ -1314,7 +1314,7 @@ private fun LocalSongFolderChip(
             modifier = Modifier.padding(start = 12.dp, end = 7.dp, top = 7.dp, bottom = 7.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.snippet_folder),
+                painter = painterResource(R.drawable.ic_solar_folder_files),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(16.dp),
@@ -1337,7 +1337,7 @@ private fun LocalSongFolderChip(
                             .combinedClickable(enabled = enabled, onClick = onRemove),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.close),
+                        painter = painterResource(R.drawable.ic_solar_close),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(14.dp),

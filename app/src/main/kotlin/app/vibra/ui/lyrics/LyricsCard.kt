@@ -5,6 +5,7 @@
 
 package app.vibra.ui.lyrics
 
+import app.vibra.ui.theme.VibraIcons
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -151,7 +152,7 @@ internal suspend fun renderLyricsCard(
         canvas.drawRect(coverBounds, paint)
         val noteSize = coverSize / 2
         val noteInset = (coverSize - noteSize) / 2
-        drawCardIcon(context, R.drawable.music_note, canvas, ink, Margin + noteInset, headerTop + noteInset, noteSize)
+        drawCardIcon(context, VibraIcons.MusicNote, canvas, ink, Margin + noteInset, headerTop + noteInset, noteSize)
     } else {
         paint.alpha = 255
         val side = minOf(cover.width, cover.height)

@@ -10,6 +10,7 @@
 
 package app.vibra.ui.lyrics
 
+import app.vibra.ui.theme.VibraIcons
 import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
@@ -364,7 +365,7 @@ internal fun LyricsExportDialog(
             val enabled = !busy && card is CardPreview.Ready
             LyricsExportAction(
                 label = stringResource(R.string.vibra_lyrics_save),
-                icon = R.drawable.download,
+                icon = VibraIcons.Download,
                 onClick = {
                     haptics.press()
                     export(share = false)
@@ -375,7 +376,7 @@ internal fun LyricsExportDialog(
             )
             LyricsExportAction(
                 label = stringResource(R.string.vibra_lyrics_share),
-                icon = R.drawable.vibra_share_nodes,
+                icon = VibraIcons.Share,
                 onClick = {
                     haptics.press()
                     export(share = true)
