@@ -6,10 +6,14 @@
 package app.vibra.podcast
 
 import com.google.common.collect.ImmutableList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.db.entities.SongEntity
@@ -216,5 +220,170 @@ class PodcastMetadataAndResumeTest {
         assertEquals("ep3", uiState.resumeTarget?.id)
         assertEquals("21:30", uiState.resumeTarget?.formattedResumeTime)
         assertEquals(0L, epCompleted.resumablePositionMs)
+    }
+
+    @Test
+    fun `cold start recordProgress and flush while slow load is in flight does not deadlock and preserves persisted episodes`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val loadStarted = CompletableDeferred<Unit>()
+        val releaseLoad = CompletableDeferred<Unit>()
+        val existingEp =
+            PodcastEpisodeProgress(
+                episodeId = "ep-persisted",
+                positionMs = 450_000L,
+                durationMs = 1_800_000L,
+                updatedAtMs = 1_000L,
+                completed = false,
+            )
+        var savedSnapshots = 0
+        val persistence =
+            object : PodcastProgressPersistence {
+                var snapshot: Map<String, PodcastEpisodeProgress> = mapOf(existingEp.episodeId to existingEp)
+                var loadCount = 0
+
+                override suspend fun load(): Map<String, PodcastEpisodeProgress> {
+                    loadCount++
+                    loadStarted.complete(Unit)
+                    releaseLoad.await()
+                    return snapshot
+                }
+
+                override suspend fun save(entries: Map<String, PodcastEpisodeProgress>) {
+                    savedSnapshots++
+                    snapshot = HashMap(entries)
+                }
+            }
+
+        val store = PodcastProgressStore(persistence = persistence, ioScope = TestScope(dispatcher))
+        runCurrent()
+        assertTrue(loadStarted.isCompleted)
+
+        store.recordProgress(
+            episodeId = "ep-new",
+            positionMs = 120_000L,
+            durationMs = 1_200_000L,
+            nowMs = 2_000L,
+        )
+        val flushJob = launch { store.flush() }
+        runCurrent()
+        assertFalse(flushJob.isCompleted)
+
+        releaseLoad.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(flushJob.isCompleted)
+        assertEquals(1, persistence.loadCount)
+        assertTrue(savedSnapshots >= 1)
+        assertEquals(450_000L, persistence.snapshot["ep-persisted"]?.positionMs)
+        assertEquals(120_000L, persistence.snapshot["ep-new"]?.positionMs)
+        assertEquals(450_000L, store.getResumablePositionMs("ep-persisted"))
+        assertEquals(120_000L, store.getResumablePositionMs("ep-new"))
+    }
+
+    @Test
+    fun `cold start flush before init load does not deadlock and preserves persisted episodes`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val existingEp =
+            PodcastEpisodeProgress(
+                episodeId = "ep-persisted",
+                positionMs = 300_000L,
+                durationMs = 1_800_000L,
+                updatedAtMs = 1_000L,
+                completed = false,
+            )
+        val persistence =
+            InMemoryPodcastPersistence().apply {
+                snapshot = mapOf(existingEp.episodeId to existingEp)
+            }
+
+        val store = PodcastProgressStore(persistence = persistence, ioScope = TestScope(dispatcher))
+        // Call recordProgress + flush before init's ensureLoaded() runs so flush() performs the initial load under writeMutex.
+        store.recordProgress(
+            episodeId = "ep-new",
+            positionMs = 90_000L,
+            durationMs = 1_200_000L,
+            nowMs = 2_000L,
+        )
+        store.flush()
+        advanceUntilIdle()
+
+        assertEquals(300_000L, persistence.snapshot["ep-persisted"]?.positionMs)
+        assertEquals(90_000L, persistence.snapshot["ep-new"]?.positionMs)
+    }
+
+    @Test
+    fun `observeEpisode does not re-emit when a different episode changes`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val persistence = InMemoryPodcastPersistence()
+        val store = PodcastProgressStore(persistence = persistence, ioScope = TestScope(dispatcher))
+        advanceUntilIdle()
+
+        val emissions = mutableListOf<PodcastEpisodeProgress?>()
+        val collectJob =
+            launch(UnconfinedTestDispatcher(testScheduler)) {
+                store.observeEpisode("epB").collect { emissions += it }
+            }
+
+        assertEquals(listOf<PodcastEpisodeProgress?>(null), emissions)
+
+        store.recordProgress(episodeId = "epA", positionMs = 30_000L, durationMs = 600_000L, nowMs = 1_000L)
+        store.recordProgress(episodeId = "epA", positionMs = 60_000L, durationMs = 600_000L, nowMs = 2_000L)
+        advanceUntilIdle()
+        assertEquals(1, emissions.size)
+
+        store.recordProgress(episodeId = "epB", positionMs = 45_000L, durationMs = 600_000L, nowMs = 3_000L)
+        advanceUntilIdle()
+        assertEquals(2, emissions.size)
+        assertEquals(45_000L, emissions.last()?.positionMs)
+
+        store.recordProgress(episodeId = "epA", positionMs = 90_000L, durationMs = 600_000L, nowMs = 4_000L)
+        advanceUntilIdle()
+        assertEquals(2, emissions.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `rapid recordProgress ticks while save is in flight coalesce into a single follow-up save`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val firstSaveStarted = CompletableDeferred<Unit>()
+        val releaseFirstSave = CompletableDeferred<Unit>()
+        var saveCount = 0
+        val persistence =
+            object : PodcastProgressPersistence {
+                var snapshot: Map<String, PodcastEpisodeProgress> = emptyMap()
+
+                override suspend fun load(): Map<String, PodcastEpisodeProgress> = snapshot
+
+                override suspend fun save(entries: Map<String, PodcastEpisodeProgress>) {
+                    val callNumber = ++saveCount
+                    if (callNumber == 1) {
+                        firstSaveStarted.complete(Unit)
+                        releaseFirstSave.await()
+                    }
+                    snapshot = HashMap(entries)
+                }
+            }
+        val store = PodcastProgressStore(persistence = persistence, ioScope = TestScope(dispatcher))
+        advanceUntilIdle()
+
+        store.recordProgress(episodeId = "ep-coalesce", positionMs = 10_000L, durationMs = 600_000L, nowMs = 1_000L)
+        runCurrent()
+        assertTrue(firstSaveStarted.isCompleted)
+
+        for (i in 2..20) {
+            store.recordProgress(
+                episodeId = "ep-coalesce",
+                positionMs = i * 10_000L,
+                durationMs = 600_000L,
+                nowMs = i * 1_000L,
+            )
+        }
+
+        releaseFirstSave.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, saveCount)
+        assertEquals(200_000L, persistence.snapshot["ep-coalesce"]?.positionMs)
     }
 }

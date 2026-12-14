@@ -5,7 +5,9 @@
 
 package app.vibra.ui.components
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import app.vibra.power.PowerSaveLevel
 import app.vibra.ui.theme.VibraNoir
@@ -362,5 +364,13 @@ class VibraBlurPolicyTest {
     fun `micro-grain token is dark-calibrated and uses 128px tile`() {
         assertEquals(128, VibraFrostGrain.TILE_SIZE)
         assertTrue(VibraBlurTokens.SurfaceGrainAlpha in 0.012f..0.022f)
+    }
+
+    @Test
+    fun `vibraGroupedItemShape uses hardware RoundedCornerShape for caps and RectangleShape for Middle`() {
+        assertTrue(vibraGroupedItemShape(GroupedItemPosition.Single, 22.dp) is RoundedCornerShape)
+        assertTrue(vibraGroupedItemShape(GroupedItemPosition.First, 22.dp) is RoundedCornerShape)
+        assertTrue(vibraGroupedItemShape(GroupedItemPosition.Last, 22.dp) is RoundedCornerShape)
+        assertEquals(RectangleShape, vibraGroupedItemShape(GroupedItemPosition.Middle, 22.dp))
     }
 }

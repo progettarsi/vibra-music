@@ -92,10 +92,11 @@
 }
 
 ## Timber debug and verbose messages can include request context. Release has an in-memory
-## GlobalLogTree, so remove these calls at the call site as well as android.util.Log d/v.
--assumenosideeffects class timber.log.Timber {
-    public static void v(...);
-    public static void d(...);
+## GlobalLogTree, so remove static-forest calls at the call site as well as android.util.Log d/v.
+## Intentionally excludes Timber$Tree so Timber.tag(...).d/v(...) does not leak ThreadLocal explicitTag.
+-assumenosideeffects class timber.log.Timber$Forest {
+    public void v(...);
+    public void d(...);
 }
 
 # Generated automatically by the Android Gradle plugin.

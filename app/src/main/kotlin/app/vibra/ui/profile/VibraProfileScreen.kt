@@ -315,8 +315,8 @@ fun VibraProfileScreen(
 
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ProfileBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("ProfileChrome", region = VibraBlurRegion.TopStrip(200.dp))
-    val bottomChromeBlur = rememberVibraSharedBlurLayer("ProfileBottomChips", region = VibraBlurRegion.BottomStrip(240.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ProfileChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
+    val bottomChromeBlur = rememberVibraSharedBlurLayer("ProfileBottomChips", region = VibraBlurRegion.BottomStrip(240.dp), minCaptureIntervalMs = 32L)
     val compactHeaderHeight = 76.dp
     val morphDistance = 116.dp
     val headerState =

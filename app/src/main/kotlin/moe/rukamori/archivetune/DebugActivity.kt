@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.vibra.modules.security.SecretGuard
 import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import java.io.File
 import java.text.SimpleDateFormat
@@ -83,7 +84,10 @@ class DebugActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val stack = intent.getStringExtra(EXTRA_STACK_TRACE) ?: "No stack trace available"
+        val stack =
+            SecretGuard.redact(
+                intent.getStringExtra(EXTRA_STACK_TRACE) ?: "No stack trace available",
+            )
         val previewText = stack.lineSequence().firstOrNull()?.take(100) ?: "Unknown error"
         val timestampText =
             runCatching {

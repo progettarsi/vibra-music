@@ -131,6 +131,8 @@ fun VibraPlayButton(
         )
     val activeMorph = if (morphToCircleWhenPaused) playStateMorph else pressMorph
     val activeProgressState = if (morphToCircleWhenPaused) playShapeProgressState else pressProgressState
+    val startShape = remember(activeMorph) { LiquidMorphShape(activeMorph, 0f) }
+    val endShape = remember(activeMorph) { LiquidMorphShape(activeMorph, 1f) }
     val loaderShape =
         remember(activeMorph, activeProgressState) {
             LiquidMorphShape(activeMorph, progressProvider = { activeProgressState.value })
@@ -150,7 +152,13 @@ fun VibraPlayButton(
                     scaleX = s
                     scaleY = s
                     rotationZ = if (spinActive()) spin.degrees else 0f
-                    shape = LiquidMorphShape(activeMorph, activeProgressState.value)
+                    val p = activeProgressState.value
+                    shape =
+                        when {
+                            p <= 0.001f -> startShape
+                            p >= 0.999f -> endShape
+                            else -> LiquidMorphShape(activeMorph, p)
+                        }
                     clip = true
                 }.drawBehind {
                     val brush = containerBrushProvider?.invoke() ?: containerBrush

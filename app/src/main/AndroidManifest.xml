@@ -51,7 +51,7 @@
     </queries>
     <application
         android:name=".App"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:allowAudioPlaybackCapture="true"
         android:appCategory="audio"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -379,7 +379,7 @@
 
         <activity
             android:name=".DebugActivity"
-            android:exported="true"
+            android:exported="false"
             android:process=":crash"
             android:theme="@style/Theme.ArchiveTune">
         </activity>

@@ -13,18 +13,13 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.vibra.power.PowerSave
-import app.vibra.power.PowerSaveLevel
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
@@ -205,18 +200,15 @@ object VibraMotion {
         if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)
 }
 
+/**
+ * Hoisted root reduced-motion flag computed once in `MainActivity` from app animation preferences,
+ * `PowerSaveLevel.MAX`, and Android's global `MotionDurationScale`.
+ */
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
 @Composable
-fun rememberReducedMotion(): Boolean {
-    val animationsDisabled = LocalAnimationsDisabled.current
-    val powerSave by PowerSave.level.collectAsStateWithLifecycle()
-    val animatorDurationScale =
-        rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-    return VibraNavTransitions.isReducedMotion(
-        animationsDisabled = animationsDisabled,
-        powerSaveMax = powerSave == PowerSaveLevel.MAX,
-        animatorDurationScale = animatorDurationScale,
-    )
-}
+fun rememberReducedMotion(): Boolean =
+    LocalReducedMotion.current || LocalAnimationsDisabled.current
 
 /**
  * Centralized Mochy-Music / Apple Music-style stretchy hero zoom tokens & pure layer-phase math

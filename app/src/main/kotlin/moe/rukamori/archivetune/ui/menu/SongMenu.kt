@@ -121,7 +121,7 @@ fun SongMenu(
   val syncUtils = LocalSyncUtils.current
   var refetchIconDegree by remember { mutableFloatStateOf(0f) }
 
-  val cacheViewModel = hiltViewModel<CachePlaylistViewModel>()
+  val cacheViewModel = if (isFromCache) hiltViewModel<CachePlaylistViewModel>() else null
 
   val rotationAnimation by
     animateFloatAsState(
@@ -845,7 +845,7 @@ fun SongMenu(
             modifier =
               Modifier.clickable {
                 onDismiss()
-                cacheViewModel.removeSongFromCache(song.id)
+                cacheViewModel?.removeSongFromCache(song.id)
               },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
           )

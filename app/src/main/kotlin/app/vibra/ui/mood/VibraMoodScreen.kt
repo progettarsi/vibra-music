@@ -185,7 +185,7 @@ fun VibraMoodScreen(
     // Single-pass shared RenderNode blur DAG (100% compliant with VibraBlurArchitectureGuardTest)
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("MoodBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("MoodChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("MoodChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
 
     val handleTargetClick: (HomeItemTarget) -> Unit =
         remember(actions) {

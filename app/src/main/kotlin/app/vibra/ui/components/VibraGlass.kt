@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
@@ -45,7 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
@@ -70,7 +71,6 @@ import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.LocalVibraShapes
-import app.vibra.ui.theme.SmoothCornerGeometry
 import app.vibra.ui.theme.SmoothCornerShape
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
@@ -252,7 +252,7 @@ data class VibraBlurStackContext(
         )
 }
 
-val LocalVibraBlurStack = staticCompositionLocalOf { VibraBlurStackContext() }
+val LocalVibraBlurStack = compositionLocalOf { VibraBlurStackContext() }
 
 /** Pushes an overlapping blur/tint layer for child [vibraGlassSurface] components. */
 @Composable
@@ -451,7 +451,7 @@ fun VibraVirtualizedGlassGroupBackdrop(
             val bottomR = if (meta.roundBottom) cornerRadius else 0.dp
             val shape =
                 remember(topR, bottomR) {
-                    SmoothCornerShape(
+                    RoundedCornerShape(
                         topStart = topR,
                         topEnd = topR,
                         bottomStart = bottomR,
@@ -589,8 +589,6 @@ object VibraBlurPolicy {
 
 @Composable
 fun rememberVibraRenderMode(): VibraRenderMode {
-    val chromeBlurEnabled = LocalChromeBlurEnabled.current
-    if (!chromeBlurEnabled) return VibraRenderMode.LITE
     LocalVibraRenderMode.current?.let { return it }
     LocalVibraBlurTier.current?.let { return it.toRenderMode() }
     LocalRealBlurHardwareAllowed.current?.let { allowed ->
@@ -642,8 +640,18 @@ fun Modifier.vibraGlassSurface(
         val hazeState = LocalVibraHazeState.current
         val stack = LocalVibraBlurStack.current
         val renderMode = rememberVibraRenderMode()
-        val realBlur = renderMode == VibraRenderMode.FULL && enabled && (sharedBlur != null || hazeState != null)
-        val grainAlpha = if (renderMode == VibraRenderMode.FULL) VibraBlurTokens.SurfaceGrainAlpha else 0f
+        val chromeBlurEnabled = LocalChromeBlurEnabled.current
+        val realBlur =
+            renderMode == VibraRenderMode.FULL &&
+                chromeBlurEnabled &&
+                enabled &&
+                (sharedBlur != null || hazeState != null)
+        val grainAlpha =
+            if (renderMode == VibraRenderMode.FULL && chromeBlurEnabled) {
+                VibraBlurTokens.SurfaceGrainAlpha
+            } else {
+                0f
+            }
         val effectiveBlur = VibraBlurTokens.stackedBlur(stack.accumulatedBlur, blurRadius)
         val effectiveTint = compositeOverlayTint(stack.backdropTint, resolvedTint)
         val effectiveFallback = compositeOverlayTint(stack.backdropTint, resolvedFallback)
@@ -727,22 +735,22 @@ fun VibraGlassCard(
     )
 }
 
-/** Shared smooth-corner shape for grouped list rows (`Single`/`First`/`Last`) and flat `Middle` rows. */
+/** Shared hardware-analytic rounded shape for grouped list rows (`Single`/`First`/`Last`) and flat `Middle` rows. */
 fun vibraGroupedItemShape(
     position: GroupedItemPosition,
     radius: Dp,
 ): Shape =
     when (position) {
-        GroupedItemPosition.Single -> VibraShapes.adaptive(radius)
-        GroupedItemPosition.First -> SmoothCornerShape(topStart = radius, topEnd = radius)
+        GroupedItemPosition.Single -> RoundedCornerShape(radius)
+        GroupedItemPosition.First -> RoundedCornerShape(topStart = radius, topEnd = radius)
         GroupedItemPosition.Middle -> androidx.compose.ui.graphics.RectangleShape
-        GroupedItemPosition.Last -> SmoothCornerShape(bottomStart = radius, bottomEnd = radius)
+        GroupedItemPosition.Last -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
     }
 
 /**
  * Virtualized grouped glass item for LazyColumn lists of arbitrary length (playlists, albums,
- * liked songs, search results). Preserves full LazyColumn recycling with smooth outer corners
- * on First/Last/Single and clean 1 dp perimeter stroke without double inner borders.
+ * liked songs, search results). Preserves full LazyColumn recycling with hardware-analytic
+ * rounded outer corners on First/Last/Single and clean 1 dp perimeter stroke without double inner borders.
  */
 fun Modifier.vibraGroupedGlassItem(
     position: GroupedItemPosition,
@@ -787,54 +795,45 @@ fun Modifier.vibraGroupedGlassItem(
                 val half = strokePx / 2f
                 val rPx = r.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
                 val arcR = (rPx - half).coerceAtLeast(0f)
-                val borderPath =
-                    Path().apply {
-                        when (position) {
-                            GroupedItemPosition.Single -> {
-                                val geom =
-                                    SmoothCornerGeometry.compute(
-                                        width = (size.width - strokePx).coerceAtLeast(0f),
-                                        height = (size.height - strokePx).coerceAtLeast(0f),
-                                        topLeft = arcR,
-                                        topRight = arcR,
-                                        bottomRight = arcR,
-                                        bottomLeft = arcR,
-                                    )
-                                SmoothCornerGeometry.buildPath(
-                                    path = this,
-                                    geom = geom,
-                                    offsetX = half,
-                                    offsetY = half,
-                                )
+                val strokeStyle = Stroke(width = strokePx)
+                val capPath =
+                    when (position) {
+                        GroupedItemPosition.First ->
+                            Path().apply {
+                                val right = (size.width - half).coerceAtLeast(half)
+                                moveTo(half, size.height)
+                                if (arcR > 0.01f) {
+                                    val d = arcR * 2f
+                                    lineTo(half, half + arcR)
+                                    arcTo(Rect(half, half, half + d, half + d), 180f, 90f, forceMoveTo = false)
+                                    lineTo((right - arcR).coerceAtLeast(half + arcR), half)
+                                    arcTo(Rect(right - d, half, right, half + d), 270f, 90f, forceMoveTo = false)
+                                } else {
+                                    lineTo(half, half)
+                                    lineTo(right, half)
+                                }
+                                lineTo(right, size.height)
                             }
 
-                            GroupedItemPosition.First -> {
-                                SmoothCornerGeometry.buildTopCapBorderPath(
-                                    path = this,
-                                    width = size.width,
-                                    height = size.height,
-                                    inset = half,
-                                    radiusPx = arcR,
-                                )
+                        GroupedItemPosition.Last ->
+                            Path().apply {
+                                val right = (size.width - half).coerceAtLeast(half)
+                                val bottom = (size.height - half).coerceAtLeast(half)
+                                moveTo(right, 0f)
+                                if (arcR > 0.01f) {
+                                    val d = arcR * 2f
+                                    lineTo(right, (bottom - arcR).coerceAtLeast(0f))
+                                    arcTo(Rect(right - d, bottom - d, right, bottom), 0f, 90f, forceMoveTo = false)
+                                    lineTo((half + arcR).coerceAtMost(right), bottom)
+                                    arcTo(Rect(half, bottom - d, half + d, bottom), 90f, 90f, forceMoveTo = false)
+                                } else {
+                                    lineTo(right, bottom)
+                                    lineTo(half, bottom)
+                                }
+                                lineTo(half, 0f)
                             }
 
-                            GroupedItemPosition.Middle -> {
-                                moveTo(half, 0f)
-                                lineTo(half, size.height)
-                                moveTo(size.width - half, 0f)
-                                lineTo(size.width - half, size.height)
-                            }
-
-                            GroupedItemPosition.Last -> {
-                                SmoothCornerGeometry.buildBottomCapBorderPath(
-                                    path = this,
-                                    width = size.width,
-                                    height = size.height,
-                                    inset = half,
-                                    radiusPx = arcR,
-                                )
-                            }
-                        }
+                        GroupedItemPosition.Single, GroupedItemPosition.Middle -> null
                     }
                 onDrawWithContent {
                     drawContent()
@@ -846,11 +845,42 @@ fun Modifier.vibraGroupedGlassItem(
                             strokeWidth = strokePx,
                         )
                     }
-                    drawPath(
-                        path = borderPath,
-                        color = resolvedStroke,
-                        style = Stroke(width = strokePx),
-                    )
+                    when (position) {
+                        GroupedItemPosition.Single -> {
+                            drawRoundRect(
+                                color = resolvedStroke,
+                                topLeft = Offset(half, half),
+                                size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                                cornerRadius = CornerRadius(arcR, arcR),
+                                style = strokeStyle,
+                            )
+                        }
+
+                        GroupedItemPosition.Middle -> {
+                            drawLine(
+                                color = resolvedStroke,
+                                start = Offset(half, 0f),
+                                end = Offset(half, size.height),
+                                strokeWidth = strokePx,
+                            )
+                            drawLine(
+                                color = resolvedStroke,
+                                start = Offset(size.width - half, 0f),
+                                end = Offset(size.width - half, size.height),
+                                strokeWidth = strokePx,
+                            )
+                        }
+
+                        GroupedItemPosition.First, GroupedItemPosition.Last -> {
+                            if (capPath != null) {
+                                drawPath(
+                                    path = capPath,
+                                    color = resolvedStroke,
+                                    style = strokeStyle,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1307,8 +1337,10 @@ fun VibraEdgeFade(
     val sharedBlur = LocalVibraSharedBlur.current
     val hazeState = LocalVibraHazeState.current
     val renderMode = rememberVibraRenderMode()
+    val chromeBlurEnabled = LocalChromeBlurEnabled.current
     val realBlur =
         enableBlur &&
+            chromeBlurEnabled &&
             renderMode == VibraRenderMode.FULL &&
             (sharedBlur != null || hazeState != null)
     val clampedTopScale = topScrimAlphaScale.coerceIn(0f, 1f)

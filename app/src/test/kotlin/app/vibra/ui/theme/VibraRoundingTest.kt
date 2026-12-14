@@ -134,6 +134,37 @@ class VibraRoundingTest {
         assertEquals(21f, radii.topLeft, 0.001f)
     }
 
+    @Test fun hybrid1BUsesHardwareRoundedShapesForScrollingAndSmoothForFixedHeroSurfaces() {
+        for (base in listOf(24.dp, 32.dp, 40.dp)) {
+            val radii = VibraRadii(base)
+            // All scrolling card, row, tile, and thumbnail shapes use native hardware RoundedCornerShape.
+            assertTrue(radii.glassCardShape is RoundedCornerShape)
+            assertTrue(radii.glassRowShape is RoundedCornerShape)
+            assertTrue(radii.glassTileShape is RoundedCornerShape)
+            assertTrue(radii.glassThumbShape is RoundedCornerShape)
+            assertTrue(radii.homeSmallCardShape is RoundedCornerShape)
+            assertTrue(radii.cardShape is RoundedCornerShape)
+            assertTrue(radii.innerArtworkShape is RoundedCornerShape)
+            assertTrue(radii.rowShapes.container is RoundedCornerShape)
+            assertTrue(radii.rowShapes.thumbnail is RoundedCornerShape)
+            assertTrue(insetRoundedShape(radii.glassCardShape, 8.dp) is RoundedCornerShape)
+
+            val material = radii.materialShapes()
+            assertTrue(material.extraSmall is RoundedCornerShape)
+            assertTrue(material.small is RoundedCornerShape)
+            assertTrue(material.medium is RoundedCornerShape)
+            assertTrue(material.large is RoundedCornerShape)
+            assertTrue(material.extraLarge is RoundedCornerShape)
+
+            // Fixed / hero / modal surfaces stay on cached SmoothCornerShape.
+            assertTrue(radii.albumCoverShape is SmoothCornerShape)
+            assertTrue(radii.sheetShape is SmoothCornerShape)
+            assertTrue(radii.menuShape is SmoothCornerShape)
+            assertTrue(radii.dialogShape is SmoothCornerShape)
+            assertTrue(radii.fieldShape is SmoothCornerShape)
+        }
+    }
+
     @Test fun inheritedArtworkSubtractsSpacingAfterScalingAndHonoursCustomParents() {
         for (base in listOf(24, 32, 40)) {
             val outer = VibraRadii(base.dp).scaled(26.dp)

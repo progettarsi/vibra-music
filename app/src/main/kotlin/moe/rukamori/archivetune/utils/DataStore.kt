@@ -100,14 +100,17 @@ object PreferenceStore {
     private val _prefs = MutableStateFlow<Preferences?>(null)
 
     @Volatile private var started = false
+    @Volatile private var boundDataStore: DataStore<Preferences>? = null
 
     fun start(context: Context) {
         if (started) return
         synchronized(this) {
             if (started) return
             started = true
+            val store = context.dataStore
+            boundDataStore = store
             scope.launch {
-                context.dataStore.data
+                store.data
                     .retryWhen { cause, attempt ->
                         if (cause is CancellationException) {
                             false
@@ -130,6 +133,9 @@ object PreferenceStore {
         }
     }
 
+    fun currentPreferencesFor(store: DataStore<Preferences>): Preferences? =
+        if (boundDataStore === store) _prefs.value else null
+
     fun <T> get(key: Preferences.Key<T>): T? = _prefs.value?.get(key)
 
     fun launchEdit(
@@ -142,34 +148,53 @@ object PreferenceStore {
             }
         }
     }
+
+    internal fun bindForTests(
+        store: DataStore<Preferences>?,
+        preferences: Preferences?,
+    ) {
+        synchronized(this) {
+            boundDataStore = store
+            _prefs.value = preferences
+        }
+    }
 }
 
-operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? =
-    PreferenceStore.get(key)
-        ?: if (Looper.getMainLooper().thread == Thread.currentThread()) {
-            null
-        } else {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(1500) {
-                    data.first()[key]
-                }
+private fun isMainThread(): Boolean =
+    runCatching { Looper.getMainLooper()?.thread == Thread.currentThread() }.getOrDefault(false)
+
+operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? {
+    PreferenceStore.currentPreferencesFor(this)?.let { prefs ->
+        return prefs[key]
+    }
+    return if (isMainThread()) {
+        null
+    } else {
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1500) {
+                data.first()[key]
             }
         }
+    }
+}
 
 fun <T> DataStore<Preferences>.get(
     key: Preferences.Key<T>,
     defaultValue: T,
-): T =
-    PreferenceStore.get(key)
-        ?: if (Looper.getMainLooper().thread == Thread.currentThread()) {
-            defaultValue
-        } else {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(1500) {
-                    data.first()[key]
-                } ?: defaultValue
-            }
+): T {
+    PreferenceStore.currentPreferencesFor(this)?.let { prefs ->
+        return prefs[key] ?: defaultValue
+    }
+    return if (isMainThread()) {
+        defaultValue
+    } else {
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1500) {
+                data.first()[key]
+            } ?: defaultValue
         }
+    }
+}
 
 suspend fun <T> DataStore<Preferences>.getAsync(key: Preferences.Key<T>): T? = data.first()[key]
 

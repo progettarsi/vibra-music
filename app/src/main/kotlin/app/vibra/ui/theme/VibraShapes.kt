@@ -25,14 +25,14 @@ import androidx.compose.ui.unit.dp
  * Unified `@Immutable` shape token scheme provided through [LocalVibraShapes] and
  * [VibraTheme.shapes], calibrated to [LocalVibraRadii] (`RoundingMode.AUTOMATIC` / `CLASSIC`).
  *
- * Hybrid rendering strategy:
- * - **Smooth corners ([SmoothCornerShape], 60% Apple/Figma smoothing, cached `Outline`)** on
- *   medium-large surfaces where G2 curvature continuity is visually perceptible: modals, dialogs,
- *   bottom sheets, hero/player artwork, Home banners, Bento cards, Settings groups, Stats cards,
- *   Mood cards, and medium grid cards ([extraLarge], [sheetTop], [large], [medium]).
- * - **Native hardware [RoundedCornerShape] (`Outline.Rounded` -> GPU `CircularRRectOp`)** on
- *   small, high-frequency elements in scrolling lists where smoothing is sub-pixel: 44–48 dp
- *   track row thumbnails, compact grid tiles, micro-badges, and internal bars ([small], [extraSmall]).
+ * Hybrid 1B rendering strategy (`AGENTS.md` §3):
+ * - **Fixed / hero / modal surfaces ([SmoothCornerShape], 60% Apple/Figma G2 smoothing, cached `Outline`)**:
+ *   Player & detail hero covers ([albumCover]), bottom sheets ([sheetTop]), centered dialogs ([dialog]),
+ *   anchored menus ([menu]), dialog fields ([field]), and [extraLarge] hero modals.
+ * - **ALL scrolling cards, rows, tiles, and thumbnails ([RoundedCornerShape], `Outline.Rounded` -> GPU `CircularRRectOp`)**:
+ *   Home banners, Bento cards, Settings groups, Stats cards, Mood cards, album/playlist grid cards,
+ *   rows, thumbnails, compact tiles, and micro-badges ([large], [medium], [small], [extraSmall],
+ *   [card], [innerArtwork], [row], [rowThumbnail], [glassRow], [glassTile], [homeSmallCard]).
  * - **[CircleShape] & M3 Expressive organic polygons** preserved untouched for pills, dock,
  *   artist avatars, and emotional highlights ([pill], `VibraShapes.Cookie9`, etc.).
  */
@@ -72,13 +72,13 @@ val LocalVibraShapes = staticCompositionLocalOf { VibraRadii().toShapeScheme() }
 /**
  * Single source of truth for Vibra corner geometries and M3 Expressive organic shapes.
  *
- * Semantic scale (recommended for all new & migrated UI):
- * - [ExtraLarge] — smooth `28 dp` (dialogs, modals, primary hero surfaces)
- * - [SheetTop]   — smooth top-only `32 dp` (`ModalBottomSheet` & contextual sheets)
- * - [Large]      — smooth `22 dp` (Home banners, Settings groups, Bento, Stats KPI, Mood cards)
- * - [Medium]     — smooth `16 dp` (grid album/playlist cards, secondary Bento, Profile pinned tiles)
- * - [Small]      — native `11 dp` (44–48 dp track row thumbnails & high-frequency list items)
- * - [ExtraSmall] — native `8 dp`  (micro-badges, compact tags, internal bars)
+ * Semantic scale (Hybrid 1B — recommended for all new & migrated UI):
+ * - [ExtraLarge] — smooth G2 `28 dp` (dialogs, modals, primary hero surfaces)
+ * - [SheetTop]   — smooth G2 top-only `32 dp` (`ModalBottomSheet` & contextual sheets)
+ * - [Large]      — hardware `22 dp` (scrolling Home banners, Settings groups, Bento, Stats KPI, Mood cards)
+ * - [Medium]     — hardware `16 dp` (scrolling grid album/playlist cards, secondary Bento, Profile pinned tiles)
+ * - [Small]      — hardware `11 dp` (44–48 dp track row thumbnails & high-frequency list items)
+ * - [ExtraSmall] — hardware `8 dp`  (micro-badges, compact tags, internal bars)
  * - [Pill]       — [CircleShape]  (capsules, dock, search bar, artist avatars)
  */
 object VibraShapes {
@@ -96,13 +96,13 @@ object VibraShapes {
         @ReadOnlyComposable
         get() = LocalVibraShapes.current.sheetTop
 
-    /** Home banners, Settings containers, Bento, Stats KPI/Rhythm, Mood & glass cards (smooth G2, 22 dp Classic). */
+    /** Scrolling Home banners, Settings containers, Bento, Stats KPI/Rhythm, Mood & glass cards (hardware `Outline.Rounded`, 22 dp Classic). */
     val Large: CornerBasedShape
         @Composable
         @ReadOnlyComposable
         get() = LocalVibraShapes.current.large
 
-    /** Album/playlist grid cards, secondary Bento, Profile pinned tiles (smooth G2, 16 dp Classic). */
+    /** Scrolling album/playlist grid cards, secondary Bento, Profile pinned tiles (hardware `Outline.Rounded`, 16 dp Classic). */
     val Medium: CornerBasedShape
         @Composable
         @ReadOnlyComposable
@@ -125,19 +125,19 @@ object VibraShapes {
 
     // ── Domain-specific semantic aliases (adaptive via LocalVibraShapes) ──────────
 
-    /** Home/profile hero cards ("Rectangle" bg, smooth 32 dp Classic). */
+    /** Scrolling block cards ("Rectangle" bg, hardware `Outline.Rounded`, 32 dp Classic). */
     val Card: CornerBasedShape
         @Composable
         @ReadOnlyComposable
         get() = LocalVibraShapes.current.card
 
-    /** Nested artwork inside hero cards (concentric smooth 24 dp Classic). */
+    /** Nested artwork inside scrolling cards (concentric hardware `Outline.Rounded`, 24 dp Classic). */
     val InnerArtwork: CornerBasedShape
         @Composable
         @ReadOnlyComposable
         get() = LocalVibraShapes.current.innerArtwork
 
-    /** Song row container (smooth 24 dp Classic, or contextual [LocalVibraRowShapes]). */
+    /** Song row container (hardware `Outline.Rounded`, 24 dp Classic, or contextual [LocalVibraRowShapes]). */
     val Row: Shape
         @Composable
         @ReadOnlyComposable
@@ -167,13 +167,13 @@ object VibraShapes {
         @ReadOnlyComposable
         get() = LocalVibraShapes.current.menu
 
-    /** Groups of rows inside a sheet (action menus, pickers). */
+    /** Groups of rows inside a fixed sheet/modal (action menus, pickers — smooth G2). */
     val SheetGroup: CornerBasedShape
         @Composable
         @ReadOnlyComposable
-        get() = LocalVibraShapes.current.card
+        get() = LocalVibraShapes.current.dialog
 
-    /** Glass row highlight inside a [Large] card (smooth 15 dp Classic). */
+    /** Glass row highlight inside a [Large] card (hardware `Outline.Rounded`, 15 dp Classic). */
     val GlassRow: CornerBasedShape
         @Composable
         @ReadOnlyComposable
@@ -212,18 +212,16 @@ object VibraShapes {
     // ── Optical concentricity & hybrid helpers ────────────────────────────────────
 
     /**
-     * Picks cached [SmoothCornerShape] for medium-large radii (`>= 14 dp`) and native hardware
-     * [RoundedCornerShape] (`Outline.Rounded`) for small high-frequency radii (`< 14 dp`).
+     * Hybrid 1B hardware-analytic rounded shape factory (`Outline.Rounded` -> GPU `CircularRRectOp`)
+     * for scrolling cards, covers, grid tiles, and rows (zero CPU `SWPathRenderer` uploads).
+     * Fixed/hero surfaces requiring G2 squircles use [AlbumCover], [SheetTop], [Menu], [Dialog],
+     * [ExtraLarge], [concentricSmooth], or [SmoothCornerShape] directly.
      */
     fun adaptive(
         radius: Dp,
+        @Suppress("UNUSED_PARAMETER")
         cornerSmoothing: Float = SmoothCornerGeometry.DefaultSmoothing,
-    ): CornerBasedShape =
-        if (radius >= SmoothCornerThreshold) {
-            SmoothCornerShape(radius, cornerSmoothing)
-        } else {
-            RoundedCornerShape(radius)
-        }
+    ): CornerBasedShape = RoundedCornerShape(radius)
 
     /** Creates a concentric [SmoothCornerShape] nested [padding] inside a container of [outer] radius. */
     fun concentricSmooth(

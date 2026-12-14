@@ -136,6 +136,7 @@ import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.VibraSharedBlurLayer
 import app.vibra.ui.components.VibraSongRowSkeleton
+import app.vibra.ui.components.LocalChromeBlurEnabled
 import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraGlassCard
@@ -282,7 +283,7 @@ fun VibraSearchLayer(
     isActive: Boolean = dock.mode == DockMode.Search,
     searchFeedHaze: HazeState = rememberHazeState(),
     searchBackdropBlur: VibraSharedBlurLayer? = null,
-    searchFeedSharedBlur: VibraSharedBlurLayer = rememberVibraSharedBlurLayer("SearchFeed"),
+    searchFeedSharedBlur: VibraSharedBlurLayer = rememberVibraSharedBlurLayer("SearchFeed", minCaptureIntervalMs = 32L),
     suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
     resultsViewModel: OnlineSearchViewModel = hiltViewModel(),
 ) {
@@ -2059,7 +2060,7 @@ private fun SearchTopEdgeBlur(
     modifier: Modifier = Modifier,
 ) {
     val renderMode = rememberVibraRenderMode()
-    val realBlur = renderMode == VibraRenderMode.FULL
+    val realBlur = renderMode == VibraRenderMode.FULL && LocalChromeBlurEnabled.current
     val topMask =
         remember {
             Brush.verticalGradient(

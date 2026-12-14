@@ -186,7 +186,7 @@ fun VibraArtistListSubScreenScaffold(
         )
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ArtistSubBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistSubChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistSubChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
     val heroAboveFeed by remember(headerState) { derivedStateOf { headerState.progress < 0.015f } }
     val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.42f } }
     var playWidthPx by remember { mutableIntStateOf(0) }
@@ -378,7 +378,7 @@ fun VibraArtistGridSubScreenScaffold(
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ArtistGridBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistGridChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistGridChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
     val showBehindHero by remember(headerState) { derivedStateOf { headerState.progress < 0.42f } }
 
     CompositionLocalProvider(

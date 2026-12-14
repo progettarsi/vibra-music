@@ -28,15 +28,36 @@ object SecretGuard {
         RegexOption.IGNORE_CASE,
     )
 
+    private val bearerRegex = Regex("(Bearer\\s+)[A-Za-z0-9._~+/=-]+", RegexOption.IGNORE_CASE)
+    private val sapisidHashRegex = Regex("(SAPISIDHASH\\s+)[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE)
+    private val authTokenRegex = Regex("(Authorization\\s*[:=]\\s*Token\\s+)[^\\s,;\"'\\r\\n]+", RegexOption.IGNORE_CASE)
+    private val userPathRegex = Regex("(/u/)[A-Za-z0-9._-]+")
+    private val querySecretRegex = Regex("([?&](?:token|key|auth|secret|password)=)[^&\\s]+", RegexOption.IGNORE_CASE)
+    private val namedCookieRegex =
+        Regex(
+            "(?<![A-Za-z0-9_-])((?:__Secure-3PAPISID|__Secure-1PAPISID|__Secure-3PSID|__Secure-1PSID|SAPISID|APISID|HSID|SSID|LOGIN_INFO|sp_dc|sp_key|innerTubeCookie|lastfm_session)\\s*=\\s*)[^;&\\s\"',)}\\]\\r\\n]+",
+            RegexOption.IGNORE_CASE,
+        )
+    private val cookieHeaderRegex = Regex("((?:Set-)?Cookie\\s*:\\s*)([^\\r\\n]+)", RegexOption.IGNORE_CASE)
+    private val cookiePairRegex = Regex("([^=;\\s]+\\s*=\\s*)[^;\\s\\r\\n]+")
+
     fun looksLikeSecretProbe(key: String): Boolean = probeKeys.containsMatchIn(key)
 
     fun containsSecret(value: String): Boolean = secretValues.containsMatchIn(value)
 
     fun redact(message: String): String =
         message
-            .replace(Regex("(Bearer\\s+)[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "$1***")
-            .replace(Regex("(/u/)[A-Za-z0-9._-]+"), "$1***")
-            .replace(Regex("([?&](?:token|key|auth|secret|password)=)[^&\\s]+", RegexOption.IGNORE_CASE), "$1***")
+            .replace(bearerRegex, "$1***")
+            .replace(sapisidHashRegex, "$1***")
+            .replace(authTokenRegex, "$1***")
+            .replace(userPathRegex, "$1***")
+            .replace(querySecretRegex, "$1***")
+            .replace(namedCookieRegex, "$1***")
+            .replace(cookieHeaderRegex) { match ->
+                val prefix = match.groupValues[1]
+                val body = match.groupValues[2].replace(cookiePairRegex, "$1***")
+                prefix + body
+            }
 }
 
 /**

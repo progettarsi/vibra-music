@@ -87,7 +87,16 @@ class VibraRevealOnEnterTest {
         assertFalse("VibraRevealOnEnter must never allocate RenderEffect", code.contains("renderEffect"))
         assertFalse("VibraRevealOnEnter must never call .blur()", code.contains(".blur("))
         assertFalse("VibraRevealOnEnter must never use CompositingStrategy.Offscreen", code.contains("CompositingStrategy.Offscreen"))
-        assertTrue("VibraRevealOnEnter must respect rememberReducedMotion()", code.contains("rememberReducedMotion()"))
+        assertFalse("VibraRevealOnEnter must use ModifierNodeElement instead of deprecated composed {}", code.contains("composed {"))
+        assertTrue("VibraRevealOnEnter must be implemented as a ModifierNodeElement", code.contains("ModifierNodeElement<"))
+        assertTrue(
+            "VibraRevealOnEnter must respect LocalReducedMotion and LocalAnimationsDisabled",
+            code.contains("LocalReducedMotion") && code.contains("LocalAnimationsDisabled"),
+        )
+        assertTrue(
+            "VibraRevealOnEnter must short-circuit settled items directly via place(0, 0) and animate active items via placeWithLayer",
+            code.contains("placeable.place(0, 0)") && code.contains("placeWithLayer("),
+        )
         assertTrue("VibraRevealOnEnter must use VibraMotion.revealOnEnterSpec", code.contains("VibraMotion.revealOnEnterSpec("))
     }
 }

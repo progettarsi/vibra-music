@@ -884,12 +884,13 @@ fun Modifier.vibraFrozenSnapshot(frozen: Boolean): Modifier =
         }
     }
 
-/** Clears cached native blur RenderEffects and pre-baked Home caches on memory trim. */
+/** Clears cached native blur RenderEffects, smooth-corner outlines, and pre-baked Home caches on memory trim. */
 fun trimSharedBlurCaches() {
     VibraNativeBlurCache.clear()
     trimHomeHeaderGridCache()
     app.vibra.ui.home.trimHomeWideBleedCache()
     app.vibra.ui.home.trimHomeAmbientOrbsCache()
+    app.vibra.ui.theme.SmoothCornerOutlineCache.clear()
 }
 
 /** Discards all live shared blur and edge RenderNodes immediately (e.g. Activity.onStop). */

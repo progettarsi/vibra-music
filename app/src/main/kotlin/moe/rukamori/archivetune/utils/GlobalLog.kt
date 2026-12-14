@@ -7,11 +7,15 @@
 
 package moe.rukamori.archivetune.utils
 
+import app.vibra.modules.security.SecretGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import moe.rukamori.archivetune.BuildConfig
 import timber.log.Timber
-import java.text.SimpleDateFormat
-import java.util.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 data class LogEntry(
     val time: Long,
@@ -25,7 +29,7 @@ object GlobalLog {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs = _logs.asStateFlow()
 
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+    private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 
     fun append(
         level: Int,
@@ -33,8 +37,7 @@ object GlobalLog {
         message: String,
     ) {
         val entry = LogEntry(System.currentTimeMillis(), level, tag, message)
-        val new = (_logs.value + entry).takeLast(MAX_ENTRIES)
-        _logs.value = new
+        _logs.update { (it + entry).takeLast(MAX_ENTRIES) }
     }
 
     fun clear() {
@@ -42,7 +45,7 @@ object GlobalLog {
     }
 
     fun format(entry: LogEntry): String {
-        val ts = timeFormat.format(Date(entry.time))
+        val ts = timeFormatter.format(Instant.ofEpochMilli(entry.time).atZone(ZoneId.systemDefault()))
         val lvl =
             when (entry.level) {
                 android.util.Log.VERBOSE -> "V"
@@ -58,16 +61,24 @@ object GlobalLog {
 }
 
 /** Timber Tree that forwards logs to GlobalLog */
-class GlobalLogTree : Timber.DebugTree() {
+class GlobalLogTree(
+    private val allowVerboseAndDebug: Boolean = BuildConfig.DEBUG,
+) : Timber.DebugTree() {
+    override fun isLoggable(
+        tag: String?,
+        priority: Int,
+    ): Boolean = allowVerboseAndDebug || priority > android.util.Log.DEBUG
+
     override fun log(
         priority: Int,
         tag: String?,
         message: String,
         t: Throwable?,
     ) {
+        if (!allowVerboseAndDebug && priority <= android.util.Log.DEBUG) return
         try {
             val final = if (t != null) "$message\n$t" else message
-            GlobalLog.append(priority, tag, final)
+            GlobalLog.append(priority, tag, SecretGuard.redact(final))
         } catch (_: Exception) {
             // swallow
         }

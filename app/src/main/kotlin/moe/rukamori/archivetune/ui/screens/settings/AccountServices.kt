@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -84,6 +85,7 @@ import moe.rukamori.archivetune.ui.component.SwitchPreference
 import moe.rukamori.archivetune.ui.component.TextFieldDialog
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.utils.resetAuthWebViewSession
+import timber.log.Timber
 
 private val SpotifyAccountIconSize = 44.dp
 private const val SpotifyLoginUserAgent =
@@ -449,6 +451,22 @@ fun SpotifyLoginSheet(
                                     ) {
                                         captureCookies(url)
                                     }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView,
+                                        detail: RenderProcessGoneDetail,
+                                    ): Boolean {
+                                        Timber.w(
+                                            "SpotifyLoginSheet: main WebView render process gone (didCrash=%s)",
+                                            detail.didCrash(),
+                                        )
+                                        if (webView === view) webView = null
+                                        if (mainWebView === view) mainWebView = null
+                                        runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                                        runCatching { view.destroy() }
+                                        onDismiss()
+                                        return true
+                                    }
                                 }
                             webChromeClient =
                                 SpotifyLoginWebChromeClient(
@@ -481,10 +499,10 @@ fun SpotifyLoginSheet(
 }
 
 private fun WebView.destroySpotifyLoginWebView() {
-    stopLoading()
-    loadUrl("about:blank")
-    (parent as? ViewGroup)?.removeView(this)
-    destroy()
+    runCatching { stopLoading() }
+    runCatching { loadUrl("about:blank") }
+    runCatching { (parent as? ViewGroup)?.removeView(this) }
+    runCatching { destroy() }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -506,7 +524,7 @@ private class SpotifyLoginWebChromeClient(
     private val container: FrameLayout,
     private val parentWebView: WebView,
     private val captureCookies: (String?) -> Boolean,
-    private val onActiveWebViewChanged: (WebView) -> Unit,
+    private val onActiveWebViewChanged: (WebView?) -> Unit,
 ) : WebChromeClient() {
     override fun onCreateWindow(
         view: WebView,
@@ -559,6 +577,20 @@ private class SpotifyLoginWebChromeClient(
                         ) {
                             captureCookies(url)
                         }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail,
+                        ): Boolean {
+                            Timber.w(
+                                "SpotifyLoginSheet: popup WebView render process gone (didCrash=%s)",
+                                detail.didCrash(),
+                            )
+                            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                            runCatching { view.destroy() }
+                            onActiveWebViewChanged(parentWebView.takeIf { it.parent != null })
+                            return true
+                        }
                     }
             }
 
@@ -580,7 +612,7 @@ private class SpotifyLoginWebChromeClient(
 
     override fun onCloseWindow(window: WebView) {
         window.destroySpotifyLoginWebView()
-        onActiveWebViewChanged(parentWebView)
+        onActiveWebViewChanged(parentWebView.takeIf { it.parent != null })
     }
 
     private fun closePopupWebViews() {
@@ -590,7 +622,7 @@ private class SpotifyLoginWebChromeClient(
                 child.destroySpotifyLoginWebView()
             }
         }
-        onActiveWebViewChanged(parentWebView)
+        onActiveWebViewChanged(parentWebView.takeIf { it.parent != null })
     }
 }
 

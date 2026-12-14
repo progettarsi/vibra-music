@@ -31,28 +31,53 @@ private val ReusableMorphMatrix =
         override fun initialValue(): Matrix = Matrix()
     }
 
+private fun floatBits(value: Float): Int = if (value == 0f) 0 else value.toBits()
+
 /**
- * A [Shape] that is a snapshot of a [Morph] between two polygons at [progressProvider], rotated by
- * [rotationDegrees] around its centre. Bounds are cached once per [Morph] and the transform matrix
- * is reused per thread to avoid per-frame allocations.
+ * A [Shape] that is a snapshot of a [Morph] between two polygons at either a fixed progress or
+ * dynamic [progressProvider], rotated by [rotationDegrees] around its centre. Bounds are cached
+ * once per [Morph] and the transform matrix is reused per thread to avoid per-frame allocations.
+ *
+ * Fixed-progress instances implement value-based [equals]/[hashCode] so Compose's `OutlineResolver`
+ * skips redundant `Path` creation and CPU `SWPathRenderer` uploads when endpoints stay constant.
+ * Lambda-backed instances use reference equality (`this === other`) so callers like
+ * `shapeTracingLoader` can read live progress without caching stale values.
  */
-class LiquidMorphShape(
+class LiquidMorphShape private constructor(
     private val morph: Morph,
-    private val progressProvider: () -> Float,
-    private val rotationDegrees: Float = 0f,
+    private val fixedProgress: Float?,
+    private val progressProvider: (() -> Float)?,
+    private val rotationDegrees: Float,
 ) : Shape {
+    constructor(
+        morph: Morph,
+        progressProvider: () -> Float,
+        rotationDegrees: Float = 0f,
+    ) : this(
+        morph = morph,
+        fixedProgress = null,
+        progressProvider = progressProvider,
+        rotationDegrees = rotationDegrees,
+    )
+
     constructor(
         morph: Morph,
         progress: Float,
         rotationDegrees: Float = 0f,
-    ) : this(morph = morph, progressProvider = { progress }, rotationDegrees = rotationDegrees)
+    ) : this(
+        morph = morph,
+        fixedProgress = progress,
+        progressProvider = null,
+        rotationDegrees = rotationDegrees,
+    )
 
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val path = morph.toPath(progressProvider()).asComposePath()
+        val currentProgress = fixedProgress ?: progressProvider!!.invoke()
+        val path = morph.toPath(currentProgress).asComposePath()
         val bounds = MorphBoundsCache.get(morph) ?: morph.calculateBounds().also { MorphBoundsCache.put(morph, it) }
         val boundsWidth = (bounds[2] - bounds[0]).coerceAtLeast(1e-3f)
         val boundsHeight = (bounds[3] - bounds[1]).coerceAtLeast(1e-3f)
@@ -68,6 +93,24 @@ class LiquidMorphShape(
             }
         path.transform(matrix)
         return Outline.Generic(path)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        val progress = fixedProgress ?: return false
+        if (other !is LiquidMorphShape) return false
+        val otherProgress = other.fixedProgress ?: return false
+        return morph == other.morph &&
+            floatBits(progress) == floatBits(otherProgress) &&
+            floatBits(rotationDegrees) == floatBits(other.rotationDegrees)
+    }
+
+    override fun hashCode(): Int {
+        val progress = fixedProgress ?: return super.hashCode()
+        var result = morph.hashCode()
+        result = 31 * result + floatBits(progress)
+        result = 31 * result + floatBits(rotationDegrees)
+        return result
     }
 }
 

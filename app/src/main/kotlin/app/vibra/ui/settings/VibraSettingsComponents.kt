@@ -45,9 +45,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.foundation.shape.CornerBasedShape
-import app.vibra.ui.theme.SmoothCornerShape
 import app.vibra.ui.theme.VibraShapes
-import app.vibra.ui.theme.concentricRadius
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -153,7 +151,7 @@ object VibraSettingsTokens {
         @Composable
         @ReadOnlyComposable
         get() = VibraShapes.Large
-    val InnerButtonShape: CornerBasedShape = SmoothCornerShape(concentricRadius(VibraDimens.GlassRadius, 9.dp, min = 13.dp))
+    val InnerButtonShape: CornerBasedShape = VibraShapes.concentricNative(VibraDimens.GlassRadius, 9.dp, min = 13.dp)
     val RowMinHeight = 56.dp
     val RowPaddingStart = 16.dp
     val RowPaddingEnd = 14.dp
@@ -246,7 +244,7 @@ fun VibraSettingsScaffold(
 ) {
     val colors = VibraTheme.colors
     val hazeState = rememberScreenHazeSource()
-    val topBlur = rememberVibraSharedBlurLayer("SettingsTop", region = VibraBlurRegion.TopStrip(200.dp))
+    val topBlur = rememberVibraSharedBlurLayer("SettingsTop", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomInset =
         LocalPlayerAwareWindowInsets.current
@@ -355,7 +353,7 @@ fun VibraSettingsScrollScaffold(
 ) {
     val colors = VibraTheme.colors
     val hazeState = rememberScreenHazeSource()
-    val topBlur = rememberVibraSharedBlurLayer("SettingsScrollTop", region = VibraBlurRegion.TopStrip(200.dp))
+    val topBlur = rememberVibraSharedBlurLayer("SettingsScrollTop", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
     val scrollState = rememberScrollState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomInset =

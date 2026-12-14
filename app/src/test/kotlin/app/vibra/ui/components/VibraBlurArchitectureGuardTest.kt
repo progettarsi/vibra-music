@@ -537,22 +537,47 @@ class VibraBlurArchitectureGuardTest {
     }
 
     @Test
-    fun `hybrid shape system keeps small high-frequency thumbnails native and medium-large surfaces on cached SmoothCornerShape`() {
+    fun `hybrid 1B shape system keeps all scrolling cards and backdrops native and fixed hero surfaces on cached SmoothCornerShape`() {
         val roundingFile = File(vibraUiDir(), "theme/VibraRounding.kt")
         assertTrue("Expected file missing: theme/VibraRounding.kt", roundingFile.isFile)
         val roundingCode = stripComments(roundingFile.readText())
         assertTrue(
-            "Small high-frequency scrolling thumbnails & tiles must stay on native hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp).",
-            roundingCode.contains("val glassTileShape: CornerBasedShape = RoundedCornerShape(") &&
+            "All scrolling card, row, tile, and thumbnail tokens in VibraRounding.kt must use native hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp).",
+            roundingCode.contains("val glassCardShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("val glassRowShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("val glassTileShape: CornerBasedShape = RoundedCornerShape(") &&
                 roundingCode.contains("val glassThumbShape: CornerBasedShape = RoundedCornerShape(") &&
-                roundingCode.contains("val homeSmallCardShape: CornerBasedShape = RoundedCornerShape("),
+                roundingCode.contains("val homeSmallCardShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("internal val cardShape: CornerBasedShape = RoundedCornerShape(") &&
+                roundingCode.contains("internal val innerArtworkShape: CornerBasedShape = RoundedCornerShape("),
         )
         assertTrue(
-            "Medium-large surfaces (glassCardShape, albumCoverShape, sheetShape, menuShape) must use cached SmoothCornerShape.",
-            roundingCode.contains("val glassCardShape: CornerBasedShape = SmoothCornerShape(") &&
-                roundingCode.contains("internal val albumCoverShape: CornerBasedShape = SmoothCornerShape(") &&
+            "Fixed/hero surfaces (albumCoverShape, sheetShape, menuShape, dialogShape) must stay on cached SmoothCornerShape.",
+            roundingCode.contains("internal val albumCoverShape: CornerBasedShape = SmoothCornerShape(") &&
                 roundingCode.contains("internal val sheetShape: CornerBasedShape = SmoothCornerShape(") &&
-                roundingCode.contains("internal val menuShape: CornerBasedShape = SmoothCornerShape("),
+                roundingCode.contains("internal val menuShape: CornerBasedShape = SmoothCornerShape(") &&
+                roundingCode.contains("internal val dialogShape: CornerBasedShape = SmoothCornerShape("),
+        )
+
+        val glassFile = File(vibraUiDir(), "components/VibraGlass.kt")
+        assertTrue("Expected file missing: components/VibraGlass.kt", glassFile.isFile)
+        val glassCode = stripComments(glassFile.readText())
+        val backdropStart = glassCode.indexOf("fun VibraVirtualizedGlassGroupBackdrop(")
+        val policyStart = glassCode.indexOf("object VibraBlurPolicy")
+        assertTrue("Expected VibraVirtualizedGlassGroupBackdrop in VibraGlass.kt", backdropStart >= 0 && policyStart > backdropStart)
+        val backdropBody = glassCode.substring(backdropStart, policyStart)
+        assertTrue(
+            "VibraVirtualizedGlassGroupBackdrop must use hardware RoundedCornerShape (never SmoothCornerShape in scrolling LazyColumn).",
+            backdropBody.contains("RoundedCornerShape(") && !backdropBody.contains("SmoothCornerShape("),
+        )
+
+        val itemShapeStart = glassCode.indexOf("fun vibraGroupedItemShape(")
+        val groupedStart = glassCode.indexOf("fun Modifier.vibraGroupedGlassItem(")
+        assertTrue("Expected vibraGroupedItemShape in VibraGlass.kt", itemShapeStart >= 0 && groupedStart > itemShapeStart)
+        val itemShapeBody = glassCode.substring(itemShapeStart, groupedStart)
+        assertTrue(
+            "vibraGroupedItemShape must use hardware RoundedCornerShape (never SmoothCornerShape in scrolling LazyColumn).",
+            itemShapeBody.contains("RoundedCornerShape(") && !itemShapeBody.contains("SmoothCornerShape("),
         )
 
         val smoothFile = File(vibraUiDir(), "theme/SmoothCornerShape.kt")
@@ -565,10 +590,17 @@ class VibraBlurArchitectureGuardTest {
                 smoothCode.contains("Outline.Rounded(") &&
                 smoothCode.contains("Outline.Rectangle("),
         )
+
+        val sharedBlurFile = File(vibraUiDir(), "components/VibraSharedBlur.kt")
+        val sharedBlurCode = stripComments(sharedBlurFile.readText())
+        assertTrue(
+            "trimSharedBlurCaches() must clear SmoothCornerOutlineCache on memory trim.",
+            sharedBlurCode.contains("SmoothCornerOutlineCache.clear()"),
+        )
     }
 
     @Test
-    fun `VibraShapes and LocalVibraShapes are wired into theme and shared card components avoid raw hardcoded RoundedCornerShape`() {
+    fun `VibraShapes and LocalVibraShapes are wired into theme and centralized scrolling components use semantic tokens`() {
         val shapesFile = File(vibraUiDir(), "theme/VibraShapes.kt")
         assertTrue("Expected file missing: theme/VibraShapes.kt", shapesFile.isFile)
         val shapesCode = stripComments(shapesFile.readText())
@@ -611,13 +643,111 @@ class VibraBlurArchitectureGuardTest {
             val file = File(vibraUiDir(), rel)
             assertTrue("Expected file missing: $rel", file.isFile)
             val code = stripComments(file.readText())
-            if (code.contains("RoundedCornerShape(")) {
+            if (code.contains("RoundedCornerShape(") || code.contains("SmoothCornerShape(")) {
                 violations += rel
             }
         }
         assertTrue(
-            "Raw hardcoded RoundedCornerShape(...) found in centralized Vibra components $violations. Use VibraShapes semantic tokens instead.",
+            "Raw hardcoded RoundedCornerShape(...) or SmoothCornerShape(...) found in centralized scrolling Vibra components $violations. Use VibraShapes / LocalVibraRadii semantic tokens instead.",
             violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `LocalVibraBlurStack uses dynamic compositionLocalOf and LocalChromeBlurEnabled is decoupled from rememberVibraRenderMode`() {
+        val glassFile = File(vibraUiDir(), "components/VibraGlass.kt")
+        val glassCode = stripComments(glassFile.readText())
+        assertTrue(
+            "LocalVibraBlurStack must use compositionLocalOf (not staticCompositionLocalOf) so dynamic edge-blur updates only recompose readers.",
+            glassCode.contains("val LocalVibraBlurStack = compositionLocalOf"),
+        )
+
+        val renderModeStart = glassCode.indexOf("fun rememberVibraRenderMode():")
+        val blurTierStart = glassCode.indexOf("fun rememberVibraBlurTier():")
+        assertTrue("Expected rememberVibraRenderMode in VibraGlass.kt", renderModeStart >= 0 && blurTierStart > renderModeStart)
+        val renderModeBody = glassCode.substring(renderModeStart, blurTierStart)
+        assertTrue(
+            "rememberVibraRenderMode() must reflect device capability / power-save / reducedMotion only and never read LocalChromeBlurEnabled.",
+            !renderModeBody.contains("LocalChromeBlurEnabled"),
+        )
+
+        val glassSurfaceStart = glassCode.indexOf("fun Modifier.vibraGlassSurface(")
+        val glassCardStart = glassCode.indexOf("fun Modifier.vibraGlassCard(")
+        assertTrue("Expected vibraGlassSurface in VibraGlass.kt", glassSurfaceStart >= 0 && glassCardStart > glassSurfaceStart)
+        assertTrue(
+            "vibraGlassSurface must explicitly gate live chrome blur on LocalChromeBlurEnabled.current.",
+            glassCode.substring(glassSurfaceStart, glassCardStart).contains("LocalChromeBlurEnabled.current"),
+        )
+
+        val edgeFadeStart = glassCode.indexOf("fun VibraEdgeFade(")
+        val edgePosStart = glassCode.indexOf("enum class EdgePosition")
+        assertTrue("Expected VibraEdgeFade in VibraGlass.kt", edgeFadeStart >= 0 && edgePosStart > edgeFadeStart)
+        assertTrue(
+            "VibraEdgeFade must explicitly gate live chrome blur on LocalChromeBlurEnabled.current.",
+            glassCode.substring(edgeFadeStart, edgePosStart).contains("LocalChromeBlurEnabled.current"),
+        )
+
+        val modalHostCode = stripComments(File(vibraUiDir(), "components/VibraModalHost.kt").readText())
+        assertTrue(
+            "VibraModalHost must explicitly gate live overlay scrim blur on LocalChromeBlurEnabled.current.",
+            modalHostCode.contains("LocalChromeBlurEnabled.current"),
+        )
+
+        val searchLayerCode = stripComments(File(vibraUiDir(), "search/VibraSearchLayer.kt").readText())
+        assertTrue(
+            "SearchTopEdgeBlur in VibraSearchLayer must explicitly gate live edge blur on LocalChromeBlurEnabled.current.",
+            searchLayerCode.contains("LocalChromeBlurEnabled.current"),
+        )
+    }
+
+    @Test
+    fun `scrolling chrome VibraSharedBlurLayer hosts throttle captures to 32ms`() {
+        val requiredThrottledUiLayers =
+            listOf(
+                "library/VibraLibrary.kt" to "LibraryChrome",
+                "detail/VibraArtistDetail.kt" to "ArtistChrome",
+                "detail/VibraArtistSubScreenScaffold.kt" to "ArtistSubChrome",
+                "detail/VibraArtistSubScreenScaffold.kt" to "ArtistGridChrome",
+                "detail/VibraMediaDetailScaffold.kt" to "MediaDetailChrome",
+                "profile/VibraProfileScreen.kt" to "ProfileChrome",
+                "profile/VibraProfileScreen.kt" to "ProfileBottomChips",
+                "profile/VibraStatsScreen.kt" to "StatsChrome",
+                "mood/VibraMoodScreen.kt" to "MoodChrome",
+                "settings/VibraSettingsComponents.kt" to "SettingsTop",
+                "settings/VibraSettingsComponents.kt" to "SettingsScrollTop",
+                "home/VibraHomeTabletLegacy.kt" to "HomeChrome",
+                "search/VibraSearchLayer.kt" to "SearchFeed",
+            )
+        val missing = mutableListOf<String>()
+        for ((rel, label) in requiredThrottledUiLayers) {
+            val file = File(vibraUiDir(), rel)
+            assertTrue("Expected file missing: $rel", file.isFile)
+            val code = stripComments(file.readText())
+            val regex =
+                Regex(
+                    """rememberVibraSharedBlurLayer\((?:[^()]|\([^()]*\))*"$label"(?:[^()]|\([^()]*\))*minCaptureIntervalMs\s*=\s*32L""",
+                )
+            if (!regex.containsMatchIn(code)) {
+                missing += "$rel ($label)"
+            }
+        }
+        val lyricsCandidates =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/ui/component/LyricsEnhanced.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/ui/component/LyricsEnhanced.kt"),
+            )
+        val lyricsFile = lyricsCandidates.firstOrNull { it.isFile } ?: error("Could not locate LyricsEnhanced.kt")
+        val lyricsCode = stripComments(lyricsFile.readText())
+        val lyricsRegex =
+            Regex(
+                """rememberVibraSharedBlurLayer\((?:[^()]|\([^()]*\))*"PlayerLyrics"(?:[^()]|\([^()]*\))*minCaptureIntervalMs\s*=\s*32L""",
+            )
+        if (!lyricsRegex.containsMatchIn(lyricsCode)) {
+            missing += "LyricsEnhanced.kt (PlayerLyrics)"
+        }
+        assertTrue(
+            "Scrolling shared blur layers missing minCaptureIntervalMs = 32L throttle: $missing.",
+            missing.isEmpty(),
         )
     }
 

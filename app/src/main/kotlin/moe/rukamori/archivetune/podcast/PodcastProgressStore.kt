@@ -13,13 +13,16 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -238,6 +241,7 @@ class PodcastProgressStore internal constructor(
     )
 
     private val writeMutex = Mutex()
+    private val persistTrigger = Channel<Unit>(Channel.CONFLATED)
     private val _progressByEpisode = MutableStateFlow<Map<String, PodcastEpisodeProgress>>(emptyMap())
     val progressByEpisode: StateFlow<Map<String, PodcastEpisodeProgress>> = _progressByEpisode.asStateFlow()
 
@@ -248,11 +252,30 @@ class PodcastProgressStore internal constructor(
         ioScope.launch {
             ensureLoaded()
         }
+        ioScope.launch {
+            for (ignored in persistTrigger) {
+                flush()
+            }
+        }
     }
 
     suspend fun ensureLoaded() {
         if (loadedFromDisk) return
-        val disk = runCatching { persistence.load() }.getOrDefault(emptyMap())
+        writeMutex.withLock {
+            ensureLoadedLocked()
+        }
+    }
+
+    private suspend fun ensureLoadedLocked() {
+        if (loadedFromDisk) return
+        val disk =
+            try {
+                persistence.load()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptyMap()
+            }
         _progressByEpisode.update { current ->
             if (current.isEmpty()) {
                 PodcastProgressPolicy.prune(disk)
@@ -272,7 +295,7 @@ class PodcastProgressStore internal constructor(
     }
 
     fun observeEpisode(episodeId: String): Flow<PodcastEpisodeProgress?> =
-        progressByEpisode.map { it[episodeId] }
+        progressByEpisode.map { it[episodeId] }.distinctUntilChanged()
 
     fun getProgress(episodeId: String): PodcastEpisodeProgress? =
         _progressByEpisode.value[episodeId]
@@ -344,11 +367,18 @@ class PodcastProgressStore internal constructor(
 
     suspend fun flush() {
         writeMutex.withLock {
-            runCatching { persistence.save(_progressByEpisode.value) }
+            ensureLoadedLocked()
+            try {
+                persistence.save(_progressByEpisode.value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Best-effort persistence; next update or explicit flush will retry.
+            }
         }
     }
 
     private fun schedulePersist() {
-        ioScope.launch { flush() }
+        persistTrigger.trySend(Unit)
     }
 }

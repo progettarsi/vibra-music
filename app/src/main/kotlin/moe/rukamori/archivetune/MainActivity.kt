@@ -86,10 +86,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -173,6 +175,8 @@ import moe.rukamori.archivetune.ui.screens.buildLoginRoute
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import app.vibra.ui.motion.LocalAmbientMotion
+import app.vibra.ui.motion.LocalReducedMotion
+import app.vibra.ui.motion.VibraNavTransitions
 import moe.rukamori.archivetune.spotify.SpotifyOnboardingLogin
 import app.vibra.ui.onboarding.VibraOnboarding
 import app.vibra.ui.onboarding.VibraOnboardingViewModel
@@ -577,6 +581,14 @@ class MainActivity : ComponentActivity() {
                     }
                 val blurTier = renderMode.toLegacyBlurTier()
                 val realBlurHardwareAllowed = renderMode == VibraRenderMode.FULL
+                val animatorDurationScale =
+                    brandLoaderScope.coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+                val rootReducedMotion =
+                    VibraNavTransitions.isReducedMotion(
+                        animationsDisabled = disableAnimations,
+                        powerSaveMax = powerSaveLevel == PowerSaveLevel.MAX,
+                        animatorDurationScale = animatorDurationScale,
+                    )
 
                 // Observe Home readiness off-composition (0 root recompositions) to gate VibraBrandLoader
                 // strictly on real loading without ever delaying instant cache starts.
@@ -597,6 +609,7 @@ class MainActivity : ComponentActivity() {
                         app.vibra.ui.haptics.LocalVibraHapticsEnabled provides enableHapticFeedback,
                         LocalHapticFeedback provides customHaptic,
                         LocalAnimationsDisabled provides disableAnimations,
+                        LocalReducedMotion provides rootReducedMotion,
                         LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),
                     ) {
                         val onboardingReducedMotion = app.vibra.ui.motion.rememberReducedMotion()
@@ -748,7 +761,14 @@ class MainActivity : ComponentActivity() {
 
                 val appHazeState = rememberHazeState()
                 val modalHostState = rememberVibraModalHostState()
-                val modalBackdropBlur = rememberVibraSharedBlurLayer("ModalRoot")
+                val modalBackdropBlur = rememberVibraSharedBlurLayer("ModalRoot", minCaptureIntervalMs = 32L)
+                LaunchedEffect(modalBackdropBlur, modalHostState, brandLoaderController) {
+                    snapshotFlow {
+                        modalHostState.isActiveOrAnimating || brandLoaderController.needsBackdropBlur
+                    }.distinctUntilChanged().collect { active ->
+                        if (!active) modalBackdropBlur.discard()
+                    }
+                }
                 val queueFlight = remember { QueueFlightController() }
                 val likedSongIdsState =
                     remember(database, isDatabaseClosed) {
@@ -781,6 +801,7 @@ class MainActivity : ComponentActivity() {
                     app.vibra.ui.haptics.LocalVibraHapticsEnabled provides enableHapticFeedback,
                     LocalHapticFeedback provides customHaptic,
                     LocalAnimationsDisabled provides disableAnimations,
+                    LocalReducedMotion provides rootReducedMotion,
                     LocalAmbientMotion provides (powerSaveLevel == PowerSaveLevel.OFF),
                     LocalDatabase provides database,
                     LocalContentColor provides if (pureBlack) Color.White else contentColorFor(MaterialTheme.colorScheme.surface),

@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
@@ -210,7 +211,7 @@ internal fun HomeCoverTile(
             )
         VibraArtwork(
             url = resolvedArtworkUrl,
-            shape = shape,
+            shape = RectangleShape,
             contentDescription = card.title.takeIf { it.isNotBlank() },
             sizePx = artworkSizePx,
             fallbackIcon = card.kind.defaultFallbackIcon,
@@ -422,5 +423,5 @@ internal fun HomeBlockSpacing.toBottomPaddingDp(): Dp =
         HomeBlockSpacing.NONE -> 0.dp
     }
 
-/** Shared hybrid tile shape factory helper (smooth >= 14 dp, native hardware < 14 dp). */
+/** Shared Hybrid 1B hardware-analytic rounded tile shape helper (`Outline.Rounded` -> GPU `CircularRRectOp`). */
 internal fun homeRoundedShape(radius: Dp): Shape = VibraShapes.adaptive(radius)

@@ -415,7 +415,7 @@ fun LyricsEnhanced(
         onDispose { latestOnTopEdgeChange(0f) }
     }
 
-    val lyricsSharedBlur = rememberVibraSharedBlurLayer("PlayerLyrics")
+    val lyricsSharedBlur = rememberVibraSharedBlurLayer("PlayerLyrics", minCaptureIntervalMs = 32L)
     val blurStack = LocalVibraBlurStack.current
     val overlayEdgeAlpha = { ((openProgress() - 0.14f) / 0.50f).coerceIn(0f, 1f) }
     val onEdgeFractionsUpdate: (Float, Float) -> Unit =

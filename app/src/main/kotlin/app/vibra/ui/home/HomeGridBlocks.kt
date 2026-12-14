@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import app.vibra.ui.theme.SmoothCornerShape
 import app.vibra.ui.theme.VibraShapes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
@@ -158,7 +157,7 @@ internal fun HomeBentoOnePlusTwo(
 ) {
     val radii = LocalVibraRadii.current
     val gap = VibraDimens.HomeIntraSectionGap
-    val leadShape = remember(radii) { SmoothCornerShape((radii.homeSmallCard + 2.dp).coerceAtMost(radii.glassCard)) }
+    val leadShape = remember(radii) { VibraShapes.adaptive((radii.homeSmallCard + 2.dp).coerceAtMost(radii.glassCard)) }
     val secondaryShape = VibraShapes.HomeSmallCard
 
     HomeBlockSectionWrapper(

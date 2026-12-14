@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -158,7 +159,7 @@ private fun HomeTrackRow(
         ) {
             VibraArtwork(
                 url = track.artworkUrl,
-                shape = thumbShape,
+                shape = RectangleShape,
                 contentDescription = track.title,
                 sizePx = SmallArtworkPx,
                 fallbackIcon = R.drawable.music_note,

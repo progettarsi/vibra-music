@@ -438,7 +438,7 @@ fun VibraLibraryScreen(
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("LibraryBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("LibraryChrome")
+    val screenChromeBlur = rememberVibraSharedBlurLayer("LibraryChrome", minCaptureIntervalMs = 32L)
     val morphDistance = 142.dp
     val isLoading = !data.isLoaded && data.isEmpty
     val headerState =

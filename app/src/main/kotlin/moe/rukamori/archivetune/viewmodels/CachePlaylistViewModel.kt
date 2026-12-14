@@ -15,9 +15,10 @@ import androidx.media3.datasource.cache.ContentMetadata
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.constants.HideVideoKey
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -40,12 +41,9 @@ class CachePlaylistViewModel
         @PlayerCache private val playerCache: Cache,
         @DownloadCache private val downloadCache: Cache,
     ) : ViewModel() {
-        private val _cachedSongs = MutableStateFlow<List<Song>>(emptyList())
-        val cachedSongs: StateFlow<List<Song>> = _cachedSongs
-
-        init {
-            viewModelScope.launch(Dispatchers.IO) {
-                while (true) {
+        val cachedSongs: StateFlow<List<Song>> =
+            flow {
+                while (currentCoroutineContext().isActive) {
                     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                     val hideVideo = context.dataStore.get(HideVideoKey, false)
                     val pureCacheIds = playerCache.keys.toSet().subtract(downloadCache.keys.toSet())
@@ -65,17 +63,22 @@ class CachePlaylistViewModel
                         }
                     }
 
-                    _cachedSongs.value =
+                    emit(
                         completeSongs
                             .map { if (it.song.dateDownload == null) it.copy(song = it.song.copy(dateDownload = cachedAt)) else it }
                             .sortedByDescending { it.song.dateDownload }
                             .filterExplicit(hideExplicit)
-                            .filterVideo(hideVideo)
+                            .filterVideo(hideVideo),
+                    )
 
-                    delay(1000)
+                    delay(POLL_INTERVAL_MS)
                 }
-            }
-        }
+            }.flowOn(Dispatchers.IO)
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                    initialValue = emptyList(),
+                )
 
         fun removeSongFromCache(songId: String) {
             playerCache.removeResource(songId)
@@ -93,5 +96,7 @@ class CachePlaylistViewModel
 
         private companion object {
             const val SONG_QUERY_BATCH_SIZE = 500
+            const val POLL_INTERVAL_MS = 1_000L
+            const val STOP_TIMEOUT_MS = 5_000L
         }
     }

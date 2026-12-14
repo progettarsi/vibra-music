@@ -468,7 +468,7 @@ internal fun VibraHomeTabletLegacy(
         //                     -> Morphing TopBar, EdgeFade & Play pill sample 1 downscaled texture
         val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
         val backdropBlur = rememberVibraSharedBlurLayer("HomeBackdrop")
-        val screenChromeBlur = rememberVibraSharedBlurLayer("HomeChrome", region = VibraBlurRegion.TopStrip(200.dp))
+        val screenChromeBlur = rememberVibraSharedBlurLayer("HomeChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
         val showBehindHeroSubtitle by remember(headerState) {
             derivedStateOf { headerState.progress < 0.42f }
         }

@@ -269,7 +269,7 @@ fun VibraMediaDetailScaffold(
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("MediaDetailBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("MediaDetailChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("MediaDetailChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
 
     BoxWithConstraints(
         modifier =

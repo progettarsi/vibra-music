@@ -116,6 +116,7 @@ class DownloadUtil
         private val downloadExecutor = Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS)
         private val artworkJobs = mutableMapOf<String, Job>()
         private val downloadPreloadLock = Any()
+        private val progressPollerLock = Any()
         private val playbackCacheReuseIds = ConcurrentHashMap.newKeySet<String>()
         private val recoveryPlans = ConcurrentHashMap<String, app.vibra.playback.DownloadRecoveryPlan>()
         private val persistedMetadata = ConcurrentHashMap<String, DownloadMetadataSignature>()
@@ -139,6 +140,7 @@ class DownloadUtil
 
         private var downloadPreloadTargetId: String? = null
         private var downloadPreloadJob: Job? = null
+        private var progressPollerJob: Job? = null
 
         private val mediaOkHttpClient: OkHttpClient by lazy {
             OkHttpClient
@@ -321,6 +323,7 @@ class DownloadUtil
                     object : DownloadManager.Listener {
                         override fun onInitialized(downloadManager: DownloadManager) {
                             refreshActiveDownloadSnapshots()
+                            ensureActiveProgressPoller()
                             updateNextDownloadPreload(downloadManager)
                         }
 
@@ -331,6 +334,7 @@ class DownloadUtil
                         ) {
                             val snapshot = download.toProgressSnapshot()
                             val previous = liveDownloads.put(download.request.id, snapshot)
+                            ensureActiveProgressPoller()
                             val wasBulkQuiet = previous == null && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
                             val immediate =
                                 !wasBulkQuiet &&
@@ -367,6 +371,7 @@ class DownloadUtil
                             download: Download,
                         ) {
                             liveDownloads.remove(download.request.id)
+                            ensureActiveProgressPoller()
                             pendingMetadataWrites.remove(download.request.id)
                             scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
                             recoveryPlans.remove(download.request.id)
@@ -419,19 +424,61 @@ class DownloadUtil
                 lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
                 downloadsSnapshotDirty = false
                 downloads.value = HashMap(liveDownloads)
+                ensureActiveProgressPoller()
                 downloadedArtworkRepository.retainForDownloads(liveDownloads.keys)
                 for (download in result.values) {
-                    if (download.state == Download.STATE_COMPLETED) {
+                    if (download.state == Download.STATE_COMPLETED &&
+                        !downloadedArtworkRepository.hasCachedUsableArtwork(download.request.id)
+                    ) {
                         scheduleDownloadedArtwork(download.request.id).join()
                     }
                 }
             }
-            downloadScope.launch {
-                while (isActive) {
-                    delay(DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS)
-                    refreshActiveDownloadSnapshots()
+        }
+
+        private fun hasActiveDownloads(): Boolean =
+            liveDownloads.values.any { download ->
+                download.state == Download.STATE_DOWNLOADING ||
+                    download.state == Download.STATE_RESTARTING
+            }
+
+        private fun ensureActiveProgressPoller() {
+            val shouldRun = hasActiveDownloads()
+            var jobToCancel: Job? = null
+            var jobToStart: Job? = null
+            synchronized(progressPollerLock) {
+                if (shouldRun) {
+                    if (progressPollerJob?.isActive != true) {
+                        val job =
+                            downloadScope.launch(start = CoroutineStart.LAZY) {
+                                try {
+                                    while (isActive && hasActiveDownloads()) {
+                                        delay(DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS)
+                                        if (!hasActiveDownloads()) break
+                                        refreshActiveDownloadSnapshots()
+                                    }
+                                } finally {
+                                    val runningJob = currentCoroutineContext()[Job]
+                                    synchronized(progressPollerLock) {
+                                        if (progressPollerJob === runningJob) {
+                                            progressPollerJob = null
+                                        }
+                                    }
+                                    if (downloadScope.isActive && hasActiveDownloads()) {
+                                        ensureActiveProgressPoller()
+                                    }
+                                }
+                            }
+                        progressPollerJob = job
+                        jobToStart = job
+                    }
+                } else {
+                    jobToCancel = progressPollerJob
+                    progressPollerJob = null
                 }
             }
+            jobToCancel?.cancel()
+            jobToStart?.start()
         }
 
         private fun scheduleDownloadsSnapshotFlush(immediate: Boolean = false) {
@@ -838,10 +885,7 @@ class DownloadUtil
                                 if (downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD) {
                                     delay(BULK_ARTWORK_PACING_MS)
                                 }
-                                val databaseThumbnailUrl =
-                                    database.withTransaction {
-                                        getSongByIdBlocking(mediaId)?.song?.thumbnailUrl
-                                    }
+                                val databaseThumbnailUrl = database.getSongById(mediaId)?.song?.thumbnailUrl
                                 downloadedArtworkRepository.cache(
                                     mediaId = mediaId,
                                     sourceUrls = knownSourceUrls + databaseThumbnailUrl,

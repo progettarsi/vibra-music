@@ -11,6 +11,7 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import moe.rukamori.archivetune.db.entities.ArtistEntity
 import moe.rukamori.archivetune.db.entities.Song
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -37,49 +38,7 @@ object ListenBrainzManager {
     private val _lastSubmitTime = MutableStateFlow<Long?>(null)
     val lastSubmitTimeFlow = _lastSubmitTime.asStateFlow()
 
-    private fun extractArtistName(artist: Any): String {
-        try {
-            val getterNames = listOf("getName", "getArtistName", "name")
-            for (methodName in getterNames) {
-                try {
-                    val method = artist.javaClass.getMethod(methodName)
-                    val result = method.invoke(artist)
-                    if (result is String && result.isNotBlank()) {
-                        return result
-                    }
-                } catch (e: Exception) {
-                }
-            }
-
-            val fieldNames = listOf("name", "artistName")
-            for (fieldName in fieldNames) {
-                try {
-                    val field = artist.javaClass.getDeclaredField(fieldName)
-                    field.isAccessible = true
-                    val result = field.get(artist)
-                    if (result is String && result.isNotBlank()) {
-                        return result
-                    }
-                } catch (e: Exception) {
-                }
-            }
-
-            val str = artist.toString()
-            val namePattern = Regex("""name\s*=\s*([^,)\]]+)""")
-            val match = namePattern.find(str)
-            if (match != null) {
-                val extractedName = match.groupValues[1].trim()
-                if (extractedName.isNotBlank()) {
-                    return extractedName
-                }
-            }
-
-            return str
-        } catch (e: Exception) {
-            Timber.tag(logTag).w(e, "extractArtistName failed, using toString()")
-            return artist.toString()
-        }
-    }
+    private fun extractArtistName(artist: ArtistEntity): String = artist.name
 
     suspend fun submitPlayingNow(
         context: Context,

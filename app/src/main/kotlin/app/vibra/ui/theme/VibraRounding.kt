@@ -53,20 +53,23 @@ data class VibraRadii(val base: Dp = 32.dp) {
     /** Compact tile corner radius for 3-column grids, quick-access & Bento sub-cards (12 dp Classic). */
     val homeSmallCard: Dp get() = (base * (12f / 32f)).coerceIn(9.dp, 15.dp)
 
-    // Hybrid Smooth / Native rounding architecture:
-    // - Medium-large surfaces (banners, Bento, Settings, Stats, Mood, Player, sheets, dialogs,
-    //   menus, glass cards & rows) use cached Apple/Figma 60% G2 SmoothCornerShape.
-    // - Small, high-frequency scrolling elements (44–48 dp track row thumbnails, compact tiles,
-    //   micro-badges) use native hardware RoundedCornerShape (Outline.Rounded -> GPU CircularRRectOp).
-    internal val cardShape: CornerBasedShape = SmoothCornerShape(card)
+    // Hybrid 1B rounding architecture (AGENTS.md §3):
+    // - Fixed / hero / modal surfaces (albumCoverShape, sheetShape, menuShape, dialogShape,
+    //   fieldShape, ExtraLarge) keep Apple/Figma 60% G2 SmoothCornerShape (cached outline LRU).
+    // - ALL scrolling cards, rows, tiles, and thumbnails in LazyColumn / LazyRow / LazyGrid
+    //   (glassCardShape, glassRowShape, glassTileShape, glassThumbShape, homeSmallCardShape,
+    //   cardShape, innerArtworkShape, rowShapes, Medium) use native hardware RoundedCornerShape
+    //   (Outline.Rounded -> GPU CircularRRectOp, zero CPU SWPathRenderer mask uploads).
+    internal val cardShape: CornerBasedShape = RoundedCornerShape(card)
+    internal val dialogShape: CornerBasedShape = SmoothCornerShape(card)
     internal val rowShapes = VibraRowShapes(row)
     internal val menuShape: CornerBasedShape = SmoothCornerShape(menu)
     internal val fieldShape: CornerBasedShape = SmoothCornerShape(field)
     internal val albumCoverShape: CornerBasedShape = SmoothCornerShape(albumCover)
-    internal val innerArtworkShape: CornerBasedShape = SmoothCornerShape(innerArtwork)
+    internal val innerArtworkShape: CornerBasedShape = RoundedCornerShape(innerArtwork)
     internal val sheetShape: CornerBasedShape = SmoothCornerShape(topStart = sheet, topEnd = sheet)
-    val glassCardShape: CornerBasedShape = SmoothCornerShape(glassCard)
-    val glassRowShape: CornerBasedShape = SmoothCornerShape(glassRow)
+    val glassCardShape: CornerBasedShape = RoundedCornerShape(glassCard)
+    val glassRowShape: CornerBasedShape = RoundedCornerShape(glassRow)
     val glassTileShape: CornerBasedShape = RoundedCornerShape(glassTile)
     val glassThumbShape: CornerBasedShape = RoundedCornerShape(glassThumb)
     val homeSmallCardShape: CornerBasedShape = RoundedCornerShape(homeSmallCard)
@@ -76,13 +79,13 @@ data class VibraRadii(val base: Dp = 32.dp) {
             extraLarge = SmoothCornerShape(extraLarge),
             sheetTop = sheetShape,
             large = glassCardShape,
-            medium = SmoothCornerShape(medium),
+            medium = RoundedCornerShape(medium),
             small = glassThumbShape,
             extraSmall = RoundedCornerShape(extraSmall),
             card = cardShape,
             innerArtwork = innerArtworkShape,
             albumCover = albumCoverShape,
-            dialog = cardShape,
+            dialog = dialogShape,
             menu = menuShape,
             field = fieldShape,
             row = rowShapes.container,
@@ -97,9 +100,6 @@ data class VibraRadii(val base: Dp = 32.dp) {
     fun concentricInner(outer: Dp, padding: Dp, minRadius: Dp = 6.dp): Dp =
         concentricRadius(outer, padding, min = minRadius)
 }
-
-/** Threshold below which corners stay on native `RoundedCornerShape` (sub-pixel smoothing). */
-internal val SmoothCornerThreshold: Dp = 14.dp
 
 /** Null means unavailable, whereas a reported zero is a valid square display. */
 fun resolveVibraRadii(mode: RoundingMode, displayRadiiPx: List<Int?>, density: Float): VibraRadii {
@@ -118,7 +118,7 @@ internal val LocalVibraRowShapes = staticCompositionLocalOf<VibraRowShapes?> { n
 
 @Immutable
 internal class VibraRowShapes(radius: Dp) {
-    val container: CornerBasedShape = SmoothCornerShape(radius)
+    val container: CornerBasedShape = RoundedCornerShape(radius)
     val thumbnail: CornerBasedShape = RoundedCornerShape((radius - 8.dp).coerceAtLeast(0.dp))
 }
 
@@ -127,16 +127,15 @@ internal class VibraRowShapes(radius: Dp) {
 fun adaptiveRadius(classic: Dp): Dp = LocalVibraRadii.current.scaled(classic)
 
 /**
- * Adaptive corner factory respecting the hybrid strategy:
- * radii >= [SmoothCornerThreshold] (14 dp) use cached [SmoothCornerShape]; smaller high-frequency
- * radii stay on native hardware [RoundedCornerShape].
+ * Hardware-analytic adaptive corner factory (Hybrid 1B: `Outline.Rounded` -> GPU `CircularRRectOp`).
+ * Keeps scrolling cards, tiles, and rows completely off CPU `SWPathRenderer`.
+ * Fixed/hero surfaces requiring G2 squircles use [VibraShapes.AlbumCover], [VibraShapes.SheetTop],
+ * [VibraShapes.Menu], [VibraShapes.Dialog], or [SmoothCornerShape] directly.
  */
 @Composable
 fun adaptiveRoundedCornerShape(size: Dp): CornerBasedShape {
     val radius = adaptiveRadius(size)
-    return remember(radius) {
-        if (radius >= SmoothCornerThreshold) SmoothCornerShape(radius) else RoundedCornerShape(radius)
-    }
+    return remember(radius) { RoundedCornerShape(radius) }
 }
 
 @Composable
@@ -148,30 +147,24 @@ fun adaptiveRoundedCornerShape(
 ): CornerBasedShape {
     val radii = LocalVibraRadii.current
     return remember(radii, topStart, topEnd, bottomEnd, bottomStart) {
-        val ts = radii.scaled(topStart)
-        val te = radii.scaled(topEnd)
-        val be = radii.scaled(bottomEnd)
-        val bs = radii.scaled(bottomStart)
-        val maxR = maxOf(ts, te, be, bs)
-        if (maxR >= SmoothCornerThreshold) {
-            SmoothCornerShape(ts, te, be, bs)
-        } else {
-            RoundedCornerShape(ts, te, be, bs)
-        }
+        RoundedCornerShape(
+            topStart = radii.scaled(topStart),
+            topEnd = radii.scaled(topEnd),
+            bottomEnd = radii.scaled(bottomEnd),
+            bottomStart = radii.scaled(bottomStart),
+        )
     }
 }
 
 /** Percentage corners are geometric stadiums/circles, independent of device style. */
 fun adaptiveRoundedCornerShape(percent: Int): CornerBasedShape = RoundedCornerShape(percent)
 
-/** Resolve the outer style first, then subtract the unscaled physical spacing. */
+/** Resolve the outer style first, then subtract the unscaled physical spacing (Hybrid 1B hardware `RoundedCornerShape`). */
 @Composable
 fun concentricRoundedCornerShape(classicOuter: Dp, inset: Dp): CornerBasedShape {
     val radii = LocalVibraRadii.current
     val radius = radii.inset(radii.scaled(classicOuter), inset)
-    return remember(radius) {
-        if (radius >= SmoothCornerThreshold) SmoothCornerShape(radius) else RoundedCornerShape(radius)
-    }
+    return remember(radius) { RoundedCornerShape(radius) }
 }
 
 /** Follow a caller-supplied rounded container, including overrides; expressive shapes keep their silhouette. */
@@ -205,9 +198,9 @@ private data class ScaledCorner(val corner: CornerSize, val scale: Float) : Corn
     override fun toPx(shapeSize: Size, density: Density): Float = corner.toPx(shapeSize, density) * scale
 }
 
-private fun VibraRadii.scaledSmoothShape(shape: CornerBasedShape): CornerBasedShape {
+private fun VibraRadii.scaledRoundedShape(shape: CornerBasedShape): CornerBasedShape {
     val scale = base.value / 32f
-    return SmoothCornerShape(
+    return RoundedCornerShape(
         ScaledCorner(shape.topStart, scale),
         ScaledCorner(shape.topEnd, scale),
         ScaledCorner(shape.bottomEnd, scale),
@@ -222,10 +215,10 @@ private val DefaultMaterialShapes = Shapes()
 internal fun VibraRadii.materialShapes() = Shapes(
     extraSmall = RoundedCornerShape(scaled(8.dp)),
     small = RoundedCornerShape(scaled(12.dp)),
-    medium = SmoothCornerShape(scaled(16.dp)),
-    large = SmoothCornerShape(row),
-    extraLarge = SmoothCornerShape(card),
-    largeIncreased = scaledSmoothShape(DefaultMaterialShapes.largeIncreased),
-    extraLargeIncreased = scaledSmoothShape(DefaultMaterialShapes.extraLargeIncreased),
-    extraExtraLarge = scaledSmoothShape(DefaultMaterialShapes.extraExtraLarge),
+    medium = RoundedCornerShape(scaled(16.dp)),
+    large = RoundedCornerShape(row),
+    extraLarge = RoundedCornerShape(card),
+    largeIncreased = scaledRoundedShape(DefaultMaterialShapes.largeIncreased),
+    extraLargeIncreased = scaledRoundedShape(DefaultMaterialShapes.extraLargeIncreased),
+    extraExtraLarge = scaledRoundedShape(DefaultMaterialShapes.extraExtraLarge),
 )

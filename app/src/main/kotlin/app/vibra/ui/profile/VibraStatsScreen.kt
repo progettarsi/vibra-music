@@ -295,7 +295,7 @@ fun VibraStatsScreen(navController: NavController) {
 
     // Single-pass shared blur architecture (AGENTS.md §1 / DESIGN.md §7)
     val scrollFeedHaze = rememberScreenHazeSource()
-    val screenChromeBlur = rememberVibraSharedBlurLayer("StatsChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("StatsChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
 
     val heroSnapshot =
         remember(

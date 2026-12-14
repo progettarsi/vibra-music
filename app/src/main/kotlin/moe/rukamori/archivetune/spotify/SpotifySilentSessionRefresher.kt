@@ -7,7 +7,9 @@ package moe.rukamori.archivetune.spotify
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -165,6 +167,25 @@ class SpotifySilentSessionRefresher
                                             if (!result.isCompleted) result.complete(null)
                                         }
                                     }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView,
+                                        detail: RenderProcessGoneDetail,
+                                    ): Boolean {
+                                        Timber.w(
+                                            "SpotifySilentSessionRefresher: WebView render process gone (didCrash=%s)",
+                                            detail.didCrash(),
+                                        )
+                                        if (webView === view) {
+                                            webView = null
+                                        }
+                                        runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                                        runCatching { view.destroy() }
+                                        if (!result.isCompleted) {
+                                            result.complete(null)
+                                        }
+                                        return true
+                                    }
                                 }
                         }
                     webView = view
@@ -190,6 +211,7 @@ class SpotifySilentSessionRefresher
                             destroy()
                         }
                     }
+                    webView = null
                 }
             }
 

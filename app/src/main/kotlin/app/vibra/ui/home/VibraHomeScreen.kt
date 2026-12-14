@@ -1014,8 +1014,8 @@ private fun VibraMobileFeedColumn(
                             val itemMod =
                                 Modifier
                                     .animateItem(
-                                        fadeInSpec = app.vibra.ui.motion.VibraMotion.listFadeIn(),
-                                        fadeOutSpec = app.vibra.ui.motion.VibraMotion.listFadeOut(),
+                                        fadeInSpec = null,
+                                        fadeOutSpec = null,
                                         placementSpec = app.vibra.ui.motion.VibraMotion.listPlacement(),
                                     ).vibraRevealOnEnter(
                                         itemKey = block.key,

@@ -395,7 +395,10 @@ fun VibraModalHost(
     val sharedBlur = LocalVibraSharedBlur.current
     val hazeState = LocalVibraHazeState.current
     val backColor = VibraTheme.colors.back
-    val realBlur = rememberRealBlurEnabled() && (sharedBlur != null || hazeState != null)
+    val realBlur =
+        rememberRealBlurEnabled() &&
+            LocalChromeBlurEnabled.current &&
+            (sharedBlur != null || hazeState != null)
     val scrimBlurMod =
         when {
             realBlur && sharedBlur != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->

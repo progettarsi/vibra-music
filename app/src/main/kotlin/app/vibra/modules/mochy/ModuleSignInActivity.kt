@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -36,11 +38,12 @@ import app.vibra.modules.core.SignInCapability
 import app.vibra.modules.core.VibraModuleRegistry
 import dagger.hilt.android.AndroidEntryPoint
 import moe.rukamori.archivetune.R
+import timber.log.Timber
 import javax.inject.Inject
 
 /**
  * Isolated WebView sign-in activity for Mochy code modules (e.g., Tidal, Apple Music).
- * Only forwards request headers on declared `sessionOrigins` and cleans cookies on exit.
+ * Only forwards request headers on declared `sessionOrigins` and preserves shared host WebView cookies on exit.
  */
 @AndroidEntryPoint
 class ModuleSignInActivity : ComponentActivity() {
@@ -117,6 +120,26 @@ class ModuleSignInActivity : ComponentActivity() {
                                             }
                                             return null
                                         }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView,
+                                            detail: RenderProcessGoneDetail,
+                                        ): Boolean {
+                                            Timber.w(
+                                                "ModuleSignInActivity: WebView render process gone (didCrash=%s)",
+                                                detail.didCrash(),
+                                            )
+                                            if (webView === view) {
+                                                webView = null
+                                            }
+                                            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                                            runCatching { view.destroy() }
+                                            if (!isFinishing && !isDestroyed) {
+                                                setResult(RESULT_CANCELED)
+                                                finish()
+                                            }
+                                            return true
+                                        }
                                     }
                                     loadUrl(spec.startUrl)
                                 }
@@ -129,13 +152,14 @@ class ModuleSignInActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        webView?.apply {
-            clearHistory()
-            clearCache(true)
-            destroy()
+        webView?.let { view ->
+            runCatching { view.stopLoading() }
+            runCatching { view.clearHistory() }
+            runCatching { view.clearCache(true) }
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { view.destroy() }
         }
         webView = null
-        CookieManager.getInstance().removeAllCookies(null)
         registry.refreshAll()
         super.onDestroy()
     }

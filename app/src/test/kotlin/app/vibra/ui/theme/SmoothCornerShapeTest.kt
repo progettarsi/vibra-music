@@ -212,27 +212,34 @@ class SmoothCornerShapeTest {
 
         for (base in listOf(24.dp, 32.dp, 40.dp)) {
             val scheme = VibraRadii(base).toShapeScheme()
+            // Fixed / hero / modal surfaces stay on cached G2 SmoothCornerShape.
             assertTrue(scheme.extraLarge is SmoothCornerShape)
             assertTrue(scheme.sheetTop is SmoothCornerShape)
-            assertTrue(scheme.large is SmoothCornerShape)
-            assertTrue(scheme.medium is SmoothCornerShape)
-            assertTrue(scheme.card is SmoothCornerShape)
             assertTrue(scheme.dialog is SmoothCornerShape)
             assertTrue(scheme.menu is SmoothCornerShape)
+            assertTrue(scheme.field is SmoothCornerShape)
             assertTrue(scheme.albumCover is SmoothCornerShape)
 
-            // High-frequency scrolling thumbnails & micro-badges stay on native RoundedCornerShape.
+            // Hybrid 1B: ALL scrolling cards, rows, tiles, thumbnails & micro-badges stay on native RoundedCornerShape.
+            assertTrue(scheme.large is RoundedCornerShape)
+            assertTrue(scheme.medium is RoundedCornerShape)
             assertTrue(scheme.small is RoundedCornerShape)
             assertTrue(scheme.extraSmall is RoundedCornerShape)
+            assertTrue(scheme.card is RoundedCornerShape)
+            assertTrue(scheme.innerArtwork is RoundedCornerShape)
+            assertTrue(scheme.row is RoundedCornerShape)
+            assertTrue(scheme.rowThumbnail is RoundedCornerShape)
+            assertTrue(scheme.glassRow is RoundedCornerShape)
             assertTrue(scheme.glassTile is RoundedCornerShape)
             assertTrue(scheme.homeSmallCard is RoundedCornerShape)
-            assertTrue(scheme.rowThumbnail is RoundedCornerShape)
             assertEquals(CircleShape, scheme.pill)
         }
 
-        assertTrue(VibraShapes.adaptive(22.dp) is SmoothCornerShape)
-        assertTrue(VibraShapes.adaptive(16.dp) is SmoothCornerShape)
+        assertTrue(VibraShapes.adaptive(22.dp) is RoundedCornerShape)
+        assertTrue(VibraShapes.adaptive(16.dp) is RoundedCornerShape)
         assertTrue(VibraShapes.adaptive(11.dp) is RoundedCornerShape)
         assertTrue(VibraShapes.adaptive(8.dp) is RoundedCornerShape)
+        assertTrue(VibraShapes.concentricSmooth(22.dp, 8.dp) is SmoothCornerShape)
+        assertTrue(VibraShapes.concentricNative(22.dp, 8.dp) is RoundedCornerShape)
     }
 }

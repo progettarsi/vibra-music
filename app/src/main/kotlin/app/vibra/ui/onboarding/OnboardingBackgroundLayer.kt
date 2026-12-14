@@ -53,6 +53,7 @@ import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraTheme
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import moe.rukamori.archivetune.R
 
@@ -264,21 +265,32 @@ private fun OnboardingSilentVideoLoop(
                 }
         }
 
+    val playerReleased = remember(player) { AtomicBoolean(false) }
+
     DisposableEffect(player) {
         onDispose {
-            runCatching {
-                player.clearVideoSurface()
-                player.release()
+            if (playerReleased.compareAndSet(false, true)) {
+                runCatching {
+                    player.clearVideoSurface()
+                    player.release()
+                }
             }
         }
     }
 
     LaunchedEffect(player, resumed, failed) {
         if (failed) {
-            player.playWhenReady = false
+            if (playerReleased.compareAndSet(false, true)) {
+                runCatching {
+                    player.clearVideoSurface()
+                    player.release()
+                }
+            }
             return@LaunchedEffect
         }
-        player.playWhenReady = resumed
+        if (!playerReleased.get()) {
+            player.playWhenReady = resumed
+        }
     }
 
     LaunchedEffect(firstFrameRendered, failed, reducedMotion) {
@@ -303,11 +315,8 @@ private fun OnboardingSilentVideoLoop(
                     player.setVideoTextureView(tv)
                 }
             },
-            update = { tv ->
-                player.setVideoTextureView(tv)
-            },
             onRelease = { tv ->
-                player.clearVideoTextureView(tv)
+                runCatching { player.clearVideoTextureView(tv) }
             },
             modifier =
                 Modifier.layout { measurable, constraints ->

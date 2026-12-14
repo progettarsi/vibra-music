@@ -319,7 +319,7 @@ fun VibraArtistDetailScaffold(
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ArtistBackdrop")
-    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistChrome", region = VibraBlurRegion.TopStrip(200.dp))
+    val screenChromeBlur = rememberVibraSharedBlurLayer("ArtistChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
 
     BoxWithConstraints(
         modifier =

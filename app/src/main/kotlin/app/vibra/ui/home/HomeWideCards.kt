@@ -201,7 +201,7 @@ internal fun HomeWideCoverCard(
         ) {
             VibraArtwork(
                 url = artworkUrl,
-                shape = shape,
+                shape = RectangleShape,
                 contentDescription = block.card.title,
                 sizePx = 640,
                 fallbackIcon = block.card.kind.defaultFallbackIcon,

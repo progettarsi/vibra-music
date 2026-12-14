@@ -76,6 +76,12 @@ class DownloadedArtworkRepository
                 resolveLocalFile(data)
             }
 
+        fun hasCachedUsableArtwork(mediaId: String): Boolean {
+            if (mediaId.isBlank()) return false
+            val entry = snapshot().entriesByMediaId[mediaId] ?: return false
+            return artworkDirectory().resolve(entry.fileName).isUsableArtworkFile()
+        }
+
         suspend fun cache(
             mediaId: String,
             sourceUrls: Collection<String?>,
@@ -115,6 +121,9 @@ class DownloadedArtworkRepository
                             fileName = destination.name,
                             sourceUrls = aliases.toList(),
                         )
+                    if (wasAlreadyCached && currentEntry == updatedEntry) {
+                        return@withLock true
+                    }
                     val updatedEntries = currentSnapshot.entriesByMediaId + (mediaId to updatedEntry)
                     updateSnapshot(updatedEntries)
                     if (!persistIndex(updatedEntries.values)) {
