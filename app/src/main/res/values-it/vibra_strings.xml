@@ -276,10 +276,10 @@
     <string name="vibra_algo_reset_done">Personalizzazione azzerata</string>
     <string name="vibra_algo_inspector">Cosa ha capito il motore</string>
     <string name="vibra_algo_inspector_empty">Riproduci qualcosa: ogni brano che finisce compare qui.</string>
-    <string name="vibra_auto_dj_title">Auto DJ</string>
+    <string name="vibra_auto_dj_title">Smart Crossfade</string>
     <string name="vibra_auto_dj_description">Mixaggio intelligente a durata variabile (2–50 s) con protezione delle voci, armonia e transizioni a tempo.</string>
     <string name="vibra_transition_sections_title">Sezioni con transizioni attive</string>
-    <string name="vibra_transition_sections_description">Scegli dove attivare Auto DJ e Crossfade (disattivati negli album per default).</string>
+    <string name="vibra_transition_sections_description">Scegli dove attivare Smart Crossfade e Crossfade (disattivati negli album per default).</string>
     <string name="vibra_transition_section_albums">Album</string>
     <string name="vibra_transition_section_playlists">Playlist</string>
     <string name="vibra_transition_section_radio">Radio e Per te</string>
@@ -366,7 +366,7 @@
     <string name="vibra_home_style_vibra_desc">Mosaico editoriale Per te e card bento.</string>
     <string name="vibra_home_style_classic">Classica</string>
     <string name="vibra_home_style_classic_desc">Saluto, scelte rapide e caroselli orizzontali.</string>
-    <string name="vibra_onboarding_welcome_prefix">Benvenuto in </string>
+    <string name="vibra_onboarding_welcome_prefix">Benvenuto in</string>
     <string name="vibra_onboarding_welcome_body">La tua musica, calma e personale, costruita intorno a come ascolti.</string>
     <string name="vibra_onboarding_continue">Continua</string>
     <string name="vibra_onboarding_skip">Salta</string>
@@ -375,8 +375,9 @@
     <string name="vibra_onboarding_import_body">Porta la tua libreria da un servizio o ripristina un backup.</string>
     <string name="vibra_onboarding_import_honest_note">YouTube Music resta sincronizzato. Spotify importa la tua libreria e si sincronizza dove supportato. Puoi aggiungere o gestire le fonti in qualsiasi momento dal Profilo.</string>
     <string name="vibra_onboarding_restore_backup">Ripristina da backup</string>
-    <string name="vibra_onboarding_restore_backup_desc">Importa un file .backup da questo dispositivo</string>
-    <string name="vibra_onboarding_restore_action">Ripristina</string>
+    <string name="vibra_onboarding_restore_backup_desc">Vibra, Metrolist, BitChord, Mochy, ArchiveTune e altri.</string>
+    <string name="vibra_onboarding_restore_action">Importa</string>
+    <string name="vibra_onboarding_backup_restored">Ripristinato</string>
     <string name="vibra_onboarding_pick_artists_title">Scegli qualche artista</string>
     <string name="vibra_onboarding_pick_artists_body">Scegli gli artisti che ami così il primo mix Per te parte già giusto.</string>
     <string name="vibra_onboarding_permissions_title">Permessi</string>
@@ -386,7 +387,8 @@
     <string name="vibra_onboarding_perm_notifications_desc">Mostra i controlli di riproduzione e gli aggiornamenti</string>
     <string name="vibra_onboarding_perm_music">Musica su questo telefono</string>
     <string name="vibra_onboarding_perm_music_desc">Riproduci i file audio salvati sul dispositivo</string>
-    <string name="vibra_onboarding_perm_denied">Attivabile in qualsiasi momento dalle Impostazioni</string>
+    <string name="vibra_onboarding_perm_denied">Tocca per attivare nelle Impostazioni</string>
+    <string name="vibra_onboarding_perm_always_on">Sempre attive su questa versione di Android</string>
     <string name="vibra_onboarding_how_title">Come funziona vibra</string>
     <string name="vibra_onboarding_how_body">Un tocco per far partire il flusso, e tutto il resto è nella dock.</string>
     <string name="vibra_onboarding_how_vibra_card_title">Premi play, tutto qui</string>
@@ -526,7 +528,7 @@
     <string name="vibra_settings_not_set">Non impostato</string>
     <string name="vibra_settings_empty_size">0 MB</string>
     <string name="vibra_settings_seconds_short">%1$d s</string>
-    <string name="vibra_settings_auto_dj_short">Auto DJ</string>
+    <string name="vibra_settings_auto_dj_short">Smart Crossfade</string>
     <string name="vibra_settings_group_playback">Riproduzione</string>
     <string name="vibra_settings_group_library">Libreria</string>
     <string name="vibra_settings_group_app">App</string>
@@ -542,7 +544,7 @@
     <string name="vibra_settings_section_transitions">Transizioni</string>
     <string name="vibra_settings_section_sound">Suono</string>
     <string name="vibra_settings_section_queue">Coda</string>
-    <string name="vibra_settings_auto_dj_title">Transizioni Auto DJ</string>
+    <string name="vibra_settings_auto_dj_title">Smart Crossfade</string>
     <string name="vibra_settings_auto_dj_desc">Mix armonici sincronizzati a tempo tra i brani</string>
     <string name="vibra_settings_crossfade">Crossfade</string>
     <string name="vibra_settings_duration">Durata</string>

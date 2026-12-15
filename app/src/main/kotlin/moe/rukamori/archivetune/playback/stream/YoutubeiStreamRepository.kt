@@ -430,9 +430,9 @@ class YoutubeiStreamRepository
         private companion object {
             const val LOG_TAG = "YoutubeiResolver"
             const val STREAM_PROBE_TIMEOUT_SECONDS = 10L
-            const val MAX_TOKEN_GENERATOR_ATTEMPTS = 3
-            val AUTHENTICATED_STREAM_CLIENTS = setOf("WEB_CREATOR")
-            val ANONYMOUS_STREAM_CLIENTS = setOf("MWEB", "VISIONOS")
+            const val MAX_TOKEN_GENERATOR_ATTEMPTS = 2
+            val AUTHENTICATED_STREAM_CLIENTS = setOf("WEB_REMIX", "WEB_CREATOR")
+            val ANONYMOUS_STREAM_CLIENTS = setOf("WEB_REMIX", "MWEB", "VISIONOS")
             val CONTENT_CONFIRMATION_REASONS =
                 listOf(
                     "confirm your age",

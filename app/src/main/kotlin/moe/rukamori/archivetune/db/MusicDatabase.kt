@@ -202,6 +202,10 @@ class MusicDatabase(
             block(this@MusicDatabase)
         }
 
+    fun refreshInvalidation() {
+        delegate.invalidationTracker.refreshVersionsAsync()
+    }
+
     suspend fun awaitIdle(timeoutMs: Long = 5_000L) {
         withTimeout(timeoutMs) {
             awaitExecutor(delegate.queryExecutor)

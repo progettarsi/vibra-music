@@ -579,7 +579,10 @@ class MainActivity : ComponentActivity() {
                         powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
                         probeDowngraded = false,
                     )
-                val probeDowngraded = rememberFrameProbeDowngraded(enabled = staticRenderMode == VibraRenderMode.FULL)
+                val probeDowngraded =
+                    rememberFrameProbeDowngraded(
+                        enabled = staticRenderMode == VibraRenderMode.FULL && !shouldShowOnboarding,
+                    )
                 val renderMode =
                     if (probeDowngraded && staticRenderMode == VibraRenderMode.FULL) {
                         VibraRenderMode.LITE
@@ -613,10 +616,21 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (shouldShowOnboarding) {
+                    val onboardingModalHostState = rememberVibraModalHostState()
+                    val onboardingModalBackdropBlur =
+                        rememberVibraSharedBlurLayer("OnboardingModalRoot", minCaptureIntervalMs = 32L)
+                    LaunchedEffect(onboardingModalBackdropBlur, onboardingModalHostState) {
+                        snapshotFlow { onboardingModalHostState.isActiveOrAnimating }
+                            .distinctUntilChanged()
+                            .collect { active ->
+                                if (!active) onboardingModalBackdropBlur.discard()
+                            }
+                    }
                     CompositionLocalProvider(
                         LocalVibraRenderMode provides renderMode,
                         LocalVibraBlurTier provides blurTier,
                         LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
+                        LocalVibraModalHost provides onboardingModalHostState,
                         app.vibra.ui.shell.LocalVibraHomeAnchors provides homeAnchors,
                         app.vibra.ui.haptics.LocalVibraHapticsEnabled provides enableHapticFeedback,
                         LocalHapticFeedback provides customHaptic,
@@ -666,78 +680,110 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        var pendingOnboardingBackupUri by remember { mutableStateOf<Uri?>(null) }
+                        val activeOnboardingBackupUri = pendingOnboardingBackupUri ?: pendingBackupRestoreUri
                         val restoreBackupLauncher =
                             androidx.activity.compose.rememberLauncherForActivityResult(
                                 androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
                             ) { uri ->
                                 if (uri != null) {
-                                    vibraOnboarding.onBackupRestoreStarted()
-                                    backupRestoreViewModel.restore(
-                                        this@MainActivity,
-                                        uri,
-                                        moe.rukamori.archivetune.viewmodels.BackupCategory.entries.toSet(),
-                                    )
+                                    pendingOnboardingBackupUri = uri
                                 }
                             }
                         var showOnboardingSpotify by rememberSaveable { mutableStateOf(false) }
-                        if (showOnboardingLogin) {
-                            CompositionLocalProvider(
-                                LocalPlayerAwareWindowInsets provides WindowInsets.systemBars,
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .vibraSharedBlurSource(
+                                            layer = onboardingModalBackdropBlur,
+                                            enabled = { onboardingModalHostState.isActiveOrAnimating },
+                                            frozen = { onboardingModalHostState.isAnimatingOut },
+                                        ),
                             ) {
-                                LoginScreen(
-                                    navController = navController,
-                                    onLoginComplete = {
-                                        showOnboardingLogin = false
-                                        vibraOnboarding.onYouTubeSignedIn()
-                                    },
-                                    onNavigateBack = { showOnboardingLogin = false },
-                                )
+                                if (showOnboardingLogin) {
+                                    CompositionLocalProvider(
+                                        LocalPlayerAwareWindowInsets provides WindowInsets.systemBars,
+                                    ) {
+                                        LoginScreen(
+                                            navController = navController,
+                                            onLoginComplete = {
+                                                showOnboardingLogin = false
+                                                vibraOnboarding.onYouTubeSignedIn()
+                                            },
+                                            onNavigateBack = { showOnboardingLogin = false },
+                                        )
+                                    }
+                                } else {
+                                    VibraOnboarding(
+                                        viewModel = vibraOnboarding,
+                                        onSignInYouTube = { showOnboardingLogin = true },
+                                        onSignInSpotify = { showOnboardingSpotify = true },
+                                        onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
+                                        onFinished = onboardingViewModel::complete,
+                                        onLaunchHome = { startBounds, target, _ ->
+                                            val currentState = homeViewModel.screenState.value
+                                            val latestHomeUi =
+                                                (currentState as? moe.rukamori.archivetune.home.HomeScreenState.Success)?.uiState
+                                            val homeReadyNow =
+                                                currentState !is moe.rukamori.archivetune.home.HomeScreenState.Loading
+                                            coldStartBrandLoaderHandled = true
+                                            onboardingViewModel.complete()
+                                            // Best-effort silent playback launch from preloaded For You session:
+                                            // never blocks entry into Home if anonymous, empty, or offline.
+                                            forYouViewModel.play(latestHomeUi, playbackFacade) {}
+                                            val loaderActivated =
+                                                brandLoaderController.startOnboardingExit(
+                                                    homeReadyNow = homeReadyNow,
+                                                    reducedMotion = rootReducedMotion,
+                                                )
+                                            if (loaderActivated) {
+                                                onboardingLaunchTransition.cancel()
+                                            } else {
+                                                onboardingLaunchTransition.launch(
+                                                    startBounds = startBounds,
+                                                    target = target,
+                                                    reducedMotion = onboardingReducedMotion,
+                                                    label = getString(R.string.vibra_onboarding_lets_go),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    // Spotify imports artists and playlists: its sign-in sheet opens over
+                                    // the onboarding, which then marks Spotify as connected.
+                                    if (showOnboardingSpotify) {
+                                        SpotifyOnboardingLogin(
+                                            onDismiss = { showOnboardingSpotify = false },
+                                            onConnected = {
+                                                showOnboardingSpotify = false
+                                                vibraOnboarding.onSpotifySignedIn()
+                                            },
+                                        )
+                                    }
+                                }
                             }
-                        } else {
-                            VibraOnboarding(
-                                viewModel = vibraOnboarding,
-                                onSignInYouTube = { showOnboardingLogin = true },
-                                onSignInSpotify = { showOnboardingSpotify = true },
-                                onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
-                                onFinished = onboardingViewModel::complete,
-                                onLaunchHome = { startBounds, target, _ ->
-                                    val currentState = homeViewModel.screenState.value
-                                    val latestHomeUi =
-                                        (currentState as? moe.rukamori.archivetune.home.HomeScreenState.Success)?.uiState
-                                    val homeReadyNow =
-                                        currentState !is moe.rukamori.archivetune.home.HomeScreenState.Loading
-                                    coldStartBrandLoaderHandled = true
-                                    onboardingViewModel.complete()
-                                    // Best-effort silent playback launch from preloaded For You session:
-                                    // never blocks entry into Home if anonymous, empty, or offline.
-                                    forYouViewModel.play(latestHomeUi, playbackFacade) {}
-                                    val loaderActivated =
-                                        brandLoaderController.startOnboardingExit(
-                                            homeReadyNow = homeReadyNow,
-                                            reducedMotion = rootReducedMotion,
-                                        )
-                                    if (loaderActivated) {
-                                        onboardingLaunchTransition.cancel()
-                                    } else {
-                                        onboardingLaunchTransition.launch(
-                                            startBounds = startBounds,
-                                            target = target,
-                                            reducedMotion = onboardingReducedMotion,
-                                        )
+
+                            CompositionLocalProvider(LocalVibraSharedBlur provides onboardingModalBackdropBlur) {
+                                VibraModalHost(state = onboardingModalHostState)
+                            }
+
+                            app.vibra.backup.VibraAutoBackupImportHost(
+                                pendingUri = activeOnboardingBackupUri,
+                                viewModel = backupRestoreViewModel,
+                                modalIdPrefix = "onboarding_backup",
+                                onClearPendingUri = {
+                                    pendingOnboardingBackupUri = null
+                                    pendingBackupRestoreUri = null
+                                },
+                                onNativeRestoreStarted = { vibraOnboarding.onBackupRestoreStarted() },
+                                onExternalImportFinished = { success ->
+                                    if (success) {
+                                        vibraOnboarding.onBackupRestoreStarted()
                                     }
                                 },
                             )
-                            // Spotify imports artists and playlists: its sign-in sheet opens over
-                            // the onboarding, which then marks Spotify as connected.
-                            if (showOnboardingSpotify) {
-                                SpotifyOnboardingLogin(
-                                    onDismiss = { showOnboardingSpotify = false },
-                                    onConnected = {
-                                        showOnboardingSpotify = false
-                                        vibraOnboarding.onSpotifySignedIn()
-                                    },
-                                )
-                            }
                         }
                     }
                     return@ArchiveTuneTheme
@@ -920,11 +966,19 @@ class MainActivity : ComponentActivity() {
                                 anchors = homeAnchors,
                             )
                         }
-                    }
-                }
 
-                pendingBackupRestoreUri?.let { uri ->
-                    BackupRestoreFromIntentDialog(uri = uri)
+                        var hasIntentBackupFlow by remember { mutableStateOf(false) }
+                        if (pendingBackupRestoreUri != null) hasIntentBackupFlow = true
+                        if (hasIntentBackupFlow) {
+                            val intentBackupRestoreViewModel: BackupRestoreViewModel = hiltViewModel()
+                            app.vibra.backup.VibraAutoBackupImportHost(
+                                pendingUri = pendingBackupRestoreUri,
+                                viewModel = intentBackupRestoreViewModel,
+                                modalIdPrefix = "intent_backup",
+                                onClearPendingUri = { pendingBackupRestoreUri = null },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1314,106 +1368,6 @@ class MainActivity : ComponentActivity() {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.statusBars())
         }
-    }
-
-    @Composable
-    private fun BackupRestoreFromIntentDialog(
-        uri: Uri,
-        viewModel: BackupRestoreViewModel = hiltViewModel(),
-    ) {
-        var selected by remember { mutableStateOf(BackupCategory.entries.toSet()) }
-
-        AlertDialog(
-            onDismissRequest = { pendingBackupRestoreUri = null },
-            icon = { Icon(painterResource(R.drawable.ic_solar_cloud_download), null) },
-            title = { Text(stringResource(R.string.restore_options_title)) },
-            text = {
-                Column {
-                    BackupCategory.entries.forEach { category ->
-                        val isChecked = category in selected
-                        val labelRes =
-                            when (category) {
-                                BackupCategory.LIBRARY -> R.string.backup_category_library
-                                BackupCategory.ACCOUNT -> R.string.backup_category_account
-                                BackupCategory.SETTINGS -> R.string.backup_category_settings
-                                BackupCategory.DOWNLOADS -> R.string.backup_category_downloads
-                            }
-                        val descRes =
-                            when (category) {
-                                BackupCategory.LIBRARY -> R.string.backup_category_library_desc
-                                BackupCategory.ACCOUNT -> R.string.backup_category_account_desc
-                                BackupCategory.SETTINGS -> R.string.backup_category_settings_desc
-                                BackupCategory.DOWNLOADS -> R.string.backup_category_downloads_desc
-                            }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = Color.Transparent,
-                            onClick = {
-                                selected = if (isChecked) selected - category else selected + category
-                            },
-                        ) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 72.dp)
-                                        .padding(horizontal = 4.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = stringResource(descRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                androidx.compose.material3.Checkbox(
-                                    checked = isChecked,
-                                    onCheckedChange = { checked ->
-                                        selected = if (checked) selected + category else selected - category
-                                    },
-                                    modifier = Modifier.vibraControlFeedback(enabled = true),
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                VibraDialogButton(
-                    primary = true,
-                    onClick = {
-                        val uri = pendingBackupRestoreUri ?: return@VibraDialogButton
-                        pendingBackupRestoreUri = null
-                        viewModel.restore(this@MainActivity, uri, selected)
-                    },
-                    enabled = selected.isNotEmpty(),
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(stringResource(R.string.action_restore))
-                }
-            },
-            dismissButton = {
-                VibraDialogButton(
-                    onClick = { pendingBackupRestoreUri = null },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-        )
     }
 
     companion object {

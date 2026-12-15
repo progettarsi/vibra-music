@@ -38,10 +38,13 @@ const ARTWORK_VIDEO_MIME_TYPES = new Set(["video/mp4", "video/webm"]);
 const ARTWORK_VIDEO_CODECS = ["avc1", "vp9", "vp09"];
 const ARTWORK_VIDEO_MAX_HEIGHT = 480;
 const ARTWORK_VIDEO_METERED_MAX_HEIGHT = 360;
+const YTMUSIC_CLIENT = "YTMUSIC";
 const ANONYMOUS_CLIENT = "MWEB";
 const ANONYMOUS_DIRECT_CLIENT = "VISIONOS";
 const AUTHENTICATED_CLIENT = "WEB_CREATOR";
 const TRANSIENT_FAILURE_KINDS = new Set(["NETWORK", "TIMEOUT"]);
+const FALLBACK_CLIENT_FAILURE_KINDS = new Set(["NO_FORMAT", "UNAVAILABLE"]);
+const YTMUSIC_CLIENT_VERSION = "1.20260708.06.00";
 const AUTHENTICATED_CLIENT_VERSION = "1.20260708.06.00";
 const CATALOG_DURATION_TOLERANCE_SECONDS = 2;
 const MAX_CATALOG_REPLACEMENT_CANDIDATES = 5;
@@ -60,7 +63,13 @@ const FAILURE_KINDS = new Set([
 ]);
 
 installWebPlatform();
+Constants.CLIENTS.YTMUSIC.VERSION = YTMUSIC_CLIENT_VERSION;
 Constants.CLIENTS.WEB_CREATOR.VERSION = AUTHENTICATED_CLIENT_VERSION;
+Constants.CLIENTS.VISIONOS.VERSION = "0.1";
+Constants.CLIENTS.VISIONOS.DEVICE_MODEL = "RealityDevice14,1";
+Constants.CLIENTS.VISIONOS.OS_VERSION = "1.3.21O771";
+Constants.CLIENTS.VISIONOS.USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
 class AndroidCache {
   get cache_dir() {
@@ -165,7 +174,7 @@ async function getSession(request) {
   const authenticated = Boolean(cookie);
   session = await Innertube.create({
     cache: new AndroidCache(),
-    client_type: authenticated ? ClientType.WEB_CREATOR : ClientType.MWEB,
+    client_type: ClientType.MUSIC,
     cookie,
     visitor_data: normalizedString(request.visitorData),
     on_behalf_of_user: authenticated ? delegatedSessionId(request.dataSyncId) : undefined,
@@ -670,20 +679,23 @@ async function resolveCatalogReplacement(youtube, request, sourceInfo) {
     videoPoToken,
   };
   const info = await youtube.getBasicInfo(candidate.id, {
-    client: AUTHENTICATED_CLIENT,
+    client: YTMUSIC_CLIENT,
     po_token: videoPoToken,
   });
   if (!isSameCatalogRecording(info, identity)) return undefined;
   return resolveWithClient(
     youtube,
     replacementRequest,
-    AUTHENTICATED_CLIENT,
+    YTMUSIC_CLIENT,
     info,
   );
 }
 
 async function resolveWithClient(youtube, request, client, preparedInfo) {
-  const supportsGvsPoToken = client === AUTHENTICATED_CLIENT || client === ANONYMOUS_CLIENT;
+  const supportsGvsPoToken =
+    client === YTMUSIC_CLIENT ||
+    client === AUTHENTICATED_CLIENT ||
+    client === ANONYMOUS_CLIENT;
   if (supportsGvsPoToken && !preparedInfo) await ensurePlayerMetadata(youtube);
   const info = preparedInfo ||
     await youtube.getBasicInfo(request.mediaId, {
@@ -742,11 +754,14 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
   const mimeType = mime.split(";", 1)[0];
   const codecs = /codecs="([^"]+)"/.exec(mime)?.[1] || "";
   const basicInfo = info.basic_info || {};
+  const isMusicClient = client === YTMUSIC_CLIENT;
   const headers = {
     Accept: "*/*",
-    Origin: "https://www.youtube.com",
-    Referer: "https://www.youtube.com/",
   };
+  if (supportsGvsPoToken) {
+    headers.Origin = isMusicClient ? "https://music.youtube.com" : "https://www.youtube.com";
+    headers.Referer = isMusicClient ? "https://music.youtube.com/" : "https://www.youtube.com/";
+  }
   const userAgent = playbackUserAgent(youtube, client);
   if (userAgent) headers["User-Agent"] = userAgent;
   const audioConfig = info.player_config?.audio_config;
@@ -781,14 +796,15 @@ async function resolveWithClients(youtube, request, clients) {
     try {
       return await resolveWithClient(youtube, request, client);
     } catch (error) {
+      const kind = failureKind(error);
       if (!primaryFailure) {
-        if (failureKind(error) !== "NO_FORMAT") throw error;
+        if (!FALLBACK_CLIENT_FAILURE_KINDS.has(kind)) throw error;
         primaryFailure = error;
         continue;
       }
-      if (TRANSIENT_FAILURE_KINDS.has(failureKind(error))) throw error;
+      if (TRANSIENT_FAILURE_KINDS.has(kind)) throw error;
       primaryFailure.message = `${primaryFailure.message}; ${client}: ${failureMessage(error)}`;
-      if (failureKind(error) !== "NO_FORMAT") break;
+      if (!FALLBACK_CLIENT_FAILURE_KINDS.has(kind)) break;
     }
   }
   throw primaryFailure;
@@ -824,8 +840,8 @@ async function resolvePrepared(requestJson) {
     }
     const authenticated = Boolean(normalizedString(request.cookie));
     const clients = authenticated
-      ? [AUTHENTICATED_CLIENT]
-      : [ANONYMOUS_CLIENT, ANONYMOUS_DIRECT_CLIENT];
+      ? [YTMUSIC_CLIENT, AUTHENTICATED_CLIENT]
+      : [ANONYMOUS_DIRECT_CLIENT, YTMUSIC_CLIENT, ANONYMOUS_CLIENT];
     let value;
     try {
       value = await resolveWithClients(session, request, clients);

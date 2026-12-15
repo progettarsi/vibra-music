@@ -1083,6 +1083,7 @@ class BackupRestoreViewModel
                                         snapshot = snapshot,
                                     )
                                 }
+                            database.refreshInvalidation()
 
                             val totalSongsTouched = summary.songsAdded + summary.songsUpdated
                             val historyTouched = summary.eventsAdded + summary.playCountsMerged

@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import moe.rukamori.archivetune.utils.YTPlayerUtils
 import moe.rukamori.archivetune.utils.potoken.BotGuardCooldownException
 import moe.rukamori.archivetune.utils.potoken.BotGuardEngineHandle
 import moe.rukamori.archivetune.utils.potoken.BotGuardMintCoordinator
@@ -256,4 +257,75 @@ class BotGuardHardeningTest {
         val reason = BotGuardFallbackPolicy.classifyFailureReason(BotGuardCooldownException(12_000L))
         assertEquals("cooldown", reason)
     }
+
+    @Test
+    fun rejectedTokensNoDirectFormatAndStreamRejectionTriggerInnerTubeFallback() {
+        assertEquals(
+            "poTokenRejected",
+            BotGuardFallbackPolicy.classifyFailureReason(
+                YTPlayerUtils.BotDetectionPlaybackException("vid-1", setOf("WEB_REMIX")),
+            ),
+        )
+        assertEquals(
+            "noDirectFormat",
+            BotGuardFallbackPolicy.classifyFailureReason(
+                YTPlayerUtils.BadStreamPlayerResponseException("vid-1", setOf("WEB_CREATOR")),
+            ),
+        )
+        assertEquals(
+            "streamRejected",
+            BotGuardFallbackPolicy.classifyFailureReason(NativeStreamRejectedException(403)),
+        )
+    }
+
+    @Test
+    fun defaultColdStartAndLockTimeoutsAllowRealBootstrapWithoutSpuriousLockTimeout() {
+        assertTrue(
+            "Cold start timeout must accommodate WebView + YouTube challenge fetch",
+            BotGuardMintCoordinator.DEFAULT_COLD_START_TIMEOUT_MS >= 15_000L,
+        )
+        assertTrue(
+            "Lock wait timeout must exceed cold start timeout so concurrent callers do not trip lock_timeout",
+            BotGuardMintCoordinator.DEFAULT_LOCK_WAIT_TIMEOUT_MS > BotGuardMintCoordinator.DEFAULT_COLD_START_TIMEOUT_MS,
+        )
+    }
+
+    @Test
+    fun shortBudgetOptionalCallerDoesNotPoisonGlobalCooldownDuringLegitimateColdStart() =
+        runTest {
+            val bootstrapStarted = CompletableDeferred<Unit>()
+            val finishBootstrap = CompletableDeferred<Unit>()
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 18_000L,
+                    warmTimeoutMs = 5_000L,
+                    lockWaitTimeoutMs = 20_000L,
+                    failureCooldownMs = 15_000L,
+                    nowMs = { testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext("wifi", null) },
+                    createEngine = {
+                        bootstrapStarted.complete(Unit)
+                        finishBootstrap.await()
+                        FakeEngine { id -> "tok-$id" }
+                    },
+                )
+
+            val primaryJob = async { coordinator.mintRequired("vid-primary", "sess-1") }
+            bootstrapStarted.await()
+
+            // A short-budget optional caller (e.g. metadata/artwork) times out waiting for the mutex.
+            val optionalResult = coordinator.mintOptional("vid-opt", "sess-1", maximumWaitMillis = 250L)
+            assertEquals(null, optionalResult)
+            assertFalse(
+                "Short-budget optional wait timeout must NOT put BotGuard into global cooldown",
+                coordinator.isInCooldown(),
+            )
+
+            // Legitimate cold start completes cleanly and subsequent callers reuse the warm engine.
+            finishBootstrap.complete(Unit)
+            val primary = primaryJob.await()
+            assertEquals("tok-vid-primary", primary.playerToken)
+            assertFalse(coordinator.isInCooldown())
+        }
 }

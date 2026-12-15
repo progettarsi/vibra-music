@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -160,14 +161,20 @@ fun VibraPlayButton(
                             else -> LiquidMorphShape(activeMorph, p)
                         }
                     clip = true
-                }.drawBehind {
-                    val brush = containerBrushProvider?.invoke() ?: containerBrush
-                    if (brush != null) {
-                        drawRect(brush)
+                }.then(
+                    if (!onArtwork) {
+                        Modifier.drawBehind {
+                            val brush = containerBrushProvider?.invoke() ?: containerBrush
+                            if (brush != null) {
+                                drawRect(brush)
+                            } else {
+                                drawRect(containerColor)
+                            }
+                        }
                     } else {
-                        drawRect(containerColor)
-                    }
-                }
+                        Modifier
+                    },
+                )
                 .shapeTracingLoader(
                     state = loader,
                     shape = loaderShape,
@@ -196,11 +203,11 @@ fun VibraPlayButton(
                     url = artworkUrl,
                     shape = RectangleShape,
                     sizePx = SmallArtworkPx,
-                    modifier = Modifier.matchParentSize(),
+                    modifier = Modifier.requiredSize(size + 2.dp),
                 )
                 Box(
                     Modifier
-                        .matchParentSize()
+                        .requiredSize(size + 2.dp)
                         .background(Color.Black.copy(alpha = 0.32f)),
                 )
             }

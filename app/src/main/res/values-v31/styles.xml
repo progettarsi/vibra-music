@@ -1,7 +1,7 @@
 <resources>
 
-    <!-- Android 12+ splash: static Noir frosted-glass VIBRA wave matching VibraBrandLoaderOverlay
-         for a single, seamless opening animation with no outdated liquid-logo splash. -->
+    <!-- Android 12+ splash: static translucent white (65%) VIBRA wave matching VibraBrandLoaderOverlay
+         for a single, seamless opening animation with no outdated gradients or liquid-logo splash. -->
     <style name="Theme.ArchiveTune" parent="Base.Theme.ArchiveTune">
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_vibra_mark</item>

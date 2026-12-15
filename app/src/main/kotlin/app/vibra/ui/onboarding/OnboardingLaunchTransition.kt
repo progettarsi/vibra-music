@@ -6,13 +6,22 @@
 package app.vibra.ui.onboarding
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -20,20 +29,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.ui.zIndex
@@ -45,10 +61,13 @@ import app.vibra.ui.shell.VibraHomeAnchors
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * State machine phases for the Step 5 `"▶ Let's go"` morph flight into the Home target
@@ -61,6 +80,7 @@ sealed interface OnboardingLaunchPhase {
         val id: Int,
         val startBounds: Rect,
         val target: OnboardingMorphTarget,
+        val label: String? = null,
     ) : OnboardingLaunchPhase
 
     data class Flying(
@@ -68,6 +88,7 @@ sealed interface OnboardingLaunchPhase {
         val startBounds: Rect,
         val targetBounds: Rect,
         val target: OnboardingMorphTarget,
+        val label: String? = null,
     ) : OnboardingLaunchPhase
 
     data class FallbackCrossfade(
@@ -79,6 +100,12 @@ sealed interface OnboardingLaunchPhase {
 /** Pure JVM-testable flight geometry for the `"▶ Let's go"` morph button. */
 internal object OnboardingMorphMath {
     const val TARGET_MEASURE_TIMEOUT_MS: Long = 450L
+    const val FLIGHT_DURATION_MS: Int = 400
+    const val DISSOLVE_DURATION_MS: Int = 240
+    const val LANDING_GLOW_DURATION_MS: Int = 520
+
+    private const val GLOW_PEAK_PROGRESS: Float = 0.22f
+    private const val GLOW_PEAK_ALPHA: Float = 0.85f
 
     /** Slight upward arc during mid-flight so the morph feels buoyant and tactile. */
     fun centerAt(
@@ -93,12 +120,33 @@ internal object OnboardingMorphMath {
         return Offset(x, y)
     }
 
-    /** Heartbeat glow envelope peaking smoothly around landing (`0.60..1.0`). */
+    /** True stadium/pill corner radius so wide CTA -> circular Hero Play never flattens into a square. */
+    fun pillCornerRadius(
+        width: Float,
+        height: Float,
+    ): Float = minOf(width, height).coerceAtLeast(0f) * 0.5f
+
+    /**
+     * Landing heartbeat glow alpha envelope over normalized landing progress `0..1`:
+     * rapid silky bloom on touch-down (`0..0.22`) followed by a smooth squared-cosine dissolve (`0.22..1.0`).
+     */
     fun heartbeatGlowAlpha(t: Float): Float {
+        if (t <= 0f || t >= 1f) return 0f
+        return if (t <= GLOW_PEAK_PROGRESS) {
+            val u = (t / GLOW_PEAK_PROGRESS).coerceIn(0f, 1f)
+            sin(u * PI * 0.5).toFloat() * GLOW_PEAK_ALPHA
+        } else {
+            val u = ((t - GLOW_PEAK_PROGRESS) / (1f - GLOW_PEAK_PROGRESS)).coerceIn(0f, 1f)
+            val falloff = cos(u * PI * 0.5).toFloat()
+            falloff * falloff * GLOW_PEAK_ALPHA
+        }
+    }
+
+    /** Smooth ease-out radial expansion of the landing aura (`0.86x -> 1.42x`). */
+    fun heartbeatGlowScale(t: Float): Float {
         val c = t.coerceIn(0f, 1f)
-        if (c < 0.55f) return 0f
-        val local = ((c - 0.55f) / 0.45f).coerceIn(0f, 1f)
-        return sin(local * PI).toFloat() * 0.65f
+        val eased = 1f - (1f - c) * (1f - c)
+        return lerpFloat(0.86f, 1.42f, eased)
     }
 }
 
@@ -133,6 +181,7 @@ class OnboardingLaunchTransitionController(
         startBounds: Rect?,
         target: OnboardingMorphTarget,
         reducedMotion: Boolean,
+        label: String? = null,
     ) {
         nextId += 1
         val id = nextId
@@ -145,6 +194,7 @@ class OnboardingLaunchTransitionController(
                 id = id,
                 startBounds = startBounds,
                 target = target,
+                label = label,
             ),
         )
     }
@@ -174,6 +224,7 @@ class OnboardingLaunchTransitionController(
                     startBounds = waiting.startBounds,
                     targetBounds = measured,
                     target = waiting.target,
+                    label = waiting.label,
                 ),
             )
         } else {
@@ -230,6 +281,7 @@ fun OnboardingLaunchTransitionOverlay(
             LaunchedEffect(phase.id, anchors, reducedMotion) {
                 controller.resolveWaitingTarget(anchors = anchors, reducedMotion = reducedMotion)
             }
+            var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
             // Hold the source pill steadily in place while waiting (bounded to <= 450 ms).
             val start = phase.startBounds
             val startW = with(density) { start.width.toDp() }
@@ -239,18 +291,22 @@ fun OnboardingLaunchTransitionOverlay(
                     modifier
                         .fillMaxSize()
                         .zIndex(8f)
-                        .clearAndSetSemantics {},
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.boundsInRoot().topLeft
+                            if (pos != overlayOrigin) overlayOrigin = pos
+                        }.clearAndSetSemantics {},
             ) {
-                Box(
+                Row(
                     modifier =
                         Modifier
                             .size(startW, startH)
                             .graphicsLayer {
-                                translationX = start.left
-                                translationY = start.top
+                                translationX = start.left - overlayOrigin.x
+                                translationY = start.top - overlayOrigin.y
                             }.clip(CircleShape)
                             .background(colors.accent),
-                    contentAlignment = Alignment.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
                     Icon(
                         painter = painterResource(VibraIcons.Play),
@@ -258,6 +314,16 @@ fun OnboardingLaunchTransitionOverlay(
                         tint = colors.onAccent,
                         modifier = Modifier.size(20.dp),
                     )
+                    if (!phase.label.isNullOrBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = phase.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onAccent,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -282,56 +348,116 @@ fun OnboardingLaunchTransitionOverlay(
         is OnboardingLaunchPhase.Flying -> {
             val flightProgress = remember(phase.id) { Animatable(0f) }
             val dissolveAlpha = remember(phase.id) { Animatable(1f) }
+            val landingGlowProgress = remember(phase.id) { Animatable(0f) }
+            var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
             val arcLiftPx = with(density) { 28.dp.toPx() }
-            val pulseGlowRadiusPx = with(density) { 56.dp.toPx() }
+            val strokeWidthPx = with(density) { 1.dp.toPx() }
+            val glowEnabled = renderMode == VibraRenderMode.FULL && !reducedMotion
 
-            LaunchedEffect(phase.id, reducedMotion) {
-                flightProgress.animateTo(1f, VibraMotion.expandSpec(reducedMotion))
-                dissolveAlpha.animateTo(0f, VibraMotion.fadeDefaultSpec(reducedMotion))
+            LaunchedEffect(phase.id, reducedMotion, glowEnabled) {
+                // Let the initial Home layout frame commit before starting the flight clock so
+                // cold-start mount work does not consume the first half of the morph curve.
+                if (!reducedMotion) {
+                    withFrameNanos { }
+                }
+                flightProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec =
+                        if (reducedMotion) {
+                            snap()
+                        } else {
+                            tween(
+                                durationMillis = OnboardingMorphMath.FLIGHT_DURATION_MS,
+                                easing = FastOutSlowInEasing,
+                            )
+                        },
+                )
+                coroutineScope {
+                    launch {
+                        dissolveAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec =
+                                if (reducedMotion) {
+                                    snap()
+                                } else {
+                                    tween(
+                                        durationMillis = OnboardingMorphMath.DISSOLVE_DURATION_MS,
+                                        easing = FastOutSlowInEasing,
+                                    )
+                                },
+                        )
+                    }
+                    if (glowEnabled) {
+                        launch {
+                            landingGlowProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec =
+                                    tween(
+                                        durationMillis = OnboardingMorphMath.LANDING_GLOW_DURATION_MS,
+                                        easing = LinearEasing,
+                                    ),
+                            )
+                        }
+                    }
+                }
                 controller.complete(phase.id)
             }
 
-            val start = phase.startBounds
-            val end = phase.targetBounds
-            val startW = with(density) { start.width.toDp() }
-            val startH = with(density) { start.height.toDp() }
+            val localStart = phase.startBounds.translate(-overlayOrigin)
+            val localEnd = phase.targetBounds.translate(-overlayOrigin)
             val targetFill =
                 if (phase.target == OnboardingMorphTarget.DOCK_PLAY) {
                     colors.floatingSurface
                 } else {
                     colors.surface
                 }
-            val glowEnabled = renderMode == VibraRenderMode.FULL && !reducedMotion
+            val startIconSizeDp = 20.dp
+            val targetIconSizeDp =
+                if (phase.target == OnboardingMorphTarget.HERO_PLAY) {
+                    26.dp
+                } else {
+                    20.dp
+                }
+            val targetIconSizePx = with(density) { targetIconSizeDp.toPx() }
+            val startIconScale = startIconSizeDp.value / targetIconSizeDp.value
 
             Box(
                 modifier =
                     modifier
                         .fillMaxSize()
                         .zIndex(8f)
-                        .clearAndSetSemantics {},
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.boundsInRoot().topLeft
+                            if (pos != overlayOrigin) overlayOrigin = pos
+                        }.clearAndSetSemantics {},
             ) {
-                // Soft pulsing "heartbeat" aura around the landing target (FULL mode only, cached brush).
+                // Soft pulsing Noir aura blooming cleanly on landing around the target (FULL mode only, cached brush).
                 if (glowEnabled) {
-                    val glowSizeDp = with(density) { (pulseGlowRadiusPx * 2f).toDp() }
+                    val glowRadiusPx =
+                        minOf(localEnd.width, localEnd.height) * 0.5f + with(density) { 48.dp.toPx() }
+                    val glowSizeDp = with(density) { (glowRadiusPx * 2f).toDp() }
                     Box(
                         modifier =
                             Modifier
                                 .size(glowSizeDp)
                                 .graphicsLayer {
-                                    val t = flightProgress.value
-                                    val pulse = OnboardingMorphMath.heartbeatGlowAlpha(t)
-                                    val scale = 0.85f + 0.35f * t
-                                    translationX = end.center.x - pulseGlowRadiusPx
-                                    translationY = end.center.y - pulseGlowRadiusPx
+                                    val g = landingGlowProgress.value
+                                    val pulse = OnboardingMorphMath.heartbeatGlowAlpha(g)
+                                    val scale = OnboardingMorphMath.heartbeatGlowScale(g)
+                                    transformOrigin = TransformOrigin.Center
+                                    translationX = localEnd.center.x - glowRadiusPx
+                                    translationY = localEnd.center.y - glowRadiusPx
                                     scaleX = scale
                                     scaleY = scale
-                                    alpha = pulse * dissolveAlpha.value
+                                    alpha = pulse
                                 }.drawWithCache {
                                     val halo =
                                         Brush.radialGradient(
-                                            0.0f to colors.accent.copy(alpha = 0.42f),
-                                            0.55f to colors.accent.copy(alpha = 0.14f),
-                                            1.0f to Color.Transparent,
+                                            0.00f to colors.accent.copy(alpha = 0.24f),
+                                            0.34f to colors.accent.copy(alpha = 0.34f),
+                                            0.62f to colors.accent.copy(alpha = 0.12f),
+                                            0.85f to colors.accent.copy(alpha = 0.025f),
+                                            1.00f to Color.Transparent,
                                             center = Offset(size.width * 0.5f, size.height * 0.5f),
                                             radius = size.minDimension * 0.5f,
                                         )
@@ -340,48 +466,121 @@ fun OnboardingLaunchTransitionOverlay(
                     )
                 }
 
-                // Morphing pill -> target surface flying strictly in graphicsLayer phase.
-                val t = flightProgress.value.coerceIn(0f, 1f)
-                val fill = lerp(colors.accent, targetFill, t)
-                val iconTint = lerp(colors.onAccent, colors.accent, t)
-                val strokeAlpha = t
+                // True draw-phase pill -> circle morph (0 recompositions/frame, zero non-uniform scale distortion).
                 Box(
                     modifier =
                         Modifier
-                            .size(startW, startH)
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val strokeStyle = Stroke(width = strokeWidthPx)
+                                val strokeInset = strokeWidthPx * 0.5f
+                                onDrawBehind {
+                                    val a = dissolveAlpha.value.coerceIn(0f, 1f)
+                                    if (a <= 0.001f) return@onDrawBehind
+                                    val p = flightProgress.value.coerceIn(0f, 1f)
+                                    val center = OnboardingMorphMath.centerAt(localStart, localEnd, p, arcLiftPx)
+                                    val curW = lerpFloat(localStart.width, localEnd.width, p).coerceAtLeast(1f)
+                                    val curH = lerpFloat(localStart.height, localEnd.height, p).coerceAtLeast(1f)
+                                    val corner = OnboardingMorphMath.pillCornerRadius(curW, curH)
+                                    val topLeft = Offset(center.x - curW * 0.5f, center.y - curH * 0.5f)
+                                    val fill = lerp(colors.accent, targetFill, p)
+                                    drawRoundRect(
+                                        color = fill.copy(alpha = fill.alpha * a),
+                                        topLeft = topLeft,
+                                        size = Size(curW, curH),
+                                        cornerRadius = CornerRadius(corner, corner),
+                                    )
+                                    val strokeFactor = p * a
+                                    if (strokeFactor > 0.005f) {
+                                        val innerCorner = (corner - strokeInset).coerceAtLeast(0f)
+                                        drawRoundRect(
+                                            color =
+                                                colors.surfaceStroke.copy(
+                                                    alpha = colors.surfaceStroke.alpha * strokeFactor,
+                                                ),
+                                            topLeft = Offset(topLeft.x + strokeInset, topLeft.y + strokeInset),
+                                            size =
+                                                Size(
+                                                    (curW - strokeWidthPx).coerceAtLeast(1f),
+                                                    (curH - strokeWidthPx).coerceAtLeast(1f),
+                                                ),
+                                            cornerRadius = CornerRadius(innerCorner, innerCorner),
+                                            style = strokeStyle,
+                                        )
+                                    }
+                                }
+                            },
+                )
+
+                // Softly fade out the button label during the opening 35% of the morph flight so
+                // the transition from "▶ Let's go" pill to circular Play icon has zero hard cut.
+                if (!phase.label.isNullOrBlank()) {
+                    val startW = with(density) { localStart.width.toDp() }
+                    val startH = with(density) { localStart.height.toDp() }
+                    Row(
+                        modifier =
+                            Modifier
+                                .size(startW, startH)
+                                .graphicsLayer {
+                                    val p = flightProgress.value.coerceIn(0f, 1f)
+                                    val center = OnboardingMorphMath.centerAt(localStart, localEnd, p, arcLiftPx)
+                                    val labelAlpha = (1f - p / 0.35f).coerceIn(0f, 1f) * dissolveAlpha.value
+                                    translationX = center.x - localStart.width * 0.5f
+                                    translationY = center.y - localStart.height * 0.5f
+                                    alpha = labelAlpha
+                                },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Spacer(Modifier.width(28.dp))
+                        Text(
+                            text = phase.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onAccent,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Crisp uniformly scaled Play glyph tracking the morph center strictly in graphicsLayer (0 recompositions).
+                Box(
+                    modifier =
+                        Modifier
+                            .size(targetIconSizeDp)
                             .graphicsLayer {
                                 val p = flightProgress.value.coerceIn(0f, 1f)
-                                val center = OnboardingMorphMath.centerAt(start, end, p, arcLiftPx)
-                                val curW = lerpFloat(start.width, end.width, p).coerceAtLeast(1f)
-                                val curH = lerpFloat(start.height, end.height, p).coerceAtLeast(1f)
+                                val center = OnboardingMorphMath.centerAt(localStart, localEnd, p, arcLiftPx)
+                                val s = lerpFloat(startIconScale, 1f, p)
                                 transformOrigin = TransformOrigin.Center
-                                translationX = center.x - start.width * 0.5f
-                                translationY = center.y - start.height * 0.5f
-                                scaleX = curW / start.width.coerceAtLeast(1f)
-                                scaleY = curH / start.height.coerceAtLeast(1f)
+                                translationX = center.x - targetIconSizePx * 0.5f
+                                translationY = center.y - targetIconSizePx * 0.5f
+                                scaleX = s
+                                scaleY = s
                                 alpha = dissolveAlpha.value
-                            }.clip(CircleShape)
-                            .background(fill)
-                            .border(1.dp, colors.surfaceStroke.copy(alpha = strokeAlpha), CircleShape),
+                            },
                     contentAlignment = Alignment.Center,
                 ) {
-                    // Counter-scale the icon cleanly so the glyph stays crisp and undistorted while
-                    // the pill morphs from wide CTA into circular Hero Play or compact Dock pill.
                     Icon(
                         painter = painterResource(VibraIcons.Play),
                         contentDescription = null,
-                        tint = iconTint,
+                        tint = colors.onAccent,
                         modifier =
                             Modifier
-                                .size(22.dp)
+                                .size(targetIconSizeDp)
                                 .graphicsLayer {
-                                    val p = flightProgress.value.coerceIn(0f, 1f)
-                                    val curW = lerpFloat(start.width, end.width, p).coerceAtLeast(1f)
-                                    val curH = lerpFloat(start.height, end.height, p).coerceAtLeast(1f)
-                                    val sx = curW / start.width.coerceAtLeast(1f)
-                                    val sy = curH / start.height.coerceAtLeast(1f)
-                                    scaleX = (1f / sx).coerceIn(0.6f, 2.5f)
-                                    scaleY = (1f / sy).coerceIn(0.6f, 2.5f)
+                                    alpha = 1f - flightProgress.value.coerceIn(0f, 1f)
+                                },
+                    )
+                    Icon(
+                        painter = painterResource(VibraIcons.Play),
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier =
+                            Modifier
+                                .size(targetIconSizeDp)
+                                .graphicsLayer {
+                                    alpha = flightProgress.value.coerceIn(0f, 1f)
                                 },
                     )
                 }

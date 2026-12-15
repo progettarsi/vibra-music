@@ -108,7 +108,9 @@ internal class BotGuardMintCoordinator<N>(
                 true
             } ?: false
         if (!acquired) {
-            enterCooldown("lock_timeout")
+            if (maximumWaitMillis == null) {
+                enterCooldown("lock_timeout")
+            }
             logWarn("timeout waiting ${effectiveWaitBudget}ms for BotGuard lock; falling back")
             throw SocketTimeoutException("Timed out waiting ${effectiveWaitBudget}ms for BotGuard engine lock")
         }
@@ -376,10 +378,10 @@ internal class BotGuardMintCoordinator<N>(
     }
 
     companion object {
-        const val DEFAULT_COLD_START_TIMEOUT_MS = 5_500L
-        const val DEFAULT_WARM_TIMEOUT_MS = 4_500L
-        const val DEFAULT_LOCK_WAIT_TIMEOUT_MS = 6_000L
-        const val DEFAULT_FAILURE_COOLDOWN_MS = 45_000L
+        const val DEFAULT_COLD_START_TIMEOUT_MS = 18_000L
+        const val DEFAULT_WARM_TIMEOUT_MS = 5_000L
+        const val DEFAULT_LOCK_WAIT_TIMEOUT_MS = 20_000L
+        const val DEFAULT_FAILURE_COOLDOWN_MS = 15_000L
         const val DEFAULT_PLAYER_TOKEN_CACHE_SIZE = 200
         private const val BACKGROUND_LOCK_TIMEOUT_MS = 1_500L
     }

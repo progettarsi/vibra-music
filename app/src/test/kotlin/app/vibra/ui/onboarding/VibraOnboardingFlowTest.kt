@@ -181,4 +181,105 @@ class VibraOnboardingFlowTest {
                 timeoutController.currentPhase is OnboardingLaunchPhase.FallbackCrossfade,
             )
         }
+
+    @Test
+    fun `launch morph math preserves circular hero radius and smooth landing heartbeat glow`() {
+        // Wide CTA pill -> exact circular Hero Play (never flattens corners into a square)
+        assertEquals(28f, OnboardingMorphMath.pillCornerRadius(width = 360f, height = 56f), 0.01f)
+        assertEquals(32f, OnboardingMorphMath.pillCornerRadius(width = 64f, height = 64f), 0.01f)
+
+        // Landing heartbeat glow starts and ends cleanly at 0f, peaks right after touch-down, and decays monotonically
+        assertEquals(0f, OnboardingMorphMath.heartbeatGlowAlpha(0f), 0.001f)
+        assertEquals(0f, OnboardingMorphMath.heartbeatGlowAlpha(1f), 0.001f)
+        val peak = OnboardingMorphMath.heartbeatGlowAlpha(0.22f)
+        val mid = OnboardingMorphMath.heartbeatGlowAlpha(0.55f)
+        val tail = OnboardingMorphMath.heartbeatGlowAlpha(0.85f)
+        assertTrue("Expected landing glow peak > 0.7f, got $peak", peak > 0.7f)
+        assertTrue("Expected smooth decay peak ($peak) > mid ($mid) > tail ($tail) > 0", peak > mid && mid > tail && tail > 0f)
+
+        // Landing aura expands smoothly outward around the target
+        assertEquals(0.86f, OnboardingMorphMath.heartbeatGlowScale(0f), 0.001f)
+        assertEquals(1.42f, OnboardingMorphMath.heartbeatGlowScale(1f), 0.001f)
+        assertTrue(
+            OnboardingMorphMath.heartbeatGlowScale(0.5f) > OnboardingMorphMath.heartbeatGlowScale(0f) &&
+                OnboardingMorphMath.heartbeatGlowScale(0.5f) < OnboardingMorphMath.heartbeatGlowScale(1f),
+        )
+    }
+
+    @Test
+    fun `first-launch intro zooms out smoothly from magnified video while revealing UI and cross-blending glass logo`() {
+        // Starts slightly zoomed in, finishes at 1.0x full frame
+        assertEquals(OnboardingIntroMath.INTRO_START_SCALE, OnboardingIntroMath.videoScale(0f), 0.001f)
+        assertTrue(OnboardingIntroMath.videoScale(0f) > 1.1f)
+        assertEquals(1f, OnboardingIntroMath.videoScale(1f), 0.001f)
+        assertTrue(OnboardingIntroMath.videoScale(0.5f) in 1.01f..OnboardingIntroMath.INTRO_START_SCALE)
+
+        // Scrim stays ultra-subtle during pure video hold and blooms to full legibility at end
+        assertTrue(OnboardingIntroMath.scrimAlpha(0f) < 0.15f)
+        assertEquals(1f, OnboardingIntroMath.scrimAlpha(1f), 0.001f)
+
+        // UI stays hidden during opening zoom beat, then rises monotonically to 1f
+        assertEquals(0f, OnboardingIntroMath.uiRevealProgress(0f), 0.001f)
+        assertEquals(0f, OnboardingIntroMath.uiRevealProgress(0.25f), 0.001f)
+        val midUi = OnboardingIntroMath.uiRevealProgress(0.6f)
+        assertTrue("Expected partial UI reveal mid zoom-out, got $midUi", midUi in 0.2f..0.95f)
+        assertEquals(1f, OnboardingIntroMath.uiRevealProgress(1f), 0.001f)
+
+        // Logo transitions cleanly from translucent blurred glass to crisp solid white mark
+        assertEquals(0f, OnboardingIntroMath.logoSolidBlend(0f), 0.001f)
+        assertEquals(1f, OnboardingIntroMath.logoBlurAlpha(0f), 0.001f)
+        assertEquals(1f, OnboardingIntroMath.logoSolidBlend(1f), 0.001f)
+        assertEquals(0f, OnboardingIntroMath.logoBlurAlpha(1f), 0.001f)
+
+        // Cold-start first-frame timeout gives ExoPlayer enough headroom without hanging indefinitely
+        assertTrue(OnboardingIntroMath.INTRO_FIRST_FRAME_TIMEOUT_MS in 2_000L..4_000L)
+
+        // Welcome headline prefix always separates cleanly from italic "vibra" even after XML whitespace trimming
+        assertEquals("Benvenuto in ", OnboardingIntroMath.formatWelcomeHeadlinePrefix("Benvenuto in"))
+        assertEquals("Benvenuto in ", OnboardingIntroMath.formatWelcomeHeadlinePrefix("Benvenuto in   "))
+        assertEquals("Welcome to ", OnboardingIntroMath.formatWelcomeHeadlinePrefix("Welcome to"))
+    }
+
+    @Test
+    fun `intro completion persists and persisted HomeStyle syncs without overriding explicit Step 4 choice`() =
+        runTest(testDispatcher) {
+            val vm = VibraOnboardingViewModel(fakeAccount())
+            advanceUntilIdle()
+
+            assertFalse(vm.state.value.introCompleted)
+            vm.markIntroCompleted()
+            assertTrue(vm.state.value.introCompleted)
+
+            // Syncing from DataStore/backup before manual pick updates selectedHomeStyle
+            vm.syncInitialHomeStyle(HomeStyle.CLASSIC)
+            assertEquals(HomeStyle.CLASSIC, vm.state.value.selectedHomeStyle)
+            assertEquals(OnboardingMorphTarget.DOCK_PLAY, vm.state.value.launchMorphTarget)
+
+            // Explicit user selection takes precedence over subsequent DataStore sync emissions
+            vm.setHomeStyle(HomeStyle.VIBRA)
+            vm.syncInitialHomeStyle(HomeStyle.CLASSIC)
+            assertEquals(HomeStyle.VIBRA, vm.state.value.selectedHomeStyle)
+        }
+
+    @Test
+    fun `launch morph preserves CTA label from WaitingForTarget into Flying`() =
+        runTest(testDispatcher) {
+            val start = Rect(40f, 1800f, 1040f, 1950f)
+            val heroTarget = Rect(880f, 760f, 1040f, 920f)
+            val anchors = VibraHomeAnchors().apply { updateHeroPlay(heroTarget) }
+            val controller = OnboardingLaunchTransitionController(targetTimeoutMs = 450L)
+
+            controller.launch(
+                startBounds = start,
+                target = OnboardingMorphTarget.HERO_PLAY,
+                reducedMotion = false,
+                label = "Let's go",
+            )
+            val waiting = controller.currentPhase as? OnboardingLaunchPhase.WaitingForTarget
+            assertEquals("Let's go", waiting?.label)
+
+            controller.resolveWaitingTarget(anchors = anchors, reducedMotion = false)
+            val flying = controller.currentPhase as? OnboardingLaunchPhase.Flying
+            assertEquals("Let's go", flying?.label)
+        }
 }

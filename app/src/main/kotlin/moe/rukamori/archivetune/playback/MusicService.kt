@@ -4300,82 +4300,96 @@ class MusicService :
         autoAddedMediaIds.clear()
         cancelQueueLoad()
         resetExternalUpgradeScopeForTrack(queue.preloadItem?.id)
+        var optimisticAttemptId: Long? = null
         // Vibra: show the tapped track optimistically while queue/stream resolution runs off the main thread.
         queue.preloadItem?.let { optimisticItem ->
             currentMediaMetadata.value = optimisticItem
             if (playWhenReady) {
                 playbackRecoveryBackoff.onTrackChanged(optimisticItem.id)
-                playbackAttempts.begin(optimisticItem.id)
+                optimisticAttemptId = playbackAttempts.begin(optimisticItem.id).id
             }
         }
         val generation = queueLoadGeneration
         queueLoadJob = scope.launch(SilentHandler) {
+            var loadedIntoPlayer = false
             val hideExplicit = dataStore.get(HideExplicitKey, false)
             val hideVideo = dataStore.get(HideVideoKey, false)
             val autoLoadMoreEnabled = dataStore.get(AutoLoadMoreKey, true)
-            val preloadItem =
-                queue.preloadItem
-                    ?.toMediaItem()
-                    ?.takeUnless { item ->
-                        item.hasBlockedArtist(loadBlockedArtistIds())
-                    }
-            if (generation != queueLoadGeneration) return@launch
-            if (preloadItem != null) {
-                (player as ProgressivePlayer).load(listOf(preloadItem), 0, 0L, playWhenReady)
-            }
-            var initialStatus =
-                withContext(Dispatchers.IO) {
-                    queue
-                        .getInitialStatus()
-                        .filterPlaybackContent(hideExplicit, hideVideo)
-                }
-            // A provider can answer after a newer queue has already started.
-            if (generation != queueLoadGeneration) return@launch
-            // Vibra: a radio is curated before it is queued; albums, playlists and lists pass untouched.
-            if (algo.active && app.vibra.algo.steer.queueKindOf(queue) == app.vibra.algo.signal.QueueKind.RADIO) {
-                initialStatus = algo.steering.curateInitial(initialStatus).filterPlaybackContent(hideExplicit, hideVideo)
-                if (generation != queueLoadGeneration) return@launch
-            }
-            if (!autoLoadMoreEnabled && queue.shouldExpandToFullQueueWhenAutoLoadMoreDisabled() && queue.hasNextPage()) {
-                val expandedItems = initialStatus.items.toMutableList()
-                var pagesLoaded = 0
-                while (queue.hasNextPage() && pagesLoaded < 200) {
-                    pagesLoaded++
-                    val nextItems =
-                        withContext(Dispatchers.IO) {
-                            queue
-                                .nextPage()
-                                .filterPlaybackContent(hideExplicit, hideVideo)
+            try {
+                val preloadItem =
+                    queue.preloadItem
+                        ?.toMediaItem()
+                        ?.takeUnless { item ->
+                            item.hasBlockedArtist(loadBlockedArtistIds())
                         }
+                if (generation != queueLoadGeneration) return@launch
+                if (preloadItem != null) {
+                    (player as ProgressivePlayer).load(listOf(preloadItem), 0, 0L, playWhenReady)
+                    loadedIntoPlayer = true
+                }
+                var initialStatus =
+                    withContext(Dispatchers.IO) {
+                        queue
+                            .getInitialStatus()
+                            .filterPlaybackContent(hideExplicit, hideVideo)
+                    }
+                // A provider can answer after a newer queue has already started.
+                if (generation != queueLoadGeneration) return@launch
+                // Vibra: a radio is curated before it is queued; albums, playlists and lists pass untouched.
+                if (algo.active && app.vibra.algo.steer.queueKindOf(queue) == app.vibra.algo.signal.QueueKind.RADIO) {
+                    initialStatus = algo.steering.curateInitial(initialStatus).filterPlaybackContent(hideExplicit, hideVideo)
                     if (generation != queueLoadGeneration) return@launch
-                    if (nextItems.isNotEmpty()) {
-                        expandedItems += nextItems
+                }
+                if (!autoLoadMoreEnabled && queue.shouldExpandToFullQueueWhenAutoLoadMoreDisabled() && queue.hasNextPage()) {
+                    val expandedItems = initialStatus.items.toMutableList()
+                    var pagesLoaded = 0
+                    while (queue.hasNextPage() && pagesLoaded < 200) {
+                        pagesLoaded++
+                        val nextItems =
+                            withContext(Dispatchers.IO) {
+                                queue
+                                    .nextPage()
+                                    .filterPlaybackContent(hideExplicit, hideVideo)
+                            }
+                        if (generation != queueLoadGeneration) return@launch
+                        if (nextItems.isNotEmpty()) {
+                            expandedItems += nextItems
+                        }
+                    }
+                    initialStatus = initialStatus.copy(items = expandedItems)
+                }
+                if (initialStatus.title != null) {
+                    queueTitle = initialStatus.title
+                }
+                if (initialStatus.items.isEmpty()) return@launch
+                if (preloadItem != null) {
+                    (player as ProgressivePlayer).expandAroundCurrent(initialStatus.items, initialStatus.mediaItemIndex)
+                } else {
+                    val items = initialStatus.items
+                    val index = initialStatus.mediaItemIndex
+                    val startMeta = items.getOrNull(index)?.metadata
+                    val resolvedPosition =
+                        if (initialStatus.position > 0L) {
+                            initialStatus.position
+                        } else if (startMeta?.isPodcast == true) {
+                            podcastProgressStore.getResumablePositionMsSuspend(startMeta.id)
+                        } else {
+                            0L
+                        }
+
+                    (player as ProgressivePlayer).load(items, index, resolvedPosition, playWhenReady)
+                    loadedIntoPlayer = true
+                    if (player.shuffleModeEnabled) {
+                        applyCurrentFirstShuffleOrder()
                     }
                 }
-                initialStatus = initialStatus.copy(items = expandedItems)
-            }
-            if (initialStatus.title != null) {
-                queueTitle = initialStatus.title
-            }
-            if (initialStatus.items.isEmpty()) return@launch
-            if (preloadItem != null) {
-                (player as ProgressivePlayer).expandAroundCurrent(initialStatus.items, initialStatus.mediaItemIndex)
-            } else {
-                val items = initialStatus.items
-                val index = initialStatus.mediaItemIndex
-                val startMeta = items.getOrNull(index)?.metadata
-                val resolvedPosition =
-                    if (initialStatus.position > 0L) {
-                        initialStatus.position
-                    } else if (startMeta?.isPodcast == true) {
-                        podcastProgressStore.getResumablePositionMsSuspend(startMeta.id)
-                    } else {
-                        0L
-                    }
-
-                (player as ProgressivePlayer).load(items, index, resolvedPosition, playWhenReady)
-                if (player.shuffleModeEnabled) {
-                    applyCurrentFirstShuffleOrder()
+            } finally {
+                if (!loadedIntoPlayer &&
+                    generation == queueLoadGeneration &&
+                    optimisticAttemptId != null &&
+                    playbackAttempts.state.value.id == optimisticAttemptId
+                ) {
+                    playbackAttempts.cancel()
                 }
             }
 

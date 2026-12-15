@@ -272,4 +272,12 @@ class VibraBrandLoaderTest {
             assertFalse(controller.isVisible)
             assertFalse(anchors.isHomeLogoHiddenByLoader)
         }
+
+    @Test
+    fun `boot and onboarding frosted logo white alpha stays strictly within 60 to 70 percent brand rule`() {
+        assertTrue(
+            "BrandLogoFrostedWhiteAlpha ($BrandLogoFrostedWhiteAlpha) must stay within 60%..70%",
+            BrandLogoFrostedWhiteAlpha in 0.60f..0.70f,
+        )
+    }
 }

@@ -83,7 +83,11 @@ object ExternalLibraryMerger {
         // 1. Merge artists
         snapshot.artists.forEach { ensureArtist(it) }
 
-        // 2. Merge albums
+        // 2. Merge albums (+ album_artist_map when available)
+        val hasAlbumArtistMap =
+            db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'album_artist_map'").use { cursor ->
+                cursor.moveToNext()
+            }
         val existingAlbumIds = HashSet<String>()
         db.query("SELECT id FROM album").use { cursor ->
             while (cursor.moveToNext()) {
@@ -94,6 +98,7 @@ object ExternalLibraryMerger {
             val cleanId = album.id.trim()
             val cleanTitle = album.title.trim()
             if (cleanId.isEmpty() || cleanTitle.isEmpty()) continue
+            val effectiveAlbumBookmarkedAt = album.bookmarkedAt ?: album.inLibrary ?: album.likedDate
             if (cleanId in existingAlbumIds) {
                 db.execSQL(
                     "UPDATE album SET " +
@@ -108,7 +113,7 @@ object ExternalLibraryMerger {
                         album.playlistId,
                         album.year,
                         album.thumbnailUrl,
-                        album.bookmarkedAt,
+                        effectiveAlbumBookmarkedAt,
                         album.likedDate,
                         album.inLibrary,
                         cleanId,
@@ -130,13 +135,22 @@ object ExternalLibraryMerger {
                         album.durationSec.coerceAtLeast(0),
                         if (album.explicit) 1 else 0,
                         nowMs,
-                        album.bookmarkedAt,
+                        effectiveAlbumBookmarkedAt,
                         album.likedDate,
                         album.inLibrary,
                     ),
                 )
                 existingAlbumIds.add(cleanId)
                 albumsAdded++
+            }
+            if (hasAlbumArtistMap && album.artists.isNotEmpty()) {
+                album.artists.forEachIndexed { orderIndex, artist ->
+                    val artistId = ensureArtist(artist) ?: return@forEachIndexed
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO album_artist_map (albumId, artistId, `order`) VALUES (?, ?, ?)",
+                        arrayOf<Any>(cleanId, artistId, orderIndex),
+                    )
+                }
             }
         }
 
@@ -270,9 +284,18 @@ object ExternalLibraryMerger {
                 } else {
                     localPlaylistIdByLowerName[cleanName.lowercase()]
                 }
+            val effectiveBookmarkedAt = playlist.bookmarkedAt ?: playlist.createdAt ?: nowMs
             val isNewPlaylist = existingTargetId == null
             val targetPlaylistId =
-                existingTargetId ?: run {
+                existingTargetId?.also { existingId ->
+                    db.execSQL(
+                        "UPDATE playlist SET " +
+                            "bookmarkedAt = COALESCE(bookmarkedAt, ?), " +
+                            "thumbnailUrl = COALESCE(thumbnailUrl, ?) " +
+                            "WHERE id = ?",
+                        arrayOf<Any?>(effectiveBookmarkedAt, playlist.thumbnailUrl, existingId),
+                    )
+                } ?: run {
                     val newId = PlaylistEntity.generatePlaylistId()
                     db.execSQL(
                         "INSERT INTO playlist " +
@@ -287,7 +310,7 @@ object ExternalLibraryMerger {
                             playlist.createdAt ?: nowMs,
                             playlist.lastUpdateTime ?: nowMs,
                             if (playlist.isEditable) 1 else 0,
-                            playlist.bookmarkedAt,
+                            effectiveBookmarkedAt,
                             playlist.thumbnailUrl,
                         ),
                     )

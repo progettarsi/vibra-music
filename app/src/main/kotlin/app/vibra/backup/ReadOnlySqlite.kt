@@ -60,13 +60,35 @@ fun interface SqliteOpener {
 
 object AndroidSqliteOpener : SqliteOpener {
     override fun openReadOnly(file: File): ReadOnlySqlite {
+        // Staged external backups often use WAL journal mode or ship a `-wal` / `-journal`
+        // sidecar. Android's SQLite cannot run WAL recovery with OPEN_READONLY, so when the
+        // staged copy is writable we open with OPEN_READWRITE to let SQLite replay any pending
+        // WAL/journal frames cleanly, then immediately lock the connection via PRAGMA query_only.
         val db =
-            SQLiteDatabase.openDatabase(
-                file.path,
-                null,
-                SQLiteDatabase.OPEN_READONLY,
-                DatabaseErrorHandler { },
-            )
+            if (file.canWrite()) {
+                runCatching {
+                    SQLiteDatabase.openDatabase(
+                        file.path,
+                        null,
+                        SQLiteDatabase.OPEN_READWRITE,
+                        DatabaseErrorHandler { },
+                    )
+                }.getOrElse {
+                    SQLiteDatabase.openDatabase(
+                        file.path,
+                        null,
+                        SQLiteDatabase.OPEN_READONLY,
+                        DatabaseErrorHandler { },
+                    )
+                }
+            } else {
+                SQLiteDatabase.openDatabase(
+                    file.path,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY,
+                    DatabaseErrorHandler { },
+                )
+            }
         runCatching { db.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() } }
         return AndroidReadOnlySqlite(db)
     }

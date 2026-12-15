@@ -21,6 +21,9 @@ import moe.rukamori.archivetune.playback.AudioFocusStateMachine
 import moe.rukamori.archivetune.playback.ChunkedDataSource
 import moe.rukamori.archivetune.playback.stream.stableNetworkIdentity
 import moe.rukamori.archivetune.utils.YTPlayerUtils
+import moe.rukamori.archivetune.utils.potoken.BotGuardCooldownException
+import moe.rukamori.archivetune.utils.potoken.BrokenWebViewException
+import moe.rukamori.archivetune.utils.potoken.PoTokenException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,6 +125,19 @@ class PlaybackStabilityFixTest {
                 YTPlayerUtils.LoginRequiredForPlaybackException("id", "url", "age"),
                 1,
             ),
+        )
+        assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(BotGuardCooldownException(10_000L), 1))
+        assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(PoTokenException("js error"), 1))
+        assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(BrokenWebViewException("broken"), 1))
+        assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(PublicStreamFailure(502), 1))
+        assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(NativeStreamRejectedException(403), 1))
+        val compoundTimeoutWithRejectedFallback =
+            SocketTimeoutException("BotGuard timed out").apply {
+                addSuppressed(NativeStreamRejectedException(403))
+            }
+        assertEquals(
+            C.TIME_UNSET,
+            PlaybackLoadErrorPolicy.retryDelayMsFor(compoundTimeoutWithRejectedFallback, 1),
         )
     }
 

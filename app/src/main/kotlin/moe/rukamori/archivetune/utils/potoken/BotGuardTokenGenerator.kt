@@ -51,10 +51,10 @@ import timber.log.Timber
  * challenge inside a headless [WebView].
  *
  * Hardened against post-background WebView renderer freezes/deaths:
- * - Strict timeouts (5.5s cold start / 4.5s warm / 4.5s per JS & HTTP step).
+ * - Bounded timeouts (18s cold start / 5s warm / 10s per JS & HTTP step).
  * - Automatic [WebViewClient.onRenderProcessGone] recovery (returns `true`, tears down dirty
  *   WebView safely, and triggers failure cooldown so callers fall back immediately).
- * - Failure cooldown (45s) prevents cascading stalls across consecutive track skips.
+ * - Failure cooldown (15s) prevents cascading stalls across consecutive track skips.
  * - Guaranteed mutex & engine cleanup in `finally` / `NonCancellable` on timeout or cancellation.
  */
 object BotGuardTokenGenerator {
@@ -73,7 +73,7 @@ object BotGuardTokenGenerator {
     internal const val WARM_TIMEOUT_MS = BotGuardMintCoordinator.DEFAULT_WARM_TIMEOUT_MS
 
     /** Maximum time to wait for a single HTTP/JS bootstrap step inside the WebView. */
-    private const val STEP_TIMEOUT_MS = 4_500L
+    private const val STEP_TIMEOUT_MS = 10_000L
 
     /** Cooldown applied after BotGuard timeout / renderProcessGone to prevent repeated stalls. */
     internal const val FAILURE_COOLDOWN_MS = BotGuardMintCoordinator.DEFAULT_FAILURE_COOLDOWN_MS
@@ -103,10 +103,10 @@ object BotGuardTokenGenerator {
                 appCtx,
                 OkHttpClient
                     .Builder()
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(4, TimeUnit.SECONDS)
-                    .writeTimeout(4, TimeUnit.SECONDS)
-                    .callTimeout(5, TimeUnit.SECONDS)
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .writeTimeout(8, TimeUnit.SECONDS)
+                    .callTimeout(12, TimeUnit.SECONDS)
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build(),

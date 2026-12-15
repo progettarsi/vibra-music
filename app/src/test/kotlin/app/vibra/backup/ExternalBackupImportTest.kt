@@ -101,25 +101,78 @@ class ExternalBackupImportTest {
             (detectedManifest as DetectedBackup.NativeVibra).availableCategories,
         )
 
-        // 2. Legacy ArchiveTune backup with settings.xml
-        val xmlZip =
-            createZip("legacy-xml.backup") { zip ->
-                zip.putText(
-                    BackupArchiveRepository.SETTINGS_XML_FILENAME,
-                    """<?xml version="1.0" encoding="utf-8"?><ArchiveTuneBackup><Settings/></ArchiveTuneBackup>""",
-                )
-                zip.putFile(InternalDatabase.DB_NAME, db)
-            }
-        val detectedXml = ExternalBackupReader.inspect(xmlZip, work, jdbcOpener)
-        assertTrue(detectedXml is DetectedBackup.NativeVibra)
-
-        // 3. Legacy library-only Vibra backup with algo_signal table (no manifest, no xml)
+        // 2a. Legacy Vibra backup with settings.xml + Vibra-exclusive table -> NativeVibra
         val vibraTableDb = createSqliteFile("vibra-algo.db") { c ->
             c.exec("CREATE TABLE song (id TEXT PRIMARY KEY, title TEXT, liked INTEGER)")
             c.exec("CREATE TABLE playlist (id TEXT PRIMARY KEY, name TEXT)")
             c.exec("CREATE TABLE playlist_song_map (playlistId TEXT, songId TEXT, position INTEGER)")
             c.exec("CREATE TABLE algo_signal (id INTEGER PRIMARY KEY, songId TEXT)")
         }
+        val legacyVibraXmlZip =
+            createZip("legacy-vibra-xml.backup") { zip ->
+                zip.putText(
+                    BackupArchiveRepository.SETTINGS_XML_FILENAME,
+                    """<?xml version="1.0" encoding="utf-8"?><ArchiveTuneBackup><Settings/></ArchiveTuneBackup>""",
+                )
+                zip.putFile(InternalDatabase.DB_NAME, vibraTableDb)
+            }
+        val detectedLegacyVibraXml = ExternalBackupReader.inspect(legacyVibraXmlZip, work, jdbcOpener)
+        assertTrue(detectedLegacyVibraXml is DetectedBackup.NativeVibra)
+
+        // 2b. Settings-only XML backup (no song.db) -> NativeVibra (settings/account only)
+        val settingsOnlyXmlZip =
+            createZip("settings-only-xml.backup") { zip ->
+                zip.putText(
+                    BackupArchiveRepository.SETTINGS_XML_FILENAME,
+                    """<?xml version="1.0" encoding="utf-8"?><ArchiveTuneBackup><Settings/></ArchiveTuneBackup>""",
+                )
+            }
+        val detectedSettingsOnly = ExternalBackupReader.inspect(settingsOnlyXmlZip, work, jdbcOpener)
+        assertTrue(detectedSettingsOnly is DetectedBackup.NativeVibra)
+        assertEquals(
+            setOf(BackupArchiveCategory.SETTINGS, BackupArchiveCategory.ACCOUNT),
+            (detectedSettingsOnly as DetectedBackup.NativeVibra).availableCategories,
+        )
+
+        // 2c. Upstream ArchiveTune backup (settings.xml + song.db WITHOUT Vibra tables) -> External(ARCHIVETUNE)
+        val archiveTuneDb = createSqliteFile("archivetune-upstream.db") { c ->
+            c.exec("CREATE TABLE artist (id TEXT PRIMARY KEY, name TEXT, thumbnailUrl TEXT, isLocal INTEGER DEFAULT 0)")
+            c.exec("CREATE TABLE album (id TEXT PRIMARY KEY, title TEXT, inLibrary INTEGER, isLocal INTEGER DEFAULT 0)")
+            c.exec("CREATE TABLE album_artist_map (albumId TEXT, artistId TEXT, `order` INTEGER)")
+            c.exec("CREATE TABLE song (id TEXT PRIMARY KEY, title TEXT, albumId TEXT, liked INTEGER, inLibrary INTEGER)")
+            c.exec("CREATE TABLE playlist (id TEXT PRIMARY KEY, name TEXT, browseId TEXT)")
+            c.exec("CREATE TABLE playlist_song_map (playlistId TEXT, songId TEXT, position INTEGER)")
+            c.exec("INSERT INTO artist VALUES ('UC_AT1', 'Nujabes', 'https://img/nuj.jpg', 0)")
+            c.exec("INSERT INTO album VALUES ('MPREb_AT1', 'Modal Soul', 1700000000000, 0)")
+            c.exec("INSERT INTO album_artist_map VALUES ('MPREb_AT1', 'UC_AT1', 0)")
+            c.exec("INSERT INTO song VALUES ('atSong1', 'Feather', 'MPREb_AT1', 1, 1700000000000)")
+            c.exec("INSERT INTO playlist VALUES ('LP_AT1', 'ArchiveTune Favs', NULL)")
+            c.exec("INSERT INTO playlist_song_map VALUES ('LP_AT1', 'atSong1', 0)")
+        }
+        val archiveTuneZip =
+            createZip("archivetune-upstream.backup") { zip ->
+                zip.putText(
+                    BackupArchiveRepository.SETTINGS_XML_FILENAME,
+                    """<?xml version="1.0" encoding="utf-8"?><ArchiveTuneBackup><Settings/></ArchiveTuneBackup>""",
+                )
+                zip.putFile(InternalDatabase.DB_NAME, archiveTuneDb)
+            }
+        val detectedArchiveTune = ExternalBackupReader.inspect(archiveTuneZip, work, jdbcOpener)
+        assertTrue(detectedArchiveTune is DetectedBackup.External)
+        assertEquals(ExternalBackupSource.ARCHIVETUNE, (detectedArchiveTune as DetectedBackup.External).source)
+
+        val archiveTuneSnap = ExternalBackupReader.readExternalSnapshot(archiveTuneZip, work, jdbcOpener)
+        withVibraDb { conn, vdb ->
+            val summary = ExternalLibraryMerger.merge(vdb, archiveTuneSnap, nowMs = 1_760_000_000_000L)
+            assertEquals(1, summary.songsAdded)
+            assertEquals(1, summary.albumsAdded)
+            assertEquals(1, summary.playlistsImported)
+            assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM album WHERE id = 'MPREb_AT1' AND bookmarkedAt IS NOT NULL"))
+            assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM album_artist_map WHERE albumId = 'MPREb_AT1' AND artistId = 'UC_AT1'"))
+            assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM playlist WHERE name = 'ArchiveTune Favs' AND bookmarkedAt IS NOT NULL"))
+        }
+
+        // 3. Legacy library-only Vibra backup with algo_signal table (no manifest, no xml)
         val algoZip = createZip("legacy-algo.backup") { zip -> zip.putFile(InternalDatabase.DB_NAME, vibraTableDb) }
         val detectedAlgo = ExternalBackupReader.inspect(algoZip, work, jdbcOpener)
         assertTrue(detectedAlgo is DetectedBackup.NativeVibra)
@@ -296,12 +349,12 @@ class ExternalBackupImportTest {
         val mlSnapshot = ExternalBackupReader.readExternalSnapshot(metrolistZip, work, jdbcOpener)
         assertTrue(mlSnapshot.songs.single().liked)
 
-        // 2. SimpMusic (`Music Database`)
+        // 2. SimpMusic (`Music Database`, including ISO-8601 inLibrary timestamp)
         val simpDb = createSqliteFile("simp.db") { c ->
-            c.exec("CREATE TABLE song (videoId TEXT PRIMARY KEY, title TEXT, artistName TEXT, artistId TEXT, durationSeconds INTEGER, liked INTEGER, totalPlayTime INTEGER)")
+            c.exec("CREATE TABLE song (videoId TEXT PRIMARY KEY, title TEXT, artistName TEXT, artistId TEXT, durationSeconds INTEGER, liked INTEGER, inLibrary TEXT, totalPlayTime INTEGER)")
             c.exec("CREATE TABLE local_playlist (id INTEGER PRIMARY KEY, title TEXT, thumbnail TEXT)")
             c.exec("CREATE TABLE pair_song_local_playlist (playlistId INTEGER, songId TEXT, position INTEGER)")
-            c.exec("""INSERT INTO song VALUES ('simp1', 'Simp Track', '["Artist A","Artist B"]', '["UC_A","UC_B"]', 215, 1, 45000)""")
+            c.exec("""INSERT INTO song VALUES ('simp1', 'Simp Track', '["Artist A","Artist B"]', '["UC_A","UC_B"]', 215, 1, '2026-10-05T12:30:00Z', 45000)""")
             c.exec("INSERT INTO local_playlist VALUES (1, 'Simp Mix', NULL)")
             c.exec("INSERT INTO pair_song_local_playlist VALUES (1, 'simp1', 0)")
         }
@@ -310,6 +363,7 @@ class ExternalBackupImportTest {
         assertEquals(ExternalBackupSource.SIMPMUSIC, simpDetected.source)
         val simpSnap = ExternalBackupReader.readExternalSnapshot(simpZip, work, jdbcOpener)
         assertEquals(listOf("Artist A", "Artist B"), simpSnap.songs.single().artists.map { it.name })
+        assertNotNull(simpSnap.songs.single().inLibrary)
 
         // 3. ViMusic raw `.db` (likedAt = -1 is DISLIKE, durationText = "3:45")
         val viDb = createSqliteFile("vimusic.db") { c ->
@@ -372,7 +426,94 @@ class ExternalBackupImportTest {
             }
             assertEquals(6, queryInt(conn, "SELECT COUNT(*) FROM song"))
             assertEquals(3, queryInt(conn, "SELECT COUNT(*) FROM playlist"))
+            // Every imported playlist must have bookmarkedAt populated so Vibra's Library queries display it
+            assertEquals(3, queryInt(conn, "SELECT COUNT(*) FROM playlist WHERE bookmarkedAt IS NOT NULL"))
             assertEquals(1, queryInt(conn, "SELECT COUNT(*) FROM event WHERE songId = 'pr1'"))
+        }
+    }
+
+    @Test
+    fun openTuneBackupWithWalSidecarAndBitChordV18PrimitiveSettingsImportCleanly() {
+        val work = temp.newFolder("work-opentune-bitchord")
+
+        // 1. OpenTune ZIP with WAL sidecar holding uncommitted rows (e.g. backup without checkpoint)
+        val openTuneDb = temp.newFile("opentune-wal.db").apply { delete() }
+        DriverManager.getConnection("jdbc:sqlite:${openTuneDb.absolutePath}").use { conn ->
+            conn.exec("PRAGMA journal_mode = WAL")
+            conn.exec("PRAGMA wal_autocheckpoint = 0")
+            conn.exec("CREATE TABLE song (id TEXT PRIMARY KEY, title TEXT, liked INTEGER, totalPlayTime INTEGER)")
+            conn.exec("CREATE TABLE playlist (id TEXT PRIMARY KEY, name TEXT, browseId TEXT)")
+            conn.exec("CREATE TABLE playlist_song_map (playlistId TEXT, songId TEXT, position INTEGER)")
+            conn.exec("INSERT INTO song VALUES ('otWal1', 'OpenTune WAL Track', 1, 60000)")
+            conn.exec("INSERT INTO playlist VALUES ('LP_OT1', 'OpenTune Playlist', NULL)")
+            conn.exec("INSERT INTO playlist_song_map VALUES ('LP_OT1', 'otWal1', 0)")
+
+            // Snapshot main DB + WAL sidecar BEFORE closing (while frames live in -wal)
+            val walFile = File("${openTuneDb.path}-wal")
+            assertTrue("Expected SQLite WAL sidecar to exist", walFile.isFile && walFile.length() > 0L)
+            val openTuneZip =
+                createZip("opentune.backup") { zip ->
+                    zip.putText("settings.preferences_pb", "\u000a\u0010opentune_version\u0012\u00031.0")
+                    zip.putFile(InternalDatabase.DB_NAME, openTuneDb)
+                    zip.putFile("${InternalDatabase.DB_NAME}-wal", walFile)
+                }
+
+            val detected = ExternalBackupReader.inspect(openTuneZip, work, jdbcOpener) as DetectedBackup.External
+            assertEquals(ExternalBackupSource.OPENTUNE, detected.source)
+            assertEquals(1, detected.preview.songCount)
+            assertEquals(1, detected.preview.playlistCount)
+
+            val snap = ExternalBackupReader.readExternalSnapshot(openTuneZip, work, jdbcOpener)
+            withVibraDb { vConn, vDb ->
+                val summary = ExternalLibraryMerger.merge(vDb, snap, nowMs = 1_760_000_000_000L)
+                assertEquals(1, summary.songsAdded)
+                assertEquals(1, summary.playlistsImported)
+                assertEquals(1, queryInt(vConn, "SELECT COUNT(*) FROM song WHERE id = 'otWal1'"))
+                assertEquals(1, queryInt(vConn, "SELECT COUNT(*) FROM playlist WHERE name = 'OpenTune Playlist' AND bookmarkedAt IS NOT NULL"))
+            }
+        }
+
+        // 2. BitChord v1.8+ JSON with primitive settings values, wrapped inside a ZIP
+        val bitChordV18Json =
+            """
+            {
+              "app": "bitchord",
+              "version": 2,
+              "exportedAt": 1760000000000,
+              "settings": {
+                "dark_mode": true,
+                "theme": "amoled",
+                "search_history": ["boards of canada", "aphex twin"]
+              },
+              "listening": [
+                {
+                  "month": "2026-12",
+                  "tracks": [
+                    {
+                      "id": "bcTrack2",
+                      "title": "Xtal",
+                      "artist": "Aphex Twin",
+                      "ms": 291000,
+                      "plays": 4,
+                      "last": 1765000000000
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        val zippedBitChord = createZip("bitchord-export.zip") { zip -> zip.putText("bitchord-backup.json", bitChordV18Json) }
+        val detectedBc = ExternalBackupReader.inspect(zippedBitChord, work, jdbcOpener) as DetectedBackup.External
+        assertEquals(ExternalBackupSource.BITCHORD, detectedBc.source)
+        assertEquals(1, detectedBc.preview.songCount)
+
+        val bcSnap = ExternalBackupReader.readExternalSnapshot(zippedBitChord, work, jdbcOpener)
+        assertEquals(listOf("boards of canada", "aphex twin"), bcSnap.searchHistory)
+        withVibraDb { vConn, vDb ->
+            val summary = ExternalLibraryMerger.merge(vDb, bcSnap, nowMs = 1_760_000_000_000L)
+            assertEquals(1, summary.songsAdded)
+            assertEquals(2, summary.searchesAdded)
+            assertEquals(1, queryInt(vConn, "SELECT COUNT(*) FROM event WHERE songId = 'bcTrack2'"))
         }
     }
 
@@ -387,6 +528,26 @@ class ExternalBackupImportTest {
         val result = ExternalBackupReader.inspect(junk, work, jdbcOpener)
         assertTrue(result is DetectedBackup.Invalid)
         assertEquals(InvalidBackupReason.UNSUPPORTED_FORMAT, (result as DetectedBackup.Invalid).reason)
+    }
+
+    @Test
+    fun onboardingAndIntentBackupPathsRouteThroughAutoDetectionHost() {
+        val mainFile =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/MainActivity.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/MainActivity.kt"),
+            ).firstOrNull { it.isFile }
+                ?: error("Could not locate MainActivity.kt")
+        val mainSource = mainFile.readText()
+        assertTrue(
+            "Onboarding must route picked backup URIs through VibraAutoBackupImportHost instead of calling restore() directly.",
+            mainSource.contains("modalIdPrefix = \"onboarding_backup\"") &&
+                !mainSource.contains("backupRestoreViewModel.restore("),
+        )
+        assertTrue(
+            "MainActivity backup intents must route through VibraAutoBackupImportHost for automatic external vs native detection.",
+            mainSource.contains("modalIdPrefix = \"intent_backup\""),
+        )
     }
 
     // =========================================================================
@@ -492,6 +653,16 @@ class ExternalBackupImportTest {
                     PRIMARY KEY (songId, albumId),
                     FOREIGN KEY (songId) REFERENCES song(id) ON DELETE CASCADE,
                     FOREIGN KEY (albumId) REFERENCES album(id) ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            conn.exec(
+                """
+                CREATE TABLE album_artist_map (
+                    albumId TEXT NOT NULL, artistId TEXT NOT NULL, `order` INTEGER NOT NULL,
+                    PRIMARY KEY (albumId, artistId),
+                    FOREIGN KEY (albumId) REFERENCES album(id) ON DELETE CASCADE,
+                    FOREIGN KEY (artistId) REFERENCES artist(id) ON DELETE CASCADE
                 )
                 """.trimIndent(),
             )

@@ -8,17 +8,27 @@
 package app.vibra.ui.onboarding
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -30,6 +40,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,8 +52,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -52,23 +64,33 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -86,13 +108,20 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.ui.components.VibraGlassCard
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.VibraLogoMark
 import app.vibra.ui.components.VibraPrimaryWhiteButton
 import app.vibra.ui.components.VibraRadio
+import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.VibraSwitch
+import app.vibra.ui.components.rememberVibraRenderMode
+import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
@@ -102,14 +131,27 @@ import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraShapes
 import app.vibra.ui.theme.VibraTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
 import moe.rukamori.archivetune.utils.rememberPreference
 
+/** Plain mutable anchor holder (zero Compose recompositions when layout bounds update). */
+private class OnboardingBoundsHolder {
+    var welcomeLogoBounds: Rect? = null
+    var letsGoBounds: Rect? = null
+}
+
 /**
- * Noir Moderno v2 Onboarding — Option B (5 steps):
- * 1. Welcome -> 2. Import -> 3. Permissions -> 4. ChooseHome -> 5. HowItWorks + "▶ Let's go" morph.
+ * Noir Moderno v2 Onboarding — Option B (5 steps + first-launch cinematic intro):
+ * 0. First-launch Intro -> full-screen zoomed looping video + translucent blurred VIBRA logo -> zoom-out into UI
+ * 1. Welcome     -> Logo + atmospheric video/fallback + "→ Continue"
+ * 2. Import      -> YouTube Music, Spotify, Restore from backup + adaptive Skip / Continue CTA
+ * 3. Permissions -> Optional Notifications + Music on this phone switches (with Settings & ON_RESUME sync)
+ * 4. ChooseHome  -> Side-by-side "vibra" vs "Classic" wireframes (synced with DataStore HomeStyleKey)
+ * 5. HowItWorks  -> Dynamic Card 1 (VIBRA vs Classic) + Card 2 (3-module Dock) + "▶ Let's go" morph
  */
 @Composable
 fun VibraOnboarding(
@@ -125,11 +167,100 @@ fun VibraOnboarding(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = rememberVibraHaptics()
     val reducedMotion = rememberReducedMotion()
+    val renderMode = rememberVibraRenderMode()
     var savedHomeStyle by rememberPreference(HomeStyleKey, HomeStyle.VIBRA.name)
-    var letsGoBounds by remember { mutableStateOf<Rect?>(null) }
+    val boundsHolder = remember { OnboardingBoundsHolder() }
 
+    // Keep ViewModel HomeStyle synchronized with persisted DataStore (e.g. after restoring a backup in Step 2).
+    LaunchedEffect(savedHomeStyle) {
+        val persisted = HomeStyle.entries.firstOrNull { it.name == savedHomeStyle } ?: HomeStyle.VIBRA
+        viewModel.syncInitialHomeStyle(persisted)
+    }
+
+    // ── First-launch cinematic intro state ──────────────────────────────────────────────────────
+    val shouldPlayIntro = !state.introCompleted && !reducedMotion && state.step == OnboardingStep.Welcome
+    var introPhase by remember {
+        mutableStateOf(
+            if (shouldPlayIntro) OnboardingIntroPhase.Holding else OnboardingIntroPhase.Completed,
+        )
+    }
+    val introZoomProgress = remember { Animatable(if (shouldPlayIntro) 0f else 1f) }
+    val introBreathClock = remember { mutableFloatStateOf(0f) }
+    val introBlurRefreshTick = remember { mutableIntStateOf(0) }
+    var firstVideoFrameReady by remember { mutableStateOf(false) }
+    var skipHoldRequested by remember { mutableStateOf(false) }
+
+    val introSharedBlur = rememberVibraSharedBlurLayer("OnboardingIntro", minCaptureIntervalMs = 32L)
+    DisposableEffect(introSharedBlur) {
+        onDispose { introSharedBlur.discard() }
+    }
+    LaunchedEffect(introPhase) {
+        if (introPhase == OnboardingIntroPhase.Completed) {
+            introSharedBlur.discard()
+        }
+    }
+
+    // Immediately bypass intro if ReducedMotion is enabled or user already advanced past Welcome.
+    LaunchedEffect(reducedMotion, state.step, state.introCompleted) {
+        if ((reducedMotion || state.step != OnboardingStep.Welcome || state.introCompleted) &&
+            introPhase != OnboardingIntroPhase.Completed
+        ) {
+            introZoomProgress.snapTo(1f)
+            introPhase = OnboardingIntroPhase.Completed
+            viewModel.markIntroCompleted()
+        }
+    }
+
+    // Gentle logo breath + 30 Hz draw-phase refresh pulse for live video backdrop blur strictly while Holding.
+    val animateIntroHold = introPhase == OnboardingIntroPhase.Holding && !reducedMotion
+    LaunchedEffect(animateIntroHold, renderMode) {
+        if (!animateIntroHold) return@LaunchedEffect
+        var startNanos = 0L
+        var lastBlurTickNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos == 0L) startNanos = frameNanos
+                introBreathClock.floatValue = (frameNanos - startNanos) / 1_000_000_000f
+                if (renderMode == VibraRenderMode.FULL && (frameNanos - lastBlurTickNanos) >= 32_000_000L) {
+                    lastBlurTickNanos = frameNanos
+                    introBlurRefreshTick.intValue += 1
+                }
+            }
+        }
+    }
+
+    // Orchestrate: wait for live video frame (bounded) -> calm hold (tappable to skip) -> smooth zoom-out -> Completed.
+    LaunchedEffect(shouldPlayIntro) {
+        if (!shouldPlayIntro) {
+            if (!state.introCompleted) viewModel.markIntroCompleted()
+            return@LaunchedEffect
+        }
+        withTimeoutOrNull(OnboardingIntroMath.INTRO_FIRST_FRAME_TIMEOUT_MS) {
+            snapshotFlow { firstVideoFrameReady || skipHoldRequested }.first { it }
+        }
+        if (!skipHoldRequested) {
+            withTimeoutOrNull(OnboardingIntroMath.INTRO_HOLD_MS) {
+                snapshotFlow { skipHoldRequested }.first { it }
+            }
+        }
+        if (introPhase == OnboardingIntroPhase.Completed) return@LaunchedEffect
+        introPhase = OnboardingIntroPhase.ZoomingOut
+        introZoomProgress.animateTo(
+            targetValue = 1f,
+            animationSpec =
+                tween(
+                    durationMillis = OnboardingIntroMath.INTRO_ZOOM_OUT_DURATION_MS,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                ),
+        )
+        introPhase = OnboardingIntroPhase.Completed
+        viewModel.markIntroCompleted()
+    }
+
+    // ── Permissions state (refreshed automatically on ON_RESUME after returning from Settings) ──
     val notificationPermission =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.POST_NOTIFICATIONS
@@ -158,6 +289,27 @@ fun VibraOnboarding(
     }
     var musicDenied by remember { mutableStateOf(false) }
 
+    DisposableEffect(lifecycleOwner, context, notificationPermission, audioPermission) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val notifNow =
+                        notificationPermission == null ||
+                            ContextCompat.checkSelfPermission(context, notificationPermission) ==
+                            PackageManager.PERMISSION_GRANTED
+                    notificationsGranted = notifNow
+                    if (notifNow) notificationsDenied = false
+
+                    val musicNow =
+                        ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
+                    musicGranted = musicNow
+                    if (musicNow) musicDenied = false
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notificationsLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             notificationsGranted = granted
@@ -173,13 +325,53 @@ fun VibraOnboarding(
 
     val slideSpec = VibraMotion.screen<IntOffset>()
     val fadeSpec = VibraMotion.screen<Float>()
+    val fadeFastSpec = VibraMotion.fadeFast<Float>()
+    val introOverlayVisible = introPhase != OnboardingIntroPhase.Completed && state.step == OnboardingStep.Welcome
+    val introInteractiveReached by remember { derivedStateOf { introZoomProgress.value >= 0.72f } }
+    val bottomBarInteractive = !introOverlayVisible || introInteractiveReached
+    val density = LocalDensity.current
+    val ctaDriftPx = with(density) { 26.dp.toPx() }
 
     Box(modifier = modifier.fillMaxSize()) {
-        OnboardingBackgroundLayer(
-            isWelcomeStep = state.step == OnboardingStep.Welcome,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Layer 0: Looping atmospheric video + optional API 31+ shared blur capture strictly during intro.
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .vibraSharedBlurSource(
+                        layer = introSharedBlur,
+                        enabled = { introOverlayVisible && renderMode == VibraRenderMode.FULL },
+                        frozen = { introPhase == OnboardingIntroPhase.ZoomingOut },
+                    ).drawWithContent {
+                        if (introPhase == OnboardingIntroPhase.Holding && renderMode == VibraRenderMode.FULL) {
+                            @Suppress("UNUSED_VARIABLE")
+                            val pulse = introBlurRefreshTick.intValue
+                        }
+                        drawContent()
+                    },
+        ) {
+            OnboardingBackgroundLayer(
+                isWelcomeStep = state.step == OnboardingStep.Welcome,
+                videoScale = {
+                    if (state.step == OnboardingStep.Welcome && introPhase != OnboardingIntroPhase.Completed) {
+                        OnboardingIntroMath.videoScale(introZoomProgress.value)
+                    } else {
+                        1f
+                    }
+                },
+                scrimAlpha = {
+                    if (state.step == OnboardingStep.Welcome && introPhase != OnboardingIntroPhase.Completed) {
+                        OnboardingIntroMath.scrimAlpha(introZoomProgress.value)
+                    } else {
+                        1f
+                    }
+                },
+                onFirstFrameRendered = { firstVideoFrameReady = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
+        // Layer 1: Foreground onboarding UI (emerges smoothly during zoom-out on Step 1).
         Column(
             modifier =
                 Modifier
@@ -188,7 +380,11 @@ fun VibraOnboarding(
                     .navigationBarsPadding()
                     .padding(horizontal = VibraDimens.Gutter),
         ) {
-            if (state.step != OnboardingStep.Welcome) {
+            AnimatedVisibility(
+                visible = state.step != OnboardingStep.Welcome,
+                enter = fadeIn(fadeSpec) + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut(fadeFastSpec) + shrinkVertically(shrinkTowards = Alignment.Top),
+            ) {
                 OnboardingTopProgress(
                     steps = state.steps,
                     current = state.step,
@@ -197,7 +393,8 @@ fun VibraOnboarding(
                         viewModel.back()
                     },
                 )
-            } else {
+            }
+            if (state.step == OnboardingStep.Welcome) {
                 Spacer(Modifier.height(12.dp))
             }
 
@@ -216,7 +413,19 @@ fun VibraOnboarding(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) { step ->
                 when (step) {
-                    OnboardingStep.Welcome -> WelcomeScene(reducedMotion = reducedMotion)
+                    OnboardingStep.Welcome ->
+                        WelcomeScene(
+                            reducedMotion = reducedMotion,
+                            introOverlayVisible = introOverlayVisible,
+                            introUiReveal = {
+                                if (introPhase == OnboardingIntroPhase.Completed) {
+                                    1f
+                                } else {
+                                    OnboardingIntroMath.uiRevealProgress(introZoomProgress.value)
+                                }
+                            },
+                            onLogoBounds = { rect -> boundsHolder.welcomeLogoBounds = rect },
+                        )
 
                     OnboardingStep.Import ->
                         ImportScene(
@@ -237,19 +446,25 @@ fun VibraOnboarding(
 
                     OnboardingStep.Permissions ->
                         PermissionsScene(
+                            notificationsRuntimeRequired = notificationPermission != null,
                             notificationsGranted = notificationsGranted,
                             notificationsDenied = notificationsDenied,
                             musicGranted = musicGranted,
                             musicDenied = musicDenied,
                             onToggleNotifications = {
                                 haptics.press()
-                                if (notificationPermission != null && !notificationsGranted) {
+                                if (notificationPermission == null) return@PermissionsScene
+                                if (notificationsGranted || notificationsDenied) {
+                                    openAppSettings(context)
+                                } else {
                                     notificationsLauncher.launch(notificationPermission)
                                 }
                             },
                             onToggleMusic = {
                                 haptics.press()
-                                if (!musicGranted) {
+                                if (musicGranted || musicDenied) {
+                                    openAppSettings(context)
+                                } else {
                                     musicLauncher.launch(audioPermission)
                                 }
                             },
@@ -275,6 +490,7 @@ fun VibraOnboarding(
             OnboardingBottomBar(
                 step = state.step,
                 state = state,
+                interactive = bottomBarInteractive,
                 onSkipImport = {
                     haptics.press()
                     viewModel.next()
@@ -287,14 +503,50 @@ fun VibraOnboarding(
                         }
                         OnboardingStep.HowItWorks -> {
                             savedHomeStyle = state.selectedHomeStyle.name
-                            onLaunchHome(letsGoBounds, state.launchMorphTarget, state.selectedHomeStyle)
+                            onLaunchHome(boundsHolder.letsGoBounds, state.launchMorphTarget, state.selectedHomeStyle)
                         }
                         else -> viewModel.next()
                     }
                 },
-                onLetsGoBounds = { rect -> letsGoBounds = rect },
+                onLetsGoBounds = { rect -> boundsHolder.letsGoBounds = rect },
+                modifier =
+                    Modifier.graphicsLayer {
+                        if (state.step == OnboardingStep.Welcome && introPhase != OnboardingIntroPhase.Completed) {
+                            val ui = OnboardingIntroMath.uiRevealProgress(introZoomProgress.value)
+                            alpha = ui
+                            translationY = (1f - ui) * ctaDriftPx
+                            val s = 0.96f + 0.04f * ui
+                            transformOrigin = TransformOrigin.Center
+                            scaleX = s
+                            scaleY = s
+                        }
+                    },
             )
         }
+
+        // Layer 2: Centered semi-transparent blurred-glass VIBRA logo during first-launch intro.
+        if (introOverlayVisible) {
+            OnboardingIntroLogoOverlay(
+                phase = introPhase,
+                zoomProgress = { introZoomProgress.value },
+                breathClockSeconds = { introBreathClock.floatValue },
+                welcomeLogoBounds = { boundsHolder.welcomeLogoBounds },
+                sharedBlur = introSharedBlur,
+                onTapSkipHold = { skipHoldRequested = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+private fun openAppSettings(context: Context) {
+    runCatching {
+        val intent =
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 }
 
@@ -308,56 +560,76 @@ private fun OnboardingTopProgress(
     val activeIdx = steps.indexOf(current).coerceAtLeast(0)
     val backInteraction = remember { MutableInteractionSource() }
     val backPressed by backInteraction.collectIsPressedAsState()
+    val stepDescription = stringResource(R.string.vibra_onb_step, activeIdx + 1, steps.size)
+    val fillSpec = VibraMotion.fadeDefault<Color>()
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
+        // 48 dp minimum accessible touch target wrapping the sleek 40 dp glass Back pill.
+        Box(
             modifier =
                 Modifier
-                    .height(40.dp)
-                    .vibraPressScale(backPressed, VibraPressScale.Card)
-                    .clip(VibraShapes.Pill)
-                    .background(if (backPressed) colors.tappedSurface else colors.surface)
-                    .border(1.dp, colors.hairlineDivider, VibraShapes.Pill)
+                    .heightIn(min = 48.dp)
                     .clickable(
                         interactionSource = backInteraction,
                         indication = null,
                         role = Role.Button,
                         onClick = onBack,
-                    ).padding(start = 10.dp, end = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Icon(
-                painter = painterResource(VibraIcons.Back),
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = stringResource(R.string.back_button_desc),
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accent,
-                maxLines = 1,
-            )
+            Row(
+                modifier =
+                    Modifier
+                        .height(40.dp)
+                        .vibraPressScale(backPressed, VibraPressScale.Card)
+                        .clip(VibraShapes.Pill)
+                        .background(if (backPressed) colors.tappedSurface else colors.surface)
+                        .border(1.dp, colors.surfaceStroke, VibraShapes.Pill)
+                        .padding(start = 10.dp, end = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.Back),
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.back_button_desc),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent,
+                    maxLines = 1,
+                )
+            }
         }
 
         Row(
-            modifier = Modifier.weight(1f),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics { contentDescription = stepDescription },
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             steps.forEachIndexed { idx, _ ->
                 val filled = idx <= activeIdx
+                val segmentColorState =
+                    animateColorAsState(
+                        targetValue = if (filled) colors.accent else colors.hairlineDivider,
+                        animationSpec = fillSpec,
+                        label = "onboardingProgressSegment_$idx",
+                    )
                 Box(
                     modifier =
                         Modifier
                             .weight(1f)
                             .height(3.dp)
                             .clip(VibraShapes.Pill)
-                            .background(if (filled) colors.accent else colors.hairlineDivider),
+                            .drawBehind { drawRect(segmentColorState.value) },
                 )
             }
         }
@@ -365,95 +637,122 @@ private fun OnboardingTopProgress(
 }
 
 @Composable
-private fun WelcomeScene(reducedMotion: Boolean) {
+private fun WelcomeScene(
+    reducedMotion: Boolean,
+    introOverlayVisible: Boolean,
+    introUiReveal: () -> Float,
+    onLogoBounds: (Rect) -> Unit,
+) {
     val colors = VibraTheme.colors
-    val revealProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            revealProgress.snapTo(1f)
-        } else {
-            revealProgress.snapTo(0f)
-            revealProgress.animateTo(
+    val density = LocalDensity.current
+    val driftPx = with(density) { 24.dp.toPx() }
+    val revisitReveal = remember { Animatable(if (reducedMotion || introOverlayVisible) 1f else 0f) }
+
+    LaunchedEffect(Unit) {
+        if (!reducedMotion && !introOverlayVisible) {
+            revisitReveal.animateTo(
                 targetValue = 1f,
                 animationSpec = VibraMotion.revealOnEnterSpec(reducedMotion = false),
             )
+        } else {
+            revisitReveal.snapTo(1f)
         }
     }
 
     val appName = stringResource(R.string.app_name)
     val prefix = stringResource(R.string.vibra_onboarding_welcome_prefix)
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(top = 28.dp, bottom = 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Logo centered near the top, clean silhouette over the atmospheric backdrop
-        Box(
-            modifier =
-                Modifier
-                    .graphicsLayer {
-                        val p = revealProgress.value
-                        alpha = p
-                        val s = 0.94f + 0.06f * p
-                        scaleX = s
-                        scaleY = s
-                    }.semantics { contentDescription = appName },
-        ) {
-            VibraLogoMark(
-                state = null,
-                color = colors.accent,
-                width = 68.dp,
-                height = 47.dp,
-            )
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        // Lower-third editorial headline + calm subtitle above the thumb-zone CTA
+    // BoxWithConstraints + verticalScroll guarantees zero clipping even on compact phones or high font scales.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .graphicsLayer {
-                        val p = revealProgress.value
-                        alpha = p
-                        translationY = (1f - p) * 24f
-                    },
+                    .heightIn(min = maxHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 28.dp, bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text =
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)) {
-                            append(prefix)
-                        }
-                        withStyle(
-                            SpanStyle(
-                                color = colors.accent,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Italic,
-                            ),
-                        ) {
-                            append("vibra")
-                        }
-                    },
-                style =
-                    MaterialTheme.typography.displaySmall.copy(
-                        fontSize = 36.sp,
-                        lineHeight = 42.sp,
-                        letterSpacing = (-0.6).sp,
-                    ),
-                textAlign = TextAlign.Center,
-            )
+            // Top VIBRA logo mark — kept at alpha 0 while the intro glass logo flies onto its exact bounds.
+            Box(
+                modifier =
+                    Modifier
+                        .onGloballyPositioned { coords ->
+                            val rect = coords.boundsInRoot()
+                            if (!rect.isEmpty) onLogoBounds(rect)
+                        }.graphicsLayer {
+                            if (introOverlayVisible) {
+                                alpha = 0f
+                            } else {
+                                val p = revisitReveal.value
+                                alpha = p
+                                val s = 0.94f + 0.06f * p
+                                scaleX = s
+                                scaleY = s
+                            }
+                        }.semantics { contentDescription = appName },
+            ) {
+                VibraLogoMark(
+                    state = null,
+                    color = colors.accent,
+                    width = WelcomeLogoWidthDp,
+                    height = WelcomeLogoHeightDp,
+                )
+            }
 
-            Text(
-                text = stringResource(R.string.vibra_onboarding_welcome_body),
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
+            Spacer(Modifier.height(28.dp))
+
+            // Lower-third editorial headline + calm subtitle above the thumb-zone CTA.
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = if (introOverlayVisible) introUiReveal() else revisitReveal.value
+                            alpha = p
+                            translationY = (1f - p) * driftPx
+                            val s = 0.97f + 0.03f * p
+                            transformOrigin = TransformOrigin.Center
+                            scaleX = s
+                            scaleY = s
+                        },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text =
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)) {
+                                append(OnboardingIntroMath.formatWelcomeHeadlinePrefix(prefix))
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontStyle = FontStyle.Italic,
+                                ),
+                            ) {
+                                append("vibra")
+                            }
+                        },
+                    style =
+                        MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 36.sp,
+                            lineHeight = 42.sp,
+                            letterSpacing = (-0.6).sp,
+                        ),
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = stringResource(R.string.vibra_onboarding_welcome_body),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
         }
     }
 }
@@ -490,6 +789,7 @@ private fun ImportScene(
             connected = state.youTubeConnected,
             loading = state.loadingYouTube,
             actionLabel = stringResource(R.string.vibra_connect),
+            connectedLabel = stringResource(R.string.vibra_onb_account_connected),
             onClick = onYouTube,
         )
 
@@ -500,6 +800,7 @@ private fun ImportScene(
             connected = state.spotifyConnected,
             loading = state.loadingSpotify,
             actionLabel = stringResource(R.string.vibra_connect),
+            connectedLabel = stringResource(R.string.vibra_onb_account_connected),
             onClick = onSpotify,
         )
 
@@ -510,6 +811,7 @@ private fun ImportScene(
             connected = state.backupRestored,
             loading = false,
             actionLabel = stringResource(R.string.vibra_onboarding_restore_action),
+            connectedLabel = stringResource(R.string.vibra_onboarding_backup_restored),
             onClick = onRestoreBackup,
         )
 
@@ -525,6 +827,8 @@ private fun ImportScene(
     }
 }
 
+private enum class ImportBadgeState { Loading, Connected, Idle }
+
 @Composable
 private fun ImportSourceCard(
     title: String,
@@ -533,25 +837,40 @@ private fun ImportSourceCard(
     connected: Boolean,
     loading: Boolean,
     actionLabel: String,
+    connectedLabel: String,
     onClick: () -> Unit,
 ) {
     val colors = VibraTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val strokeColor by animateColorAsState(
+        targetValue = if (connected) colors.accent.copy(alpha = 0.45f) else colors.surfaceStroke,
+        animationSpec = VibraMotion.fadeDefault(),
+        label = "importCardStroke",
+    )
+    val badgeState =
+        when {
+            loading -> ImportBadgeState.Loading
+            connected -> ImportBadgeState.Connected
+            else -> ImportBadgeState.Idle
+        }
+    val fadeInSpec = VibraMotion.fadeDefault<Float>()
+    val fadeOutSpec = VibraMotion.fadeFast<Float>()
+    val isInteractive = !loading && !connected
 
     VibraGlassCard(
         shape = VibraShapes.Large,
-        fill = if (pressed) colors.tappedSurface else colors.surface,
-        stroke = if (connected) colors.accent.copy(alpha = 0.45f) else colors.hairlineDivider,
+        fill = if (pressed && isInteractive) colors.tappedSurface else colors.surface,
+        stroke = strokeColor,
         modifier =
             Modifier
                 .fillMaxWidth()
-                .vibraPressScale(pressed, VibraPressScale.Row)
+                .vibraPressScale(pressed && isInteractive, VibraPressScale.Row)
                 .clip(VibraShapes.Large)
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
-                    enabled = !loading,
+                    enabled = isInteractive,
                     role = Role.Button,
                     onClick = onClick,
                 ),
@@ -589,47 +908,55 @@ private fun ImportSourceCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.secondary,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            when {
-                loading -> VibraLoadingIndicator(Modifier.size(22.dp))
-                connected ->
-                    Surface(
-                        shape = VibraShapes.Pill,
-                        color = colors.accent,
-                        contentColor = colors.onAccent,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            AnimatedContent(
+                targetState = badgeState,
+                transitionSpec = { fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec) },
+                label = "importBadgeState",
+            ) { state ->
+                when (state) {
+                    ImportBadgeState.Loading -> VibraLoadingIndicator(Modifier.size(22.dp))
+                    ImportBadgeState.Connected ->
+                        Surface(
+                            shape = VibraShapes.Pill,
+                            color = colors.accent,
+                            contentColor = colors.onAccent,
                         ) {
-                            Icon(
-                                painter = painterResource(VibraIcons.Check),
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(VibraIcons.Check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = connectedLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    ImportBadgeState.Idle ->
+                        Surface(
+                            shape = VibraShapes.Pill,
+                            color = colors.badgeFill,
+                            contentColor = colors.accent,
+                            border = BorderStroke(1.dp, colors.surfaceStroke),
+                        ) {
                             Text(
-                                text = stringResource(R.string.vibra_onb_account_connected),
+                                text = actionLabel,
                                 style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
-                    }
-                else ->
-                    Surface(
-                        shape = VibraShapes.Pill,
-                        color = colors.badgeFill,
-                        contentColor = colors.accent,
-                        border = BorderStroke(1.dp, colors.hairlineDivider),
-                    ) {
-                        Text(
-                            text = actionLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
+                }
             }
         }
     }
@@ -637,6 +964,7 @@ private fun ImportSourceCard(
 
 @Composable
 private fun PermissionsScene(
+    notificationsRuntimeRequired: Boolean,
     notificationsGranted: Boolean,
     notificationsDenied: Boolean,
     musicGranted: Boolean,
@@ -664,19 +992,21 @@ private fun PermissionsScene(
 
         VibraGlassCard(
             shape = VibraShapes.Large,
-            stroke = colors.hairlineDivider,
+            stroke = colors.surfaceStroke,
             modifier = Modifier.fillMaxWidth(),
         ) {
             PermissionToggleRow(
                 title = stringResource(R.string.vibra_onboarding_perm_notifications),
                 subtitle =
-                    if (notificationsDenied && !notificationsGranted) {
-                        stringResource(R.string.vibra_onboarding_perm_denied)
-                    } else {
-                        stringResource(R.string.vibra_onboarding_perm_notifications_desc)
+                    when {
+                        !notificationsRuntimeRequired -> stringResource(R.string.vibra_onboarding_perm_always_on)
+                        notificationsDenied && !notificationsGranted ->
+                            stringResource(R.string.vibra_onboarding_perm_denied)
+                        else -> stringResource(R.string.vibra_onboarding_perm_notifications_desc)
                     },
                 iconRes = VibraIcons.Bell,
                 checked = notificationsGranted,
+                enabled = notificationsRuntimeRequired,
                 onToggle = onToggleNotifications,
             )
 
@@ -696,6 +1026,7 @@ private fun PermissionsScene(
                     },
                 iconRes = VibraIcons.Folder,
                 checked = musicGranted,
+                enabled = true,
                 onToggle = onToggleMusic,
             )
         }
@@ -716,6 +1047,7 @@ private fun PermissionToggleRow(
     subtitle: String,
     iconRes: Int,
     checked: Boolean,
+    enabled: Boolean,
     onToggle: () -> Unit,
 ) {
     val colors = VibraTheme.colors
@@ -726,12 +1058,14 @@ private fun PermissionToggleRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .vibraPressScale(pressed, VibraPressScale.Row)
-                .clickable(
+                .vibraPressScale(pressed && enabled, VibraPressScale.Row)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
                     interactionSource = interaction,
                     indication = null,
                     role = Role.Switch,
-                    onClick = onToggle,
+                    onValueChange = { onToggle() },
                 ).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -747,7 +1081,7 @@ private fun PermissionToggleRow(
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
-                tint = colors.accent,
+                tint = colors.accent.copy(alpha = if (enabled) 1f else 0.65f),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -758,7 +1092,7 @@ private fun PermissionToggleRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.accent,
+                color = colors.accent.copy(alpha = if (enabled) 1f else 0.72f),
             )
             Text(
                 text = subtitle,
@@ -766,9 +1100,11 @@ private fun PermissionToggleRow(
                 color = colors.secondary,
             )
         }
+        // Pass onCheckedChange = null so the outer Row owns the single TalkBack Switch node.
         VibraSwitch(
             checked = checked,
-            onCheckedChange = { onToggle() },
+            onCheckedChange = null,
+            enabled = enabled,
         )
     }
 }
@@ -855,16 +1191,32 @@ private fun HomeStyleWireframeCard(
     val colors = VibraTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val strokeColor by animateColorAsState(
+        targetValue = if (selected) colors.accent else colors.surfaceStroke,
+        animationSpec = VibraMotion.fadeDefault(),
+        label = "homeStyleCardStroke",
+    )
+    val fillColor by animateColorAsState(
+        targetValue =
+            when {
+                pressed -> colors.tappedSurface
+                selected -> colors.tappedSurface
+                else -> colors.surface
+            },
+        animationSpec = VibraMotion.fadeFast(),
+        label = "homeStyleCardFill",
+    )
 
     VibraGlassCard(
         shape = VibraShapes.Large,
-        fill = if (pressed) colors.tappedSurface else colors.surface,
-        stroke = if (selected) colors.accent else colors.hairlineDivider,
+        fill = fillColor,
+        stroke = strokeColor,
         modifier =
             modifier
                 .vibraPressScale(pressed, VibraPressScale.Card)
                 .clip(VibraShapes.Large)
-                .clickable(
+                .selectable(
+                    selected = selected,
                     interactionSource = interaction,
                     indication = null,
                     role = Role.RadioButton,
@@ -876,7 +1228,7 @@ private fun HomeStyleWireframeCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Faithful miniature phone wireframe
+            // Faithful miniature phone wireframe (purely decorative)
             Column(
                 modifier =
                     Modifier
@@ -885,7 +1237,8 @@ private fun HomeStyleWireframeCard(
                         .clip(VibraShapes.Medium)
                         .background(colors.back.copy(alpha = 0.85f))
                         .border(1.dp, colors.hairlineDivider, VibraShapes.Medium)
-                        .padding(10.dp),
+                        .padding(10.dp)
+                        .clearAndSetSemantics {},
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 // Centered top logo mark bar
@@ -1032,7 +1385,7 @@ private fun HomeStyleWireframeCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = title,
@@ -1042,10 +1395,14 @@ private fun HomeStyleWireframeCard(
                             fontStyle = if (isEditorial) FontStyle.Italic else FontStyle.Normal,
                         ),
                     color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                // onClick = null so the card itself owns the single RadioButton accessibility node.
                 VibraRadio(
                     selected = selected,
-                    onClick = onClick,
+                    onClick = null,
                 )
             }
         }
@@ -1060,13 +1417,20 @@ private fun HowItWorksScene(
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = stringResource(R.string.vibra_onboarding_how_title),
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
             color = colors.accent,
         )
+        Text(
+            text = stringResource(R.string.vibra_onboarding_how_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.secondary,
+        )
+
+        Spacer(Modifier.height(2.dp))
 
         // Card 1 — Dynamic based on Step 4 HomeStyle choice (VIBRA vs Classic)
         if (selectedHomeStyle == HomeStyle.VIBRA) {
@@ -1075,7 +1439,7 @@ private fun HowItWorksScene(
             HowItWorksClassicHomeCard()
         }
 
-        // Card 2 — One dock, everywhere (3 modules + 3 discreet aligned micro-labels)
+        // Card 2 — One dock, everywhere (3 modules + 3 generous non-truncating micro-labels)
         HowItWorksDockCard()
     }
 }
@@ -1085,14 +1449,14 @@ private fun HowItWorksVibraHeroCard() {
     val colors = VibraTheme.colors
     VibraGlassCard(
         shape = VibraShapes.Large,
-        stroke = colors.hairlineDivider,
+        stroke = colors.surfaceStroke,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Faithful miniature For You Hero: dark graded surface + subtle mosaic + real glass Play button (no redundant text)
+            // Faithful miniature For You Hero: dark graded surface + subtle mosaic + real glass Play button
             Box(
                 modifier =
                     Modifier
@@ -1111,11 +1475,12 @@ private fun HowItWorksVibraHeroCard() {
                                     radius = size.maxDimension * 0.65f,
                                 )
                             onDrawBehind { drawRect(brush = glow) }
-                        }.padding(14.dp),
+                        }.padding(14.dp)
+                        .clearAndSetSemantics {},
             ) {
                 // Subtle muted 3×2 cover mosaic suggestion in background
                 Column(
-                    modifier = Modifier.align(Alignment.CenterStart).clearAndSetSemantics {},
+                    modifier = Modifier.align(Alignment.CenterStart),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     repeat(2) { row ->
@@ -1177,7 +1542,7 @@ private fun HowItWorksClassicHomeCard() {
     val colors = VibraTheme.colors
     VibraGlassCard(
         shape = VibraShapes.Large,
-        stroke = colors.hairlineDivider,
+        stroke = colors.surfaceStroke,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1272,7 +1637,7 @@ private fun HowItWorksDockCard() {
     val colors = VibraTheme.colors
     VibraGlassCard(
         shape = VibraShapes.Large,
-        stroke = colors.hairlineDivider,
+        stroke = colors.surfaceStroke,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1291,7 +1656,7 @@ private fun HowItWorksDockCard() {
             ) {
                 // Authentic 3-module Dock: [Profile Avatar] [Miniplayer Pill] [Search]
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -1378,20 +1743,19 @@ private fun HowItWorksDockCard() {
                     }
                 }
 
-                // 3 discreet aligned micro-labels directly under each Dock module
+                // 3 balanced micro-labels aligned under each Dock module with generous room for Italian & font scaling
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.vibra_onboarding_dock_label_library),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = colors.secondary,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(46.dp),
+                        modifier = Modifier.weight(0.30f).padding(start = 2.dp),
                     )
                     Text(
                         text = stringResource(R.string.vibra_onboarding_dock_label_player),
@@ -1400,16 +1764,16 @@ private fun HowItWorksDockCard() {
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(0.40f),
                     )
                     Text(
                         text = stringResource(R.string.vibra_onboarding_dock_label_search),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = colors.secondary,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.End,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(46.dp),
+                        modifier = Modifier.weight(0.30f).padding(end = 4.dp),
                     )
                 }
             }
@@ -1435,9 +1799,11 @@ private fun HowItWorksDockCard() {
 private fun OnboardingBottomBar(
     step: OnboardingStep,
     state: OnboardingUiState,
+    interactive: Boolean,
     onSkipImport: () -> Unit,
     onPrimary: () -> Unit,
     onLetsGoBounds: (Rect) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = VibraTheme.colors
     val fadeInSpec = VibraMotion.fadeDefault<Float>()
@@ -1445,7 +1811,7 @@ private fun OnboardingBottomBar(
 
     Box(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp, bottom = 20.dp),
         contentAlignment = Alignment.Center,
@@ -1474,6 +1840,7 @@ private fun OnboardingBottomBar(
                                     .clickable(
                                         interactionSource = skipInteraction,
                                         indication = null,
+                                        enabled = interactive,
                                         role = Role.Button,
                                         onClick = onSkipImport,
                                     ),
@@ -1490,7 +1857,7 @@ private fun OnboardingBottomBar(
                     OnboardingImportCtaMode.CONTINUE_PILL -> {
                         VibraPrimaryWhiteButton(
                             text = stringResource(R.string.vibra_onboarding_continue),
-                            onClick = onPrimary,
+                            onClick = { if (interactive) onPrimary() },
                             icon = VibraIcons.ArrowRight,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1508,7 +1875,7 @@ private fun OnboardingBottomBar(
             val icon = if (isLaunch) VibraIcons.Play else VibraIcons.ArrowRight
             VibraPrimaryWhiteButton(
                 text = label,
-                onClick = onPrimary,
+                onClick = { if (interactive) onPrimary() },
                 icon = icon,
                 modifier =
                     Modifier

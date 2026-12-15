@@ -4,6 +4,7 @@ package app.vibra.backup
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -19,9 +20,15 @@ import moe.rukamori.archivetune.db.InternalDatabase
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -58,9 +65,21 @@ object ExternalBackupReader {
             "algo_signal",
             "algo_affinity",
             "algo_explore",
+            "algo_song_feature",
+            "algo_song_tag",
+            "algo_candidate",
             "dj_track_profile",
+            "spotify_import",
             "spotify_import_map",
             "spotify_playlist_link",
+            "spotify_remote_state",
+            "spotify_match_cache",
+            "spotify_library_outbox",
+            "spotify_playlist_outbox",
+            "external_top_stat",
+            "metadata_enrichment",
+            "hybrid_album",
+            "hybrid_track_resolution",
         )
 
     private val json =
@@ -197,10 +216,53 @@ object ExternalBackupReader {
             }
         }
 
-        // 2. Native ArchiveTune/Vibra XML settings -> NativeVibra
+        // 2. ArchiveTune / legacy Vibra XML settings
         if (BackupArchiveRepository.SETTINGS_XML_FILENAME in entries) {
             val xmlHead = readZipTextEntry(file, BackupArchiveRepository.SETTINGS_XML_FILENAME, 4096L)
             if (xmlHead != null && xmlHead.contains("<ArchiveTuneBackup")) {
+                if (InternalDatabase.DB_NAME !in entries) {
+                    val categories = nativeCategoriesFromEntries(entries)
+                    if (categories.isEmpty()) return DetectedBackup.Invalid(InvalidBackupReason.MISSING_CONTENT)
+                    return DetectedBackup.NativeVibra(availableCategories = categories)
+                }
+                stageDir.mkdirs()
+                val stagedDb =
+                    extractSqliteEntryWithSidecars(
+                        file = file,
+                        entries = entries,
+                        entryName = InternalDatabase.DB_NAME,
+                        destination = File(stageDir, "probe_xml.db"),
+                        maxBytes = MAX_SQLITE_BYTES,
+                    )
+                if (stagedDb != null && hasSqliteHeader(stagedDb)) {
+                    val isVibraDb =
+                        runCatching {
+                            sqliteOpener.openReadOnly(stagedDb).use { db ->
+                                db.tableNames().any { it in VIBRA_EXCLUSIVE_TABLES }
+                            }
+                        }.getOrDefault(false)
+                    if (isVibraDb) {
+                        val categories = nativeCategoriesFromEntries(entries)
+                        if (categories.isNotEmpty()) {
+                            return DetectedBackup.NativeVibra(availableCategories = categories)
+                        }
+                    }
+                    // Upstream ArchiveTune backup (no Vibra manifest and no Vibra-exclusive tables):
+                    // import via conflict-free external merge so schema/version differences never fail.
+                    val snapshot =
+                        readSqliteSnapshot(
+                            stagedDb,
+                            hintedSource = ExternalBackupSource.ARCHIVETUNE,
+                            sqliteOpener = sqliteOpener,
+                        )
+                    if (snapshot != null) {
+                        val preview = snapshot.toPreview()
+                        if (preview.isEmpty) {
+                            return DetectedBackup.Invalid(InvalidBackupReason.MISSING_CONTENT)
+                        }
+                        return DetectedBackup.External(source = snapshot.source, preview = preview)
+                    }
+                }
                 val categories = nativeCategoriesFromEntries(entries)
                 if (categories.isEmpty()) return DetectedBackup.Invalid(InvalidBackupReason.MISSING_CONTENT)
                 return DetectedBackup.NativeVibra(availableCategories = categories)
@@ -216,7 +278,14 @@ object ExternalBackupReader {
                 PRISM_LOCAL_LIBRARY_ENTRY in entries
         if (!hasExternalMarkers && InternalDatabase.DB_NAME in entries) {
             stageDir.mkdirs()
-            val stagedDb = extractZipEntryToFile(file, InternalDatabase.DB_NAME, File(stageDir, "probe.db"), MAX_SQLITE_BYTES)
+            val stagedDb =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = InternalDatabase.DB_NAME,
+                    destination = File(stageDir, "probe.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (stagedDb != null && hasSqliteHeader(stagedDb)) {
                 val isVibraDb =
                     runCatching {
@@ -229,6 +298,20 @@ object ExternalBackupReader {
                     if (categories.isNotEmpty()) {
                         return DetectedBackup.NativeVibra(availableCategories = categories)
                     }
+                }
+                // Reuse the already-staged song.db instead of re-scanning and re-extracting the ZIP.
+                val snapshot =
+                    readSqliteSnapshot(
+                        stagedDb,
+                        hintedSource = null,
+                        sqliteOpener = sqliteOpener,
+                    )
+                if (snapshot != null) {
+                    val preview = snapshot.toPreview()
+                    if (preview.isEmpty) {
+                        return DetectedBackup.Invalid(InvalidBackupReason.MISSING_CONTENT)
+                    }
+                    return DetectedBackup.External(source = snapshot.source, preview = preview)
                 }
             }
         }
@@ -269,12 +352,46 @@ object ExternalBackupReader {
         if (entries.isEmpty()) return null
         stageDir.mkdirs()
 
-        // A. Mochy Transfer (`manifest.json` with format == "mochy-transfer" + `database/library.db`)
+        // A0. Upstream ArchiveTune backup (`settings.xml` with `<ArchiveTuneBackup` + `song.db`)
+        if (BackupArchiveRepository.SETTINGS_XML_FILENAME in entries && InternalDatabase.DB_NAME in entries) {
+            val xmlHead = readZipTextEntry(file, BackupArchiveRepository.SETTINGS_XML_FILENAME, 4096L)
+            if (xmlHead != null && xmlHead.contains("<ArchiveTuneBackup")) {
+                val dbFile =
+                    extractSqliteEntryWithSidecars(
+                        file = file,
+                        entries = entries,
+                        entryName = InternalDatabase.DB_NAME,
+                        destination = File(stageDir, "archivetune.db"),
+                        maxBytes = MAX_SQLITE_BYTES,
+                    )
+                if (dbFile != null && hasSqliteHeader(dbFile)) {
+                    return readSqliteSnapshot(
+                        dbFile,
+                        hintedSource = ExternalBackupSource.ARCHIVETUNE,
+                        sqliteOpener = sqliteOpener,
+                    )
+                }
+            }
+        }
+
+        // A. Mochy Transfer (`manifest.json` with mochy format/app + `database/library.db`)
         if (MOCHY_MANIFEST_ENTRY in entries && MOCHY_LIBRARY_ENTRY in entries) {
             val manifestText = readZipTextEntry(file, MOCHY_MANIFEST_ENTRY, MAX_JSON_BYTES)
-            val format = manifestText?.let { runCatching { json.parseToJsonElement(it).jsonObject["format"]?.jsonPrimitive?.contentOrNull }.getOrNull() }
-            if (format == "mochy-transfer") {
-                val dbFile = extractZipEntryToFile(file, MOCHY_LIBRARY_ENTRY, File(stageDir, "mochy.db"), MAX_SQLITE_BYTES)
+            val manifestObj = manifestText?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            val format = manifestObj?.get("format")?.jsonPrimitive?.contentOrNull
+            val app = manifestObj?.get("app")?.jsonPrimitive?.contentOrNull
+            val isMochyManifest =
+                format?.startsWith("mochy", ignoreCase = true) == true ||
+                    app?.contains("mochy", ignoreCase = true) == true
+            if (isMochyManifest) {
+                val dbFile =
+                    extractSqliteEntryWithSidecars(
+                        file = file,
+                        entries = entries,
+                        entryName = MOCHY_LIBRARY_ENTRY,
+                        destination = File(stageDir, "mochy.db"),
+                        maxBytes = MAX_SQLITE_BYTES,
+                    )
                 if (dbFile != null && hasSqliteHeader(dbFile)) {
                     return readSqliteSnapshot(dbFile, hintedSource = ExternalBackupSource.MOCHY, sqliteOpener = sqliteOpener)
                 }
@@ -283,7 +400,14 @@ object ExternalBackupReader {
 
         // B. Metrolist v2 (`backup.json` + `song.db` + optional `settings.json` with `likedSongsJson`)
         if (METROLIST_MANIFEST_ENTRY in entries && InternalDatabase.DB_NAME in entries) {
-            val dbFile = extractZipEntryToFile(file, InternalDatabase.DB_NAME, File(stageDir, "metrolist.db"), MAX_SQLITE_BYTES)
+            val dbFile =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = InternalDatabase.DB_NAME,
+                    destination = File(stageDir, "metrolist.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (dbFile != null && hasSqliteHeader(dbFile)) {
                 val base = readSqliteSnapshot(dbFile, hintedSource = ExternalBackupSource.METROLIST, sqliteOpener = sqliteOpener)
                 if (base != null) {
@@ -320,7 +444,14 @@ object ExternalBackupReader {
                 else -> entries.firstOrNull { it.startsWith("profiles/") && it.endsWith("/data.db") }
             }
         if (kreateDbEntry != null) {
-            val dbFile = extractZipEntryToFile(file, kreateDbEntry, File(stageDir, "kreate.db"), MAX_SQLITE_BYTES)
+            val dbFile =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = kreateDbEntry,
+                    destination = File(stageDir, "kreate.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (dbFile != null && hasSqliteHeader(dbFile)) {
                 return readSqliteSnapshot(dbFile, hintedSource = ExternalBackupSource.KREATE, sqliteOpener = sqliteOpener)
             }
@@ -328,21 +459,41 @@ object ExternalBackupReader {
 
         // D. SimpMusic (`Music Database`)
         if (SIMPMUSIC_DB_ENTRY in entries) {
-            val dbFile = extractZipEntryToFile(file, SIMPMUSIC_DB_ENTRY, File(stageDir, "simpmusic.db"), MAX_SQLITE_BYTES)
+            val dbFile =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = SIMPMUSIC_DB_ENTRY,
+                    destination = File(stageDir, "simpmusic.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (dbFile != null && hasSqliteHeader(dbFile)) {
                 return readSqliteSnapshot(dbFile, hintedSource = ExternalBackupSource.SIMPMUSIC, sqliteOpener = sqliteOpener)
             }
         }
 
-        // E. Standard `song.db` (Mochy standard, OuterTune, InnerTune, Vivi, Metrolist v1)
+        // E. Standard `song.db` (Mochy standard, OpenTune, OuterTune, InnerTune, Vivi, Metrolist v1)
         if (InternalDatabase.DB_NAME in entries) {
-            val dbFile = extractZipEntryToFile(file, InternalDatabase.DB_NAME, File(stageDir, "song.db"), MAX_SQLITE_BYTES)
+            val dbFile =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = InternalDatabase.DB_NAME,
+                    destination = File(stageDir, "song.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (dbFile != null && hasSqliteHeader(dbFile)) {
-                return readSqliteSnapshot(dbFile, hintedSource = null, sqliteOpener = sqliteOpener)
+                val prefsHint =
+                    if (SETTINGS_PB_FILENAME in entries) {
+                        detectSourceHintFromPreferencesPb(file)
+                    } else {
+                        null
+                    }
+                return readSqliteSnapshot(dbFile, hintedSource = prefsHint, sqliteOpener = sqliteOpener)
             }
         }
 
-        // F. Prism (SQLite database + optional JSON library files)
+        // F. Prism (SQLite database + optional JSON library files) & any other nested SQLite DB
         val hasPrismJson = PRISM_LOCAL_LIBRARY_ENTRY in entries || PRISM_REMOTE_LIBRARY_ENTRY in entries
         val candidateSqliteEntries =
             entries.filter { name ->
@@ -356,7 +507,14 @@ object ExternalBackupReader {
             }
         var prismSnapshot: ExternalLibrarySnapshot? = null
         for ((index, entryName) in candidateSqliteEntries.withIndex()) {
-            val candidate = extractZipEntryToFile(file, entryName, File(stageDir, "candidate_$index.db"), MAX_SQLITE_BYTES)
+            val candidate =
+                extractSqliteEntryWithSidecars(
+                    file = file,
+                    entries = entries,
+                    entryName = entryName,
+                    destination = File(stageDir, "candidate_$index.db"),
+                    maxBytes = MAX_SQLITE_BYTES,
+                )
             if (candidate != null && hasSqliteHeader(candidate)) {
                 val snapshot =
                     readSqliteSnapshot(
@@ -376,7 +534,16 @@ object ExternalBackupReader {
         if (hasPrismJson) {
             return mergePrismJsonEntries(file, entries, prismSnapshot)
         }
-        return prismSnapshot
+        if (prismSnapshot != null) return prismSnapshot
+
+        // G. Zipped BitChord JSON fallback (e.g. user zipped a bitchord-backup.json)
+        val jsonEntries = entries.filter { it.lowercase().endsWith(".json") }
+        for (entryName in jsonEntries) {
+            val text = readZipTextEntry(file, entryName, MAX_JSON_BYTES) ?: continue
+            val snapshot = parseBitChordJson(text)
+            if (snapshot != null) return snapshot
+        }
+        return null
     }
 
     // =========================================================================
@@ -387,15 +554,8 @@ object ExternalBackupReader {
     private data class BitChordBackupFile(
         val app: String = "",
         val version: Int = 1,
-        val settings: Map<String, BitChordPrefValue> = emptyMap(),
+        val settings: Map<String, JsonElement> = emptyMap(),
         val listening: List<BitChordStoredBucket> = emptyList(),
-    )
-
-    @Serializable
-    private data class BitChordPrefValue(
-        val type: String = "",
-        val value: String? = null,
-        val values: List<String> = emptyList(),
     )
 
     @Serializable
@@ -436,8 +596,11 @@ object ExternalBackupReader {
         val plays: Int = 0,
     )
 
-    private fun readBitChordJson(file: File): ExternalLibrarySnapshot? {
-        val text = file.readText(Charsets.UTF_8).trimStart('\uFEFF')
+    private fun readBitChordJson(file: File): ExternalLibrarySnapshot? =
+        parseBitChordJson(file.readText(Charsets.UTF_8))
+
+    private fun parseBitChordJson(rawText: String): ExternalLibrarySnapshot? {
+        val text = rawText.trimStart('\uFEFF')
         val parsed =
             runCatching { json.decodeFromString(BitChordBackupFile.serializer(), text) }
                 .getOrNull() ?: return null
@@ -576,18 +739,21 @@ object ExternalBackupReader {
         )
     }
 
-    private fun extractBitChordSearchHistory(settings: Map<String, BitChordPrefValue>): List<String> {
+    private fun extractBitChordSearchHistory(settings: Map<String, JsonElement>): List<String> {
         val candidate =
             settings["search_history"]
                 ?: settings["recent_searches"]
                 ?: return emptyList()
-        return when (candidate.type) {
-            "stringSet" -> candidate.values.map { it.trim() }.filter { it.isNotEmpty() }
-            "string" -> {
-                val raw = candidate.value?.trim().orEmpty()
+        return when (candidate) {
+            is JsonArray ->
+                candidate.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }.filter { it.isNotEmpty() }
+
+            is JsonPrimitive -> {
+                val raw = candidate.contentOrNull?.trim().orEmpty()
                 if (raw.startsWith("[")) {
                     runCatching {
-                        json.parseToJsonElement(raw).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                        json.parseToJsonElement(raw).jsonArray
+                            .mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
                             .filter { it.isNotEmpty() }
                     }.getOrDefault(emptyList())
                 } else {
@@ -595,7 +761,31 @@ object ExternalBackupReader {
                 }
             }
 
-            else -> emptyList()
+            is JsonObject -> {
+                val type = candidate["type"]?.jsonPrimitive?.contentOrNull
+                when (type) {
+                    "stringSet" ->
+                        (candidate["values"] as? JsonArray)
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            .orEmpty()
+
+                    "string" -> {
+                        val raw = candidate["value"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (raw.startsWith("[")) {
+                            runCatching {
+                                json.parseToJsonElement(raw).jsonArray
+                                    .mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                                    .filter { it.isNotEmpty() }
+                            }.getOrDefault(emptyList())
+                        } else {
+                            raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        }
+                    }
+
+                    else -> emptyList()
+                }
+            }
         }
     }
 
@@ -646,7 +836,7 @@ object ExternalBackupReader {
 
             has("song", "videoid", "title", "liked") &&
                 has("local_playlist", "id", "title") &&
-                has("pair_song_local_playlist", "playlistid", "songid", "position") -> SqliteSchemaFamily.SIMPMUSIC
+                has("pair_song_local_playlist", "playlistid", "songid") -> SqliteSchemaFamily.SIMPMUSIC
 
             has("songs", "id", "title", "liked_at", "total_playtime") &&
                 has("playlists", "id", "name") &&
@@ -690,14 +880,38 @@ object ExternalBackupReader {
                     ExternalArtist(
                         id = id,
                         name = name,
-                        thumbnailUrl = if ("thumbnailurl" in cols) row.text("thumbnailUrl") else null,
+                        thumbnailUrl = if ("thumbnailurl" in cols) sanitizePortableUrl(row.text("thumbnailUrl")) else null,
                         channelId = if ("channelid" in cols) row.text("channelId") else null,
-                        bookmarkedAt = if ("bookmarkedat" in cols) row.long("bookmarkedAt") else null,
+                        bookmarkedAt = if ("bookmarkedat" in cols) parseEpochMillis(row, "bookmarkedAt") else null,
                     )
                 }
             } else {
                 emptyList()
             }
+
+        val albumArtistsByAlbumId = HashMap<String, MutableList<ExternalArtist>>()
+        if ("album_artist_map" in columnsByTable && "artist" in columnsByTable) {
+            val mapCols = columnsByTable.getValue("album_artist_map")
+            if ("albumid" in mapCols && "artistid" in mapCols) {
+                val orderClause =
+                    when {
+                        "order" in mapCols -> " ORDER BY m.albumId, m.`order`"
+                        "position" in mapCols -> " ORDER BY m.albumId, m.position"
+                        else -> ""
+                    }
+                db.query(
+                    "SELECT m.albumId AS albumId, a.id AS artistId, a.name AS artistName " +
+                        "FROM album_artist_map m JOIN artist a ON a.id = m.artistId$orderClause",
+                ).forEach { row ->
+                    val albumId = row.text("albumId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val artistName = row.text("artistName")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val artistId = row.text("artistId")?.trim()?.takeIf { it.isNotEmpty() }
+                    albumArtistsByAlbumId.getOrPut(albumId) { mutableListOf() }.add(
+                        ExternalArtist(id = artistId, name = artistName),
+                    )
+                }
+            }
+        }
 
         val albums =
             if ("album" in columnsByTable) {
@@ -710,15 +924,16 @@ object ExternalBackupReader {
                     ExternalAlbum(
                         id = id,
                         title = title,
+                        artists = albumArtistsByAlbumId[id].orEmpty(),
                         playlistId = if ("playlistid" in cols) row.text("playlistId") else null,
                         year = if ("year" in cols) row.int("year") else null,
-                        thumbnailUrl = if ("thumbnailurl" in cols) row.text("thumbnailUrl") else null,
+                        thumbnailUrl = if ("thumbnailurl" in cols) sanitizePortableUrl(row.text("thumbnailUrl")) else null,
                         songCount = if ("songcount" in cols) row.int("songCount") ?: 0 else 0,
                         durationSec = if ("duration" in cols) row.int("duration") ?: 0 else 0,
                         explicit = "explicit" in cols && row.bool("explicit"),
-                        bookmarkedAt = if ("bookmarkedat" in cols) row.long("bookmarkedAt") else null,
-                        likedDate = if ("likeddate" in cols) row.long("likedDate") else null,
-                        inLibrary = if ("inlibrary" in cols) row.long("inLibrary") else null,
+                        bookmarkedAt = if ("bookmarkedat" in cols) parseEpochMillis(row, "bookmarkedAt") else null,
+                        likedDate = if ("likeddate" in cols) parseEpochMillis(row, "likedDate") else null,
+                        inLibrary = if ("inlibrary" in cols) parseEpochMillis(row, "inLibrary") else null,
                     )
                 }
             } else {
@@ -727,17 +942,20 @@ object ExternalBackupReader {
 
         val songArtistsBySongId = HashMap<String, MutableList<ExternalArtist>>()
         if ("song_artist_map" in columnsByTable && "artist" in columnsByTable) {
-            db.query(
-                "SELECT m.songId AS songId, a.id AS artistId, a.name AS artistName " +
-                    "FROM song_artist_map m JOIN artist a ON a.id = m.artistId " +
-                    "ORDER BY m.songId, m.position",
-            ).forEach { row ->
-                val songId = row.text("songId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
-                val artistName = row.text("artistName")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
-                val artistId = row.text("artistId")?.trim()?.takeIf { it.isNotEmpty() }
-                songArtistsBySongId.getOrPut(songId) { mutableListOf() }.add(
-                    ExternalArtist(id = artistId, name = artistName),
-                )
+            val mapCols = columnsByTable.getValue("song_artist_map")
+            if ("songid" in mapCols && "artistid" in mapCols) {
+                val orderClause = if ("position" in mapCols) " ORDER BY m.songId, m.position" else ""
+                db.query(
+                    "SELECT m.songId AS songId, a.id AS artistId, a.name AS artistName " +
+                        "FROM song_artist_map m JOIN artist a ON a.id = m.artistId$orderClause",
+                ).forEach { row ->
+                    val songId = row.text("songId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val artistName = row.text("artistName")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val artistId = row.text("artistId")?.trim()?.takeIf { it.isNotEmpty() }
+                    songArtistsBySongId.getOrPut(songId) { mutableListOf() }.add(
+                        ExternalArtist(id = artistId, name = artistName),
+                    )
+                }
             }
         }
 
@@ -761,12 +979,12 @@ object ExternalBackupReader {
                     albumId = if ("albumid" in songCols) row.text("albumId")?.trim()?.takeIf { it.isNotEmpty() } else null,
                     albumName = if ("albumname" in songCols) row.text("albumName")?.trim()?.takeIf { it.isNotEmpty() } else null,
                     durationSec = if ("duration" in songCols) row.int("duration") ?: -1 else -1,
-                    thumbnailUrl = if ("thumbnailurl" in songCols) row.text("thumbnailUrl") else null,
+                    thumbnailUrl = if ("thumbnailurl" in songCols) sanitizePortableUrl(row.text("thumbnailUrl")) else null,
                     explicit = "explicit" in songCols && row.bool("explicit"),
                     year = if ("year" in songCols) row.int("year") else null,
                     liked = row.bool("liked"),
-                    likedDate = if ("likeddate" in songCols) row.long("likedDate") else null,
-                    inLibrary = if ("inlibrary" in songCols) row.long("inLibrary") else null,
+                    likedDate = if ("likeddate" in songCols) parseEpochMillis(row, "likedDate") else null,
+                    inLibrary = if ("inlibrary" in songCols) parseEpochMillis(row, "inLibrary") else null,
                     totalPlayTimeMs = if ("totalplaytime" in songCols) (row.long("totalPlayTime") ?: 0L).coerceAtLeast(0L) else 0L,
                     isLocal = false,
                     isMusicVideo = isVideo,
@@ -794,10 +1012,10 @@ object ExternalBackupReader {
                     browseId = browseId,
                     songIds = playlistSongsByPlaylistId[id].orEmpty(),
                     isEditable = if ("iseditable" in playlistCols) row.bool("isEditable") else true,
-                    createdAt = if ("createdat" in playlistCols) row.long("createdAt") else null,
-                    lastUpdateTime = if ("lastupdatetime" in playlistCols) row.long("lastUpdateTime") else null,
-                    bookmarkedAt = if ("bookmarkedat" in playlistCols) row.long("bookmarkedAt") else null,
-                    thumbnailUrl = if ("thumbnailurl" in playlistCols) row.text("thumbnailUrl") else null,
+                    createdAt = if ("createdat" in playlistCols) parseEpochMillis(row, "createdAt") else null,
+                    lastUpdateTime = if ("lastupdatetime" in playlistCols) parseEpochMillis(row, "lastUpdateTime") else null,
+                    bookmarkedAt = if ("bookmarkedat" in playlistCols) parseEpochMillis(row, "bookmarkedAt") else null,
+                    thumbnailUrl = if ("thumbnailurl" in playlistCols) sanitizePortableUrl(row.text("thumbnailUrl")) else null,
                 )
             }
 
@@ -807,7 +1025,7 @@ object ExternalBackupReader {
                 if ("songid" in cols && "timestamp" in cols && "playtime" in cols) {
                     db.query("SELECT songId, timestamp, playTime FROM event").mapNotNull { row ->
                         val songId = row.text("songId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                        val ts = row.long("timestamp") ?: return@mapNotNull null
+                        val ts = parseEpochMillis(row, "timestamp") ?: return@mapNotNull null
                         val pt = (row.long("playTime") ?: 0L).coerceAtLeast(0L)
                         ExternalEvent(songId = songId, timestampMs = ts, playTimeMs = pt)
                     }
@@ -878,11 +1096,13 @@ object ExternalBackupReader {
                         else -> -1
                     }
                 val thumb =
-                    when {
-                        "thumbnails" in songCols -> row.text("thumbnails")
-                        "thumbnailurl" in songCols -> row.text("thumbnailUrl")
-                        else -> null
-                    }
+                    sanitizePortableUrl(
+                        when {
+                            "thumbnails" in songCols -> row.text("thumbnails")
+                            "thumbnailurl" in songCols -> row.text("thumbnailUrl")
+                            else -> null
+                        },
+                    )
                 val totalPlayTime =
                     when {
                         "totalplaytime" in songCols -> (row.long("totalPlayTime") ?: 0L).coerceAtLeast(0L)
@@ -897,13 +1117,15 @@ object ExternalBackupReader {
                     durationSec = duration,
                     thumbnailUrl = thumb,
                     liked = row.bool("liked"),
-                    inLibrary = if ("inlibrary" in songCols) row.long("inLibrary") else null,
+                    inLibrary = if ("inlibrary" in songCols) parseEpochMillis(row, "inLibrary") else null,
                     totalPlayTimeMs = totalPlayTime,
                 )
             }
 
         val playlistSongs = HashMap<String, MutableList<String>>()
-        db.query("SELECT playlistId, songId FROM pair_song_local_playlist ORDER BY playlistId, position").forEach { row ->
+        val pairCols = columnsByTable["pair_song_local_playlist"].orEmpty()
+        val pairOrderClause = if ("position" in pairCols) " ORDER BY playlistId, position" else ""
+        db.query("SELECT playlistId, songId FROM pair_song_local_playlist$pairOrderClause").forEach { row ->
             val pid = row.text("playlistId") ?: return@forEach
             val sid = row.text("songId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
             playlistSongs.getOrPut(pid) { mutableListOf() }.add(sid)
@@ -919,7 +1141,7 @@ object ExternalBackupReader {
                     name = title,
                     browseId = browseId,
                     songIds = playlistSongs[id].orEmpty(),
-                    thumbnailUrl = if ("thumbnail" in lpCols) row.text("thumbnail") else null,
+                    thumbnailUrl = if ("thumbnail" in lpCols) sanitizePortableUrl(row.text("thumbnail")) else null,
                     localCopy = browseId != null,
                 )
             }
@@ -973,11 +1195,11 @@ object ExternalBackupReader {
                     row.text(if (isKreate) "duration_text" else "durationText")?.let(::parseDurationSeconds)
                         ?: row.int("duration")
                         ?: -1
-                val likedAt = row.long(if (isKreate) "liked_at" else "likedAt")
+                val likedAt = parseEpochMillis(row, if (isKreate) "liked_at" else "likedAt")
                 // In ViMusic / RiMusic / Kreate, likedAt == -1 indicates a dislike, NOT a like.
                 val liked = likedAt != null && likedAt > 0L
                 val totalPlayTimeMs = (row.long(if (isKreate) "total_playtime" else "totalPlayTimeMs") ?: 0L).coerceAtLeast(0L)
-                val thumbnailUrl = row.text(if (isKreate) "thumbnail_url" else "thumbnailUrl")
+                val thumbnailUrl = sanitizePortableUrl(row.text(if (isKreate) "thumbnail_url" else "thumbnailUrl"))
                 ExternalSong(
                     id = id,
                     title = title,
@@ -1153,24 +1375,126 @@ object ExternalBackupReader {
 
     private fun extractMetrolistLikedSongIds(settingsJson: String): Set<String> {
         val root = runCatching { json.parseToJsonElement(settingsJson).jsonObject }.getOrNull() ?: return emptySet()
-        val entries = root["entries"] as? JsonArray ?: return emptySet()
-        val likedEntry =
-            entries.firstOrNull { el ->
-                (el as? JsonObject)?.get("key")?.jsonPrimitive?.contentOrNull == "likedSongsJson"
-            } as? JsonObject ?: return emptySet()
-        val rawValue = likedEntry["value"]?.jsonPrimitive?.contentOrNull ?: return emptySet()
-        return runCatching {
-            json.parseToJsonElement(rawValue).jsonArray.mapNotNull { item ->
-                when (item) {
-                    is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    is JsonObject -> item["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    else -> null
+        val rawLikedElement: JsonElement? =
+            (root["entries"] as? JsonArray)
+                ?.firstOrNull { el ->
+                    (el as? JsonObject)?.get("key")?.jsonPrimitive?.contentOrNull == "likedSongsJson"
                 }
-            }.toSet()
-        }.getOrDefault(emptySet())
+                ?.let { (it as? JsonObject)?.get("value") }
+                ?: root["likedSongsJson"]
+        val likedArray: JsonArray =
+            when (rawLikedElement) {
+                is JsonArray -> rawLikedElement
+                is JsonPrimitive -> {
+                    val rawValue = rawLikedElement.contentOrNull ?: return emptySet()
+                    runCatching { json.parseToJsonElement(rawValue).jsonArray }.getOrNull() ?: return emptySet()
+                }
+                else -> return emptySet()
+            }
+        return likedArray.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                is JsonObject ->
+                    (item["id"] ?: item["videoId"])
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+        }.toSet()
+    }
+
+    private fun extractSqliteEntryWithSidecars(
+        file: File,
+        entries: Set<String>,
+        entryName: String,
+        destination: File,
+        maxBytes: Long,
+    ): File? {
+        val dbFile = extractZipEntryToFile(file, entryName, destination, maxBytes) ?: return null
+        val walEntry = "$entryName-wal"
+        if (walEntry in entries) {
+            extractZipEntryToFile(file, walEntry, File("${destination.path}-wal"), maxBytes)
+        }
+        val journalEntry = "$entryName-journal"
+        if (journalEntry in entries) {
+            extractZipEntryToFile(file, journalEntry, File("${destination.path}-journal"), maxBytes)
+        }
+        return dbFile
+    }
+
+    private fun detectSourceHintFromPreferencesPb(file: File): ExternalBackupSource? {
+        val raw =
+            runCatching {
+                readZipBytesEntry(file, SETTINGS_PB_FILENAME, 256L * 1024L)
+                    ?.toString(Charsets.ISO_8859_1)
+                    ?.lowercase()
+            }.getOrNull() ?: return null
+        return when {
+            "opentune" in raw -> ExternalBackupSource.OPENTUNE
+            "outertune" in raw -> ExternalBackupSource.OUTERTUNE
+            "metrolist" in raw -> ExternalBackupSource.METROLIST
+            "mochy" in raw -> ExternalBackupSource.MOCHY
+            else -> null
+        }
+    }
+
+    private fun parseEpochMillis(
+        row: SqliteRow,
+        column: String,
+    ): Long? {
+        row.long(column)?.let { raw ->
+            return when {
+                raw in 1_000_000_000L..9_999_999_999L -> raw * 1000L
+                else -> raw
+            }
+        }
+        val text = row.text(column)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { LocalDateTime.parse(text).toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull()
+    }
+
+    private fun sanitizePortableUrl(raw: String?): String? {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lower = clean.lowercase()
+        if (lower.startsWith("content://") || lower.startsWith("file://")) return null
+        return clean
     }
 
     private fun scanZipEntries(file: File): Set<String> {
+        val randomAccess =
+            try {
+                ZipFile(file).use { zip ->
+                    if (zip.size() > MAX_ZIP_ENTRIES) {
+                        throw BackupLimitExceededException("Archive contains too many entries")
+                    }
+                    val entries = LinkedHashSet<String>(zip.size().coerceAtMost(MAX_ZIP_ENTRIES))
+                    val enumEntries = zip.entries()
+                    var count = 0
+                    while (enumEntries.hasMoreElements()) {
+                        count++
+                        if (count > MAX_ZIP_ENTRIES) {
+                            throw BackupLimitExceededException("Archive contains too many entries")
+                        }
+                        val entry = enumEntries.nextElement()
+                        val normalized = normalizeZipEntryName(entry.name)
+                        if (normalized != null && !entry.isDirectory) {
+                            entries.add(normalized)
+                        }
+                    }
+                    entries
+                }
+            } catch (e: BackupLimitExceededException) {
+                throw e
+            } catch (_: ZipException) {
+                null
+            } catch (_: IOException) {
+                null
+            }
+        if (randomAccess != null) return randomAccess
+
         val entries = LinkedHashSet<String>()
         ZipInputStream(file.inputStream().buffered()).use { zip ->
             var count = 0
@@ -1190,16 +1514,49 @@ object ExternalBackupReader {
         return entries
     }
 
-    private fun readZipTextEntry(
+    private fun findZipEntry(
+        zip: ZipFile,
+        targetName: String,
+    ): ZipEntry? {
+        zip.getEntry(targetName)?.let { direct ->
+            if (!direct.isDirectory && normalizeZipEntryName(direct.name) == targetName) {
+                return direct
+            }
+        }
+        val enumEntries = zip.entries()
+        while (enumEntries.hasMoreElements()) {
+            val entry = enumEntries.nextElement()
+            if (!entry.isDirectory && normalizeZipEntryName(entry.name) == targetName) {
+                return entry
+            }
+        }
+        return null
+    }
+
+    private fun readZipBytesEntry(
         file: File,
         targetName: String,
         maxBytes: Long,
-    ): String? {
+    ): ByteArray? {
+        try {
+            return ZipFile(file).use { zip ->
+                val entry = findZipEntry(zip, targetName) ?: return@use null
+                zip.getInputStream(entry).use { input ->
+                    readBoundedBytes(input, maxBytes)
+                }
+            }
+        } catch (e: BackupLimitExceededException) {
+            throw e
+        } catch (_: ZipException) {
+            // Fall back to sequential stream scan for non-standard archives.
+        } catch (_: IOException) {
+            // Fall back to sequential stream scan.
+        }
         ZipInputStream(file.inputStream().buffered()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && normalizeZipEntryName(entry.name) == targetName) {
-                    return readBoundedBytes(zip, maxBytes).toString(Charsets.UTF_8)
+                    return readBoundedBytes(zip, maxBytes)
                 }
                 entry = zip.nextEntry
             }
@@ -1207,12 +1564,36 @@ object ExternalBackupReader {
         return null
     }
 
+    private fun readZipTextEntry(
+        file: File,
+        targetName: String,
+        maxBytes: Long,
+    ): String? = readZipBytesEntry(file, targetName, maxBytes)?.toString(Charsets.UTF_8)
+
     private fun extractZipEntryToFile(
         file: File,
         targetName: String,
         destination: File,
         maxBytes: Long,
     ): File? {
+        try {
+            return ZipFile(file).use { zip ->
+                val entry = findZipEntry(zip, targetName) ?: return@use null
+                destination.parentFile?.mkdirs()
+                zip.getInputStream(entry).use { input ->
+                    destination.outputStream().buffered().use { out ->
+                        copyBounded(input, out, maxBytes)
+                    }
+                }
+                destination
+            }
+        } catch (e: BackupLimitExceededException) {
+            throw e
+        } catch (_: ZipException) {
+            // Fall back to sequential stream scan for non-standard archives.
+        } catch (_: IOException) {
+            // Fall back to sequential stream scan.
+        }
         ZipInputStream(file.inputStream().buffered()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {

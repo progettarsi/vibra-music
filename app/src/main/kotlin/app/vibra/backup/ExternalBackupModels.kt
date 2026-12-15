@@ -9,6 +9,8 @@ enum class ExternalBackupSource(
     BITCHORD("BitChord"),
     MOCHY("Mochy Music"),
     METROLIST("Metrolist"),
+    ARCHIVETUNE("ArchiveTune"),
+    OPENTUNE("OpenTune"),
     OUTERTUNE("OuterTune"),
     INNERTUNE("InnerTune"),
     SIMPMUSIC("SimpMusic"),
@@ -65,6 +67,7 @@ data class ExternalArtist(
 data class ExternalAlbum(
     val id: String,
     val title: String,
+    val artists: List<ExternalArtist> = emptyList(),
     val playlistId: String? = null,
     val year: Int? = null,
     val thumbnailUrl: String? = null,

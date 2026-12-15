@@ -47,7 +47,7 @@
       // Wait for vmFunctions to be populated (async callback)
       return new Promise(function (resolve, reject) {
         var attempts = 0;
-        var maxAttempts = 4500; // 4.5 seconds at 1ms intervals
+        var maxAttempts = 8000; // 8 seconds at 1ms intervals
         var checkInterval = setInterval(function () {
           if (bgVmFunctions && bgVmFunctions.asyncSnapshotFunction) {
             clearInterval(checkInterval);
@@ -80,7 +80,7 @@
             settled = true;
             reject(new Error('[BotGuardClient]: Snapshot timed out'));
           }
-        }, 4500);
+        }, 8000);
 
         try {
           botguard.vmFunctions.asyncSnapshotFunction(

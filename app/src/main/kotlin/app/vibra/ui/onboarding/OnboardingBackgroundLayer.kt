@@ -5,336 +5,163 @@
 
 package app.vibra.ui.onboarding
 
-import android.content.ContentResolver
-import android.content.Context
-import android.net.Uri
-import android.view.TextureView
-import androidx.annotation.OptIn
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.theme.VibraTheme
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.R
 
 /**
- * Plug-and-play atmospheric background for Onboarding Step 1 (`Welcome`) and dimmed continuity
- * backdrop for Steps 2–5.
+ * Atmospheric backdrop for VIBRA Onboarding:
  *
- * - Runtime-checks `res/raw/onboarding_bg_loop` without any compile-time dependency on the MP4.
- * - When the raw video exists, [VibraRenderMode.FULL] is active, `!reducedMotion`, and Step 1 is
- *   visible: plays a silent looping `ExoPlayer` onto a center-cropped `TextureView` with audio
- *   tracks disabled and zero audio-focus acquisition.
- * - Otherwise (asset absent, `LITE`, `ReducedMotion`, or decode failure): renders a warm-dark Noir
- *   atmospheric gradient + subtle nature wash with zero live blur and zero per-frame allocations.
+ * - **Step 1 (`Welcome`):** plays `R.raw.onboarding_bg_loop` full-bleed via [CinematicLoopBackground]
+ *   with `blurRadius = 0.dp` (0 shader cost), `dimAlpha = 0f`, and calibrated top/bottom scrims so
+ *   the white logo, editorial headline, and CTA stay high-contrast while the wind-swept flower
+ *   sways gently in the center band.
+ * - **Steps 2–5 (`Import`, `Permissions`, `ChooseHome`, `HowItWorks`):** smoothly morphs to
+ *   [stepsBlurRadius] (API 33+ AGSL soft-blur; skipped on API < 33) and [stepsDimAlpha] over the
+ *   Noir canvas, then pauses the video decoder once the transition settles so configuration steps
+ *   carry zero video decode overhead while keeping the blurred/dimmed last frame ready for instant,
+ *   flash-free resume if the user navigates back to `Welcome`.
+ * - **`LITE` / `ReducedMotion` / decode error:** never instantiates `ExoPlayer`; renders the
+ *   static warm-dark Noir gradient + subtle nature texture wash.
  */
 @Composable
 internal fun OnboardingBackgroundLayer(
     isWelcomeStep: Boolean,
     modifier: Modifier = Modifier,
+    stepsBlurRadius: Dp = DefaultOnboardingStepsBlurRadius,
+    stepsDimAlpha: Float = DefaultOnboardingStepsDimAlpha,
+    topScrimAlpha: Float = DefaultOnboardingTopScrimAlpha,
+    bottomScrimAlpha: Float = DefaultOnboardingBottomScrimAlpha,
+    placeholderColor: Color? = null,
+    videoScale: () -> Float = { 1f },
+    scrimAlpha: () -> Float = { 1f },
+    onFirstFrameRendered: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val renderMode = rememberVibraRenderMode()
     val reducedMotion = rememberReducedMotion()
     val backColor = VibraTheme.colors.back
+    val resolvedPlaceholder =
+        placeholderColor ?: if (backColor == Color.Black) Color.Black else DefaultCinematicPlaceholderColor
 
-    val rawVideoResId = remember(context) { resolveOnboardingLoopVideoResId(context) }
-    val shouldPlayVideo =
-        rawVideoResId != 0 &&
-            isWelcomeStep &&
-            renderMode == VibraRenderMode.FULL &&
-            !reducedMotion
-
-    val stageAlpha by animateFloatAsState(
-        targetValue = if (isWelcomeStep) 1f else 0.16f,
-        animationSpec = VibraMotion.screen(),
-        label = "onboardingBackdropStageAlpha",
-    )
-
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(backColor)
-                .clearAndSetSemantics {},
-    ) {
-        // Warm-dark Noir atmospheric fallback (always underneath so first-frame handoff is seamless
-        // and LITE / ReducedMotion / missing-MP4 paths look intentional and refined).
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = stageAlpha }
-                    .drawWithCache {
-                        val w = size.width.coerceAtLeast(1f)
-                        val h = size.height.coerceAtLeast(1f)
-                        val warmAmberWash =
-                            Brush.radialGradient(
-                                0.0f to Color(0xFF47362A).copy(alpha = 0.56f),
-                                0.52f to Color(0xFF221B18).copy(alpha = 0.30f),
-                                1.0f to Color.Transparent,
-                                center = Offset(w * 0.52f, h * 0.28f),
-                                radius = maxOf(w, h) * 0.72f,
-                            )
-                        val neutralSilverGlow =
-                            Brush.radialGradient(
-                                0.0f to Color(0xFFFFFFFF).copy(alpha = 0.11f),
-                                0.55f to Color(0xFFA0A0AE).copy(alpha = 0.05f),
-                                1.0f to Color.Transparent,
-                                center = Offset(w * 0.24f, h * 0.18f),
-                                radius = maxOf(w, h) * 0.52f,
-                            )
-                        onDrawBehind {
-                            drawRect(brush = warmAmberWash)
-                            drawRect(brush = neutralSilverGlow)
-                        }
-                    },
+    val blurRadiusState =
+        animateDpAsState(
+            targetValue = if (isWelcomeStep) 0.dp else stepsBlurRadius,
+            animationSpec = VibraMotion.screen(),
+            label = "onboardingBackdropBlurRadius",
+        )
+    val dimAlphaState =
+        animateFloatAsState(
+            targetValue = if (isWelcomeStep) 0f else stepsDimAlpha,
+            animationSpec = VibraMotion.screen(),
+            label = "onboardingBackdropDimAlpha",
         )
 
-        // Subtle photographic texture wash on Welcome (fades down on Steps 2–5).
-        Image(
-            painter = painterResource(R.drawable.vibra_onboarding_nature),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = if (renderMode == VibraRenderMode.LITE) stageAlpha * 0.26f else stageAlpha * 0.38f
-                    },
-        )
-
-        // Plug-and-play silent looping video overlay (only when asset present + FULL + !reducedMotion).
-        if (shouldPlayVideo) {
-            OnboardingSilentVideoLoop(
-                rawResId = rawVideoResId,
-                reducedMotion = reducedMotion,
-                modifier = Modifier.fillMaxSize(),
-            )
+    // Pause video decoding once the step-1 -> step-2 transition finishes; resume immediately
+    // on returning to Welcome so the handoff is instantaneous with zero black flash.
+    var isVideoPlaying by remember { mutableStateOf(isWelcomeStep) }
+    LaunchedEffect(isWelcomeStep, reducedMotion) {
+        if (isWelcomeStep) {
+            isVideoPlaying = true
+        } else {
+            if (!reducedMotion) {
+                delay(OnboardingPauseAfterTransitionMs)
+            }
+            isVideoPlaying = false
         }
-
-        // Bottom readability scrim & top vignette ensuring high contrast for logo, copy, and CTAs.
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val topVignette =
-                            Brush.verticalGradient(
-                                0.0f to backColor.copy(alpha = 0.52f),
-                                0.26f to Color.Transparent,
-                            )
-                        val bottomReadabilityScrim =
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.44f to backColor.copy(alpha = 0.62f),
-                                0.74f to backColor.copy(alpha = 0.94f),
-                                1.0f to backColor,
-                            )
-                        onDrawBehind {
-                            drawRect(brush = topVignette)
-                            drawRect(brush = bottomReadabilityScrim)
-                        }
-                    },
-        )
     }
+
+    CinematicLoopBackground(
+        videoResId = R.raw.onboarding_bg_loop,
+        modifier = modifier,
+        isPlaying = isVideoPlaying,
+        blurRadius = { blurRadiusState.value },
+        dimAlpha = { dimAlphaState.value },
+        dimColor = backColor,
+        placeholderColor = resolvedPlaceholder,
+        topScrimAlpha = topScrimAlpha,
+        bottomScrimAlpha = bottomScrimAlpha,
+        videoScale = videoScale,
+        scrimAlpha = scrimAlpha,
+        onFirstFrameRendered = onFirstFrameRendered,
+        fallbackContent = {
+            OnboardingNoirStaticFallback(isLiteMode = renderMode == VibraRenderMode.LITE)
+        },
+    )
 }
 
-/**
- * Safely resolves `res/raw/onboarding_bg_loop` at runtime. Returns `0` when the optional video
- * asset is not bundled so builds never fail at compile time.
- */
-internal fun resolveOnboardingLoopVideoResId(context: Context): Int =
-    runCatching {
-        context.resources.getIdentifier(ONBOARDING_VIDEO_RAW_NAME, "raw", context.packageName)
-    }.getOrDefault(0)
-
-private const val ONBOARDING_VIDEO_RAW_NAME = "onboarding_bg_loop"
-
-@OptIn(UnstableApi::class)
 @Composable
-private fun OnboardingSilentVideoLoop(
-    rawResId: Int,
-    reducedMotion: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val appContext = LocalContext.current.applicationContext
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var resumed by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer =
-            LifecycleEventObserver { _, _ ->
-                resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    var firstFrameRendered by remember(rawResId) { mutableStateOf(false) }
-    var failed by remember(rawResId) { mutableStateOf(false) }
-    var aspectRatio by remember(rawResId) { mutableFloatStateOf(9f / 16f) }
-    val revealAlpha = remember(rawResId) { Animatable(0f) }
-
-    val videoUri =
-        remember(rawResId) {
-            Uri.Builder()
-                .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-                .authority(appContext.packageName)
-                .appendPath(rawResId.toString())
-                .build()
-        }
-
-    val player =
-        remember(videoUri) {
-            ExoPlayer
-                .Builder(appContext)
-                .build()
-                .apply {
-                    volume = 0f
-                    trackSelectionParameters =
-                        trackSelectionParameters
-                            .buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                            .build()
-                    repeatMode = Player.REPEAT_MODE_ONE
-                    playWhenReady = false
-                    addListener(
-                        object : Player.Listener {
-                            override fun onRenderedFirstFrame() {
-                                firstFrameRendered = true
-                            }
-
-                            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                                if (videoSize.width > 0 && videoSize.height > 0) {
-                                    aspectRatio =
-                                        (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
-                                            .coerceIn(0.4f, 2.5f)
-                                }
-                            }
-
-                            override fun onPlayerError(error: PlaybackException) {
-                                failed = true
-                                firstFrameRendered = false
-                            }
-                        },
-                    )
-                    setMediaItem(MediaItem.fromUri(videoUri))
-                    prepare()
-                }
-        }
-
-    val playerReleased = remember(player) { AtomicBoolean(false) }
-
-    DisposableEffect(player) {
-        onDispose {
-            if (playerReleased.compareAndSet(false, true)) {
-                runCatching {
-                    player.clearVideoSurface()
-                    player.release()
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(player, resumed, failed) {
-        if (failed) {
-            if (playerReleased.compareAndSet(false, true)) {
-                runCatching {
-                    player.clearVideoSurface()
-                    player.release()
-                }
-            }
-            return@LaunchedEffect
-        }
-        if (!playerReleased.get()) {
-            player.playWhenReady = resumed
-        }
-    }
-
-    LaunchedEffect(firstFrameRendered, failed, reducedMotion) {
-        if (firstFrameRendered && !failed) {
-            revealAlpha.animateTo(1f, VibraMotion.dissolveSpec(reducedMotion))
-        } else {
-            revealAlpha.snapTo(0f)
-        }
-    }
-
-    if (failed) return
-
+private fun OnboardingNoirStaticFallback(isLiteMode: Boolean) {
+    // Warm-dark Noir atmospheric gradient (cached in drawWithCache; zero per-frame allocations).
     Box(
         modifier =
-            modifier
-                .clipToBounds()
-                .graphicsLayer { alpha = revealAlpha.value },
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).also { tv ->
-                    player.setVideoTextureView(tv)
-                }
-            },
-            onRelease = { tv ->
-                runCatching { player.clearVideoTextureView(tv) }
-            },
-            modifier =
-                Modifier.layout { measurable, constraints ->
-                    val maxW = constraints.maxWidth.coerceAtLeast(1)
-                    val maxH = constraints.maxHeight.coerceAtLeast(1)
-                    val ratio = aspectRatio.coerceIn(0.4f, 2.5f)
-                    val containerRatio = maxW.toFloat() / maxH.toFloat()
-                    val (childW, childH) =
-                        if (ratio > containerRatio) {
-                            (maxH * ratio).roundToInt().coerceAtLeast(maxW) to maxH
-                        } else {
-                            maxW to (maxW / ratio).roundToInt().coerceAtLeast(maxH)
-                        }
-                    val placeable = measurable.measure(Constraints.fixed(childW, childH))
-                    layout(maxW, maxH) {
-                        placeable.place((maxW - childW) / 2, (maxH - childH) / 2)
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width.coerceAtLeast(1f)
+                    val h = size.height.coerceAtLeast(1f)
+                    val oliveAmberWash =
+                        Brush.radialGradient(
+                            0.0f to Color(0xFF3E3B22).copy(alpha = 0.50f),
+                            0.52f to Color(0xFF1C1C12).copy(alpha = 0.30f),
+                            1.0f to Color.Transparent,
+                            center = Offset(w * 0.52f, h * 0.30f),
+                            radius = maxOf(w, h) * 0.72f,
+                        )
+                    val neutralSilverGlow =
+                        Brush.radialGradient(
+                            0.0f to Color(0xFFFFFFFF).copy(alpha = 0.09f),
+                            0.55f to Color(0xFFA0A0AE).copy(alpha = 0.04f),
+                            1.0f to Color.Transparent,
+                            center = Offset(w * 0.24f, h * 0.18f),
+                            radius = maxOf(w, h) * 0.52f,
+                        )
+                    onDrawBehind {
+                        drawRect(brush = oliveAmberWash)
+                        drawRect(brush = neutralSilverGlow)
                     }
                 },
-        )
-    }
+    )
+
+    Image(
+        painter = painterResource(R.drawable.vibra_onboarding_nature),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (isLiteMode) 0.26f else 0.36f
+                },
+    )
 }
+
+private val DefaultOnboardingStepsBlurRadius: Dp = 14.dp
+private const val DefaultOnboardingStepsDimAlpha: Float = 0.78f
+private const val DefaultOnboardingTopScrimAlpha: Float = 0.42f
+private const val DefaultOnboardingBottomScrimAlpha: Float = 0.92f
+private const val OnboardingPauseAfterTransitionMs: Long = 360L

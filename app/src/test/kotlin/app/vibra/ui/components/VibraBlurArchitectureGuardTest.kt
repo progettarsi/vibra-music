@@ -1045,5 +1045,34 @@ class VibraBlurArchitectureGuardTest {
                 !splashExitCode.contains("scaleX") &&
                 !splashExitCode.contains("scaleY"),
         )
+
+        val splashMarkXml = File(resDir, "drawable/splash_vibra_mark.xml").readText()
+        assertTrue(
+            "splash_vibra_mark.xml must use clean 60-70% translucent white (#A6FFFFFF) without outdated gradients or strokes.",
+            splashMarkXml.contains("#A6FFFFFF") &&
+                !splashMarkXml.contains("<gradient") &&
+                !splashMarkXml.contains("strokeWidth"),
+        )
+
+        val brandLoaderFile = File(vibraUiDir(), "components/VibraBrandLoader.kt")
+        assertTrue("Expected components/VibraBrandLoader.kt", brandLoaderFile.isFile)
+        val brandLoaderCode = stripComments(brandLoaderFile.readText())
+        val markStart = brandLoaderCode.indexOf("internal fun VibraGlassLogoMark(")
+        assertTrue("Expected VibraGlassLogoMark in VibraBrandLoader.kt", markStart >= 0)
+        val markBody = brandLoaderCode.substring(markStart)
+        assertTrue(
+            "VibraGlassLogoMark must render clean 60-70% white + clipped vibraSharedBlurSample without legacy bevel gradients or strokes.",
+            markBody.contains("clip(VibraLogoWaveShape)") &&
+                markBody.contains("vibraSharedBlurSample(") &&
+                !markBody.contains("Brush.linearGradient") &&
+                !markBody.contains("Brush.verticalGradient") &&
+                !markBody.contains("Stroke("),
+        )
+        assertTrue(
+            "VibraBrandLoaderOverlay must feed a 32ms-throttled, exit-frozen VibraSharedBlurLayer into the central logo.",
+            brandLoaderCode.contains("minCaptureIntervalMs = 32L") &&
+                brandLoaderCode.contains("vibraSharedBlurSource(") &&
+                brandLoaderCode.contains("frozen = { controller.isFlyingOut }"),
+        )
     }
 }

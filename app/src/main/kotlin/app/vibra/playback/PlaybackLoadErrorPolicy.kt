@@ -15,7 +15,11 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.Loader
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException
 import moe.rukamori.archivetune.utils.YTPlayerUtils
+import moe.rukamori.archivetune.utils.potoken.BrokenWebViewException
+import moe.rukamori.archivetune.utils.potoken.PoTokenException
 import java.io.FileNotFoundException
+import java.util.Collections
+import java.util.IdentityHashMap
 
 @UnstableApi
 internal class PlaybackLoadErrorPolicy(
@@ -43,8 +47,12 @@ internal class PlaybackLoadErrorPolicy(
         }
 
         internal fun isTransientRetryable(exception: Throwable): Boolean {
-            var current: Throwable? = exception
-            while (current != null) {
+            val queue = ArrayDeque<Throwable>()
+            val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+            queue.addLast(exception)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                if (!visited.add(current)) continue
                 when (current) {
                     is ParserException,
                     is FileNotFoundException,
@@ -53,6 +61,10 @@ internal class PlaybackLoadErrorPolicy(
                     is Cache.CacheException,
                     is YoutubeiException,
                     is PlaybackSourcesExhausted,
+                    is PublicStreamFailure,
+                    is NativeStreamRejectedException,
+                    is PoTokenException,
+                    is BrokenWebViewException,
                     is YTPlayerUtils.LoginRequiredForPlaybackException,
                     is YTPlayerUtils.InvalidPlaybackLoginContextException,
                     is YTPlayerUtils.BotDetectionPlaybackException,
@@ -60,10 +72,11 @@ internal class PlaybackLoadErrorPolicy(
                     -> return false
 
                     is HttpDataSource.InvalidResponseCodeException -> {
-                        return current.responseCode in RETRYABLE_HTTP_CODES
+                        if (current.responseCode !in RETRYABLE_HTTP_CODES) return false
                     }
                 }
-                current = current.cause
+                current.cause?.let(queue::addLast)
+                current.suppressed.forEach(queue::addLast)
             }
             return true
         }

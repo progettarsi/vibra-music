@@ -48,6 +48,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.backup.ExternalBackupPreview
 import app.vibra.backup.ExternalBackupSource
+import app.vibra.backup.VibraBackupCategoryOptionsSheet
+import app.vibra.backup.VibraBackupValidationErrorSheet
+import app.vibra.backup.VibraExternalImportPreviewSheet
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.settings.VibraSettingsCard
 import app.vibra.ui.settings.VibraSettingsModalSheet
@@ -119,6 +122,7 @@ fun BackupAndRestore(
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var pendingExternalSource by remember { mutableStateOf<ExternalBackupSource?>(null) }
     var pendingExternalPreview by remember { mutableStateOf<ExternalBackupPreview?>(null) }
+    var isValidatingBackup by remember { mutableStateOf(false) }
 
     val backupRestoreProgress by viewModel.backupRestoreProgress.collectAsStateWithLifecycle()
     val scheduledBackupState by viewModel.scheduledBackupState.collectAsStateWithLifecycle()
@@ -154,7 +158,13 @@ fun BackupAndRestore(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 coroutineScope.launch {
-                    val result = viewModel.validateBackup(context, uri)
+                    isValidatingBackup = true
+                    val result =
+                        try {
+                            viewModel.validateBackup(context, uri)
+                        } finally {
+                            isValidatingBackup = false
+                        }
                     if (result.isValid) {
                         pendingRestoreUri = uri
                         if (result.isExternalImport) {
@@ -351,7 +361,8 @@ fun BackupAndRestore(
         item(key = "drive_backup_section", contentType = "section") {
             GoogleDriveBackupSection(
                 enabled =
-                    backupRestoreProgress == null &&
+                    !isValidatingBackup &&
+                        backupRestoreProgress == null &&
                         !showRestoreOptionsDialog &&
                         !showBackupOptionsDialog &&
                         pendingExternalSource == null,
@@ -359,7 +370,13 @@ fun BackupAndRestore(
                     remember(viewModel, context) {
                         { uri ->
                             coroutineScope.launch {
-                                val result = viewModel.validateBackup(context, uri)
+                                isValidatingBackup = true
+                                val result =
+                                    try {
+                                        viewModel.validateBackup(context, uri)
+                                    } finally {
+                                        isValidatingBackup = false
+                                    }
                                 if (result.isValid) {
                                     pendingRestoreUri = uri
                                     if (result.isExternalImport) {
@@ -467,7 +484,7 @@ fun BackupAndRestore(
     }
 
     if (showBackupOptionsDialog) {
-        BackupOptionsDialog(
+        VibraBackupCategoryOptionsSheet(
             id = "backup_options_dialog",
             title = stringResource(R.string.backup_options_title),
             confirmLabel = stringResource(R.string.action_backup),
@@ -487,79 +504,32 @@ fun BackupAndRestore(
     val externalPreview = pendingExternalPreview
     val externalUri = pendingRestoreUri
     if (externalSource != null && externalPreview != null && externalUri != null && !showRestoreOptionsDialog) {
-        val summaryLine =
-            if (externalPreview.playlistCount > 0 || externalPreview.historyCount == 0) {
-                stringResource(
-                    R.string.vibra_external_import_preview_songs_playlists,
-                    externalPreview.songCount,
-                    externalPreview.playlistCount,
-                )
-            } else {
-                stringResource(
-                    R.string.vibra_external_import_preview_songs_history,
-                    externalPreview.songCount,
-                    externalPreview.historyCount,
-                )
-            }
-        VibraSettingsModalSheet(
+        VibraExternalImportPreviewSheet(
             id = "external_import_preview",
-            title = stringResource(R.string.vibra_external_import_title, externalSource.displayName),
+            source = externalSource,
+            preview = externalPreview,
+            onConfirm = {
+                pendingExternalSource = null
+                pendingExternalPreview = null
+                pendingRestoreUri = null
+                viewModel.importExternalBackup(context, externalUri, externalSource)
+            },
             onDismiss = {
                 pendingExternalSource = null
                 pendingExternalPreview = null
                 pendingRestoreUri = null
             },
-            scrollable = false,
-            footer = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    VibraDialogButton(
-                        onClick = {
-                            pendingExternalSource = null
-                            pendingExternalPreview = null
-                            pendingRestoreUri = null
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                    VibraDialogButton(
-                        primary = true,
-                        onClick = {
-                            pendingExternalSource = null
-                            pendingExternalPreview = null
-                            pendingRestoreUri = null
-                            viewModel.importExternalBackup(context, externalUri, externalSource)
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.vibra_external_import_confirm))
-                    }
-                }
-            },
-        ) {
-            Text(
-                text = summaryLine,
-                style = VibraSettingsTokens.RowTitleStyle,
-                color = VibraTheme.colors.accent,
-            )
-            Text(
-                text = stringResource(R.string.vibra_external_import_desc),
-                style = VibraSettingsTokens.RowSubtitleStyle,
-                color = VibraTheme.colors.muted,
-            )
-        }
+        )
     }
 
     if (showRestoreOptionsDialog) {
         val uri = pendingRestoreUri
         if (uri != null) {
-            BackupOptionsDialog(
+            VibraBackupCategoryOptionsSheet(
                 id = "restore_options_dialog",
                 title = stringResource(R.string.restore_options_title),
                 confirmLabel = stringResource(R.string.action_restore),
+                availableCategories = pendingRestoreCategories,
                 onConfirm = { categories ->
                     pendingRestoreCategories = categories
                     showRestoreOptionsDialog = false
@@ -575,27 +545,11 @@ fun BackupAndRestore(
     }
 
     if (showRestoreValidationError) {
-        VibraSettingsModalSheet(
+        VibraBackupValidationErrorSheet(
             id = "restore_validation_error",
-            title = stringResource(R.string.restore_failed),
+            message = restoreValidationErrorMessage,
             onDismiss = { showRestoreValidationError = false },
-            scrollable = false,
-            footer = {
-                VibraDialogButton(
-                    primary = true,
-                    onClick = { showRestoreValidationError = false },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-        ) {
-            Text(
-                text = restoreValidationErrorMessage,
-                style = VibraSettingsTokens.RowSubtitleStyle,
-                color = VibraTheme.colors.muted,
-            )
-        }
+        )
     }
 
     val exportState = exportPlaylistState
@@ -629,15 +583,23 @@ fun BackupAndRestore(
 
     val isExportingPlaylist = (exportPlaylistState as? ExportPlaylistScreenState.Success)?.isExporting == true
     LoadingScreen(
-        isVisible = backupRestoreProgress != null || isProgressStarted || isExportingPlaylist,
+        isVisible = isValidatingBackup || backupRestoreProgress != null || isProgressStarted || isExportingPlaylist,
         value = backupRestoreProgress?.percent ?: progressPercentage,
         title =
             backupRestoreProgress?.title
-                ?: if (isExportingPlaylist) stringResource(R.string.export_playlist_in_progress) else null,
+                ?: when {
+                    isValidatingBackup -> stringResource(R.string.restore_in_progress)
+                    isExportingPlaylist -> stringResource(R.string.export_playlist_in_progress)
+                    else -> null
+                },
         stepText =
             backupRestoreProgress?.step
-                ?: if (isExportingPlaylist) stringResource(R.string.export_playlist_writing) else progressStatus,
-        indeterminate = backupRestoreProgress?.indeterminate ?: isExportingPlaylist,
+                ?: when {
+                    isValidatingBackup -> stringResource(R.string.restore_step_verifying)
+                    isExportingPlaylist -> stringResource(R.string.export_playlist_writing)
+                    else -> progressStatus
+                },
+        indeterminate = backupRestoreProgress?.indeterminate ?: (isValidatingBackup || isExportingPlaylist),
     )
 }
 
@@ -779,80 +741,3 @@ private val ScheduledBackupFrequency.labelRes: Int
             ScheduledBackupFrequency.MONTHLY -> R.string.scheduled_backup_monthly
             ScheduledBackupFrequency.CUSTOM -> R.string.scheduled_backup_custom
         }
-
-@Composable
-private fun BackupOptionsDialog(
-    id: String,
-    title: String,
-    confirmLabel: String,
-    onConfirm: (Set<BackupCategory>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var selected by remember { mutableStateOf(BackupCategory.entries.toSet()) }
-
-    VibraSettingsModalSheet(
-        id = id,
-        title = title,
-        onDismiss = onDismiss,
-        scrollable = true,
-        footer = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                VibraDialogButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-                VibraDialogButton(
-                    primary = true,
-                    onClick = { onConfirm(selected) },
-                    enabled = selected.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(confirmLabel)
-                }
-            }
-        },
-    ) {
-        VibraSettingsCard(hasLeadingIcons = true) {
-            BackupCategory.entries.forEach { category ->
-                val isChecked = category in selected
-                val labelRes =
-                    when (category) {
-                        BackupCategory.LIBRARY -> R.string.backup_category_library
-                        BackupCategory.ACCOUNT -> R.string.backup_category_account
-                        BackupCategory.SETTINGS -> R.string.backup_category_settings
-                        BackupCategory.DOWNLOADS -> R.string.backup_category_downloads
-                    }
-                val descRes =
-                    when (category) {
-                        BackupCategory.LIBRARY -> R.string.backup_category_library_desc
-                        BackupCategory.ACCOUNT -> R.string.backup_category_account_desc
-                        BackupCategory.SETTINGS -> R.string.backup_category_settings_desc
-                        BackupCategory.DOWNLOADS -> R.string.backup_category_downloads_desc
-                    }
-                val iconRes =
-                    when (category) {
-                        BackupCategory.LIBRARY -> VibraIcons.MusicNote
-                        BackupCategory.ACCOUNT -> VibraIcons.UserPlus
-                        BackupCategory.SETTINGS -> VibraIcons.Settings
-                        BackupCategory.DOWNLOADS -> VibraIcons.Download
-                    }
-                row {
-                    VibraSettingsSwitchRow(
-                        title = stringResource(labelRes),
-                        subtitle = stringResource(descRes),
-                        iconRes = iconRes,
-                        checked = isChecked,
-                        onCheckedChange = { checked ->
-                            selected = if (checked) selected + category else selected - category
-                        },
-                    )
-                }
-            }
-        }
-    }
-}

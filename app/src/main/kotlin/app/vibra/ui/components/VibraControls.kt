@@ -157,7 +157,7 @@ fun VibraChip(
 @Composable
 fun VibraSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
@@ -177,6 +177,15 @@ fun VibraSwitch(
         animationSpec = VibraMotion.expand(),
         label = "switchOffset",
     )
+    val clickMod =
+        if (onCheckedChange != null) {
+            Modifier.clickable(enabled = enabled, role = Role.Switch) {
+                haptics.toggle(!checked)
+                onCheckedChange(!checked)
+            }
+        } else {
+            Modifier
+        }
 
     Box(
         modifier =
@@ -185,10 +194,7 @@ fun VibraSwitch(
                 .clip(CircleShape)
                 .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
                 .border(1.dp, if (checked) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
-                .clickable(enabled = enabled, role = Role.Switch) {
-                    haptics.toggle(!checked)
-                    onCheckedChange(!checked)
-                },
+                .then(clickMod),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="50" viewBox="0 0 232 50" role="img" aria-label="Download Latest APK">
+  <rect width="232" height="50" rx="25" fill="#0F0F11"/>
+  <g transform="translate(27, 17)" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 2.25v8.25"/>
+    <path d="M4.5 7.25L8 10.75l3.5-3.5"/>
+    <path d="M2.75 13.5h10.5"/>
+  </g>
+  <text x="53" y="30" fill="#FFFFFF" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.01em">Download Latest APK</text>
+</svg>

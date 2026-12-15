@@ -80,6 +80,8 @@ data class OnboardingUiState(
     val accountName: String? = null,
     val accountAvatarUrl: String? = null,
     val selectedHomeStyle: HomeStyle = HomeStyle.VIBRA,
+    /** True once the first-launch cinematic intro zoom-out has completed (never replays on back/re-entry). */
+    val introCompleted: Boolean = false,
     /**
      * Monotonically incremented whenever onboarding advances past Welcome or connects/imports a
      * source, prompting silent background `For You` session preloading before Step 5.
@@ -148,6 +150,7 @@ class VibraOnboardingViewModel
     ) : ViewModel() {
         private val mutableState = MutableStateFlow(OnboardingUiState())
         val state: StateFlow<OnboardingUiState> = mutableState.asStateFlow()
+        private var hasExplicitHomeStyleChoice = false
 
         init {
             viewModelScope.launch {
@@ -244,7 +247,18 @@ class VibraOnboardingViewModel
             }
         }
 
+        fun markIntroCompleted() {
+            mutableState.update { if (it.introCompleted) it else it.copy(introCompleted = true) }
+        }
+
         fun setHomeStyle(style: HomeStyle) {
+            hasExplicitHomeStyleChoice = true
             mutableState.update { it.copy(selectedHomeStyle = style) }
+        }
+
+        /** Syncs persisted [HomeStyle] (e.g. from DataStore or restored backup) unless the user already picked one in Step 4. */
+        fun syncInitialHomeStyle(style: HomeStyle) {
+            if (hasExplicitHomeStyleChoice) return
+            mutableState.update { if (it.selectedHomeStyle == style) it else it.copy(selectedHomeStyle = style) }
         }
     }
