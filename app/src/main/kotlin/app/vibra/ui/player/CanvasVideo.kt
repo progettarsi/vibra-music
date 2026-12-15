@@ -452,6 +452,8 @@ internal fun CanvasSurface(
                                 val restAlpha = (1f - overlayProgress().coerceIn(0f, 1f)).coerceIn(0f, 1f)
                                 alpha = restAlpha
                                 compositingStrategy = CompositingStrategy.Auto
+                                // The clamped blur spreads the band's top row above its bounds (a smeared strip).
+                                clip = true
                             }.drawWithCache {
                                 val fadeEnd = (PortraitBlurFull - PortraitBlurStart) / (1f - PortraitBlurStart)
                                 val maskBrush =
@@ -465,6 +467,10 @@ internal fun CanvasSurface(
                                     val smallW = (size.width * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
                                     val smallH = (size.height * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
                                     portraitBlurredLayer.renderEffect = portraitBlurEffect
+                                    portraitBlurredLayer.clip = true
+                                    portraitMaskedLayer.clip = true
+                                    // DstIn must mask only this 1/4-res layer, never the screen behind it.
+                                    portraitMaskedLayer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
                                     portraitBlurredLayer.record(IntSize(smallW, smallH)) {
                                         scale(OverlayCanvasBlurScale, Offset.Zero) {
                                             translate(top = -sourceTop) {
