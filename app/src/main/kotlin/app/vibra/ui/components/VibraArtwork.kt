@@ -102,7 +102,7 @@ fun VibraArtwork(
     participateInExpansionFlight: Boolean = true,
     ytimgResizePolicy: YtimgResizePolicy = YtimgResizePolicy.AllowAnyAspect,
     retainedPainter: MutableState<Painter?>? = null,
-    entityKey: Any? = null,
+    entityKey: String? = null,
     onLoaded: (() -> Unit)? = null,
 ) {
     val context = LocalPlatformContext.current

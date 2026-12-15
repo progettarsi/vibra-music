@@ -6,8 +6,10 @@
 package app.vibra.player
 
 import java.text.Normalizer
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,15 +33,15 @@ import moe.rukamori.archivetune.ui.utils.resize
  */
 object SongCovers {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lookups = ConcurrentHashMap<String, Deferred<String?>>()
+    private val lookups = BoundedAsyncLookupCache<String, String>(MAX_LOOKUP_ENTRIES)
 
     /** The cover already found for [mediaId] (null if none, or not looked up yet). */
-    fun cached(mediaId: String): String? = lookups[mediaId]?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
+    fun cached(mediaId: String): String? = lookups.cached(mediaId)
 
     /** The square song cover for the music video [metadata], or null. */
     suspend fun coverFor(metadata: MediaMetadata): String? {
         if (!metadata.isMusicVideo) return null
-        return lookups.getOrPut(metadata.id) { scope.async { search(metadata) } }.await()
+        return lookups.getOrLoad(metadata.id, scope) { search(metadata) }
     }
 
     private suspend fun search(metadata: MediaMetadata): String? {
@@ -56,6 +58,80 @@ object SongCovers {
                 .orEmpty()
         val match = songs.firstOrNull { songMatches(title, artists, it.title, it.artists.map { artist -> artist.name }) } ?: return null
         return match.thumbnail.resize(width = 1080, height = 1080, ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal)
+    }
+}
+
+private const val MAX_LOOKUP_ENTRIES = 256
+
+/** Thread-safe LRU for shared in-flight lookups. Null results and failures are immediately retriable. */
+internal class BoundedAsyncLookupCache<K : Any, V : Any>(
+    private val maxEntries: Int,
+) {
+    private class Entry<V : Any> {
+        lateinit var deferred: Deferred<V?>
+
+        @Volatile
+        var value: V? = null
+
+        @Volatile
+        var completed = false
+    }
+
+    private val lock = Any()
+    private val entries =
+        object : LinkedHashMap<K, Entry<V>>(maxEntries + 1, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Entry<V>>?): Boolean = size > maxEntries
+        }
+
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+    }
+
+    fun cached(key: K): V? = synchronized(lock) { entries[key]?.takeIf(Entry<V>::completed)?.value }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+
+    suspend fun getOrLoad(
+        key: K,
+        scope: CoroutineScope,
+        loader: suspend () -> V?,
+    ): V? {
+        val entry =
+            synchronized(lock) {
+                entries[key] ?: Entry<V>().also { newEntry ->
+                    newEntry.deferred =
+                        scope.async(start = CoroutineStart.LAZY) {
+                            try {
+                                loader().also { value ->
+                                    newEntry.value = value
+                                    newEntry.completed = true
+                                    if (value == null) removeIfCurrent(key, newEntry)
+                                }
+                            } catch (cancelled: CancellationException) {
+                                removeIfCurrent(key, newEntry)
+                                throw cancelled
+                            } catch (error: Exception) {
+                                removeIfCurrent(key, newEntry)
+                                throw error
+                            }
+                        }
+                    entries[key] = newEntry
+                    newEntry.deferred.invokeOnCompletion { error ->
+                        if (error != null) removeIfCurrent(key, newEntry)
+                    }
+                    newEntry.deferred.start()
+                }
+            }
+        return entry.deferred.await()
+    }
+
+    private fun removeIfCurrent(
+        key: K,
+        expected: Entry<V>,
+    ) {
+        synchronized(lock) {
+            if (entries[key] === expected) entries.remove(key)
+        }
     }
 }
 

@@ -43,6 +43,7 @@ import moe.rukamori.archivetune.constants.HISTORY_DURATION_MIN
 import moe.rukamori.archivetune.constants.HistoryDuration
 import moe.rukamori.archivetune.constants.UpdateChannel
 import moe.rukamori.archivetune.constants.UpdateChannelKey
+import timber.log.Timber
 import moe.rukamori.archivetune.extensions.toEnum
 import kotlin.properties.ReadOnlyProperty
 
@@ -101,6 +102,21 @@ object PreferenceStore {
 
     @Volatile private var started = false
     @Volatile private var boundDataStore: DataStore<Preferences>? = null
+    @Volatile internal var fallbackWarningListener: ((String) -> Unit)? = null
+
+    /**
+     * Ensures the background DataStore collector is active so synchronous [DataStore.get]
+     * call-sites hit the in-memory snapshot instead of blocking or falling back to defaults.
+     * Safe to invoke from the main thread (non-blocking, idempotent).
+     */
+    fun warmUpAsync(context: Context) {
+        start(context)
+    }
+
+    internal fun logFallbackWarning(message: String) {
+        Timber.tag("DataStore").w(message)
+        fallbackWarningListener?.invoke(message)
+    }
 
     fun start(context: Context) {
         if (started) return
@@ -168,12 +184,24 @@ operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? {
         return prefs[key]
     }
     return if (isMainThread()) {
+        PreferenceStore.logFallbackWarning(
+            "Cold PreferenceStore read on main thread for key=${key.name}; returning null",
+        )
         null
     } else {
-        runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(1500) {
-                data.first()[key]
+        val snapshot =
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(1500) {
+                    data.first()
+                }
             }
+        if (snapshot == null) {
+            PreferenceStore.logFallbackWarning(
+                "DataStore.get timed out after 1500ms for key=${key.name}; returning null",
+            )
+            null
+        } else {
+            snapshot[key]
         }
     }
 }
@@ -186,12 +214,24 @@ fun <T> DataStore<Preferences>.get(
         return prefs[key] ?: defaultValue
     }
     return if (isMainThread()) {
+        PreferenceStore.logFallbackWarning(
+            "Cold PreferenceStore read on main thread for key=${key.name}; returning default",
+        )
         defaultValue
     } else {
-        runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(1500) {
-                data.first()[key]
-            } ?: defaultValue
+        val snapshot =
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(1500) {
+                    data.first()
+                }
+            }
+        if (snapshot == null) {
+            PreferenceStore.logFallbackWarning(
+                "DataStore.get timed out after 1500ms for key=${key.name}; returning default",
+            )
+            defaultValue
+        } else {
+            snapshot[key] ?: defaultValue
         }
     }
 }

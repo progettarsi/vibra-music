@@ -567,11 +567,12 @@ class ListeningHistoryImporter
                             // Top Tracks
                             if (!restTopTracksForbidden) {
                                 val tracksRes =
-                                    runCatching {
+                                    listeningHistoryResult {
                                         spotifyLibrary.withAuthenticatedCall {
                                             Spotify.topTracks(timeRange = range, limit = 50).getOrThrow()
                                         }
                                     }
+
                                 tracksRes.onSuccess { paging ->
                                     topSyncSucceededAny = true
                                     val entities =
@@ -1362,4 +1363,13 @@ class ListeningHistoryImporter
 
             private val SPOTIFY_STATS_COOLDOWN_KEY = longPreferencesKey("spotify_stats_cooldown_until_ms")
         }
+    }
+
+internal suspend fun <T> listeningHistoryResult(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
     }

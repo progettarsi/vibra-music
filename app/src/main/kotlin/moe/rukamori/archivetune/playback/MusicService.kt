@@ -544,7 +544,11 @@ class MusicService :
     private val playbackRecoveryBackoff = app.vibra.playback.PlaybackRecoveryBackoff()
     private val microFadeController by lazy { app.vibra.playback.AudioMicroFadeController(scope) }
     private val externalUpgradeSession = app.vibra.playback.ExternalUpgradeSessionTracker()
-    private var externalUpgradeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val externalUpgradeScopes =
+        app.vibra.playback.ExternalUpgradeScopeRegistry(
+            dispatcher = Dispatchers.IO,
+            exceptionHandler = app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("ExternalUpgradeScope"),
+        )
     private var downloadedUpgradeCheckJob: Job? = null
     private var qualityHotSwapJob: Job? = null
     @Volatile private var upgradeDownloadedQualityOnWifi = true
@@ -768,8 +772,17 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
-        externalUpgradeScope.cancel()
-        externalUpgradeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        if (mediaId == null) {
+            externalUpgradeScopes.cancelAll()
+        } else {
+            val keepIds = buildSet {
+                if (::dualDeckPlayer.isInitialized) {
+                    dualDeckPlayer.stateMachine.standbyTargetMediaId?.let(::add)
+                }
+                activeTransitionTarget?.mediaId?.let(::add)
+            }
+            externalUpgradeScopes.retainForTransition(activeMediaId = mediaId, keepMediaIds = keepIds)
+        }
         val previousMediaId = player.currentMediaItem?.mediaId
         if (previousMediaId != null && previousMediaId != mediaId) {
             externalSourceRouter.clearRollbackBlock(previousMediaId)
@@ -1156,7 +1169,7 @@ class MusicService :
         val instanceId = externalUpgradeSession.currentInstanceId()
         if (downloadedUpgradeCheckJob?.isActive == true) return
         downloadedUpgradeCheckJob =
-            externalUpgradeScope.launch {
+            externalUpgradeScopes.scopeFor(mediaId).launch {
                 val isDownloaded = runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
                 val allowed =
                     app.vibra.playback.DownloadedUpgradePolicy.shouldAttemptBackgroundUpgrade(
@@ -1390,6 +1403,7 @@ class MusicService :
 
     override fun onCreate() {
         super.onCreate()
+        moe.rukamori.archivetune.utils.PreferenceStore.warmUpAsync(this)
         equalizerPlaybackController.attach(this)
         ensureScopesActive()
 
@@ -3342,6 +3356,37 @@ class MusicService :
 
             app.vibra.dj.playback.DualDeckAction.PauseBoth -> {
                 crossfadePlaybackRequested = false
+                if (instantSmartCommitJob != null) {
+                    instantSmartCommitJob?.cancel()
+                    instantSmartCommitJob = null
+                    // InstantSmartCommit already cancelled crossfadeJob; abort cleanly back to
+                    // single-deck so Resume never wakes up with frozen intermediate mix gains.
+                    isCrossfading = false
+                    crossfadeProgress = 0f
+                    val currentVisual = autoDjTransition.value
+                    autoDjTransition.value =
+                        if (currentVisual.active) {
+                            currentVisual.copy(
+                                active = false,
+                                approaching = false,
+                                resolution = app.vibra.domain.playback.AutoDjTransitionResolution.ABORTED,
+                            )
+                        } else {
+                            app.vibra.domain.playback.AutoDjVisualTransition()
+                        }
+                    crossfadeOutgoingMediaId = null
+                    crossfadeIncomingBaseVolume = 1f
+                    activeTransitionTarget = null
+                    djTransitionBus.compensationActive = false
+                    deckDspProcessors[0].requestDryBypass()
+                    deckDspProcessors[1].requestDryBypass()
+                    if (::dualDeckPlayer.isInitialized) {
+                        dualDeckPlayer.setActiveDjSpeedRatio(1f)
+                        dualDeckPlayer.setStandbyDjSpeedRatio(1f)
+                        dualDeckPlayer.resetToSingleDeck()
+                    }
+                    applyEffectiveVolumeImmediately()
+                }
             }
 
             app.vibra.dj.playback.DualDeckAction.ResumeBoth -> {
@@ -3354,50 +3399,73 @@ class MusicService :
                 instantSmartCommitJob?.cancel()
                 instantSmartCommitJob =
                     scope.launch {
-                        val startProgress = crossfadeProgress
-                        val outNorm = normalizationFactorForMediaId(crossfadeOutgoingMediaId)
-                        val inNorm = normalizationFactorForMediaId(activeTransitionTarget?.mediaId)
-                        val startedAt = android.os.SystemClock.elapsedRealtime()
-                        val rampMs = action.rampMs.coerceAtLeast(16L)
-                        while (isActive) {
-                            val t = ((android.os.SystemClock.elapsedRealtime() - startedAt).toFloat() / rampMs).coerceIn(0f, 1f)
-                            val p = startProgress + (1f - startProgress) * t
-                            applyDualDeckMixDsp(p, outNorm, inNorm, useAutoDjDsp = false)
-                            if (autoDjTransition.value.active) {
-                                autoDjTransition.value = autoDjTransition.value.copy(progress = p)
+                        val thisJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+                        try {
+                            val startProgress = crossfadeProgress
+                            val outNorm = normalizationFactorForMediaId(crossfadeOutgoingMediaId)
+                            val inNorm = normalizationFactorForMediaId(activeTransitionTarget?.mediaId)
+                            val startedAt = android.os.SystemClock.elapsedRealtime()
+                            val rampMs = action.rampMs.coerceAtLeast(16L)
+                            while (isActive) {
+                                if (!crossfadePlaybackRequested ||
+                                    dualDeckPlayer.stateMachine.pausedDuringPreCommit ||
+                                    dualDeckPlayer.phase != app.vibra.dj.playback.DualDeckPhase.PRE_COMMIT_MIX
+                                ) {
+                                    return@launch
+                                }
+                                val t = ((android.os.SystemClock.elapsedRealtime() - startedAt).toFloat() / rampMs).coerceIn(0f, 1f)
+                                val p = startProgress + (1f - startProgress) * t
+                                crossfadeProgress = p
+                                applyDualDeckMixDsp(p, outNorm, inNorm, useAutoDjDsp = false)
+                                if (autoDjTransition.value.active) {
+                                    autoDjTransition.value = autoDjTransition.value.copy(progress = p)
+                                }
+                                if (t >= 1f) break
+                                delay(16L)
                             }
-                            if (t >= 1f) break
-                            delay(16L)
+                            if (!isActive ||
+                                !crossfadePlaybackRequested ||
+                                dualDeckPlayer.stateMachine.pausedDuringPreCommit ||
+                                dualDeckPlayer.phase != app.vibra.dj.playback.DualDeckPhase.PRE_COMMIT_MIX
+                            ) {
+                                return@launch
+                            }
+                            if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.USER_NEXT) // Vibra
+                            dualDeckPlayer.commitRoleSwap(hasTailRemaining = false)
+                            dualDeckPlayer.setActiveDjSpeedRatio(1f)
+                            dualDeckPlayer.setStandbyDjSpeedRatio(1f)
+                            djTransitionBus.compensationActive = false
+                            deckDspProcessors[0].requestDryBypass()
+                            deckDspProcessors[1].requestDryBypass()
+                            isCrossfading = false
+                            crossfadeProgress = 0f
+                            if (autoDjTransition.value.active || autoDjTransition.value.approaching) {
+                                autoDjTransition.value =
+                                    autoDjTransition.value.copy(
+                                        active = false,
+                                        approaching = false,
+                                        progress = 1f,
+                                        resolution = app.vibra.domain.playback.AutoDjTransitionResolution.SETTLE_TO_INCOMING,
+                                    )
+                            }
+                            crossfadeOutgoingMediaId = null
+                            activeTransitionTarget = null
+                            currentMediaMetadata.value = player.currentMetadata
+                            applyEffectiveVolumeImmediately()
+                            scheduleCrossfade()
+                        } finally {
+                            if (instantSmartCommitJob === thisJob) {
+                                instantSmartCommitJob = null
+                            }
                         }
-                        if (algo.active) algo.signals.noteAdvance(app.vibra.algo.signal.AdvanceCause.USER_NEXT) // Vibra
-                        dualDeckPlayer.commitRoleSwap(hasTailRemaining = false)
-                        dualDeckPlayer.setActiveDjSpeedRatio(1f)
-                        dualDeckPlayer.setStandbyDjSpeedRatio(1f)
-                        djTransitionBus.compensationActive = false
-                        deckDspProcessors[0].requestDryBypass()
-                        deckDspProcessors[1].requestDryBypass()
-                        isCrossfading = false
-                        crossfadeProgress = 0f
-                        if (autoDjTransition.value.active || autoDjTransition.value.approaching) {
-                            autoDjTransition.value =
-                                autoDjTransition.value.copy(
-                                    active = false,
-                                    approaching = false,
-                                    progress = 1f,
-                                    resolution = app.vibra.domain.playback.AutoDjTransitionResolution.SETTLE_TO_INCOMING,
-                                )
-                        }
-                        crossfadeOutgoingMediaId = null
-                        activeTransitionTarget = null
-                        currentMediaMetadata.value = player.currentMetadata
-                        applyEffectiveVolumeImmediately()
-                        scheduleCrossfade()
                     }
             }
 
             is app.vibra.dj.playback.DualDeckAction.FadeOutStandbyAndRearm -> {
                 crossfadeJob?.cancel()
                 crossfadeJob = null
+                instantSmartCommitJob?.cancel()
+                instantSmartCommitJob = null
                 isCrossfading = false
                 crossfadeProgress = 0f
                 val currentVisual = autoDjTransition.value
@@ -5326,9 +5394,7 @@ class MusicService :
         historyRecordingJobs[sessionToken] = deferred
         scope.launch {
             val result =
-                runCatching { deferred.await() }
-                    .onFailure(::reportException)
-                    .getOrNull()
+                awaitHistoryWorkOrNull({ deferred.await() }, ::reportException)
 
             historyRecordingJobs.remove(sessionToken)
 
@@ -5369,8 +5435,10 @@ class MusicService :
             }
         } catch (_: SQLException) {
             null
-        } catch (throwable: Throwable) {
-            reportException(throwable)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (exception: Exception) {
+            reportException(exception)
             null
         }
 
@@ -6742,7 +6810,7 @@ class MusicService :
                         (!isNetworkCurrentlyConnected() || !externalSourceRouter.hasActiveAudioSources()) &&
                         playerCache.isFullyCached(mediaId))
             },
-            backgroundUpgradeScope = { externalUpgradeScope },
+            backgroundUpgradeScope = { mediaId -> externalUpgradeScopes.scopeFor(mediaId) },
             onLateExternalStreamReady = ::onLateExternalStreamReady,
             hybridTrackResolver = hybridTrackPlaybackResolver,
             onHybridTrackResolved = { hybridTrackId, resolvedVideoId ->
@@ -6818,16 +6886,7 @@ class MusicService :
         }
     }
 
-    private fun createPrimaryLoadControl(): DefaultLoadControl =
-        DefaultLoadControl
-            .Builder()
-            .setBufferDurationsMs(
-                PRIMARY_MIN_BUFFER_MS,
-                PRIMARY_MAX_BUFFER_MS,
-                PRIMARY_BUFFER_FOR_PLAYBACK_MS,
-                PRIMARY_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-            ).setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+    private fun createPrimaryLoadControl(): DefaultLoadControl = buildPrimaryLoadControl()
 
     private fun createRenderersFactory(
         dspProcessor: app.vibra.dj.dsp.DjDeckDspProcessor = deckDspProcessors[0],
@@ -6877,9 +6936,7 @@ class MusicService :
                     pendingSession?.let { session ->
                         historyRecordingJobs[session.sessionToken]
                             ?.let { deferred ->
-                                runCatching { deferred.await() }
-                                    .onFailure(::reportException)
-                                    .getOrNull()
+                                awaitHistoryWorkOrNull({ deferred.await() }, ::reportException)
                             }?.let { result ->
                                 session.copy(
                                     eventId = result.eventId ?: session.eventId,
@@ -6902,14 +6959,14 @@ class MusicService :
                     }.onFailure(::reportException)
                 }
 
-                try {
+                runHistoryTransactionOrReport(
+                    block = {
                     database.withTransaction {
                         incrementTotalPlayTime(mediaId, playbackStats.totalPlayTimeMs)
                     }
-                } catch (_: SQLException) {
-                } catch (throwable: Throwable) {
-                    reportException(throwable)
-                }
+                    },
+                    reportException = ::reportException,
+                )
 
                 if (pendingResult?.remoteRegistered != true) {
                     registerRemotePlaybackHistory(mediaId)
@@ -7185,7 +7242,7 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
-        externalUpgradeScope.cancel()
+        externalUpgradeScopes.cancelAll()
         externalUpgradeSession.reset()
         playbackRecoveryBackoff.reset()
         microFadeController.cancel()
@@ -7431,9 +7488,49 @@ class MusicService :
         const val PRIMARY_MAX_BUFFER_MS = 75_000
         const val PRIMARY_BUFFER_FOR_PLAYBACK_MS = 750
         const val PRIMARY_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
+        const val PRIMARY_TARGET_BUFFER_BYTES = 20 * 1024 * 1024
+
+        internal fun buildPrimaryLoadControl(): DefaultLoadControl =
+            DefaultLoadControl
+                .Builder()
+                .setBufferDurationsMs(
+                    PRIMARY_MIN_BUFFER_MS,
+                    PRIMARY_MAX_BUFFER_MS,
+                    PRIMARY_BUFFER_FOR_PLAYBACK_MS,
+                    PRIMARY_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                ).setTargetBufferBytes(PRIMARY_TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
         const val CROSSFADE_FRAME_MS = 32L
         const val MIN_AUDIBLE_EFFECTIVE_VOLUME = 0.01f
         const val STUCK_MUTED_VOLUME_EPSILON = 0.001f
         const val AUDIBLE_PLAYBACK_VOLUME_CHECK_MS = 2_000L
+    }
+}
+
+internal suspend fun <T> awaitHistoryWorkOrNull(
+    block: suspend () -> T,
+    reportException: (Throwable) -> Unit,
+): T? =
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (exception: Exception) {
+        reportException(exception)
+        null
+    }
+
+internal suspend fun runHistoryTransactionOrReport(
+    block: suspend () -> Unit,
+    reportException: (Throwable) -> Unit,
+) {
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: SQLException) {
+    } catch (exception: Exception) {
+        reportException(exception)
     }
 }

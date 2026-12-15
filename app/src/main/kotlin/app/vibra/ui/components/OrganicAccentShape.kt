@@ -123,7 +123,7 @@ fun OrganicArtistAvatar(
     modifier: Modifier = Modifier,
     sizePx: Int = SmallArtworkPx,
     participateInExpansionFlight: Boolean = false,
-    entityKey: Any? = null,
+    entityKey: String? = null,
 ) {
     val organicShape = VibraEmotionalShapes.NumberOneShape
     val context = LocalPlatformContext.current

@@ -40,6 +40,7 @@ import app.vibra.modules.core.ExternalStreamDrm
 import app.vibra.modules.core.ExternalStreamFormat
 import app.vibra.modules.core.ExternalTrackQuery
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -66,7 +67,7 @@ class ExternalAwareMediaSourceFactory(
     private val baseOkHttpClient: OkHttpClient,
     private val isMetered: () -> Boolean,
     private val isLocallyAvailable: (String) -> Boolean = { false },
-    private val backgroundUpgradeScope: () -> CoroutineScope = {
+    private val backgroundUpgradeScope: (mediaId: String) -> CoroutineScope = {
         CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + Dispatchers.IO +
                 app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("ExternalResolvingMediaSource"),
@@ -172,7 +173,7 @@ private class ExternalResolvingMediaSource(
     private val router: ExternalSourceRouter,
     private val database: MusicDatabase,
     private val isMetered: () -> Boolean,
-    private val backgroundUpgradeScope: () -> CoroutineScope,
+    private val backgroundUpgradeScope: (mediaId: String) -> CoroutineScope,
     private val onLateExternalStreamReady: (mediaId: String, stream: ExternalAudioStream) -> Unit,
     private val hybridTrackResolver: HybridTrackPlaybackResolver?,
     private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit,
@@ -210,8 +211,8 @@ private class ExternalResolvingMediaSource(
                 return@launch
             }
 
-            val upgradeScope = backgroundUpgradeScope()
-            val hedged = runCatching {
+            val upgradeScope = backgroundUpgradeScope(mediaId)
+            val hedged = externalRouteResult {
                 router.routePlaybackHedged(
                     mediaId = mediaId,
                     query = query,
@@ -249,9 +250,9 @@ private class ExternalResolvingMediaSource(
         var pendingUpgradeScope: CoroutineScope? = null
         var pendingUpgrade: kotlinx.coroutines.Deferred<ExternalAudioStream?>? = null
         if (query != null && router.hasActiveAudioSources()) {
-            val upgradeScope = backgroundUpgradeScope()
+            val upgradeScope = backgroundUpgradeScope(mediaId)
             val hedged =
-                runCatching {
+                externalRouteResult {
                     router.routePlaybackHedged(
                         mediaId = mediaId,
                         query = query,
@@ -478,6 +479,15 @@ private class ExternalResolvingMediaSource(
         val HYBRID_JSON = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }
+
+internal suspend fun <T> externalRouteResult(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }
 
 @UnstableApi
 private fun buildWidevineManagerStatic(widevine: ExternalStreamDrm.Widevine): DrmSessionManager? =

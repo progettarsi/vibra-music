@@ -102,7 +102,7 @@ class SpotifyRadioQueue(
         seed.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { return it }
 
         // Fast 0 ms lookup from persistent sync match cache.
-        runCatching {
+        spotifySeedMatchResult {
             database.spotifySync.matchByLocal(SpotifyMatchCache.KIND_TRACK, seed.id)?.sourceId
         }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
 
@@ -170,3 +170,12 @@ class SpotifyRadioQueue(
         private const val SEED_MATCH_THRESHOLD = 0.55
     }
 }
+
+internal suspend fun <T> spotifySeedMatchResult(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }

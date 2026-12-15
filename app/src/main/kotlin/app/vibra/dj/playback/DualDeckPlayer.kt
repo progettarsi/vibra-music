@@ -1203,6 +1203,14 @@ class DualDeckPlayer(
                 }
                 if (reason == MEDIA_ITEM_TRANSITION_REASON_AUTO && decks[deckIndex].currentMediaItemIndex > 0) {
                     val nextIdx = nextIndexIn(canonicalItems, canonicalIndex) ?: return
+                    if (phase == DualDeckPhase.ARMED_STANDBY) {
+                        val staleStandbyIdx = standbyDeckIndex
+                        stateMachine.resetToIdle()
+                        resetDeckToIdleStandby(staleStandbyIdx)
+                        deckMixGains[deckIndex] = 1f
+                        deckMixGains[staleStandbyIdx] = 0f
+                        applyPhysicalVolumes()
+                    }
                     val oldIdx = canonicalIndex
                     val oldItem = canonicalItems.getOrNull(oldIdx)
                     canonicalIndex = nextIdx

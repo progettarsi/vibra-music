@@ -12,7 +12,9 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import app.vibra.ui.motion.VibraMotion
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +27,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -36,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.geometry.Offset
@@ -65,6 +69,7 @@ import app.vibra.canvas.toCanvasQuery
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Immutable
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import app.vibra.domain.settings.rememberVibraSetting
@@ -168,8 +173,10 @@ internal enum class CanvasStage { Idle, Preparing, Ready, Visible, Failed }
  * Visible (the dissolve is done). Failure tries the alternate rendition once, then gives up for
  * good. Plain Kotlin, so the rules are tested without a device.
  */
-internal class CanvasPresentation(private val urls: List<String>) {
-    var stage = CanvasStage.Idle
+@Stable
+internal class CanvasPresentation(urls: List<String>) {
+    private val urls = ImmutableList.copyOf(urls)
+    var stage by mutableStateOf(CanvasStage.Idle)
         private set
     private var index = 0
 
@@ -397,14 +404,16 @@ internal fun CanvasSurface(
         // The video, recorded once so both the lower-half portrait blur and the unified Queue/Lyrics
         // 1/4-res live overlay blur draw the very same TextureView frames (0 extra decoding).
         val frames = rememberGraphicsLayer()
+        val portraitBlurredLayer = rememberGraphicsLayer()
+        val portraitMaskedLayer = rememberGraphicsLayer()
         val overlayBlurredLayer = rememberGraphicsLayer()
         val density = LocalDensity.current
-        val blurPx = with(density) { PortraitBlur.toPx() }
+        val portraitBlurSmallPx = with(density) { PortraitBlur.toPx() * OverlayCanvasBlurScale }
         val overlayBlurSmallPx = with(density) { OverlayCanvasBlur.toPx() * OverlayCanvasBlurScale }
         val portraitBlurEffect =
-            remember(blurPx, realBlurEnabled) {
+            remember(portraitBlurSmallPx, realBlurEnabled) {
                 if (realBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    cachedClampedBlurEffect(blurPx)
+                    cachedClampedBlurEffect(portraitBlurSmallPx)
                 } else {
                     null
                 }
@@ -436,26 +445,43 @@ internal fun CanvasSurface(
                 // as the cover's own backdrop does behind them. Skipped once full overlay blur takes over.
                 if (portraitBlurEffect != null) {
                     Box(
-                        Modifier.fillMaxSize()
+                        Modifier.fillMaxWidth()
+                            .fillMaxHeight(1f - PortraitBlurStart)
+                            .align(Alignment.BottomCenter)
                             .graphicsLayer {
                                 val restAlpha = (1f - overlayProgress().coerceIn(0f, 1f)).coerceIn(0f, 1f)
                                 alpha = restAlpha
-                                compositingStrategy =
-                                    if (restAlpha > 0.005f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                renderEffect = if (restAlpha > 0.005f) portraitBlurEffect else null
+                                compositingStrategy = CompositingStrategy.Auto
                             }.drawWithCache {
+                                val fadeEnd = (PortraitBlurFull - PortraitBlurStart) / (1f - PortraitBlurStart)
                                 val maskBrush =
                                     Brush.verticalGradient(
-                                        PortraitBlurStart to Color.Transparent,
-                                        PortraitBlurFull to Color.Black,
+                                        0f to Color.Transparent,
+                                        fadeEnd to Color.Black,
                                     )
                                 onDrawWithContent {
                                     if (overlayProgress() >= 0.995f) return@onDrawWithContent
-                                    drawLayer(frames)
-                                    drawRect(
-                                        brush = maskBrush,
-                                        blendMode = BlendMode.DstIn,
-                                    )
+                                    val sourceTop = size.height * PortraitBlurStart / (1f - PortraitBlurStart)
+                                    val smallW = (size.width * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
+                                    val smallH = (size.height * OverlayCanvasBlurScale).roundToInt().coerceAtLeast(1)
+                                    portraitBlurredLayer.renderEffect = portraitBlurEffect
+                                    portraitBlurredLayer.record(IntSize(smallW, smallH)) {
+                                        scale(OverlayCanvasBlurScale, Offset.Zero) {
+                                            translate(top = -sourceTop) {
+                                                drawLayer(frames)
+                                            }
+                                        }
+                                    }
+                                    portraitMaskedLayer.record(IntSize(smallW, smallH)) {
+                                        drawLayer(portraitBlurredLayer)
+                                        drawRect(
+                                            brush = maskBrush,
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                    scale(1f / OverlayCanvasBlurScale, Offset.Zero) {
+                                        drawLayer(portraitMaskedLayer)
+                                    }
                                 }
                             },
                     )

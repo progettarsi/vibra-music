@@ -34,7 +34,9 @@ import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 
-/** Pure input snapshot for one composition pass on `Dispatchers.Default`. */
+/**
+ * Input for one composition pass on `Dispatchers.Default`.
+ */
 data class HomeCompositionInput(
     val sessionId: String,
     val speedDialItems: List<LocalItem> = emptyList(),
