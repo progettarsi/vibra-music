@@ -5,7 +5,6 @@
 </p>
 
 <h1>vibra</h1>
-
 <p>Let the music vibrate.</p>
 
 <p>
