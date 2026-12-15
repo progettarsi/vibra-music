@@ -393,6 +393,7 @@ class VibraSharedBlurLayer(
      * per [rawGeneration], so multiple blur radius buckets (e.g. 15 dp EdgeFade + 35 dp Dock/TopBar)
      * NEVER replay the full Compose display list more than once.
      */
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun getOrBakeDownscaledSource(
         src: Any,
         smallW: Int,
@@ -643,9 +644,12 @@ fun Modifier.vibraSharedBlurSource(
                 val discardVersion = layer.discardVersion
                 @Suppress("UNUSED_VARIABLE")
                 val trailing = layer.trailingRefresh
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    drawContent()
+                    return@drawWithContent
+                }
                 val canRecord =
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        (renderMode != VibraRenderMode.LITE) &&
+                    (renderMode != VibraRenderMode.LITE) &&
                         (hardwareAllowed != false) &&
                         enabled() &&
                         drawContext.canvas.nativeCanvas.isHardwareAccelerated

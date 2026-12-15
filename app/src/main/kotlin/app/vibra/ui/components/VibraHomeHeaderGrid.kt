@@ -303,7 +303,7 @@ fun VibraHomeHeaderGrid(
                 null
             }
         }
-    if (agslHolder != null) {
+    if (agslHolder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         DisposableEffect(agslHolder) {
             VibraSharedBlurRegistry.register(agslHolder)
             onDispose {

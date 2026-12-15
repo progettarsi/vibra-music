@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -106,6 +107,7 @@ internal fun StatsWrappedExportDialog(
     saveLegacy: suspend (Bitmap) -> Unit,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val haptics = rememberVibraHaptics()
@@ -127,7 +129,7 @@ internal fun StatsWrappedExportDialog(
 
     // Resolve top artist portrait (Apple Music -> Spotify -> YT Music) and top genre in parallel.
     LaunchedEffect(initialContent) {
-        val locale = context.resources.configuration.locales.get(0) ?: Locale.getDefault()
+        val locale = configuration.locales.get(0) ?: Locale.getDefault()
         val portraitJob =
             async {
                 val url =

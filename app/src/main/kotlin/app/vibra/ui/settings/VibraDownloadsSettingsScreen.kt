@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -81,14 +82,15 @@ fun VibraDownloadsSettingsScreen(
     viewModel: StorageSettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val imageDiskCache = context.imageLoader.diskCache
     val playerCache = LocalPlayerConnection.current?.service?.playerCache
     val downloadCache = LocalPlayerConnection.current?.service?.downloadCache
     val screenState by viewModel.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(viewModel, context) {
+    LaunchedEffect(viewModel, context, resources) {
         viewModel.effects.collect { effect ->
-            Toast.makeText(context, context.getString(effect.messageResId), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, resources.getString(effect.messageResId), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -209,14 +211,14 @@ fun VibraDownloadsSettingsScreen(
                 successModel.storageOptions.forEach { loc ->
                     val name =
                         when (loc.kind) {
-                            StorageLocationKind.INTERNAL -> context.getString(R.string.storage_location_internal)
-                            StorageLocationKind.REMOVABLE -> loc.volumeLabel ?: context.getString(R.string.storage_location_removable)
+                            StorageLocationKind.INTERNAL -> resources.getString(R.string.storage_location_internal)
+                            StorageLocationKind.REMOVABLE -> loc.volumeLabel ?: resources.getString(R.string.storage_location_removable)
                         }
                     add(
                         VibraSettingsOption(
                             value = loc.id,
                             title = name,
-                            subtitle = context.getString(R.string.storage_location_free, formatFileSize(loc.availableBytes)),
+                            subtitle = resources.getString(R.string.storage_location_free, formatFileSize(loc.availableBytes)),
                         ),
                     )
                 }

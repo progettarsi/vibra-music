@@ -72,6 +72,7 @@ fun PlaylistSuggestionsSection(
     viewModel: LocalPlaylistViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val recommendedTitle = stringResource(R.string.vibra_detail_recommended)
     val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
     val playerConnection = LocalPlayerConnection.current
@@ -254,7 +255,7 @@ fun PlaylistSuggestionsSection(
                                 } else {
                                     playerConnection.playQueue(
                                         ListQueue(
-                                            title = context.getString(R.string.vibra_detail_recommended),
+                                            title = recommendedTitle,
                                             items = songItems.lazyMediaItems { metadataOf(it) },
                                             startIndex = index,
                                         ),

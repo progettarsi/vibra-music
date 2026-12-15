@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -58,7 +57,7 @@ fun ArtistSongsScreen(
     @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     viewModel: ArtistSongsViewModel = hiltViewModel(),
 ) {
-    val context = LocalContext.current
+    val allSongsTitle = stringResource(R.string.queue_all_songs)
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
@@ -119,7 +118,7 @@ fun ArtistSongsScreen(
                 {
                     playerConnection.playQueue(
                         ListQueue(
-                            title = artistName.ifBlank { context.getString(R.string.queue_all_songs) },
+                            title = artistName.ifBlank { allSongsTitle },
                             items = list.lazyMediaItems { metadataOf(it) },
                         ),
                     )
@@ -130,7 +129,7 @@ fun ArtistSongsScreen(
                 {
                     playerConnection.playQueue(
                         ListQueue(
-                            title = artistName.ifBlank { context.getString(R.string.queue_all_songs) },
+                            title = artistName.ifBlank { allSongsTitle },
                             items = list.shuffled().lazyMediaItems { metadataOf(it) },
                         ),
                     )
@@ -179,7 +178,7 @@ fun ArtistSongsScreen(
                     } else {
                         playerConnection.playQueue(
                             ListQueue(
-                                title = artistName.ifBlank { context.getString(R.string.queue_all_songs) },
+                                title = artistName.ifBlank { allSongsTitle },
                                 items = songs.lazyMediaItems { metadataOf(it) },
                                 startIndex = index,
                             ),

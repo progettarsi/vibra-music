@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.canvas.UpcomingRelease
 import app.vibra.upcoming.ReminderToggleResult
@@ -45,6 +46,7 @@ class UpcomingReleaseReminderController(
 @Composable
 fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderController {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val toastHost = LocalVibraToastHost.current
     val locale = remember { Locale.getDefault() }
 
@@ -70,11 +72,11 @@ fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderControll
                     result.targetDate.format(
                         DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale),
                     )
-                showToast(context.getString(R.string.vibra_upcoming_reminder_scheduled, formatted))
+                showToast(resources.getString(R.string.vibra_upcoming_reminder_scheduled, formatted))
             }
 
             ReminderToggleResult.Cancelled -> {
-                showToast(context.getString(R.string.vibra_upcoming_reminder_removed))
+                showToast(resources.getString(R.string.vibra_upcoming_reminder_removed))
             }
 
             ReminderToggleResult.Unavailable -> Unit
@@ -88,7 +90,7 @@ fun rememberUpcomingReleaseReminderController(): UpcomingReleaseReminderControll
             if (granted && target != null) {
                 applyToggle(target)
             } else if (!granted) {
-                showToast(context.getString(R.string.vibra_upcoming_reminder_permission_needed))
+                showToast(resources.getString(R.string.vibra_upcoming_reminder_permission_needed))
             }
         }
 

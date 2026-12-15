@@ -563,6 +563,7 @@ private fun HomeStartupVisibilityEffect(
     showingCache: Boolean,
     algoHome: AlgoHomeViewModel,
 ) {
+    @Suppress("StateFlowValueCalledInComposition")
     val hasPartialContent by remember(algoHome) {
         algoHome.composedFeed
             .map { it?.blocks?.isNotEmpty() == true }
@@ -596,6 +597,7 @@ private fun VibraClassicHomeRoute(
 ) {
     val algoPlan by algoHome.plan.collectAsStateWithLifecycle()
     val spotifyFeed by algoHome.spotifyFeed.collectAsStateWithLifecycle()
+    @Suppress("StateFlowValueCalledInComposition")
     val previewCoverUrls by remember(forYou) {
         forYou.preview
             .map { it.coverUrls }
@@ -632,6 +634,7 @@ private fun VibraMobileHeroBackdropScope(
     pullProgress: () -> Float,
     isRefreshing: Boolean,
 ) {
+    @Suppress("StateFlowValueCalledInComposition")
     val previewCovers by remember(forYou) {
         forYou.preview
             .map { it.coverUrls }
@@ -677,6 +680,7 @@ private fun VibraMobileHeaderScope(
     onPlayForYou: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    @Suppress("StateFlowValueCalledInComposition")
     val featuredArtists by remember(forYou) {
         forYou.preview
             .map { it.featuredArtists }

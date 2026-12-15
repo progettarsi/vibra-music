@@ -71,6 +71,7 @@ fun VibraAutoBackupImportHost(
     showProgressOverlay: Boolean = true,
 ) {
     val context = LocalContext.current
+    val restoreCorruptedMessage = stringResource(R.string.restore_corrupted)
     val backupRestoreProgress by viewModel.backupRestoreProgress.collectAsStateWithLifecycle()
     var uiState by remember { mutableStateOf<PendingBackupImportUi?>(null) }
 
@@ -99,7 +100,7 @@ fun VibraAutoBackupImportHost(
                 }
             } else {
                 PendingBackupImportUi.ValidationError(
-                    message = result.errorMessage ?: context.getString(R.string.restore_corrupted),
+                    message = result.errorMessage ?: restoreCorruptedMessage,
                 )
             }
     }

@@ -194,12 +194,13 @@ object FormatDetector {
         if (codePath != null) {
             val inspected = MochyDexLoader.extractAndInspectApk(context, uri, root + codePath)
                 ?: return@withContext DetectionResult.Unsupported("Missing or invalid module.apk inside archive")
-            val declared = if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
-            emptySet()
-        } else {
-            manifest.declaredCapabilities
-        }
-        val decision = CapabilityPolicy.inspectManifest(rawObj, declared)
+            val declared =
+                if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
+                    emptySet()
+                } else {
+                    manifest.declaredCapabilities
+                }
+            val decision = CapabilityPolicy.inspectManifest(rawObj, declared)
             return@withContext when (decision) {
                 is CapabilityPolicy.PolicyDecision.BlockedUiOnly ->
                     DetectionResult.BlockedUiOnly(manifest.name.ifBlank { manifest.id })

@@ -96,15 +96,16 @@ fun VibraLyricsSettingsScreen(
         }
 
     if (showClearCacheConfirm) {
+        val clearLyricsCacheLabel = stringResource(R.string.clear_lyrics_cache)
         VibraConfirmDialog(
-            title = stringResource(R.string.clear_lyrics_cache),
+            title = clearLyricsCacheLabel,
             body = stringResource(R.string.clear_lyrics_cache_confirm),
             confirmLabel = stringResource(R.string.vibra_confirm_clear_action),
             severity = ConfirmSeverity.Moderate,
             onConfirm = {
                 showClearCacheConfirm = false
                 viewModel.clearLyricsCache()
-                Toast.makeText(context, context.getString(R.string.clear_lyrics_cache), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, clearLyricsCacheLabel, Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showClearCacheConfirm = false },
         )

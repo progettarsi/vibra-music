@@ -224,6 +224,7 @@ fun VibraAppShell(
     val library = currentLibraryFacade()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val isSettingsRoute = route == SettingsRoute || route?.startsWith("$SettingsRoute/") == true
+    @Suppress("StateFlowValueCalledInComposition")
     val hasActiveMedia by
         remember(connection) {
             connection?.mediaMetadata?.map { it != null }?.distinctUntilChanged() ?: flowOf(false)
@@ -609,6 +610,7 @@ private fun ProvideReactiveShellLocals(
     connection: PlaybackFacade?,
     content: @Composable () -> Unit,
 ) {
+    @Suppress("StateFlowValueCalledInComposition")
     val isOffline by remember(homeViewModel) {
         homeViewModel.networkStatus
             .map { it.isOffline }
@@ -626,6 +628,7 @@ private fun ProvideReactiveShellLocals(
         } else {
             app.vibra.network.OfflineAvailabilityState.Online
         }
+    @Suppress("StateFlowValueCalledInComposition")
     val nowPlayingTrack by
         remember(connection) {
             if (connection != null) {

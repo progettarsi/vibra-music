@@ -76,6 +76,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -1292,10 +1293,10 @@ internal fun QueueSleepTimerButton(
     val accent = LocalPlayerAccent.current
     val active = timer.isActive
     val endOfSong = stringResource(R.string.end_of_song)
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val latestShown by rememberUpdatedState(shown)
     val lifecycleOwner = LocalLifecycleOwner.current
-    val label by produceState(initialValue = "", lifecycleOwner, timer.triggerTime, timer.pauseWhenSongEnd) {
+    val label by produceState(initialValue = "", lifecycleOwner, resources, timer.triggerTime, timer.pauseWhenSongEnd) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { latestShown() }.collectLatest { visible ->
                 if (!visible) return@collectLatest
@@ -1309,8 +1310,8 @@ internal fun QueueSleepTimerButton(
                                 val mins = totalMin % 60
                                 when {
                                     remainingMs < 60_000L -> "${(remainingMs / 1_000L).coerceAtLeast(1L)}s"
-                                    hours > 0 && mins > 0 -> context.getString(R.string.vibra_timer_hours_minutes_compact, hours, mins)
-                                    else -> context.getString(R.string.vibra_timer_minutes_compact, totalMin)
+                                    hours > 0 && mins > 0 -> resources.getString(R.string.vibra_timer_hours_minutes_compact, hours, mins)
+                                    else -> resources.getString(R.string.vibra_timer_minutes_compact, totalMin)
                                 }
                             }
                             timer.pauseWhenSongEnd -> endOfSong

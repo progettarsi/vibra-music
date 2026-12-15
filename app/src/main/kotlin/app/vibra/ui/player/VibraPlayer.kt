@@ -318,6 +318,7 @@ fun VibraPlayerSheet(
 
     // Observe only media presence above the gate, seeded from the live value so a PlayerConnection
     // swap on foreground return never emits a false frame that would collapse an open player.
+    @Suppress("StateFlowValueCalledInComposition")
     val hasMedia by
         remember(connection) {
             connection.mediaMetadata.map { it != null }.distinctUntilChanged()
@@ -453,6 +454,7 @@ fun VibraPlayerSheet(
         rememberCoverCrop(visualBackdropUrl)?.plainBottom?.takeIf { it.weight > 0.35f }?.color
             ?: detailPalette.baseColor
     val accent = rememberPlayerAccent(visualBackdropUrl, backdropColor = effectiveBackdropColor)
+    @Suppress("StateFlowValueCalledInComposition")
     val autoDjMeta by
         remember(connection) {
             connection.autoDjTransition.map { it.copy(progress = 0f, paused = false) }.distinctUntilChanged()
