@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/vibra_showcase_loop.webp" alt="vibra showcase" width="100%" />
+</p>
+
 <h1>vibra</h1>
 
 <p>Let the music vibrate.</p>
@@ -9,10 +13,6 @@
   <a href="https://github.com/progettarsi/vibra-music/actions/workflows/ci.yml"><img alt="CI Status" src="https://img.shields.io/github/actions/workflow/status/progettarsi/vibra-music/ci.yml?branch=main&style=flat-square&label=CI&color=1C1C20&labelColor=0F0F11" /></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/github/license/progettarsi/vibra-music?style=flat-square&label=license&color=1C1C20&labelColor=0F0F11" /></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/android-8.0%2B-1C1C20?style=flat-square&labelColor=0F0F11" />
-</p>
-
-<p>
-  <img src="docs/assets/vibra_showcase_loop.webp" alt="vibra showcase" width="100%" />
 </p>
 
 <p>
