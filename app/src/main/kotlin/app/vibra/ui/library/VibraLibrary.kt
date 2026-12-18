@@ -968,7 +968,7 @@ fun VibraLibraryScreen(
                                 Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .padding(bottom = (bottomPadding - 4.dp).coerceAtLeast(0.dp))
+                                    .padding(bottom = (bottomPadding - 20.dp).coerceAtLeast(0.dp))
                                     .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = VibraDimens.Gutter),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

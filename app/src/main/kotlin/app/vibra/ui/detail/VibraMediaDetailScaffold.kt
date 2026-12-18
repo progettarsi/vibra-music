@@ -548,9 +548,9 @@ private fun MediaDetailBehindHeroContent(
     val statusTopPx = with(density) { topPadding.toPx() }
 
     val actionButtonHeight = 50.dp
-    val actionsStartY = statusTopPx + with(density) { (baseHeroHeight - actionButtonHeight - 12.dp).toPx() }
+    val actionsStartY = statusTopPx + with(density) { (baseHeroHeight - actionButtonHeight - VibraDimens.DockGap).toPx() }
     val actionsEndY = actionsStartY - with(density) { 26.dp.toPx() }
-    val subtitleStartY = actionsStartY - with(density) { 24.dp.toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 28.dp.toPx() }
     val subtitleEndY = subtitleStartY - with(density) { 18.dp.toPx() }
 
     val hasSubtitle = !subtitle.isNullOrBlank() || (annotatedSubtitle != null && annotatedSubtitle.isNotEmpty())
@@ -764,8 +764,8 @@ private fun MorphingMediaDetailHeader(
     val coverGapPx = with(density) { 8.dp.toPx() }
 
     val actionButtonHeight = 50.dp
-    val actionsStartY = statusTopPx + with(density) { (baseHeroHeight - actionButtonHeight - 12.dp).toPx() }
-    val subtitleStartY = actionsStartY - with(density) { 24.dp.toPx() }
+    val actionsStartY = statusTopPx + with(density) { (baseHeroHeight - actionButtonHeight - VibraDimens.DockGap).toPx() }
+    val subtitleStartY = actionsStartY - with(density) { 28.dp.toPx() }
 
     val logoBitmap = titleLogo?.bitmap
     val hasLogo = titleLogo != null && logoBitmap != null

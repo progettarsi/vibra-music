@@ -446,7 +446,7 @@ fun VibraAppShell(
                 when {
                     isClassicHome -> 80.dp
                     isHomeRoute -> 64.dp
-                    else -> 44.dp
+                    else -> 104.dp
                 }
             val edgeHeight = navBarHeight + VibraDimens.DockBottomMargin + VibraDimens.DockHeight + extraReach
             VibraEdgeFade(

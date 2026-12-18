@@ -353,7 +353,7 @@ fun VibraHomeHeaderGrid(
             } else {
                 (-90).dp
             }
-        val baseMaxAlpha = if (pureBlackCanvas) 0.92f else 0.54f
+        val baseMaxAlpha = if (pureBlackCanvas) 0.62f else 0.36f
 
         if (gridVisible && (cur != null || prev != null)) {
             Box(
