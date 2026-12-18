@@ -46,7 +46,7 @@
 - **Bitchord** — Inspired the translucent blur architecture, rendering optimization approach, Apple-like polish, and addon/module integration.
 - **InnerTune** — The project that first opened the door to the open-source music client world.
 - **Koda** — Inspiration and general appreciation for its interface and player aesthetic.
-- **Metrolist** — Benchmark reference for a clean, reliable, and functional open-source client.
+- **Metrolist** — Benchmark reference for a clean, reliable, and functional open-source client; also thanks for the inspiration for Smart Crossfade transition animation <3
 
 <details>
 <summary><strong>Legal &amp; Disclaimers</strong></summary>
