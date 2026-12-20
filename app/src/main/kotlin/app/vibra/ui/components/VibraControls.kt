@@ -194,7 +194,6 @@ fun VibraSwitch(
                 .size(width = 48.dp, height = 28.dp)
                 .clip(CircleShape)
                 .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
-                .border(1.dp, if (checked) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
                 .then(clickMod),
         contentAlignment = Alignment.CenterStart,
     ) {

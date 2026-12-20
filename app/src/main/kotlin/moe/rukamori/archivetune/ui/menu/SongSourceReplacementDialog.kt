@@ -11,7 +11,6 @@ package moe.rukamori.archivetune.ui.menu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -161,10 +160,7 @@ fun SongSourceReplacementDialog(
                         url = currentSong.song.thumbnailUrl,
                         contentDescription = null,
                         shape = coverShape,
-                        modifier =
-                            Modifier
-                                .size(44.dp)
-                                .border(1.dp, VibraNoir.SurfaceStroke, coverShape),
+                        modifier = Modifier.size(44.dp),
                     )
                     Column(
                         modifier = Modifier.weight(1f),

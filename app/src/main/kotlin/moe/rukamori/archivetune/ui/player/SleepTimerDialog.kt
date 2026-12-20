@@ -12,7 +12,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -43,6 +42,7 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import java.util.Date
 import kotlin.math.abs
 import kotlin.math.cos
@@ -141,8 +141,7 @@ fun SleepTimerPanel(
           Modifier
             .size(46.dp)
             .clip(badgeShape)
-            .background(VibraNoir.BadgeFill, badgeShape)
-            .border(1.dp, VibraNoir.SurfaceStroke, badgeShape),
+            .background(VibraNoir.BadgeFill, badgeShape),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
@@ -369,19 +368,11 @@ fun SleepTimerPanel(
           animationSpec = VibraMotion.screen(),
           label = "timerPresetUnit",
         )
+        val colors = VibraTheme.colors
         val surfaceMod =
-          if (selected) {
-            Modifier.clip(tileShape).background(VibraNoir.Accent, tileShape)
-          } else if (LocalVibraModalHost.current != null) {
-            Modifier.vibraGlassSurface(
-              shape = tileShape,
-              blurRadius = VibraBlurTokens.SurfaceBlur,
-              tint = VibraNoir.Surface,
-              strokeColor = VibraNoir.SurfaceStroke,
-            )
-          } else {
-            Modifier.vibraGlassCard(shape = tileShape)
-          }
+          Modifier
+            .clip(tileShape)
+            .background(if (selected) colors.accent else colors.nestedSurface, tileShape)
 
         Column(
           modifier =

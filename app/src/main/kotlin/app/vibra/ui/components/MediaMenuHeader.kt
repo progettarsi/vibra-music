@@ -2,7 +2,6 @@
 package app.vibra.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -32,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.component.NewAction
 
@@ -140,7 +140,6 @@ fun MediaMenuHeader(
       modifier =
         Modifier
           .size(resolvedArtworkSize)
-          .border(1.dp, VibraNoir.SurfaceStroke, resolvedArtworkShape)
           .then(
             if (onArtworkBounds != null) {
               Modifier.onGloballyPositioned { coords -> onArtworkBounds(coords.boundsInRoot()) }
@@ -197,16 +196,15 @@ fun MediaMenuHeader(
 @Composable
 fun MediaMenuToggle(selected: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit) {
   val haptics = rememberVibraHaptics()
-  val bg = if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.08f)
-  val tint = if (selected) VibraNoir.OnAccent else VibraNoir.Accent
-  val stroke = if (selected) Color.Transparent else VibraNoir.SurfaceStroke
+  val colors = VibraTheme.colors
+  val bg = if (selected) colors.accent else colors.controlSurface
+  val tint = if (selected) colors.onAccent else colors.accent
   Box(
     modifier =
       Modifier
         .size(40.dp)
         .clip(CircleShape)
         .background(bg, CircleShape)
-        .border(1.dp, stroke, CircleShape)
         .clickable(role = Role.Button) {
           haptics.toggle(!selected)
           onClick()
@@ -303,6 +301,7 @@ fun MediaMenuRow(
   shadowElevation: Dp = 0.dp,
 ) {
   val compact = LocalMenuLayout.current == MediaMenuLayout.Compact
+  val colors = VibraTheme.colors
   val interactionSource = remember { MutableInteractionSource() }
   val pressed by interactionSource.collectIsPressedAsState()
   Row(
@@ -311,7 +310,7 @@ fun MediaMenuRow(
         .fillMaxWidth()
         .padding(horizontal = VibraDialogTokens.RowInset, vertical = 1.dp)
         .clip(VibraDialogTokens.RowShape)
-        .background(if (pressed) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+        .background(if (pressed) colors.nestedTapped else Color.Transparent)
         .then(modifier)
         .heightIn(min = if (compact) 46.dp else VibraDialogTokens.RowMinHeight)
         .padding(horizontal = 12.dp, vertical = 10.dp),

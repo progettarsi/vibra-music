@@ -740,7 +740,7 @@ fun Modifier.vibraGlassCard(
 fun VibraGlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = VibraShapes.Large,
-    fill: Color = VibraTheme.colors.surface,
+    fill: Color = VibraTheme.colors.cardSurface,
     stroke: Color = VibraTheme.colors.surfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -917,7 +917,7 @@ private class VibraGlassCardDrawNode(
 
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.cardSurface else fill
         val resolvedStroke =
             when {
                 stroke == Color.Unspecified -> vibraColors.surfaceStroke
@@ -1178,7 +1178,7 @@ private class GroupedGlassDrawNode(
 
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
+        val resolvedFill = if (fill == Color.Unspecified) vibraColors.cardSurface else fill
         val resolvedStroke =
             when {
                 stroke == Color.Unspecified -> vibraColors.surfaceStroke

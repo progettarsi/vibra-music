@@ -11,7 +11,6 @@ import app.vibra.ui.theme.adaptiveRoundedCornerShape
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -39,6 +38,7 @@ import app.vibra.ui.theme.VibraEmotionalShapes
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.VibraTheme
 import coil3.compose.AsyncImage
 import moe.rukamori.archivetune.R
 import kotlinx.coroutines.CoroutineScope
@@ -174,8 +174,7 @@ fun PlaylistCoverHeroEditor(
           Modifier
             .fillMaxSize()
             .clip(activeShape)
-            .background(Color.White.copy(alpha = 0.06f), activeShape)
-            .border(1.dp, VibraNoir.SurfaceStroke, activeShape)
+            .background(VibraTheme.colors.nestedSurface, activeShape)
             .then(
               if (onPickCover != null) {
                 Modifier.clickable(enabled = enabled, role = Role.Button, onClickLabel = chooseLabel) {
@@ -251,7 +250,6 @@ fun PlaylistCoverHeroEditor(
               .size(36.dp)
               .clip(CircleShape)
               .background(VibraNoir.SurfaceFallback, CircleShape)
-              .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
               .clickable(
                 enabled = enabled,
                 role = Role.Button,
@@ -291,12 +289,7 @@ fun PlaylistCoverHeroEditor(
               .size(50.dp)
               .clip(CircleShape)
               .background(
-                if (isSelected) VibraNoir.Accent else Color.White.copy(alpha = 0.06f),
-                CircleShape,
-              )
-              .border(
-                1.dp,
-                if (isSelected) Color.Transparent else VibraNoir.SurfaceStroke,
+                if (isSelected) VibraTheme.colors.accent else VibraTheme.colors.nestedSurface,
                 CircleShape,
               )
               .semantics {

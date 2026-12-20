@@ -63,6 +63,7 @@ import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.viewmodels.PlaylistTagPlaylistUiModel
 import moe.rukamori.archivetune.viewmodels.PlaylistTagUiModel
@@ -287,7 +288,7 @@ private fun AssignTagChip(
     val haptics = rememberVibraHaptics()
     val swatchColor = rememberTagColor(tag.color)
     val bgColor by animateColorAsState(
-        targetValue = if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.07f),
+        targetValue = if (selected) VibraTheme.colors.accent else VibraTheme.colors.nestedSurface,
         animationSpec = VibraMotion.screen(),
         label = "assignTagChipBg",
     )
@@ -302,7 +303,6 @@ private fun AssignTagChip(
             Modifier
                 .clip(CircleShape)
                 .background(bgColor, CircleShape)
-                .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
                 .clickable(role = Role.Checkbox) {
                     haptics.toggle(!selected)
                     onClick()

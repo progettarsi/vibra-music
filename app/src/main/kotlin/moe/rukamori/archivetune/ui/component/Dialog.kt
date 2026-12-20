@@ -10,7 +10,6 @@
 package moe.rukamori.archivetune.ui.component
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,8 +107,7 @@ fun DefaultDialog(
                 Modifier
                   .size(42.dp)
                   .clip(CircleShape)
-                  .background(VibraNoir.BadgeFill, CircleShape)
-                  .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
+                  .background(VibraNoir.BadgeFill, CircleShape),
               contentAlignment = Alignment.Center,
             ) {
               CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
@@ -375,8 +373,7 @@ fun TextFieldDialog(
                 Modifier
                   .size(42.dp)
                   .clip(CircleShape)
-                  .background(VibraNoir.BadgeFill, CircleShape)
-                  .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
+                  .background(VibraNoir.BadgeFill, CircleShape),
               contentAlignment = Alignment.Center,
             ) {
               CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) { icon() }

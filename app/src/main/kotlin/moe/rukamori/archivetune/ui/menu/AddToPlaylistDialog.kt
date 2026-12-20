@@ -312,8 +312,7 @@ fun AddToPlaylistDialog(
                   Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(app.vibra.ui.theme.VibraNoir.BadgeFill, CircleShape)
-                    .border(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke, CircleShape),
+                    .background(app.vibra.ui.theme.VibraNoir.BadgeFill, CircleShape),
                   contentAlignment = Alignment.Center,
                 ) {
                   Icon(
@@ -403,8 +402,7 @@ internal fun PlaylistMembershipRow(
       Box(
         Modifier.size(40.dp)
           .clip(rememberPlaylistCoverShape(playlist.id))
-          .background(app.vibra.ui.theme.VibraNoir.BadgeFill)
-          .border(1.dp, app.vibra.ui.theme.VibraNoir.SurfaceStroke, rememberPlaylistCoverShape(playlist.id)),
+          .background(app.vibra.ui.theme.VibraNoir.BadgeFill),
         contentAlignment = Alignment.Center,
       ) {
         if (playlist.thumbnails.isNotEmpty()) {

@@ -43,7 +43,7 @@ fun VibraCard(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     shape: Shape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape,
-    containerColor: Color = app.vibra.ui.theme.VibraTheme.colors.surface,
+    containerColor: Color = app.vibra.ui.theme.VibraTheme.colors.cardSurface,
     strokeColor: Color = app.vibra.ui.theme.VibraTheme.colors.surfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
 ) {

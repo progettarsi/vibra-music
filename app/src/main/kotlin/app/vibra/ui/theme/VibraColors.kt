@@ -29,6 +29,10 @@ data class VibraColors(
     val surface: Color,
     val surfaceFallback: Color,
     val tappedSurface: Color,
+    val cardSurface: Color,
+    val nestedSurface: Color,
+    val nestedTapped: Color,
+    val controlSurface: Color,
     val floatingSurface: Color,
     val floatingSurfaceFallback: Color,
     val surfaceStroke: Color,
@@ -86,6 +90,10 @@ val VibraDarkColors =
         surface = Color(0xB3121215), // 70% OLED charcoal glass
         surfaceFallback = Color(0xEB121215), // ~92% when blur disabled
         tappedSurface = Color(0xB31C1C20), // 70% pressed surface
+        cardSurface = Color(0xFF16161A), // Opaque Layer 1 card/group over canvas (0 GPU blur)
+        nestedSurface = Color(0x0FFFFFFF), // White @ 6% additive Layer 2 inside sheets/dialogs/cards
+        nestedTapped = Color(0x1AFFFFFF), // White @ 10% pressed state for nested rows/tiles
+        controlSurface = Color(0x17FFFFFF), // White @ 9% additive Layer 3 for pills/badges/controls
         floatingSurface = Color(0xB3121215), // 70% floating glass (Dock)
         floatingSurfaceFallback = Color(0xF2121215), // ~95% when blur disabled
         surfaceStroke = Color(0x1AFFFFFF), // 10%
@@ -133,6 +141,10 @@ object VibraNoir {
     val Surface = VibraDarkColors.surface
     val SurfaceFallback = VibraDarkColors.surfaceFallback
     val TappedSurface = VibraDarkColors.tappedSurface
+    val CardSurface = VibraDarkColors.cardSurface
+    val NestedSurface = VibraDarkColors.nestedSurface
+    val NestedTapped = VibraDarkColors.nestedTapped
+    val ControlSurface = VibraDarkColors.controlSurface
     val SurfaceStroke = VibraDarkColors.surfaceStroke
     val HairlineDivider = VibraDarkColors.hairlineDivider
     val BadgeFill = VibraDarkColors.badgeFill
