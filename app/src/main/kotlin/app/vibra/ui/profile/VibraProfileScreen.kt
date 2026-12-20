@@ -304,7 +304,6 @@ fun VibraProfileScreen(
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("ProfileBackdrop")
     val screenChromeBlur = rememberVibraSharedBlurLayer("ProfileChrome", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
-    val bottomChromeBlur = rememberVibraSharedBlurLayer("ProfileBottomChips", region = VibraBlurRegion.BottomStrip(240.dp), minCaptureIntervalMs = 32L)
     val compactHeaderHeight = 76.dp
     val morphDistance = 116.dp
     val headerState =
@@ -439,16 +438,12 @@ fun VibraProfileScreen(
         ) {
             val viewportWidth = maxWidth
 
-            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip) & bottomChromeBlur (BottomStrip when chips active)
+            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip)
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .vibraSharedBlurSource(screenChromeBlur)
-                        .vibraSharedBlurSource(
-                            layer = bottomChromeBlur,
-                            enabled = { chipsTransition.currentState || chipsTransition.targetState },
-                        ),
+                        .vibraSharedBlurSource(screenChromeBlur),
             ) {
                 // Layer 0 (zIndex = 0f): Blurred avatar backdrop melting into canvas (exits upward during Profile -> Stats)
                 Box(
@@ -732,34 +727,80 @@ fun VibraProfileScreen(
                 }
             }
 
-            // Layer 2b (zIndex = 2f): Floating Library Category Filter Chips right above the Dock (>= 1/3 viewport)
-            AnimatedVisibility(
-                visibleState = chipsTransition,
-                enter =
-                    fadeIn(VibraMotion.dockSearch()) +
-                        slideInVertically(VibraMotion.dockSearch()) { it / 2 },
-                exit =
-                    fadeOut(VibraMotion.fadeFast()) +
-                        slideOutVertically(VibraMotion.dockSearch()) { it / 2 },
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .zIndex(2f)
-                        .padding(bottom = (bottomPadding + 4.dp).coerceAtLeast(16.dp))
-                        .graphicsLayer {
-                            val exit = statsExitProgress()
-                            if (exit <= 0.001f) {
-                                translationY = 0f
-                                alpha = 1f
-                            } else {
-                                val eased = 1f - (1f - exit) * (1f - exit)
-                                translationY = 96.dp.toPx() * eased
-                                alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
-                            }
-                        },
-            ) {
-                CompositionLocalProvider(LocalVibraSharedBlur provides bottomChromeBlur) {
+            // Layer 2b: Floating Library Category Filter Chips right above the Dock (>= 1/3 viewport).
+            // Hoisted into VibraAppShell's BottomScrimOverlayHost so the chips render IN FRONT of
+            // the bottom edge scrim (and below the Dock) while sharing the shell's BottomStrip blur.
+            val bottomScrimOverlayHost = app.vibra.ui.shell.LocalBottomScrimOverlayHost.current
+            val latestBottomPadding by androidx.compose.runtime.rememberUpdatedState(bottomPadding)
+            val latestSelectedFilter by androidx.compose.runtime.rememberUpdatedState(selectedFilter)
+            val latestOnSelectFilter by androidx.compose.runtime.rememberUpdatedState(onSelectFilter)
+            val latestChipsEnabled by androidx.compose.runtime.rememberUpdatedState(showFloatingChips && !editing && !pinnedEditMode)
+            val latestStatsExitProgress by androidx.compose.runtime.rememberUpdatedState(statsExitProgress)
+
+            if (bottomScrimOverlayHost != null) {
+                androidx.compose.runtime.DisposableEffect(bottomScrimOverlayHost, chipsTransition) {
+                    bottomScrimOverlayHost.set(VibraRoutes.Profile) {
+                        AnimatedVisibility(
+                            visibleState = chipsTransition,
+                            enter =
+                                fadeIn(VibraMotion.dockSearch()) +
+                                    slideInVertically(VibraMotion.dockSearch()) { it / 2 },
+                            exit =
+                                fadeOut(VibraMotion.fadeFast()) +
+                                    slideOutVertically(VibraMotion.dockSearch()) { it / 2 },
+                            modifier =
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(bottom = (latestBottomPadding - 6.dp).coerceAtLeast(10.dp))
+                                    .graphicsLayer {
+                                        val exit = latestStatsExitProgress()
+                                        if (exit <= 0.001f) {
+                                            translationY = 0f
+                                            alpha = 1f
+                                        } else {
+                                            val eased = 1f - (1f - exit) * (1f - exit)
+                                            translationY = 96.dp.toPx() * eased
+                                            alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                        }
+                                    },
+                        ) {
+                            ProfileFloatingLibraryFilterBar(
+                                selectedFilter = latestSelectedFilter,
+                                onSelectFilter = latestOnSelectFilter,
+                                enabled = latestChipsEnabled,
+                            )
+                        }
+                    }
+                    onDispose { bottomScrimOverlayHost.clear(VibraRoutes.Profile) }
+                }
+            } else {
+                AnimatedVisibility(
+                    visibleState = chipsTransition,
+                    enter =
+                        fadeIn(VibraMotion.dockSearch()) +
+                            slideInVertically(VibraMotion.dockSearch()) { it / 2 },
+                    exit =
+                        fadeOut(VibraMotion.fadeFast()) +
+                            slideOutVertically(VibraMotion.dockSearch()) { it / 2 },
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .zIndex(2f)
+                            .padding(bottom = (bottomPadding - 6.dp).coerceAtLeast(10.dp))
+                            .graphicsLayer {
+                                val exit = statsExitProgress()
+                                if (exit <= 0.001f) {
+                                    translationY = 0f
+                                    alpha = 1f
+                                } else {
+                                    val eased = 1f - (1f - exit) * (1f - exit)
+                                    translationY = 96.dp.toPx() * eased
+                                    alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                }
+                            },
+                ) {
                     ProvideVibraBlurStack(addedBlur = 0.dp) {
                         ProfileFloatingLibraryFilterBar(
                             selectedFilter = selectedFilter,

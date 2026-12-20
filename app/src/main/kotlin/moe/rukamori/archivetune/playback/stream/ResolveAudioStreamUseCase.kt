@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiNetworkConfiguration
 import moe.rukamori.archivetune.utils.YTPlayerUtils
@@ -335,14 +336,41 @@ class ResolveAudioStreamUseCase
         }
 
         /** Records a fresh native URL rejection and evicts streams minted by that generator. */
-        fun reportRejectedStream(url: String): Boolean = synchronized(inFlightLock) {
-            reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+        fun reportRejectedStream(url: String): Boolean {
+            var rejectedPlayerId: String? = null
+            val handled =
+                synchronized(inFlightLock) {
+                    if (!YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) {
+                        rejectedPlayerId =
+                            cache.values
+                                .firstOrNull { it.url == url && it.source == StreamSource.YOUTUBEI }
+                                ?.playerId
+                    }
+                    reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+                }
+            rejectedPlayerId?.let { playerId ->
+                scope.launch {
+                    runCatching { youtubeiRepository.refreshPlayerIfStale(playerId) }
+                }
+            }
+            return handled
         }
 
         /** Cancels cached/in-flight streams; the next native resolution performs one shared reset. */
         fun invalidateSession() {
             sessionReset.requestReset()
             clear()
+        }
+
+        /** Cancels cached/in-flight streams on auth change without tearing down warm runtimes. */
+        fun invalidateForAuthChange() {
+            sessionReset.requestSoftReset()
+            clear()
+        }
+
+        /** Marks a pending auth soft reset as already performed (e.g. by App's auth collector). */
+        fun consumePendingSoftReset() {
+            sessionReset.clearSoftReset()
         }
 
         fun peek(request: AudioStreamRequest): ResolvedAudioStream? {
@@ -365,9 +393,7 @@ class ResolveAudioStreamUseCase
         private suspend fun resolveUncached(
             request: AudioStreamRequest,
             priority: StreamResolutionPriority,
-        ): ResolvedAudioStream {
-            return fallbackResolver.resolve(request, priority)
-        }
+        ): ResolvedAudioStream = fallbackResolver.resolve(request, priority)
 
         private fun AudioStreamRequest.resolutionPriority(
             consumer: ResolutionConsumer,
@@ -461,20 +487,39 @@ class ResolveAudioStreamUseCase
 class PlaybackSessionReset @Inject constructor() {
     private val mutex = Mutex()
     private val sessionResetRequired = AtomicBoolean(false)
+    private val softResetRequired = AtomicBoolean(false)
 
     /** Coalesces pending requests; an invalidation arriving during a reset remains pending. */
     fun requestReset() {
         sessionResetRequired.set(true)
     }
 
-    internal suspend fun resetIfRequired(reset: suspend () -> Unit): Boolean {
+    /** Coalesces auth-only soft resets; upgraded to hard reset if [requestReset] is also called. */
+    fun requestSoftReset() {
+        softResetRequired.set(true)
+    }
+
+    /** Clears a pending soft reset once already executed, preserving any pending hard reset. */
+    fun clearSoftReset() {
+        softResetRequired.set(false)
+    }
+
+    internal suspend fun resetIfRequired(reset: suspend () -> Unit): Boolean =
+        resetIfRequired(softReset = reset, hardReset = reset)
+
+    internal suspend fun resetIfRequired(
+        softReset: suspend () -> Unit,
+        hardReset: suspend () -> Unit,
+    ): Boolean {
         mutex.lock()
         try {
-            if (!sessionResetRequired.getAndSet(false)) return false
+            val hard = sessionResetRequired.getAndSet(false)
+            val soft = softResetRequired.getAndSet(false)
+            if (!hard && !soft) return false
             try {
-                reset()
+                if (hard) hardReset() else softReset()
             } catch (failure: Throwable) {
-                sessionResetRequired.set(true)
+                if (hard) sessionResetRequired.set(true) else softResetRequired.set(true)
                 throw failure
             }
             return true

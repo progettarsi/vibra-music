@@ -7,6 +7,7 @@
 package moe.rukamori.archivetune.morideobfuscator.youtubei
 
 import android.content.Context
+import android.os.Process
 import android.os.SystemClock
 import android.util.Base64
 import com.dokar.quickjs.QuickJs
@@ -22,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -33,6 +35,7 @@ internal class YoutubeiQuickJsWorker(
     private val name: String,
     private val httpClient: YoutubeiHttpClient,
     private val diskCache: YoutubeiDiskCache,
+    private val ensureFreshPlayer: suspend (invalidatedPlayerId: String?) -> String,
     private val diagnostics: (String) -> Unit,
 ) {
     private val applicationContext = context.applicationContext
@@ -52,14 +55,109 @@ internal class YoutubeiQuickJsWorker(
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var playerPreWarmed = false
+
+    @Volatile
+    private var workerTid = 0
+
+    @Volatile
+    private var preferredPlayerId: String? = diskCache.latestValidPlayerIdSnapshot()
+
     private var quickJs: QuickJs? = null
     private var activeVideoPoTokenProvider: (suspend (String) -> String?)? = null
     private var activeRequestAuthentication: YoutubeiRequestAuthentication? = null
 
+    /**
+     * Lock-free hot-swap notification from the isolated background refresh worker.
+     * Never closes, blocks, or restarts the Primary runtime; the next `resolve` picks up
+     * [playerId] directly from [YoutubeiDiskCache] (~10 ms).
+     */
+    fun notifyPlayerReady(playerId: String) {
+        preferredPlayerId = playerId
+        diagnostics("Worker $name notified of ready playerId=$playerId")
+    }
+
     suspend fun preWarm() {
         mutex.withLock {
             withContext(dispatcher) {
-                ensureInitialized()
+                workerTid = Process.myTid()
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                try {
+                    ensureInitialized()
+                } finally {
+                    runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+                }
+            }
+        }
+    }
+
+    suspend fun preWarmPlayer(): Boolean {
+        if (playerPreWarmed && initialized && quickJs != null) return true
+        return mutex.withLock {
+            if (playerPreWarmed && initialized && quickJs != null) return@withLock true
+            withContext(dispatcher) {
+                workerTid = Process.myTid()
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                try {
+                    val runtime = ensureInitialized()
+                    val result = traceStage("prewarm-player-disk") {
+                        evaluateRequest(
+                            runtime = runtime,
+                            code = "await globalThis.ArchiveTuneYoutubei.preWarmPlayerFromDisk();",
+                            filename = "archivetune-prewarm-player.js",
+                        )
+                    }
+                    runtime.gc()
+                    val parsed = runCatching { JSONObject(result) }.getOrNull()
+                    val ok = parsed?.optBoolean("ok") == true
+                    val value = parsed?.optJSONObject("value")
+                    val ready = ok && value?.optBoolean("ready") == true
+                    if (ready) {
+                        playerPreWarmed = true
+                        diagnostics(
+                            "Worker $name prewarm-player-disk ready playerId=${value.optString("playerId")} " +
+                                "source=${value.optString("source")}",
+                        )
+                    } else if (ok) {
+                        diagnostics("Worker $name prewarm-player-disk skipped (cache empty)")
+                    } else {
+                        diagnostics(
+                            "Worker $name prewarm-player-disk returned error=${parsed?.optJSONObject("error")?.optString("message").orEmpty()}",
+                        )
+                    }
+                    ready
+                } catch (throwable: Throwable) {
+                    if (
+                        throwable is CancellationException ||
+                        throwable is QuickJsInterruptedException ||
+                        throwable is YoutubeiException && throwable.kind == YoutubeiFailureKind.TIMEOUT ||
+                        throwable.isQuickJsOutOfMemory()
+                    ) {
+                        quickJs?.let { discardRuntime(it, throwable) }
+                    } else {
+                        runCatching { quickJs?.gc() }
+                    }
+                    throw throwable
+                } finally {
+                    runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+                }
+            }
+        }
+    }
+
+    suspend fun resetSession() {
+        if (!initialized || quickJs == null) return
+        mutex.withLock {
+            withContext(dispatcher) {
+                val runtime = quickJs?.takeIf { initialized } ?: return@withContext
+                traceStage("reset-session") {
+                    runtime.evaluate<Unit>(
+                        "globalThis.ArchiveTuneYoutubei.reset();",
+                        "archivetune-reset.js",
+                    )
+                }
+                runtime.gc()
             }
         }
     }
@@ -67,9 +165,12 @@ internal class YoutubeiQuickJsWorker(
     suspend fun resolve(
         requestJson: String,
         videoPoTokenProvider: suspend (String) -> String?,
-    ): String =
-        mutex.withLock {
+    ): String {
+        boostWorkerPriorityForForeground()
+        return mutex.withLock {
             withContext(dispatcher) {
+                workerTid = Process.myTid()
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
                 val runtime = ensureInitialized()
                 activeVideoPoTokenProvider = videoPoTokenProvider
                 try {
@@ -122,6 +223,14 @@ internal class YoutubeiQuickJsWorker(
                 }
             }
         }
+    }
+
+    private fun boostWorkerPriorityForForeground() {
+        val tid = workerTid
+        if (tid > 0) {
+            runCatching { Process.setThreadPriority(tid, Process.THREAD_PRIORITY_DEFAULT) }
+        }
+    }
 
     private suspend fun evaluateRequest(
         runtime: QuickJs,
@@ -146,6 +255,8 @@ internal class YoutubeiQuickJsWorker(
                 val runtime = quickJs
                 quickJs = null
                 initialized = false
+                playerPreWarmed = false
+                diskCache.setActivePlayerId(null)
                 runtime?.close()
             }
         }
@@ -175,6 +286,23 @@ internal class YoutubeiQuickJsWorker(
             }
             runtime.asyncFunction<String, Unit>("__archiveTuneCacheRemove") { key ->
                 diskCache.remove(key)
+            }
+            runtime.function("__archiveTunePreferredPlayerId") {
+                preferredPlayerId?.takeIf { diskCache.isValidPlayerSnapshot(it) }
+                    ?: diskCache.latestValidPlayerIdSnapshot()
+            }
+            runtime.function("__archiveTuneIsPlayerValid") { arguments ->
+                val playerId = arguments.firstOrNull()?.toString().orEmpty()
+                playerId.isNotEmpty() && diskCache.isValidPlayerSnapshot(playerId)
+            }
+            runtime.function("__archiveTuneSetActivePlayerId") { arguments ->
+                diskCache.setActivePlayerId(arguments.firstOrNull()?.toString())
+            }
+            runtime.asyncFunction<String, String>("__archiveTuneValidCachedPlayerIds") {
+                JSONArray(diskCache.validPlayerIds()).toString()
+            }
+            runtime.asyncFunction<String, String>("__archiveTuneEnsureFreshPlayer") { invalidated ->
+                ensureFreshPlayer(invalidated.takeIf { it.isNotBlank() })
             }
             runtime.asyncFunction<String, String>("__archiveTuneSha1") { value ->
                 MessageDigest
@@ -239,6 +367,8 @@ internal class YoutubeiQuickJsWorker(
         if (quickJs === runtime) {
             quickJs = null
             initialized = false
+            playerPreWarmed = false
+            diskCache.setActivePlayerId(null)
         }
         diagnostics("Worker $name discarded type=${failure.javaClass.simpleName}")
         try {

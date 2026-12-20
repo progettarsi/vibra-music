@@ -291,6 +291,37 @@ class App :
             } catch (throwable: Throwable) {
                 Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js runtime prewarm failed")
             }
+
+            // Warm Primary's in-memory player from YoutubeiDiskCache (0 network, ~10 ms),
+            // schedule the 6h-TTL silent player-id refresh on an isolated disposable QuickJS
+            // runtime, and pre-warm BotGuard in parallel so the first Play never waits on AST parsing.
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    youtubeiStreamRepository.preWarmPlayer()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js player disk prewarm failed")
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    youtubeiStreamRepository.refreshPlayerInBackgroundIfNeeded()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js silent player refresh failed")
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    BotGuardTokenGenerator.preWarm()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("BotGuardTokenGen").w(throwable, "BotGuard prewarm failed")
+                }
+            }
         }
 
         applicationScope.launch(Dispatchers.IO) {
@@ -378,9 +409,15 @@ class App :
                     val resolvedAuthState = YouTube.currentPlaybackAuthState()
                     if (resolvedAuthState.requiresPlaybackCacheInvalidationFrom(observedAuthState)) {
                         resolveAudioStream.clear()
-                        BotGuardTokenGenerator.invalidateAll()
+                        BotGuardTokenGenerator.onAuthStateChanged()
                         YTPlayerUtils.clearPlaybackAuthCaches()
-                        youtubeiStreamRepository.invalidateSessions()
+                        youtubeiStreamRepository.resetSessions()
+                        resolveAudioStream.consumePendingSoftReset()
+                        // If the WebView was released while backgrounded (e.g. external 2FA during login),
+                        // re-warm it immediately in background; no-op if already warm.
+                        applicationScope.launch(Dispatchers.IO) {
+                            runCatching { BotGuardTokenGenerator.preWarm() }
+                        }
                     }
                     observedAuthState = resolvedAuthState
                 }

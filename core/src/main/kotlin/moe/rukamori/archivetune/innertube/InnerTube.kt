@@ -441,33 +441,52 @@ class InnerTube {
         return false
     }
 
+    internal fun HttpRequestBuilder.configureAnonymousSearchRequest(
+        client: YouTubeClient,
+        query: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+    ) {
+        // YouTube's /youtubei/v1/search records any authenticated query in the user's Google/YouTube
+        // Search History (app & web). Keep all InnerTube search requests strictly anonymous
+        // (no cookies, SAPISIDHASH, dataSyncId, or signed-in visitorData) so neither Vibra searches
+        // nor background playback/home/metadata lookups pollute YouTube recent searches.
+        ytClient(
+            client = client,
+            setLogin = false,
+            includeVisitorData = false,
+        )
+        setBody(
+            SearchBody(
+                context =
+                    client.toContext(
+                        locale,
+                        null,
+                        null,
+                    ),
+                query = query,
+                params = params,
+            ),
+        )
+        parameter("continuation", continuation)
+        parameter("ctoken", continuation)
+    }
+
+    @Suppress("UNUSED_PARAMETER")
     suspend fun search(
         client: YouTubeClient,
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
-        useAccountContext: Boolean = true,
+        useAccountContext: Boolean = false,
     ) = withRetry {
         httpClient.post("search") {
-            ytClient(
+            configureAnonymousSearchRequest(
                 client = client,
-                setLogin = useAccountContext && useLoginForBrowse,
-                includeVisitorData = useAccountContext,
+                query = query,
+                params = params,
+                continuation = continuation,
             )
-            setBody(
-                SearchBody(
-                    context =
-                        client.toContext(
-                            locale,
-                            if (useAccountContext) visitorData else null,
-                            if (useAccountContext && useLoginForBrowse) dataSyncId else null,
-                        ),
-                    query = query,
-                    params = params,
-                ),
-            )
-            parameter("continuation", continuation)
-            parameter("ctoken", continuation)
         }
     }
 

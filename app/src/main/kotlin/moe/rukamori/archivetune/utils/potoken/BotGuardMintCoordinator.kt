@@ -213,6 +213,71 @@ internal class BotGuardMintCoordinator<N>(
         }
     }
 
+    suspend fun preWarmEngine(): Boolean {
+        if (permanentlyBroken || isInCooldown()) return false
+        return mutex.withLock {
+            if (permanentlyBroken || isInCooldown()) return@withLock false
+            if (isEngineAliveForCurrentNetwork()) return@withLock true
+            destroyEngineLocked()
+            playerTokenCache.clear()
+            val sessionContext = currentSessionContext()
+            try {
+                val newEngine =
+                    withTimeoutOrNull(coldStartTimeoutMs) {
+                        createEngine()
+                    }
+                if (newEngine == null) {
+                    logWarn("BotGuard preWarm timed out after ${coldStartTimeoutMs}ms")
+                    resetEngineAfterFailureLocked()
+                    return@withLock false
+                }
+                if (currentSessionContext().network != sessionContext.network) {
+                    withContext(NonCancellable) {
+                        runCatching { newEngine.close() }
+                    }
+                    return@withLock false
+                }
+                engine = newEngine
+                engineSessionId = null
+                engineNetwork = sessionContext.network
+                engineCookie = null
+                cachedSessionToken = null
+                engineReady = true
+                engineGeneration += 1
+                logDebug("BotGuard preWarm ready (generation=$engineGeneration)")
+                true
+            } catch (cancellation: CancellationException) {
+                resetEngineAfterFailureLocked()
+                throw cancellation
+            } catch (failure: BrokenWebViewException) {
+                permanentlyBroken = true
+                resetEngineAfterFailureLocked()
+                logWarn("BotGuard preWarm failed (BrokenWebView): ${failure.message.orEmpty()}")
+                false
+            } catch (failure: Exception) {
+                resetEngineAfterFailureLocked()
+                logWarn("BotGuard preWarm failed (${failure.javaClass.simpleName}): ${failure.message.orEmpty()}")
+                false
+            }
+        }
+    }
+
+    suspend fun invalidateTokensForAuthChange() {
+        withContext(NonCancellable) {
+            cooldownUntilMs.set(0L)
+            mutex.withLock {
+                playerTokenCache.clear()
+                engineSessionId = null
+                engineCookie = null
+                cachedSessionToken = null
+                val activeEngine = engine
+                if (activeEngine != null && (activeEngine.isExpired || engineNetwork != currentSessionContext().network)) {
+                    destroyEngineLocked()
+                }
+            }
+        }
+    }
+
     suspend fun invalidateAll() {
         withContext(NonCancellable) {
             cooldownUntilMs.set(0L)
@@ -256,7 +321,7 @@ internal class BotGuardMintCoordinator<N>(
             }
         }
 
-        val defaultTimeout = if (isEngineReadyForSession(sessionId)) warmTimeoutMs else coldStartTimeoutMs
+        val defaultTimeout = if (isEngineAliveForCurrentNetwork()) warmTimeoutMs else coldStartTimeoutMs
         val timeout =
             maximumOperationMillis?.let { minOf(defaultTimeout, it) }
                 ?: defaultTimeout
@@ -313,11 +378,17 @@ internal class BotGuardMintCoordinator<N>(
     }
 
     private suspend fun getOrCreateEngineLocked(sessionId: String): Pair<BotGuardEngineHandle, String> {
-        if (!isEngineReadyForSession(sessionId)) {
+        val sessionContext = currentSessionContext()
+        val activeEngine = engine
+        val needsNewEngine =
+            activeEngine == null ||
+                !engineReady ||
+                activeEngine.isExpired ||
+                engineNetwork != sessionContext.network
+        if (needsNewEngine) {
             destroyEngineLocked()
             playerTokenCache.clear()
 
-            val sessionContext = currentSessionContext()
             val newEngine = createEngine()
             val newSessionToken =
                 try {
@@ -335,11 +406,24 @@ internal class BotGuardMintCoordinator<N>(
             cachedSessionToken = newSessionToken
             engineReady = true
             engineGeneration += 1
+        } else if (engineSessionId != sessionId || engineCookie != sessionContext.cookie || cachedSessionToken == null) {
+            // Reuse warm WebView + BotGuard minter; only re-mint the session token (~10 ms).
+            playerTokenCache.clear()
+            val newSessionToken = activeEngine.mint(sessionId)
+            engineSessionId = sessionId
+            engineCookie = sessionContext.cookie
+            cachedSessionToken = newSessionToken
         }
         return Pair(
             requireNotNull(engine),
             requireNotNull(cachedSessionToken),
         )
+    }
+
+    private fun isEngineAliveForCurrentNetwork(): Boolean {
+        val activeEngine = engine ?: return false
+        if (!engineReady || activeEngine.isExpired) return false
+        return engineNetwork == currentSessionContext().network
     }
 
     private fun isEngineReadyForSession(sessionId: String): Boolean {

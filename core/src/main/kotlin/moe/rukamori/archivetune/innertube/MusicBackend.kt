@@ -75,12 +75,12 @@ interface MusicBackend {
     suspend fun search(
         query: String,
         filter: SearchFilter,
-        useAccountContext: Boolean = true,
+        useAccountContext: Boolean = false,
     ): Result<SearchResult>
 
     suspend fun searchContinuation(
         continuation: String,
-        useAccountContext: Boolean = true,
+        useAccountContext: Boolean = false,
     ): Result<SearchResult>
 
     // Browse / Content
