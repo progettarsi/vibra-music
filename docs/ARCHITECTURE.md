@@ -1,123 +1,123 @@
 # Vibra — Architecture
 
 Vibra is an independent Android music client built on top of
-[ArchiveTune](https://github.com/rukamori/ArchiveTune) (commit `cdf8d6c`, 2026-10-20): its
-**music engine is kept intact** and its **presentation layer is replaced** by a new UI
-implemented from the Vibra Figma file.
+[ArchiveTune](https://github.com/rukamori/ArchiveTune) (GPL-3.0). It keeps the underlying
+playback, streaming, and Room library engine under `moe.rukamori.archivetune.*` while
+implementing its presentation layer and v2 feature subsystems under `app.vibra.*`.
 
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ app.vibra.ui.*            NEW — Vibra presentation layer (this project)        │
-│   shell/   VibraAppShell: NavHost + liquid dock + search overlay + player      │
-│   dock/    VibraDock (profile · mini-player · search), liquid search           │
-│   player/  VibraPlayerSheet, VibraQueuePanel, NowPlaying adapter              │
-│   blocks/  relevance-sized widget blocks + packer (home, profile, library)     │
-│   home/    VibraHomeScreen (Figma main-homepage, built from blocks)            │
-│   library/ VibraLibraryScreen + habit-ordered library blocks                   │
-│   profile/ VibraProfileScreen, edit mode (shape/colour), VibraStatsScreen      │
-│   components/ VibraRow, VibraCard, VibraArtwork, buttons, seek bar, top bar    │
-│   motion/  Liquid physics: springs, LiquidScope, GooSurface, LiquidSheet, …    │
-│   haptics/ VibraHaptics (semantic haptic vocabulary)                           │
-│   theme/   VibraColors / VibraType / VibraDimens+VibraShapes (design tokens)   │
-│   navigation/ VibraItemActions (single open/play/menu policy for all items)    │
-├──────────────────────────────────────────────────────────────────────────────┤
-│ moe.rukamori.archivetune.* ENGINE — kept from ArchiveTune                      │
-│   playback/  MusicService (Media3 MediaLibraryService), PlayerConnection,      │
-│              queues, SleepTimer, downloads (ExoDownloadService), caching       │
-│   db/        Room MusicDatabase (songs, albums, artists, playlists, events)    │
-│   viewmodels/ Hilt ViewModels (home, search, library, album, playlists …)      │
-│   ui/screens, ui/menu, ui/component — engine screens, re-skinned via shared    │
-│              components (MediaDetailHero, ListItem) and the Vibra theme        │
-│   core/ lyrics/ lastfm/ canvas/ shazamkit/ spotifycore/ — library modules      │
-└──────────────────────────────────────────────────────────────────────────────┘
+## Module layout (`settings.gradle.kts`)
+
+```text
+:app                  Android application (app.vibra.* + moe.rukamori.archivetune.*)
+:core                 InnerTube / streaming client, parsers, shared models
+:lyrics:*             Lyrics provider modules:
+                        kugou, lrclib, simpmusic, paxsenix, betterlyrics, unison, youlyplus
+:lastfm               Last.fm API integration
+:shazamkit            Audio recognition client
+:spotifycore          Spotify API & sync core
+:morideobfuscator     Stream deobfuscation helper
+:module-bridge        Bridge contracts for external audio/source modules
+:baselineprofile      Optional Macrobenchmark module (-PenableBaselineProfiles=true)
 ```
 
-## Principles
+## Package layout (`:app`)
 
-1. **One source of truth for playback.** The Media3 session in `MusicService` owns the
-   player. The UI reads it through `PlayerConnection` (bound in `MainActivity`), converted
-   to an immutable `NowPlaying` snapshot (`app/vibra/ui/player/NowPlaying.kt`). No Vibra
-   component keeps its own copy of playback state; position is polled separately
-   (`PlaybackPositionState`) so only the progress bar recomposes every 250 ms.
-2. **Reuse, don't clone.** Vibra calls the engine's ViewModels, DAOs, queues, menus and
-   dialogs directly. Where logic was duplicated or trapped inside a legacy composable it
-   was *extracted* and shared rather than copied:
-   - `ui/player/QueueReorder.kt` — drag-to-reorder semantics (legacy queue + Vibra queue).
-   - `playback/SongDownloads.kt` — single-song download/remove/share (player menu + Vibra).
-   - `PlayerMenu(onCollapsePlayer = …)` — decoupled from the legacy bottom-sheet state.
-   - `VibraItemActions` — one open/play/menu policy for every song/album/artist/playlist.
-   - `DeviceMusicVolumeController.kt` — moved out of the deleted legacy player.
+```text
+app.vibra.*
+├── ui/
+│   ├── shell/        VibraAppShell (NavHost, BottomScrimOverlayHost, overlays)
+│   ├── dock/         VibraDock & VibraDockState (profile · mini-player · search)
+│   ├── player/       VibraPlayerSheet, queue, lyrics, NowPlaying snapshot adapter
+│   ├── detail/       VibraMediaDetailScaffold, VibraArtistDetail (shared detail chrome)
+│   ├── home/         Home views (Vibra For You / Classic)
+│   ├── library/      Habit-ordered library views
+│   ├── profile/      Profile, edit mode, stats views
+│   ├── search/       VibraSearchLayer (in-shell search overlay)
+│   ├── blocks/       Home/library/profile block system
+│   ├── components/   VibraSharedBlurLayer, VibraCollapsibleHeaderState, VibraGlass,
+│   │                 VibraModalHost, VibraBrandLoaderController, artwork, marquee, top bar
+│   ├── motion/       VibraMotion, Liquid, LiquidSheet, LiquidMorphShape, ExpansionMotion,
+│   │                 TapBounce, PlaybackSpin, ReorderWobble, VibraNavTransitions, LiquidGoo
+│   ├── haptics/      VibraHaptics (semantic haptic vocabulary)
+│   ├── navigation/   VibraItemActions (unified open/play/menu policy)
+│   ├── theme/        VibraColors, typography (Google Sans Flex), dimensions, shapes
+│   └── onboarding/ lyrics/ mood/ settings/ state/ qa/
+├── algo/             Recommendation engine (AlgoEngine, AlgoPrefs, AlgoTuning)
+├── dj/               Auto DJ & transition planner (DjTransitionPlanner,
+│                     DjCompatibilityScorer, AudioWindowDecoder, CachePreWarmer)
+├── spotify/          Bilateral Spotify sync & fusion (SpotifySyncEngine,
+│                     SpotifySyncWorker, SpotifyLibraryFusion, SpotifyOutboxDrainer)
+├── modules/          External modules/addons runtime (core, di, http, mochy, quickjs,
+│                     security, ui)
+├── update/           In-app GitHub releases updater (VibraUpdates, VibraRelease,
+│                     VibraInstaller)
+└── backup/ cache/ canvas/ diagnostics/ domain/ home/ hybrid/ library/ login/
+    metadata/ mood/ network/ performance/ playback/ player/ power/ search/
+    startup/ stats/ upcoming/
 
-   The replaced legacy UI (old home, bottom-sheet player, mini-player, legacy queue,
-   floating navigation bar, TV rail; ~5,980 lines) was deleted rather than left as dead
-   code. `PlayerComponents.kt`/`Thumbnail.kt` remain because lyrics and settings
-   previews still use parts of them.
-3. **Re-skin shared components instead of rewriting screens.** `MediaDetailHero`
-   (album, playlists, artist, podcasts…) and the base `ListItem` (≈40 list screens) keep
-   their APIs but render the Figma design, so every inherited screen adopts the design
-   without behavioural changes.
-4. **Design tokens are centralised** (`app/vibra/ui/theme`). The default theme is the
-   exact Figma scheme (`VibraDarkColorScheme`); album-art/custom palettes remain opt-in.
-
-## The app frame
-
-`MainActivity` keeps all of its lifecycle work (service binding, intents/deep links,
-backup restore, onboarding, update checks) and, after onboarding,
-renders:
-
+moe.rukamori.archivetune.*  (engine — kept intact)
+├── playback/         MusicService (Media3), PlayerConnection, queues, downloads, caching
+├── db/               Room MusicDatabase & DAOs
+├── viewmodels/       Hilt ViewModels shared across engine and Vibra screens
+├── ui/               Inherited screens, menus, and dialogs (settings, legacy flows)
+└── about/ ai/ androidauto/ auth/ backup/ cast/ constants/ di/ downloads/ equalizer/
+    library/ localmedia/ lyrics/ network/ playlist*/ podcast/ repository/ scrobbling/
+    search/ settings/ sponsorblock/ spotify/ storage/ utils/ widget/
 ```
-CompositionLocalProvider(engine locals)
-  └─ VibraAppShell
-       ├─ NavHost  (navigationBuilder() engine routes + Vibra routes)
-       ├─ search overlay (OnlineSearchScreen, shown while the dock is in Search mode)
-       ├─ VibraDock (floating, above IME + navigation bar)
-       └─ VibraPlayerSheet (grows out of the dock's mini-player)
-  ├─ BottomSheetMenu / BottomSheetPage (engine menus and pages)
+
+## App frame (`MainActivity` → `VibraAppShell`)
+
+`MainActivity` manages service binding (`PlayerConnection`), intents/deep links, backup
+restore, onboarding, haptic preference wrapping (`LocalHapticFeedback`), root frame-rate
+hinting (`Modifier.preferredFrameRate`), `VibraBrandLoaderController`, and the root
+`VibraModalHost`. Inside it, `VibraAppShell` composes:
+
+```text
+MainActivity
+  ├─ VibraBrandLoaderController (cold-start choreography)
+  ├─ VibraModalHost (in-window dialogs / sheets over modal backdrop)
+  ├─ VibraAppShell
+  │    ├─ VibraNavHost (NavHost: engine routes + Vibra routes, edge-to-edge)
+  │    ├─ VibraSearchLayer (in-shell search overlay)
+  │    ├─ BottomScrimOverlayHost (floating overlay host, e.g. profile filter chips)
+  │    ├─ VibraDockHost / VibraDock (floating bottom dock)
+  │    └─ VibraPlayerSheet (expands from the dock mini-player; owns player chrome blur)
+  ├─ BottomSheetMenu (engine context menus)
   └─ NetworkStatusBanner
 ```
 
-Routes replaced/added: `home` → `VibraHomeScreen`; `vibra_profile` → `VibraProfileScreen`;
-`library` gets a `VibraTopBar` (it relied on ArchiveTune's global app bar). Every other
-engine route is unchanged.
+## Core architectural boundaries
 
-## Liquid motion engine (`app/vibra/ui/motion`)
+1. **Single source of truth for playback:** `MusicService` (Media3) owns the player.
+   `MainActivity` binds `PlayerConnection` and the UI consumes immutable snapshots
+   (`NowPlaying`). Components do not keep independent copies of playback state.
+2. **Reuse over duplication:** `app.vibra.*` calls engine ViewModels, DAOs, queues, and
+   menus directly, sharing cross-cutting policies (`VibraItemActions`, `QueueReorder`,
+   `SongDownloads`).
+3. **Shared screen scaffolds:** Album/playlist detail screens share
+   `VibraMediaDetailScaffold`; artist pages share `VibraArtistDetail`; collapsible heroes
+   share `VibraCollapsibleHeaderState`.
+4. **Shared blur ownership:** `VibraAppShell` owns `appSharedBlur` (`BottomStrip`),
+   `searchBackdropBlur`, and `searchFeedSharedBlur` (`VibraSharedBlurLayer`), passing them
+   down via `LocalVibraSharedBlur`. `VibraPlayerSheet` manages its own backdrop blur while
+   open.
+5. **Motion & haptics:** `VibraMotion`, `Liquid`, `LiquidSheet`, `ExpansionMotion`, and
+   `VibraHaptics` centralize physics and semantic tactile feedback. (`LiquidGoo.kt` keeps
+   `GooSurface` for goo/metaball rendering with a normal-blur shadow mask where used.)
+6. **Subsystems (`algo/`, `dj/`, `spotify/`, `modules/`, `update/`):** Kept in dedicated
+   `app.vibra.*` packages decoupled from UI composables.
 
-| Piece | What it does | Used by |
-|---|---|---|
-| `Liquid.spatial/effects(speed)` | Typed access to the M3 Expressive spring tokens from `MaterialTheme.motionScheme` (expressive scheme, or an instant scheme when the user disables animations). | everywhere |
-| `LiquidScope { Modifier.liquid() }` | Lookahead-based layout morphing: tagged children spring to new bounds whenever the layout changes (sizes, spacing, slots appearing). | dock |
-| `GooSurface` / `gooBlob()` | Metaball renderer: pills are drawn into one layer, blurred and alpha-thresholded (RenderEffect, API 31+) so neighbours melt together while moving; graceful fallback below API 31. Drop shadow via blur mask. | dock |
-| `LiquidSheetState` | 0‥1 progress driven by drags *and* springs with velocity hand-off; predictive-back preview. | player, queue |
-| `LiquidMorphShape` / `rememberLiquidMorphShape` | Spring-animated `Morph` between Material shapes, with rotation. | play button |
-| `liquidPress()` | Elastic press "squish". | buttons, dock |
+## Project identity & build metadata
 
-Reduced motion: one switch. Vibra's "disable animations" setting swaps the motion scheme
-for an instant one (all `Liquid.*` springs snap), the cookie play button stops rotating,
-and Android's system animator scale is honoured by Compose itself.
-
-## Haptics (`app/vibra/ui/haptics/VibraHaptics.kt`)
-
-Semantic calls (`press`, `toggle(on)`, `tick`, `threshold`, `gestureEnd`, `longPress`,
-`confirm`, `reject`) mapped to Compose `HapticFeedbackType` primitives; gated by the
-existing "Haptic feedback" preference (`MainActivity` wraps `LocalHapticFeedback`).
-
-| Moment | Haptic |
-|---|---|
-| Dock/primary button tap | `press` |
-| Play/pause, like, shuffle, open search | `toggle(on)` |
-| Scrubbing the seek bar (every 10 %), reordering past a slot, cycling repeat | `tick` |
-| Mini-player swipe crosses the skip point; pull-to-refresh | `threshold` |
-| Skip committed, seek released, queue item dropped | `gestureEnd` |
-| Grabbing the seek bar / a queue item, opening a context menu | `longPress` |
-| Added to playlist, download started, sleep timer set | `confirm` |
-| Playback error, nothing to play | `reject` |
-
-## Project identity
-
-* applicationId `vibra.music.com` (debug: `vibra.music.com.debug`), versionName `1.0.0`.
-* Kotlin namespace stays `moe.rukamori.archivetune` for the engine (renaming ~640 files
-  would be risky churn with no user benefit); new code lives in `app.vibra.*`.
-* Upstream-hosted services are disconnected: updater, gatekeeper/data server, Music
-  Together relay. Discord integration and the always-on-display mode were removed.
-* Upstream signing keystore, CI workflows, store metadata, icon pack and Apple's
-  SF Pro font are not shipped. See `docs/SETUP.md` and `docs/FINAL_REPORT.md`.
+- `applicationId`: `vibra.music.com` (`versionName` `2.0.2`, `versionCode` `30`).
+- Variants: `debug` adds `.debug` suffix; `-PvibraBeta=true`
+  builds `vibra.music.com.beta` (`2.0.2-beta`, `versionCode` `30`, updater disabled);
+  `benchmark` / `nonMinifiedBenchmark` add `.benchmark`; `nightly` adds `.nightly`.
+- Kotlin namespace remains `moe.rukamori.archivetune` for the engine; new code lives in
+  `app.vibra.*`.
+- **In-app updater:** `app.vibra.update` reads `VIBRA_UPDATE_URL`, which defaults on
+  standard `release` builds to `https://api.github.com/repos/progettarsi/vibra-music/releases/latest`.
+  Legacy upstream `UPDATER_AVAILABLE` and `GATEKEEPER_ENABLED` flags remain `false`.
+- **Build variants & tooling:** see [`SETUP.md`](SETUP.md).
+- **Release signing & privacy:** upstream ArchiveTune keystore and hosted data server are
+  not used.
