@@ -175,6 +175,7 @@ import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurStackContext
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraGlyphButton
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraPlayButton
@@ -204,6 +205,7 @@ import app.vibra.ui.motion.rememberLiquidSheetState
 import app.vibra.ui.motion.rememberScreenCorners
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTextStyles
@@ -556,6 +558,7 @@ fun VibraPlayerSheet(
         LocalVibraSharedBlur provides playerSharedBlur,
         LocalChromeBlurEnabled provides playerChromeBlurEnabled,
         LocalVibraBlurStack provides playerBlurStack,
+        LocalVibraContentSurfaceTint provides accent.color,
     ) {
         BoxWithConstraints(
             modifier =
@@ -2685,6 +2688,7 @@ private fun PlayerControls(
             },
             size = TransportButton,
             iconSize = 23.dp,
+            role = VibraGlassRole.Content,
             modifier = addMorphTrigger.triggerModifier,
         )
         SkipButton(
@@ -2731,6 +2735,7 @@ private fun PlayerControls(
             inactiveContainer = favouriteColors.containerFill,
             size = TransportButton,
             iconSize = 22.dp,
+            role = VibraGlassRole.Content,
             onClick = {
                 val nextLiked = !liked
                 optimisticLiked = nextLiked
@@ -2762,6 +2767,7 @@ private fun SkipButton(
         enabled = enabled,
         size = TransportButton,
         iconSize = 22.dp,
+        role = VibraGlassRole.Content,
         modifier = Modifier.nudge(lean, shift = if (towardsEnd) SkipLean else -SkipLean),
         onClick = {
             haptics.press()
@@ -2902,6 +2908,7 @@ private fun PlayerBottomRow(
             size = 54.dp,
             iconSize = 22.dp,
             useRealBlur = glassBlurEnabled,
+            role = VibraGlassRole.Content,
             onClick = {
                 val enable = !nowPlaying.shuffleEnabled
                 haptics.toggle(on = enable)
@@ -2924,6 +2931,7 @@ private fun PlayerBottomRow(
             size = 54.dp,
             iconSize = 22.dp,
             useRealBlur = glassBlurEnabled,
+            role = VibraGlassRole.Content,
             onClick = {
                 haptics.tick()
                 connection.toggleRepeatMode()

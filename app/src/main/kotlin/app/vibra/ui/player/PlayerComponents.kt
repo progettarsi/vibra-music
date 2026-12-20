@@ -110,6 +110,7 @@ import app.vibra.ui.components.SleepTimerPanelState
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassSurface
@@ -128,9 +129,12 @@ import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.compensateDurationMillis
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
 import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.ceil
@@ -181,6 +185,7 @@ internal fun PlayerCircleButton(
     activeIconTint: Color? = null,
     inactiveContainer: Color = PlayerGlassTokens.Surface,
     useRealBlur: Boolean = true,
+    role: VibraGlassRole = VibraGlassRole.Chrome,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -194,21 +199,56 @@ internal fun PlayerCircleButton(
         animationSpec = Liquid.effects(),
         label = "playerCircleInk",
     )
-    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
     val baseGlassMod =
-        if (useRealBlur) {
-            Modifier.vibraGlassSurface(
-                shape = CircleShape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = glassFill,
-                strokeColor = PlayerGlassTokens.Stroke,
-            )
+        if (role == VibraGlassRole.Content) {
+            val vibraColors = VibraTheme.colors
+            val isDefaultInactive = inactiveContainer == PlayerGlassTokens.Surface
+            if (useRealBlur) {
+                val contentTint =
+                    when {
+                        pressed -> vibraColors.contentGlassTapped
+                        isDefaultInactive -> Color.Unspecified
+                        else -> inactiveContainer
+                    }
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = contentTint,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                    role = VibraGlassRole.Content,
+                )
+            } else {
+                val screenTint = LocalVibraContentSurfaceTint.current
+                val baseFill =
+                    when {
+                        pressed -> vibraColors.contentGlassTapped
+                        isDefaultInactive -> vibraColors.contentGlassFallback
+                        else -> inactiveContainer
+                    }
+                val resolvedFill = resolveContentGlassColor(baseFill, screenTint)
+                Modifier.vibraGlassCard(
+                    shape = CircleShape,
+                    fill = resolvedFill,
+                    stroke = PlayerGlassTokens.Stroke,
+                    enableSharedBlur = false,
+                )
+            }
         } else {
-            Modifier.vibraGlassCard(
-                shape = CircleShape,
-                fill = glassFill,
-                stroke = PlayerGlassTokens.Stroke,
-            )
+            val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
+            if (useRealBlur) {
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = glassFill,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                )
+            } else {
+                Modifier.vibraGlassCard(
+                    shape = CircleShape,
+                    fill = glassFill,
+                    stroke = PlayerGlassTokens.Stroke,
+                )
+            }
         }
     Box(
         modifier =
@@ -1197,20 +1237,24 @@ internal fun UpNextGlassPill(
         animationSpec = VibraMotion.press(),
         label = "upNextScale",
     )
-    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface
+    val vibraColors = VibraTheme.colors
     val surfaceMod =
         if (useRealBlur) {
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
                 blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = glassFill,
+                tint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified,
                 strokeColor = PlayerGlassTokens.Stroke,
+                role = VibraGlassRole.Content,
             )
         } else {
+            val screenTint = LocalVibraContentSurfaceTint.current
+            val baseFill = if (pressed) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
             Modifier.vibraGlassCard(
                 shape = CircleShape,
-                fill = glassFill,
+                fill = resolveContentGlassColor(baseFill, screenTint),
                 stroke = PlayerGlassTokens.Stroke,
+                enableSharedBlur = false,
             )
         }
     Row(
@@ -1335,8 +1379,10 @@ internal fun QueueSleepTimerButton(
         animationSpec = Liquid.effects(),
         label = "queueSleepInk",
     )
+    val vibraColors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
     SideEffect {
-        panel.buttonColor = PlayerGlassTokens.Surface
+        panel.buttonColor = resolveContentGlassColor(vibraColors.contentGlassTint, screenTint)
         panel.buttonContentColor = content
     }
     val description = stringResource(if (active) R.string.vibra_sleep_timer_active else R.string.sleep_timer)
@@ -1353,8 +1399,9 @@ internal fun QueueSleepTimerButton(
                 .vibraGlassSurface(
                     shape = CircleShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                    tint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified,
                     strokeColor = PlayerGlassTokens.Stroke,
+                    role = VibraGlassRole.Content,
                 ).foundationClickable(
                     interactionSource = interactionSource,
                     indication = null,

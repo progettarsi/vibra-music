@@ -104,6 +104,7 @@ import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
@@ -1388,6 +1389,7 @@ private fun QueueActionRow(
             active = nowPlaying.shuffleEnabled,
             size = 54.dp,
             iconSize = 22.dp,
+            role = VibraGlassRole.Content,
             onClick = {
                 val enable = !nowPlaying.shuffleEnabled
                 haptics.toggle(on = enable)
@@ -1400,6 +1402,7 @@ private fun QueueActionRow(
             active = nowPlaying.repeatMode != REPEAT_MODE_OFF,
             size = 54.dp,
             iconSize = 22.dp,
+            role = VibraGlassRole.Content,
             onClick = {
                 haptics.tick()
                 connection.toggleRepeatMode()
