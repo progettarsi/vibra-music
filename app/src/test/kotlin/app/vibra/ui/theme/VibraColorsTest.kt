@@ -63,4 +63,73 @@ class VibraColorsTest {
         assertEquals(VibraDarkColors.nestedTapped, borderless.nestedTapped)
         assertEquals(VibraDarkColors.controlSurface, borderless.controlSurface)
     }
+
+    @Test
+    fun `content glass tokens match frosted slate values, alpha hierarchy, and VibraNoir aliases`() {
+        assertEquals(Color(0x8524262E), VibraDarkColors.contentGlassTint)
+        assertEquals(Color(0x9E2E313B), VibraDarkColors.contentGlassTapped)
+        assertEquals(Color(0xBD24262E), VibraDarkColors.contentGlassFallback)
+
+        assertEquals(VibraDarkColors.contentGlassTint, VibraNoir.ContentGlassTint)
+        assertEquals(VibraDarkColors.contentGlassTapped, VibraNoir.ContentGlassTapped)
+        assertEquals(VibraDarkColors.contentGlassFallback, VibraNoir.ContentGlassFallback)
+
+        // Progressive content glass alpha hierarchy: tint (~52%) < tapped (~62%) < fallback (~74%)
+        assertEquals(0.52f, VibraDarkColors.contentGlassTint.alpha, 0.01f)
+        assertEquals(0.62f, VibraDarkColors.contentGlassTapped.alpha, 0.01f)
+        assertEquals(0.74f, VibraDarkColors.contentGlassFallback.alpha, 0.01f)
+        assertTrue(VibraDarkColors.contentGlassTint.alpha < VibraDarkColors.contentGlassTapped.alpha)
+        assertTrue(VibraDarkColors.contentGlassTapped.alpha < VibraDarkColors.contentGlassFallback.alpha)
+
+        val oled = VibraDarkColors.pureBlack(true)
+        assertEquals(VibraDarkColors.contentGlassTint, oled.contentGlassTint)
+        assertEquals(VibraDarkColors.contentGlassTapped, oled.contentGlassTapped)
+        assertEquals(VibraDarkColors.contentGlassFallback, oled.contentGlassFallback)
+    }
+
+    @Test
+    fun `resolveContentGlassColor passes through unspecified or transparent and clamps HSL while preserving alpha`() {
+        val base = VibraDarkColors.contentGlassTint
+
+        assertEquals(base, resolveContentGlassColor(base, Color.Unspecified))
+        assertEquals(base, resolveContentGlassColor(base, Color.Transparent))
+        assertEquals(base, resolveContentGlassColor(base, Color(0x02FF00AA)))
+
+        // Near-black tint clamps L >= 0.16 when fully mixed (within 8-bit sRGB quantization +/- 0.004)
+        val nearBlack = Color(0xFF040101)
+        val fullNearBlack = resolveContentGlassColor(base, nearBlack, tintMix = 1f)
+        val nearBlackHsl = colorToHsl(fullNearBlack)
+        assertTrue("Expected clamped L >= 0.16, got ${nearBlackHsl[2]}", nearBlackHsl[2] >= 0.155f)
+        assertTrue("Expected clamped L <= 0.28, got ${nearBlackHsl[2]}", nearBlackHsl[2] <= 0.285f)
+        assertEquals(base.alpha, fullNearBlack.alpha, 0.005f)
+
+        // Bright neon tint clamps L <= 0.28 and S <= 0.62 when fully mixed (within 8-bit sRGB quantization)
+        val neonGreen = Color(0xFF00FF44)
+        val fullNeon = resolveContentGlassColor(base, neonGreen, tintMix = 1f)
+        val neonHsl = colorToHsl(fullNeon)
+        assertTrue("Expected clamped L >= 0.16, got ${neonHsl[2]}", neonHsl[2] >= 0.155f)
+        assertTrue("Expected clamped L <= 0.28, got ${neonHsl[2]}", neonHsl[2] <= 0.285f)
+        assertTrue("Expected clamped S <= 0.62, got ${neonHsl[1]}", neonHsl[1] <= 0.63f)
+        assertEquals(base.alpha, fullNeon.alpha, 0.005f)
+
+        // Default 30% mix harmonizes base toward tint and strictly preserves base alpha
+        val blended = resolveContentGlassColor(base, Color(0xFFE03060))
+        assertEquals(base.alpha, blended.alpha, 0.005f)
+        assertTrue("Expected red channel lift toward crimson screen tint", blended.red > base.red)
+    }
+
+    @Test
+    fun `resolveContentGlassStroke respects borderless mode and harmonizes when enabled`() {
+        val borderless = VibraDarkColors.surfaceStroke(false)
+        assertEquals(Color.Transparent, resolveContentGlassStroke(borderless.surfaceStroke, Color(0xFF4488FF)))
+        assertEquals(Color.Transparent, resolveContentGlassStroke(Color.Transparent, Color(0xFFFF3366)))
+
+        val enabledStroke = VibraDarkColors.surfaceStroke
+        assertEquals(enabledStroke, resolveContentGlassStroke(enabledStroke, Color.Unspecified))
+        assertEquals(enabledStroke, resolveContentGlassStroke(enabledStroke, Color.Transparent))
+
+        val harmonized = resolveContentGlassStroke(enabledStroke, Color(0xFF2060FF))
+        assertEquals(0.14f, harmonized.alpha, 0.005f)
+        assertTrue("Expected blue-tinted border to retain higher blue than red", harmonized.blue > harmonized.red)
+    }
 }

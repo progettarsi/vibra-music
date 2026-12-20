@@ -57,6 +57,7 @@ import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraRadio
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraTrackSubtitleRow
@@ -116,6 +117,7 @@ fun VibraTracklistGlassCard(
                 .vibraGlassSurface(
                     shape = cardShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
                 )
                 .padding(7.dp),
         content = content,

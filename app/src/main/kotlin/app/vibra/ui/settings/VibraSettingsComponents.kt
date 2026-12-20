@@ -130,12 +130,15 @@ import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraDisplay
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraSans
 import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
@@ -726,6 +729,9 @@ fun VibraSettingsCard(
     val scope = VibraSettingsCardScope().apply(content)
     if (scope.rows.isEmpty()) return
     val colors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
+    val cardBackground = resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+    val cardStroke = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
     val dividerIndent =
         if (hasLeadingIcons) {
             VibraSettingsTokens.DividerIndentWithIcon
@@ -738,9 +744,14 @@ fun VibraSettingsCard(
             modifier
                 .fillMaxWidth()
                 .clip(VibraSettingsTokens.CardShape)
-                .background(colors.surface, VibraSettingsTokens.CardShape)
-                .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
-                .padding(vertical = VibraSettingsTokens.CardPaddingVertical),
+                .background(cardBackground, VibraSettingsTokens.CardShape)
+                .then(
+                    if (cardStroke.alpha > 0f) {
+                        Modifier.border(1.dp, cardStroke, VibraSettingsTokens.CardShape)
+                    } else {
+                        Modifier
+                    },
+                ).padding(vertical = VibraSettingsTokens.CardPaddingVertical),
     ) {
         scope.rows.forEachIndexed { index, rowContent ->
             rowContent()
@@ -1330,8 +1341,19 @@ fun VibraSettingsInfoBanner(
     @DrawableRes iconRes: Int? = if (isError) VibraIcons.DangerTriangle else VibraIcons.InfoCircle,
 ) {
     val colors = VibraTheme.colors
-    val bg = if (isError) colors.dangerContainer else colors.surface
-    val stroke = if (isError) colors.danger.copy(alpha = 0.35f) else colors.surfaceStroke
+    val screenTint = LocalVibraContentSurfaceTint.current
+    val bg =
+        if (isError) {
+            colors.dangerContainer
+        } else {
+            resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+        }
+    val stroke =
+        if (isError) {
+            colors.danger.copy(alpha = 0.35f)
+        } else {
+            resolveContentGlassStroke(colors.surfaceStroke, screenTint)
+        }
     val tint = if (isError) colors.danger else colors.muted
 
     Row(
@@ -1340,8 +1362,13 @@ fun VibraSettingsInfoBanner(
                 .fillMaxWidth()
                 .clip(VibraSettingsTokens.CardShape)
                 .background(bg, VibraSettingsTokens.CardShape)
-                .border(1.dp, stroke, VibraSettingsTokens.CardShape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .then(
+                    if (stroke.alpha > 0f) {
+                        Modifier.border(1.dp, stroke, VibraSettingsTokens.CardShape)
+                    } else {
+                        Modifier
+                    },
+                ).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

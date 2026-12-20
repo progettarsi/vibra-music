@@ -70,6 +70,7 @@ fun VibraChip(
     blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
     enabled: Boolean = true,
     useTickHaptic: Boolean = false,
+    role: VibraGlassRole = VibraGlassRole.Content,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -84,22 +85,42 @@ fun VibraChip(
         animationSpec = VibraMotion.screen(),
         label = "chipText",
     )
-    val glassTint = if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
-    val surfaceStroke = VibraTheme.colors.surfaceStroke
+    val vibraColors = VibraTheme.colors
+    val screenTint = app.vibra.ui.theme.LocalVibraContentSurfaceTint.current
+    val surfaceStroke =
+        if (role == VibraGlassRole.Content) {
+            app.vibra.ui.theme.resolveContentGlassStroke(vibraColors.surfaceStroke, screenTint)
+        } else {
+            vibraColors.surfaceStroke
+        }
     val strokeAlpha = (1f - selectedProgress).coerceIn(0f, 1f)
     val baseSurfaceMod =
         if (useRealBlur) {
+            val blurTint =
+                if (role == VibraGlassRole.Content) {
+                    if (pressed && enabled) vibraColors.contentGlassTapped else Color.Unspecified
+                } else {
+                    if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+                }
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
                 blurRadius = blurRadius,
-                tint = glassTint,
+                tint = blurTint,
                 strokeColor = Color.Transparent,
                 enabled = useRealBlur && selectedProgress < 0.995f,
+                role = role,
             )
         } else {
+            val fallbackFill =
+                if (role == VibraGlassRole.Content) {
+                    val baseFill = if (pressed && enabled) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
+                    app.vibra.ui.theme.resolveContentGlassColor(baseFill, screenTint)
+                } else {
+                    if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+                }
             Modifier
                 .clip(CircleShape)
-                .background(glassTint, CircleShape)
+                .background(fallbackFill, CircleShape)
         }
     val surfaceMod =
         baseSurfaceMod

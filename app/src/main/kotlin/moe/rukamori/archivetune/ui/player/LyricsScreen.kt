@@ -319,6 +319,9 @@ fun LyricsScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topBarInset = statusTop + PlayerTopBarTotalHeight
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        app.vibra.ui.theme.LocalVibraContentSurfaceTint provides accent.color,
+    ) {
     Box(
         modifier =
             if (embedded) {
@@ -453,6 +456,7 @@ fun LyricsScreen(
                 onClose = { showLiveSyncOffset = false },
             )
         }
+    }
     }
 }
 

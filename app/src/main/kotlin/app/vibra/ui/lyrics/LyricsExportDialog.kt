@@ -89,6 +89,7 @@ import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraBottomSheet
 import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.VibraButton
@@ -148,8 +149,9 @@ internal fun LyricsSelectionBar(
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (sharePressed) colors.tappedSurface else colors.surface,
+                        tint = if (sharePressed) colors.contentGlassTapped else Color.Unspecified,
                         strokeColor = colors.surfaceStroke,
+                        role = VibraGlassRole.Content,
                     ).foundationClickable(
                         interactionSource = shareInteraction,
                         indication = null,
@@ -187,8 +189,9 @@ internal fun LyricsSelectionBar(
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (cancelPressed) colors.tappedSurface else colors.surface,
+                        tint = if (cancelPressed) colors.contentGlassTapped else Color.Unspecified,
                         strokeColor = colors.surfaceStroke,
+                        role = VibraGlassRole.Content,
                     ).foundationClickable(
                         interactionSource = cancelInteraction,
                         indication = null,

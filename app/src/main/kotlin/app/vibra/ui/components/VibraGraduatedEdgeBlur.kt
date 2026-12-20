@@ -321,7 +321,9 @@ fun Modifier.vibraSharedGraduatedEdgeSample(
                 if (selfWindowPos.value != pos) selfWindowPos.value = pos
             }
             .drawBehind {
-                val sourceGen = layer.generation
+                @Suppress("UNUSED_VARIABLE")
+                val sourceGenState = layer.generation
+                val sourceGen = layer.currentRawGeneration
                 @Suppress("UNUSED_VARIABLE")
                 val hostPosV = layer.hostPositionVersion
                 @Suppress("UNUSED_VARIABLE")

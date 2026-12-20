@@ -130,6 +130,7 @@ import app.vibra.ui.components.VibraCollapsibleHeaderState
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
@@ -151,6 +152,7 @@ import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -166,10 +168,6 @@ import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
 /** Backdrop base color propagated so Artist frosted glass surfaces blend into the portrait tint. */
 internal val LocalArtistBackdropColor = compositionLocalOf { VibraNoir.Back }
 
-private val ArtistGlassFill = VibraNoir.Surface
-private val ArtistGlassTappedFill = VibraNoir.TappedSurface
-private val ArtistGlassFallbackFill = VibraNoir.SurfaceFallback
-
 /**
  * Unified Noir glass card surface with live 20 dp Haze background blur (`HazePerformanceMode.Performance`)
  * sampling the portrait backdrop (Layer 0) and behind-content hero controls (Layer 0.5).
@@ -177,9 +175,10 @@ private val ArtistGlassFallbackFill = VibraNoir.SurfaceFallback
 fun Modifier.artistGlassSurface(
     shape: Shape,
     @Suppress("UNUSED_PARAMETER") blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
-    tint: Color = ArtistGlassFill,
-    fallbackTint: Color = ArtistGlassFallbackFill,
+    tint: Color = Color.Unspecified,
+    fallbackTint: Color = Color.Unspecified,
     enabled: Boolean = true,
+    role: VibraGlassRole = VibraGlassRole.Content,
 ): Modifier =
     this.vibraGlassSurface(
         shape = shape,
@@ -187,6 +186,7 @@ fun Modifier.artistGlassSurface(
         tint = tint,
         fallbackTint = fallbackTint,
         enabled = enabled,
+        role = role,
     )
 
 /** Compact, reference-faithful 19 sp Bold section header for the Artist screen. */
@@ -309,12 +309,13 @@ fun VibraArtistDetailScaffold(
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val openingPreview = LocalPageFlight.current?.openingMediaPreview()
     val effectiveHeroUrl = appleArt?.heroUrl ?: fallbackThumbnailUrl ?: openingPreview?.thumbnailUrl
-    val tintedBackColor =
-        rememberMediaDetailBackdropColor(
+    val backdropPalette =
+        rememberMediaDetailPalette(
             artworkUrl = effectiveHeroUrl,
             fallback = VibraTheme.colors.back,
             tintStrength = 0.44f,
         )
+    val tintedBackColor = backdropPalette.baseColor
     val compactHeight = 70.dp
 
     val scrollFeedHaze = app.vibra.ui.components.rememberScreenHazeSource()
@@ -410,7 +411,10 @@ fun VibraArtistDetailScaffold(
 
                 // Layer 0.5: Hero caption & Play/Shuffle/Follow action row sampling shared backdropBlur
                 if (showBehindHero) {
-                    CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                    CompositionLocalProvider(
+                        LocalVibraSharedBlur provides backdropBlur,
+                        LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+                    ) {
                     Box(
                         modifier =
                             Modifier
@@ -473,7 +477,10 @@ fun VibraArtistDetailScaffold(
                     }
                 }
 
-                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                CompositionLocalProvider(
+                    LocalVibraSharedBlur provides backdropBlur,
+                    LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+                ) {
                 Box(
                     modifier =
                         Modifier
@@ -942,13 +949,23 @@ private fun ArtistBehindHeroContent(
                                 Modifier
                                     .width(92.dp)
                                     .height(actionButtonHeight)
-                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp, enabled = behindHeroBlurEnabled),
+                                    .artistGlassSurface(
+                                        shape = CircleShape,
+                                        blurRadius = 20.dp,
+                                        enabled = behindHeroBlurEnabled,
+                                        role = VibraGlassRole.Content,
+                                    ),
                         )
                         Box(
                             modifier =
                                 Modifier
                                     .size(actionButtonHeight)
-                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp, enabled = behindHeroBlurEnabled),
+                                    .artistGlassSurface(
+                                        shape = CircleShape,
+                                        blurRadius = 20.dp,
+                                        enabled = behindHeroBlurEnabled,
+                                        role = VibraGlassRole.Content,
+                                    ),
                         )
                         Spacer(Modifier.weight(1f))
                         Box(
@@ -956,7 +973,12 @@ private fun ArtistBehindHeroContent(
                                 Modifier
                                     .width(102.dp)
                                     .height(actionButtonHeight)
-                                    .artistGlassSurface(shape = CircleShape, blurRadius = 20.dp, enabled = behindHeroBlurEnabled),
+                                    .artistGlassSurface(
+                                        shape = CircleShape,
+                                        blurRadius = 20.dp,
+                                        enabled = behindHeroBlurEnabled,
+                                        role = VibraGlassRole.Content,
+                                    ),
                         )
                     }
                 } else if (onPlay != null || onShuffle != null || (canFollow && onToggleFollow != null)) {
@@ -973,6 +995,7 @@ private fun ArtistBehindHeroContent(
                                 iconSize = 16.dp,
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = onPlay,
                             )
                         }
@@ -984,6 +1007,7 @@ private fun ArtistBehindHeroContent(
                                 iconSize = 17.dp,
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = onShuffle,
                             )
                         }
@@ -999,6 +1023,7 @@ private fun ArtistBehindHeroContent(
                                 iconSize = 16.dp,
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = onToggleFollow,
                                 modifier = Modifier.animateContentSize(Liquid.spatial()),
                             )
@@ -1543,7 +1568,8 @@ fun ArtistUpcomingReleaseCard(
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val cardShape = radii.glassCardShape
     val coverShape = remember(cardShape) { app.vibra.ui.theme.insetRoundedShape(cardShape, 8.dp) }
-    val fill = if (pressed && onClick != null) ArtistGlassTappedFill else ArtistGlassFill
+    val colors = VibraTheme.colors
+    val fill = if (pressed && onClick != null) colors.contentGlassTapped else colors.contentGlassTint
 
     val today = remember { LocalDate.now() }
     val daysRemaining = remember(release.releaseDate, today) { release.daysUntil(today) }
@@ -1790,7 +1816,8 @@ fun ArtistLatestReleaseCard(
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val cardShape = radii.glassCardShape
     val coverShape = remember(cardShape) { app.vibra.ui.theme.insetRoundedShape(cardShape, 8.dp) }
-    val fill = if (pressed) ArtistGlassTappedFill else ArtistGlassFill
+    val colors = VibraTheme.colors
+    val fill = if (pressed) colors.contentGlassTapped else colors.contentGlassTint
     val metaLine =
         remember(release.year, release.subtitleSuffix) {
             listOfNotNull(
@@ -1893,6 +1920,8 @@ fun ArtistPopularGlassCard(
     val thumbShape = radii.glassThumbShape
     val haptics = rememberVibraHaptics()
 
+    val tappedFill = VibraTheme.colors.contentGlassTapped
+
     Column(
         modifier =
             modifier
@@ -1906,7 +1935,7 @@ fun ArtistPopularGlassCard(
             val innerBg by animateColorAsState(
                 targetValue =
                     when {
-                        pressed -> ArtistGlassTappedFill
+                        pressed -> tappedFill
                         track.isActive -> Color.White.copy(alpha = 0.08f)
                         else -> Color.Transparent
                     },

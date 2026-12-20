@@ -153,7 +153,11 @@ fun VibraGridLinkCard(
                         haptics.press()
                         onClick()
                     },
-                ).vibraGlassSurface(shape = shape, blurRadius = VibraBlurTokens.SurfaceBlur),
+                ).vibraGlassSurface(
+                    shape = shape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
+                ),
         contentAlignment = Alignment.Center,
     ) {
         // Two heavily diffused circular cover blooms matching Figma's blur-50 opacity-70 artwork layer
