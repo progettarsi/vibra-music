@@ -72,8 +72,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = if (vibraBeta) 47 else 30
-        versionName = if (vibraBeta) "2.0.0-alpha8" else "2.0.2"
+        versionCode = 30
+        versionName = if (vibraBeta) "2.0.2-beta" else "2.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -222,9 +222,7 @@ android {
         }
         debug {
             buildConfigField("boolean", "GATEKEEPER_ENABLED", "false")
-            // Vibra (custom-algo branch only): its own app, because this branch moves the database
-            // to version 41 and installing a main build over it would wipe the library.
-            applicationIdSuffix = ".algo"
+            applicationIdSuffix = ".debug"
             isDebuggable = true
         }
         create("benchmark") {
