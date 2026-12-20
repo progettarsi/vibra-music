@@ -115,6 +115,7 @@ import app.vibra.ui.motion.vibraRevealOnEnter
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.VibraRoutes
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraLayoutMetrics
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
@@ -154,6 +155,7 @@ private const val MobileHeroReserveKey = "mobile_hero_reserve"
 private const val MobileSeenAfterMillis = 800L
 private const val MobileSeenItemsPerSection = 5
 private val MobileTracklistHorizontalPadding = 12.dp
+private val HomeNeutralPlayingGlowFallback = Color(0xFFD6D8DE)
 
 /**
  * Root Homepage entry point:
@@ -502,15 +504,15 @@ fun VibraHomeScreen(
                         }
 
                         // ── Layer 2: Flat LazyColumn feed (isolated recomposition scope) ──
-                        CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
-                            val heroSpacerModifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .vibraCollapsibleHeaderSpacer(
-                                        state = headerState,
-                                        compactHeight = compactHeight,
-                                        morphDistance = morphDistance,
-                                    )
+                        val heroSpacerModifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraCollapsibleHeaderSpacer(
+                                    state = headerState,
+                                    compactHeight = compactHeight,
+                                    morphDistance = morphDistance,
+                                )
+                        ProvideHomeContentSurfaceTint(backdropBlur = backdropBlur) {
                             VibraMobileFeedColumn(
                                 state = state,
                                 homeUi = homeUi,
@@ -555,6 +557,28 @@ fun VibraHomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ProvideHomeContentSurfaceTint(
+    backdropBlur: VibraSharedBlurLayer,
+    content: @Composable () -> Unit,
+) {
+    val playingGlow = rememberHomePlayingGlowColor()
+    val chroma =
+        maxOf(playingGlow.red, playingGlow.green, playingGlow.blue) -
+            minOf(playingGlow.red, playingGlow.green, playingGlow.blue)
+    val contentTint =
+        if (playingGlow.alpha > 0.01f && playingGlow != HomeNeutralPlayingGlowFallback && chroma > 0.04f) {
+            playingGlow
+        } else {
+            Color.Unspecified
+        }
+    CompositionLocalProvider(
+        LocalVibraSharedBlur provides backdropBlur,
+        LocalVibraContentSurfaceTint provides contentTint,
+        content = content,
+    )
 }
 
 @Composable

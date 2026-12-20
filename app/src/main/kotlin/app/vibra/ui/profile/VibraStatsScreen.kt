@@ -50,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -127,6 +128,7 @@ import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalStatsFlight
 import app.vibra.ui.shell.StatsCardBounds
 import app.vibra.ui.shell.StatsOpeningSeed
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraDisplay
@@ -399,7 +401,9 @@ fun VibraStatsScreen(navController: NavController) {
                 )
 
                 // Layer 1: Single virtualized LazyColumn (LocalVibraSharedBlur = null inside source!)
-                CompositionLocalProvider(LocalVibraSharedBlur provides null) {
+                // Scoped helper reads accentColorState.value only inside Layer 1 so accent animations
+                // never recompose VibraStatsScreen, StatsAmbientGlow, or VibraFloatingTopBar.
+                StatsContentTintScope(accentColorState = accentColorState) {
                     LazyColumn(
                         state = listState,
                         contentPadding =
@@ -744,11 +748,7 @@ private fun StatsPeriodSegmentedControl(
             modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .vibraGlassCard(
-                    shape = CircleShape,
-                    fill = colors.surface,
-                    stroke = colors.surfaceStroke,
-                )
+                .vibraGlassCard(shape = CircleShape)
                 .padding(4.dp)
                 .drawBehind {
                     val count = entries.size.coerceAtLeast(1)
@@ -900,11 +900,7 @@ private fun StatsHeroAndKpiSection(
                     .graphicsLayer {
                         alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                     }
-                    .vibraGlassCard(
-                        shape = cardShape,
-                        fill = colors.surface,
-                        stroke = colors.surfaceStroke,
-                    )
+                    .vibraGlassCard(shape = cardShape)
                     .then(
                         if (snapshot.topArtistId != null) {
                             Modifier.clickable(role = Role.Button) { onOpenArtist(snapshot.topArtistId) }
@@ -1041,11 +1037,7 @@ private fun StatsHeroAndKpiSection(
                         .graphicsLayer {
                             alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                         }
-                        .vibraGlassCard(
-                            shape = cardShape,
-                            fill = colors.surface,
-                            stroke = colors.surfaceStroke,
-                        ),
+                        .vibraGlassCard(shape = cardShape),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 VibraAutoDjBlurCrossfade(
@@ -1567,6 +1559,18 @@ private fun StatsLowerSkeleton(modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+@Composable
+private fun StatsContentTintScope(
+    accentColorState: State<Color>,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalVibraSharedBlur provides null,
+        LocalVibraContentSurfaceTint provides accentColorState.value,
+        content = content,
+    )
 }
 
 private val StatsNoFontPadding = PlatformTextStyle(includeFontPadding = false)

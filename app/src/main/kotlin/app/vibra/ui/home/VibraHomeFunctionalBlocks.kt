@@ -58,6 +58,7 @@ import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraGlassIconButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -142,7 +143,7 @@ private fun CompactMediaPill(
             MediaCardKind.Podcast -> stringResource(R.string.vibra_search_kind_podcast)
         }
     val subText = card.subtitle?.takeIf { it.isNotBlank() } ?: fallbackSubtitle
-    val fill = if (pressed) colors.tappedSurface else colors.surface
+    val fill = if (pressed) colors.contentGlassTapped else Color.Unspecified
 
     Row(
         modifier =
@@ -155,6 +156,7 @@ private fun CompactMediaPill(
                     shape = pillShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
                     tint = fill,
+                    role = VibraGlassRole.Content,
                 ).combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -380,6 +382,7 @@ fun HomeSpotlightCard(
                     size = 44.dp,
                     iconSize = 17.dp,
                     tint = colors.accent,
+                    role = VibraGlassRole.Content,
                 )
             }
         }
@@ -848,7 +851,11 @@ fun HomeContentModeToggle(
             modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                .vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
+                )
                 .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,

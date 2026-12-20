@@ -117,6 +117,7 @@ import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraChip
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
@@ -1263,6 +1264,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                             icon = VibraIcons.Settings,
                             height = 46.dp,
                             useRealBlur = false,
+                            role = VibraGlassRole.Content,
                             onClick = { navController.navigate("settings") },
                         )
                     }

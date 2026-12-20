@@ -1531,11 +1531,7 @@ private fun QuickStatisticsBento(
                         boundsHolder[0] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                         publishIfReady()
                     }
-                    .vibraGlassCard(
-                        shape = cardShape,
-                        fill = colors.surface,
-                        stroke = colors.surfaceStroke,
-                    )
+                    .vibraGlassCard(shape = cardShape)
                     .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
             contentAlignment = Alignment.CenterStart,
         ) {

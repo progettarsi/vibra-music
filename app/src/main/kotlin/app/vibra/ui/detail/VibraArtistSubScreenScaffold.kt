@@ -103,6 +103,7 @@ import app.vibra.ui.components.VibraCollapsibleGlassPillButton
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
@@ -111,6 +112,7 @@ import app.vibra.ui.components.rememberSkeletonAlphaState
 import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraCollapsibleHeaderSpacer
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -166,12 +168,13 @@ fun VibraArtistListSubScreenScaffold(
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val cleanUrls = remember(artworkUrls) { artworkUrls.filterNotNull().filter { it.isNotBlank() }.distinct() }
     val primaryArtUrl = cleanUrls.firstOrNull()
-    val tintedBackColor =
-        rememberMediaDetailBackdropColor(
+    val backdropPalette =
+        rememberMediaDetailPalette(
             artworkUrl = primaryArtUrl,
             fallback = VibraTheme.colors.back,
             tintStrength = if (useScatteredBackdrop) 0.28f else 0.40f,
         )
+    val tintedBackColor = backdropPalette.baseColor
 
     val hasHeroActionRow = onPlay != null || onShuffle != null || trailingHeroAction != null
     val heroHeight = if (hasHeroActionRow) 196.dp else 140.dp
@@ -241,7 +244,10 @@ fun VibraArtistListSubScreenScaffold(
 
             // Layer 0.5: Subtitle + Hero action row sampling shared backdropBlur
             if (showBehindHero) {
-                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                CompositionLocalProvider(
+                    LocalVibraSharedBlur provides backdropBlur,
+                    LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+                ) {
                 Box(
                     modifier =
                         Modifier
@@ -264,7 +270,10 @@ fun VibraArtistListSubScreenScaffold(
             }
 
             // Layer 1 (zIndex = 1f): Container-free scrolling tracklist
-            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+            CompositionLocalProvider(
+                LocalVibraSharedBlur provides backdropBlur,
+                LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+            ) {
             Box(
                 modifier =
                     Modifier
@@ -359,12 +368,13 @@ fun VibraArtistGridSubScreenScaffold(
     val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val cleanUrls = remember(artworkUrls) { artworkUrls.filterNotNull().filter { it.isNotBlank() }.distinct() }
     val primaryArtUrl = cleanUrls.firstOrNull()
-    val tintedBackColor =
-        rememberMediaDetailBackdropColor(
+    val backdropPalette =
+        rememberMediaDetailPalette(
             artworkUrl = primaryArtUrl,
             fallback = VibraTheme.colors.back,
             tintStrength = 0.36f,
         )
+    val tintedBackColor = backdropPalette.baseColor
 
     val heroHeight = 140.dp
     val compactHeight = 70.dp
@@ -443,7 +453,10 @@ fun VibraArtistGridSubScreenScaffold(
                 }
             }
 
-            CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+            CompositionLocalProvider(
+                LocalVibraSharedBlur provides backdropBlur,
+                LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+            ) {
             Box(
                 modifier =
                     Modifier
@@ -1002,6 +1015,7 @@ private fun SubScreenBehindHeroContent(
                         iconSize = 16.dp,
                         useRealBlur = behindHeroBlurEnabled,
                         interactive = heroInteractive,
+                        role = VibraGlassRole.Content,
                         onClick = onPlay,
                         modifier = Modifier.onSizeChanged { onPlayWidthMeasured(it.width) },
                     )

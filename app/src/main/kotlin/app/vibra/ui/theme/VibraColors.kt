@@ -11,8 +11,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.abs
 
 /**
  * Runtime Noir Moderno design tokens provided via [LocalVibraColors] / [VibraTheme.colors].
@@ -48,6 +51,9 @@ data class VibraColors(
     val chargeLow: Color,
     val chargeMid: Color,
     val chargeHigh: Color,
+    val contentGlassTint: Color = Color(0x8524262E),
+    val contentGlassFallback: Color = Color(0xBD24262E),
+    val contentGlassTapped: Color = Color(0x9E2E313B),
 ) {
     /** Unified 60% Noir glass surface over blurred search backdrop. */
     val searchGlassFill: Color get() = surface
@@ -109,10 +115,143 @@ val VibraDarkColors =
         chargeLow = Color(0x55FFFFFF),
         chargeMid = Color(0xFF6B8AFF),
         chargeHigh = Color(0xFFFFB74D),
+        contentGlassTint = Color(0x8524262E), // 52% frosted slate content glass
+        contentGlassFallback = Color(0xBD24262E), // 74% fallback (LITE / API < 31 / no backdropBlur)
+        contentGlassTapped = Color(0x9E2E313B), // 62% pressed state for content glass
     )
 
 /** CompositionLocal supplying the active [VibraColors] token set. */
 val LocalVibraColors = staticCompositionLocalOf { VibraDarkColors }
+
+/**
+ * Dynamic per-screen ambient tint harmonized into content-page frosted glass surfaces
+ * ([VibraColors.contentGlassTint], [VibraColors.contentGlassFallback], and optional borders).
+ * Defaults to [Color.Unspecified] (neutral frosted slate).
+ */
+val LocalVibraContentSurfaceTint = compositionLocalOf { Color.Unspecified }
+
+/** Pure Kotlin sRGB -> HSL conversion returning `[hue (0..360), saturation (0..1), lightness (0..1)]`. */
+internal fun colorToHsl(color: Color): FloatArray {
+    val r = color.red.coerceIn(0f, 1f)
+    val g = color.green.coerceIn(0f, 1f)
+    val b = color.blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val l = (max + min) * 0.5f
+    val s =
+        if (d <= 1e-6f) {
+            0f
+        } else {
+            (d / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-6f)).coerceIn(0f, 1f)
+        }
+    val rawH =
+        when {
+            d <= 1e-6f -> 0f
+            max == r -> 60f * (((g - b) / d) % 6f)
+            max == g -> 60f * (((b - r) / d) + 2f)
+            else -> 60f * (((r - g) / d) + 4f)
+        }
+    val h = if (rawH < 0f) rawH + 360f else rawH
+    return floatArrayOf(h, s, l)
+}
+
+private fun hslToColor(
+    h: Float,
+    s: Float,
+    l: Float,
+    alpha: Float = 1f,
+): Color {
+    val clampedS = s.coerceIn(0f, 1f)
+    val clampedL = l.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * clampedL - 1f)) * clampedS
+    val hPrime = ((h % 360f + 360f) % 360f) / 60f
+    val x = c * (1f - abs(hPrime % 2f - 1f))
+    val m = clampedL - c * 0.5f
+    val r1: Float
+    val g1: Float
+    val b1: Float
+    when {
+        hPrime < 1f -> {
+            r1 = c
+            g1 = x
+            b1 = 0f
+        }
+        hPrime < 2f -> {
+            r1 = x
+            g1 = c
+            b1 = 0f
+        }
+        hPrime < 3f -> {
+            r1 = 0f
+            g1 = c
+            b1 = x
+        }
+        hPrime < 4f -> {
+            r1 = 0f
+            g1 = x
+            b1 = c
+        }
+        hPrime < 5f -> {
+            r1 = x
+            g1 = 0f
+            b1 = c
+        }
+        else -> {
+            r1 = c
+            g1 = 0f
+            b1 = x
+        }
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = alpha.coerceIn(0f, 1f),
+    )
+}
+
+/**
+ * Harmonizes a content-page frosted glass fill [base] toward [screenTint] while clamping the tint
+ * into a dark-UI-safe HSL band (`L in [0.16, 0.28]`, `S in [0.0, 0.62]`) and preserving [base]'s alpha.
+ */
+fun resolveContentGlassColor(
+    base: Color,
+    screenTint: Color,
+    tintMix: Float = 0.30f,
+): Color {
+    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) return base
+    val hsl = colorToHsl(screenTint)
+    val normalized =
+        hslToColor(
+            h = hsl[0],
+            s = hsl[1].coerceIn(0f, 0.62f),
+            l = hsl[2].coerceIn(0.16f, 0.28f),
+            alpha = 1f,
+        )
+    return lerp(base.copy(alpha = 1f), normalized, tintMix.coerceIn(0f, 1f)).copy(alpha = base.alpha)
+}
+
+/**
+ * Harmonizes an optional content-page glass perimeter stroke toward [screenTint] as a flat uniform
+ * color. Strictly returns [Color.Transparent] whenever [baseStroke] is disabled (`alpha <= 0f`).
+ */
+fun resolveContentGlassStroke(
+    baseStroke: Color,
+    screenTint: Color,
+): Color {
+    if (baseStroke.alpha <= 0f) return Color.Transparent
+    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) return baseStroke
+    val hsl = colorToHsl(screenTint)
+    val normalizedTint =
+        hslToColor(
+            h = hsl[0],
+            s = hsl[1].coerceIn(0f, 0.55f),
+            l = hsl[2].coerceIn(0.35f, 0.65f),
+            alpha = 1f,
+        )
+    return lerp(Color.White, normalizedTint, 0.25f).copy(alpha = 0.14f)
+}
 
 /** Idiomatic Compose accessor for Vibra design tokens. */
 object VibraTheme {
@@ -142,6 +281,9 @@ object VibraNoir {
     val SurfaceFallback = VibraDarkColors.surfaceFallback
     val TappedSurface = VibraDarkColors.tappedSurface
     val CardSurface = VibraDarkColors.cardSurface
+    val ContentGlassTint = VibraDarkColors.contentGlassTint
+    val ContentGlassFallback = VibraDarkColors.contentGlassFallback
+    val ContentGlassTapped = VibraDarkColors.contentGlassTapped
     val NestedSurface = VibraDarkColors.nestedSurface
     val NestedTapped = VibraDarkColors.nestedTapped
     val ControlSurface = VibraDarkColors.controlSurface

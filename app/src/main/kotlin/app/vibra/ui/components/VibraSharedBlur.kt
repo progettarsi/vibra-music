@@ -8,6 +8,8 @@ package app.vibra.ui.components
 import android.graphics.Bitmap
 import android.graphics.BlendMode as AndroidBlendMode
 import android.graphics.Canvas as AndroidCanvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint as AndroidPaint
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RenderNode
@@ -75,8 +77,26 @@ import kotlin.math.roundToInt
  * All [RenderNode] and API 31 [AndroidRenderEffect] references are isolated in `@RequiresApi`
  * helpers and stored in [Any] fields so ART on API 26–28 never resolves missing classes.
  */
+/** Controls whether native shared blur applies a vibrancy color-filter boost for content glass. */
+enum class VibraBlurVibrancy { Standard, Content }
+
 object VibraNativeBlurCache {
     private val effects = ConcurrentHashMap<Int, Any>()
+
+    private val VibrantContentColorFilter: ColorMatrixColorFilter by lazy {
+        val sat = ColorMatrix().apply { setSaturation(1.42f) }
+        val gainLift =
+            ColorMatrix(
+                floatArrayOf(
+                    1.12f, 0f, 0f, 0f, 8f,
+                    0f, 1.12f, 0f, 0f, 8f,
+                    0f, 0f, 1.12f, 0f, 8f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            )
+        sat.postConcat(gainLift)
+        ColorMatrixColorFilter(sat)
+    }
 
     fun quantizePx(radiusPx: Float): Float {
         val quant =
@@ -90,12 +110,20 @@ object VibraNativeBlurCache {
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    fun get(radiusPx: Float): AndroidRenderEffect? {
+    fun get(
+        radiusPx: Float,
+        vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
+    ): AndroidRenderEffect? {
         if (radiusPx <= 0.5f) return null
         val q = quantizePx(radiusPx)
-        val key = (q * 10f).roundToInt()
+        val key = ((q * 10f).roundToInt() shl 1) or vibrancy.ordinal
         return effects.getOrPut(key) {
-            AndroidRenderEffect.createBlurEffect(q, q, AndroidShader.TileMode.CLAMP)
+            val blurEffect = AndroidRenderEffect.createBlurEffect(q, q, AndroidShader.TileMode.CLAMP)
+            when (vibrancy) {
+                VibraBlurVibrancy.Standard -> blurEffect
+                VibraBlurVibrancy.Content ->
+                    AndroidRenderEffect.createColorFilterEffect(VibrantContentColorFilter, blurEffect)
+            }
         } as AndroidRenderEffect
     }
 
@@ -239,6 +267,13 @@ private class DownscaledSourceSlot(
     var bgArgb: Int = 0
 }
 
+private data class BlurSlotKey(
+    val smallRadiusQ: Int,
+    val downscale: Int,
+    val bgArgb: Int,
+    val vibrancy: VibraBlurVibrancy,
+)
+
 private class SharedBlurSlot(
     val innerBlurNode: Any,
     val cachedTextureNode: Any,
@@ -249,6 +284,7 @@ private class SharedBlurSlot(
     var regionTopPx: Int = 0
     var bgArgb: Int = 0
     var quantizedSmallRadius: Float = -1f
+    var vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard
 }
 
 /**
@@ -306,7 +342,7 @@ class VibraSharedBlurLayer(
     internal val hostPositionVersion: Int get() = hostPosVersionState.intValue
 
     private val downscaledSources = HashMap<Long, DownscaledSourceSlot>(2)
-    private val slots = HashMap<Long, SharedBlurSlot>(4)
+    private val slots = HashMap<BlurSlotKey, SharedBlurSlot>(4)
 
     /** Limits display-list capture and FBO baking during fast scrolling, then schedules a trailing capture. */
     internal fun shouldCaptureNow(): Boolean {
@@ -445,6 +481,7 @@ class VibraSharedBlurLayer(
     internal fun getOrBakeBlurredTexture(
         radiusPx: Float,
         backgroundColor: Color,
+        vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
     ): BakedBlurTexture? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         val src = sourceNode ?: return null
@@ -460,7 +497,13 @@ class VibraSharedBlurLayer(
         val smallH = ((rawSmallH + 31) and 31.inv()).coerceAtLeast(32)
         val smallRadius = VibraNativeBlurCache.quantizePx((radiusPx / k).coerceAtLeast(1f))
         val bgArgb = backgroundColor.toArgb()
-        val key = (smallRadius.roundToInt().toLong() shl 36) or ((k.toLong() and 0xFL) shl 32) or (bgArgb.toLong() and 0xFFFFFFFFL)
+        val key =
+            BlurSlotKey(
+                smallRadiusQ = (smallRadius * 10f).roundToInt(),
+                downscale = k,
+                bgArgb = bgArgb,
+                vibrancy = vibrancy,
+            )
 
         var slot = slots[key]
         if (slot == null) {
@@ -480,6 +523,7 @@ class VibraSharedBlurLayer(
             slot.regionTopPx != regionTopPx ||
             slot.bgArgb != bgArgb ||
             slot.quantizedSmallRadius != smallRadius ||
+            slot.vibrancy != vibrancy ||
             !renderNodeHasDisplayList(slot.cachedTextureNode)
         ) {
             val dsKey = ((k.toLong() and 0xFL) shl 32) or (bgArgb.toLong() and 0xFFFFFFFFL)
@@ -503,6 +547,7 @@ class VibraSharedBlurLayer(
                     smallW = smallW,
                     smallH = smallH,
                     smallRadius = smallRadius,
+                    vibrancy = vibrancy,
                 )
             } else {
                 bakeSharedBlurSlotDirect(
@@ -514,6 +559,7 @@ class VibraSharedBlurLayer(
                     regionTopPx = regionTopPx,
                     bgArgb = bgArgb,
                     smallRadius = smallRadius,
+                    vibrancy = vibrancy,
                 )
             }
             slot.builtGeneration = currentGen
@@ -522,6 +568,7 @@ class VibraSharedBlurLayer(
             slot.regionTopPx = regionTopPx
             slot.bgArgb = bgArgb
             slot.quantizedSmallRadius = smallRadius
+            slot.vibrancy = vibrancy
         }
         return BakedBlurTexture(slot.cachedTextureNode, k, regionTopPx)
     }
@@ -706,6 +753,7 @@ fun Modifier.vibraSharedBlurSample(
     backgroundColor: Color,
     fallbackTint: Color = tint,
     grainAlpha: Float = 0f,
+    vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
 ): Modifier =
     composed {
         val coordsHolder = remember { CoordinatesHolder() }
@@ -735,7 +783,7 @@ fun Modifier.vibraSharedBlurSample(
                     drawRect(fallbackTint)
                     return@drawBehind
                 }
-                val baked = layer.getOrBakeBlurredTexture(blurRadius.toPx(), backgroundColor)
+                val baked = layer.getOrBakeBlurredTexture(blurRadius.toPx(), backgroundColor, vibrancy)
                 if (baked == null) {
                     drawRect(fallbackTint)
                     return@drawBehind
@@ -1110,11 +1158,12 @@ private fun bakeSharedBlurSlot(
     smallW: Int,
     smallH: Int,
     smallRadius: Float,
+    vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
 ) {
     val inner = slot.innerBlurNode as RenderNode
     inner.setPosition(0, 0, smallW, smallH)
     inner.setClipToBounds(true)
-    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius))
+    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius, vibrancy))
 
     val innerCanvas = inner.beginRecording()
     try {
@@ -1150,11 +1199,12 @@ private fun bakeSharedBlurSlotDirect(
     regionTopPx: Int,
     bgArgb: Int,
     smallRadius: Float,
+    vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
 ) {
     val inner = slot.innerBlurNode as RenderNode
     inner.setPosition(0, 0, smallW, smallH)
     inner.setClipToBounds(true)
-    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius))
+    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius, vibrancy))
 
     val innerCanvas = inner.beginRecording()
     try {

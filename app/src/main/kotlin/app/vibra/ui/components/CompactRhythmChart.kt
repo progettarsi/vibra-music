@@ -107,11 +107,8 @@ fun CompactRhythmChart(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassCard(
-                    shape = cardShape,
-                    fill = colors.surface,
-                    stroke = colors.surfaceStroke,
-                ).padding(horizontal = 16.dp, vertical = 14.dp),
+                .vibraGlassCard(shape = cardShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(

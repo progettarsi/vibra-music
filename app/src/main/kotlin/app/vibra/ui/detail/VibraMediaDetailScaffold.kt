@@ -112,6 +112,7 @@ import app.vibra.ui.components.VibraCollapsibleHeaderState
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
@@ -125,6 +126,7 @@ import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.motion.VibraHeroZoom
 import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -363,7 +365,10 @@ fun VibraMediaDetailScaffold(
 
                 // Layer 0.5: Hero subtitle & Play/Shuffle/Edit-Save row sampling shared backdropBlur
                 if (showBehindHero) {
-                    CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                    CompositionLocalProvider(
+                        LocalVibraSharedBlur provides backdropBlur,
+                        LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+                    ) {
                     Box(
                         modifier =
                             Modifier
@@ -443,7 +448,10 @@ fun VibraMediaDetailScaffold(
                     }
                 }
 
-                CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                CompositionLocalProvider(
+                    LocalVibraSharedBlur provides backdropBlur,
+                    LocalVibraContentSurfaceTint provides backdropPalette.primaryGlow,
+                ) {
                 Box(
                     modifier =
                         Modifier
@@ -676,6 +684,7 @@ private fun MediaDetailBehindHeroContent(
                                 iconSize = 18.dp,
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = onPlay,
                             )
                         }
@@ -687,6 +696,7 @@ private fun MediaDetailBehindHeroContent(
                                 iconSize = 19.dp,
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = onShuffle,
                             )
                         }
@@ -700,6 +710,7 @@ private fun MediaDetailBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 enabled = action.enabled,
                                 interactive = heroInteractive,
+                                role = VibraGlassRole.Content,
                                 onClick = action.onClick,
                             )
                         }

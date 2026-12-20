@@ -404,16 +404,35 @@ fun VibraGlassPillButton(
     useRealBlur: Boolean = true,
     shadowElevation: VibraElevation = VibraElevation.None,
     contentColor: Color = app.vibra.ui.theme.VibraNoir.Accent,
+    role: VibraGlassRole = VibraGlassRole.Chrome,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
-        if (useRealBlur) {
-            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+        if (role == VibraGlassRole.Content) {
+            val vibraColors = app.vibra.ui.theme.VibraTheme.colors
+            if (useRealBlur) {
+                val contentTint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = contentTint,
+                    role = VibraGlassRole.Content,
+                )
+            } else {
+                val screenTint = app.vibra.ui.theme.LocalVibraContentSurfaceTint.current
+                val baseFill = if (pressed) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
+                val resolvedFill = app.vibra.ui.theme.resolveContentGlassColor(baseFill, screenTint)
+                Modifier.vibraGlassCard(shape = CircleShape, fill = resolvedFill, enableSharedBlur = false)
+            }
         } else {
-            Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+            val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
+            if (useRealBlur) {
+                Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+            } else {
+                Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+            }
         }
 
     androidx.compose.foundation.layout.Row(
@@ -590,16 +609,35 @@ fun VibraGlassIconButton(
     interactive: Boolean = true,
     useRealBlur: Boolean = true,
     tint: Color = app.vibra.ui.theme.VibraNoir.Accent,
+    role: VibraGlassRole = VibraGlassRole.Chrome,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
     val surfaceMod =
-        if (useRealBlur) {
-            Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+        if (role == VibraGlassRole.Content) {
+            val vibraColors = app.vibra.ui.theme.VibraTheme.colors
+            if (useRealBlur) {
+                val contentTint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = contentTint,
+                    role = VibraGlassRole.Content,
+                )
+            } else {
+                val screenTint = app.vibra.ui.theme.LocalVibraContentSurfaceTint.current
+                val baseFill = if (pressed) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
+                val resolvedFill = app.vibra.ui.theme.resolveContentGlassColor(baseFill, screenTint)
+                Modifier.vibraGlassCard(shape = CircleShape, fill = resolvedFill, enableSharedBlur = false)
+            }
         } else {
-            Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+            val fill = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface
+            if (useRealBlur) {
+                Modifier.vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur, tint = fill)
+            } else {
+                Modifier.vibraGlassCard(shape = CircleShape, fill = fill)
+            }
         }
 
     Box(
