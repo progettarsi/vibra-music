@@ -303,12 +303,14 @@ function selectedArtworkVideoFormat(info, request) {
 }
 
 // Never fails the audio resolution: without a usable video the player keeps the cover.
-async function resolveArtworkVideo(youtube, request, info, supportsGvsPoToken) {
+async function resolveArtworkVideo(youtube, request, info, supportsGvsPoToken, pinnedPlayer) {
   if (!request.artworkVideo) return null;
   try {
     const format = selectedArtworkVideoFormat(info, request);
     if (!format) return null;
-    const player = formatNeedsPlayer(format) ? await getPlayer(youtube) : undefined;
+    const player = formatNeedsPlayer(format)
+      ? (pinnedPlayer?.data ? pinnedPlayer : await getPlayer(youtube, pinnedPlayer))
+      : undefined;
     const url = applyGvsPoToken(new URL(await format.decipher(player)), {
       supportsGvsPoToken,
       videoPoToken: request.videoPoToken,
@@ -410,18 +412,125 @@ function extractPlayerData(source) {
   return data;
 }
 
-async function ensurePlayerMetadata(youtube) {
-  const existing = youtube.session.player;
-  if (Number(existing?.signature_timestamp) > 0) return existing;
+function notifyActivePlayerId(playerId) {
+  if (playerId && typeof globalThis.__archiveTuneSetActivePlayerId === "function") {
+    globalThis.__archiveTuneSetActivePlayerId(playerId);
+  }
+}
 
-  if (Number(cachedPlayer?.signature_timestamp) > 0 && cachedPlayer.data) {
-    cachedPlayer.po_token = youtube.session.po_token;
-    youtube.session.player = cachedPlayer;
-    stagedPlayerId = undefined;
-    stagedPlayerSource = undefined;
+function preferredPlayerIdFromHost() {
+  if (typeof globalThis.__archiveTunePreferredPlayerId !== "function") return undefined;
+  return normalizedString(globalThis.__archiveTunePreferredPlayerId());
+}
+
+function isPlayerValidInHost(playerId) {
+  if (!playerId) return false;
+  if (typeof globalThis.__archiveTuneIsPlayerValid !== "function") return true;
+  return Boolean(globalThis.__archiveTuneIsPlayerValid(playerId));
+}
+
+async function loadCachedPlayerById(playerId) {
+  const normalizedId = normalizedString(playerId);
+  if (!normalizedId) return undefined;
+  const cache = new AndroidCache();
+  const cached = await Player.fromCache(cache, normalizedId);
+  if (Number(cached?.signature_timestamp) > 0 && cached.data) {
+    return cached;
+  }
+  if (cached) await cache.remove(normalizedId);
+  return undefined;
+}
+
+async function resolveCachedPlayerFromDisk(excludePlayerId) {
+  const preferredId = preferredPlayerIdFromHost();
+
+  // 1. Hot-swap / memory hit: reuse cachedPlayer when it is still valid and matches preferredId.
+  if (
+    Number(cachedPlayer?.signature_timestamp) > 0 &&
+    cachedPlayer.data &&
+    cachedPlayer.player_id !== excludePlayerId &&
+    isPlayerValidInHost(cachedPlayer.player_id) &&
+    (!preferredId || cachedPlayer.player_id === preferredId)
+  ) {
     return cachedPlayer;
   }
 
+  // 2. Load preferredId from YoutubeiDiskCache (~10 ms, hot-swap without restarting Primary).
+  if (preferredId && preferredId !== excludePlayerId) {
+    const loaded = await loadCachedPlayerById(preferredId);
+    if (loaded) {
+      cachedPlayer = loaded;
+      return loaded;
+    }
+  }
+
+  // 3. Fallback to any other valid playerId in YoutubeiDiskCache (up to 2 valid cached players).
+  if (typeof globalThis.__archiveTuneValidCachedPlayerIds === "function") {
+    const idsJson = await globalThis.__archiveTuneValidCachedPlayerIds("");
+    const ids = JSON.parse(idsJson || "[]");
+    for (const candidateId of ids) {
+      if (!candidateId || candidateId === preferredId || candidateId === excludePlayerId) continue;
+      const loaded = await loadCachedPlayerById(candidateId);
+      if (loaded) {
+        cachedPlayer = loaded;
+        return loaded;
+      }
+    }
+  }
+
+  // 4. Keep an already-loaded valid in-memory player if preferredId failed to deserialize.
+  if (
+    Number(cachedPlayer?.signature_timestamp) > 0 &&
+    cachedPlayer.data &&
+    cachedPlayer.player_id !== excludePlayerId &&
+    isPlayerValidInHost(cachedPlayer.player_id)
+  ) {
+    return cachedPlayer;
+  }
+
+  return undefined;
+}
+
+async function ensurePlayerMetadata(youtube, options = {}) {
+  const { forceFresh = false, invalidatedPlayerId = undefined } = options;
+
+  // Stale-While-Revalidate: immediately serve any valid player from memory or YoutubeiDiskCache
+  // without issuing HTTP /iframe_api or parsing base.js on the Play critical path.
+  if (!forceFresh) {
+    const cached = await resolveCachedPlayerFromDisk(invalidatedPlayerId);
+    if (cached) {
+      cached.po_token = youtube.session.po_token;
+      youtube.session.player = cached;
+      stagedPlayerId = undefined;
+      stagedPlayerSource = undefined;
+      notifyActivePlayerId(cached.player_id);
+      return cached;
+    }
+  }
+
+  // Critical path synchronous fallback ONLY when:
+  // (a) YoutubeiDiskCache is completely empty, or
+  // (b) decipher failed with a stale/invalid player.
+  // Delegated to Kotlin's single-flight coordinator so Play joins any in-flight isolated parse.
+  if (typeof globalThis.__archiveTuneEnsureFreshPlayer === "function") {
+    const freshPlayerId = normalizedString(
+      await globalThis.__archiveTuneEnsureFreshPlayer(invalidatedPlayerId || ""),
+    );
+    if (freshPlayerId) {
+      const freshPlayer = await loadCachedPlayerById(freshPlayerId);
+      if (freshPlayer) {
+        freshPlayer.po_token = youtube.session.po_token;
+        cachedPlayer = freshPlayer;
+        youtube.session.player = freshPlayer;
+        stagedPlayerId = undefined;
+        stagedPlayerSource = undefined;
+        notifyActivePlayerId(freshPlayer.player_id);
+        return freshPlayer;
+      }
+    }
+  }
+
+  // Fallback path if host coordinator bridge is unavailable.
   const playerId = await getCurrentPlayerId();
   const cache = new AndroidCache();
   const cached = await Player.fromCache(cache, playerId);
@@ -431,6 +540,7 @@ async function ensurePlayerMetadata(youtube) {
     youtube.session.player = cached;
     stagedPlayerId = undefined;
     stagedPlayerSource = undefined;
+    notifyActivePlayerId(cached.player_id);
     return cached;
   }
   if (cached) await cache.remove(playerId);
@@ -444,8 +554,12 @@ async function ensurePlayerMetadata(youtube) {
   return player;
 }
 
-async function getPlayer(youtube) {
-  const metadata = await ensurePlayerMetadata(youtube);
+async function getPlayer(youtube, pinnedPlayer) {
+  if (pinnedPlayer?.data && Number(pinnedPlayer.signature_timestamp) > 0) {
+    pinnedPlayer.po_token = youtube.session.po_token;
+    return pinnedPlayer;
+  }
+  const metadata = pinnedPlayer || await ensurePlayerMetadata(youtube);
   if (metadata.data) {
     cachedPlayer = metadata;
     return metadata;
@@ -463,6 +577,7 @@ async function getPlayer(youtube) {
     player.po_token = youtube.session.po_token;
     cachedPlayer = player;
     youtube.session.player = player;
+    notifyActivePlayerId(player.player_id);
     return player;
   } finally {
     stagedPlayerId = undefined;
@@ -470,39 +585,69 @@ async function getPlayer(youtube) {
   }
 }
 
-async function preWarmPlayerInternal() {
-  if (Number(cachedPlayer?.signature_timestamp) > 0 && cachedPlayer.data) {
-    return { playerId: cachedPlayer.player_id, source: "memory" };
+async function preWarmPlayerFromDiskInternal() {
+  const cached = await resolveCachedPlayerFromDisk(undefined);
+  if (!cached) {
+    return { ready: false, playerId: "", source: "empty" };
   }
-  const playerId = await getCurrentPlayerId();
-  const cache = new AndroidCache();
-  const cached = await Player.fromCache(cache, playerId);
-  if (Number(cached?.signature_timestamp) > 0 && cached.data) {
-    cachedPlayer = cached;
-    return { playerId, source: "disk" };
-  }
-  if (cached) await cache.remove(playerId);
-
-  const source = await downloadPlayerSource(playerId);
-  const signatureTimestamp = extractSignatureTimestamp(source);
-  const player = await Player.fromSource(playerId, {
-    cache,
-    signature_timestamp: signatureTimestamp,
-    data: extractPlayerData(source),
-  });
-  cachedPlayer = player;
-  return { playerId, source: "network" };
+  notifyActivePlayerId(cached.player_id);
+  return { ready: true, playerId: cached.player_id, source: "disk" };
 }
 
-async function preWarmPlayer() {
+async function preWarmPlayerFromDisk() {
   try {
     if (!preWarmPlayerPromise) {
-      preWarmPlayerPromise = preWarmPlayerInternal().finally(() => {
+      preWarmPlayerPromise = preWarmPlayerFromDiskInternal().finally(() => {
         preWarmPlayerPromise = undefined;
       });
     }
     const result = await preWarmPlayerPromise;
     return JSON.stringify({ ok: true, value: result });
+  } catch (error) {
+    return JSON.stringify({
+      ok: false,
+      error: normalizedFailure(error),
+    });
+  }
+}
+
+async function extractAndCachePlayer(playerId) {
+  try {
+    const normalizedId = normalizedString(playerId);
+    if (!normalizedId) {
+      throw playerError("Missing player ID for extraction", "INVALID_RESPONSE");
+    }
+    const cache = new AndroidCache();
+    // Reuse already-valid disk cache entries (e.g. legacy files created prior to manifest rollout).
+    const existing = await Player.fromCache(cache, normalizedId);
+    if (Number(existing?.signature_timestamp) > 0 && existing.data) {
+      return JSON.stringify({
+        ok: true,
+        value: {
+          playerId: normalizedId,
+          signatureTimestamp: existing.signature_timestamp,
+          source: "disk",
+        },
+      });
+    }
+    if (existing) await cache.remove(normalizedId);
+
+    const source = await downloadPlayerSource(normalizedId);
+    const signatureTimestamp = extractSignatureTimestamp(source);
+    const data = extractPlayerData(source);
+    await Player.fromSource(normalizedId, {
+      cache,
+      signature_timestamp: signatureTimestamp,
+      data,
+    });
+    return JSON.stringify({
+      ok: true,
+      value: {
+        playerId: normalizedId,
+        signatureTimestamp,
+        source: "network",
+      },
+    });
   } catch (error) {
     return JSON.stringify({
       ok: false,
@@ -734,6 +879,7 @@ async function resolveCatalogReplacement(youtube, request, sourceInfo) {
     mediaId: candidate.id,
     videoPoToken,
   };
+  const replacementPlayer = await ensurePlayerMetadata(youtube);
   const info = await youtube.getBasicInfo(candidate.id, {
     client: YTMUSIC_CLIENT,
     po_token: videoPoToken,
@@ -744,15 +890,27 @@ async function resolveCatalogReplacement(youtube, request, sourceInfo) {
     replacementRequest,
     YTMUSIC_CLIENT,
     info,
+    replacementPlayer,
   );
 }
 
-async function resolveWithClient(youtube, request, client, preparedInfo) {
+async function resolveWithClient(
+  youtube,
+  request,
+  client,
+  preparedInfo,
+  preparedPlayer,
+  allowStaleRetry = true,
+) {
   const supportsGvsPoToken =
     client === YTMUSIC_CLIENT ||
     client === AUTHENTICATED_CLIENT ||
     client === ANONYMOUS_CLIENT;
-  if (supportsGvsPoToken && !preparedInfo) await ensurePlayerMetadata(youtube);
+  // Pin a single Player instance before getBasicInfo so the signatureTimestamp sent in
+  // player-response and the nsig/signature decipher function always belong to the exact same playerId.
+  const requestPlayer = preparedInfo
+    ? preparedPlayer
+    : (supportsGvsPoToken ? await ensurePlayerMetadata(youtube) : undefined);
   const info = preparedInfo ||
     await youtube.getBasicInfo(request.mediaId, {
       client,
@@ -781,7 +939,7 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
   const format = selectedFormat(formats, request);
   let player;
   try {
-    player = formatNeedsPlayer(format) ? await getPlayer(youtube) : undefined;
+    player = formatNeedsPlayer(format) ? await getPlayer(youtube, requestPlayer) : undefined;
   } catch (cause) {
     if (failureKind(cause) !== "INTERNAL") throw cause;
     const error = new Error(failureMessage(cause, "youtubei.js could not prepare URL deciphering"));
@@ -789,18 +947,50 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
     throw error;
   }
   let url;
+  let decipherFailed = false;
+  let decipherFailure;
   try {
     url = await format.decipher(player);
   } catch (cause) {
-    const error = new Error(failureMessage(cause, "youtubei.js could not decipher the audio URL"));
+    decipherFailed = true;
+    decipherFailure = cause;
+  }
+  let parsedUrl;
+  if (!decipherFailed) {
+    try {
+      parsedUrl = applyGvsPoToken(new URL(url), {
+        supportsGvsPoToken,
+        videoPoToken: request.videoPoToken,
+        sessionPoToken: request.sessionPoToken,
+      });
+      if (parsedUrl.searchParams.get("n")?.startsWith("enhanced_except_")) {
+        decipherFailed = true;
+        decipherFailure = new Error("youtubei.js nsig decipher returned enhanced_except error");
+      }
+    } catch (cause) {
+      decipherFailed = true;
+      decipherFailure = cause;
+    }
+  }
+  if (decipherFailed) {
+    // If deciphering failed using a cached player, invalidate that playerId, refresh synchronously
+    // via single-flight, and retry the entire client resolution ONCE so sts matches the new player.
+    if (allowStaleRetry && !preparedInfo && player?.player_id) {
+      const failedPlayerId = player.player_id;
+      cachedPlayer = undefined;
+      youtube.session.player = undefined;
+      await ensurePlayerMetadata(youtube, {
+        forceFresh: true,
+        invalidatedPlayerId: failedPlayerId,
+      });
+      return resolveWithClient(youtube, request, client, undefined, undefined, false);
+    }
+    const error = new Error(
+      failureMessage(decipherFailure, "youtubei.js could not decipher the audio URL"),
+    );
     error.kind = "DECIPHER";
     throw error;
   }
-  const parsedUrl = applyGvsPoToken(new URL(url), {
-    supportsGvsPoToken,
-    videoPoToken: request.videoPoToken,
-    sessionPoToken: request.sessionPoToken,
-  });
   if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
     const error = new Error("youtubei.js returned an unsupported audio URL");
     error.kind = "DECIPHER";
@@ -821,6 +1011,7 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
   const userAgent = playbackUserAgent(youtube, client);
   if (userAgent) headers["User-Agent"] = userAgent;
   const audioConfig = info.player_config?.audio_config;
+  const activePlayer = player || requestPlayer;
   return {
     url: parsedUrl.toString(),
     headers,
@@ -832,6 +1023,7 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
     contentLength: Number(format.content_length || 0),
     expiresAtMs: extractExpiry(parsedUrl, info.streaming_data?.expires),
     runtimeVersion: RUNTIME_VERSION,
+    playerId: normalizedString(activePlayer?.player_id) || null,
     title: normalizedString(basicInfo.title),
     durationSeconds: Number(basicInfo.duration || 0) || null,
     thumbnailUrl: thumbnailUrl(basicInfo),
@@ -842,7 +1034,7 @@ async function resolveWithClient(youtube, request, client, preparedInfo) {
       ? audioConfig.perceptual_loudness_db
       : null,
     playbackTrackingUrl: playbackTrackingUrl(info),
-    artworkVideo: await resolveArtworkVideo(youtube, request, info, supportsGvsPoToken),
+    artworkVideo: await resolveArtworkVideo(youtube, request, info, supportsGvsPoToken, activePlayer),
   };
 }
 
@@ -922,7 +1114,9 @@ globalThis.ArchiveTuneYoutubei = Object.freeze({
   version: RUNTIME_VERSION,
   prepare,
   resolvePrepared,
-  preWarmPlayer,
+  preWarmPlayer: preWarmPlayerFromDisk,
+  preWarmPlayerFromDisk,
+  extractAndCachePlayer,
   reset() {
     session = undefined;
     sessionIdentity = undefined;

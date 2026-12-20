@@ -8,6 +8,7 @@ android {
 
     defaultConfig {
         minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {
@@ -24,4 +25,6 @@ dependencies {
     implementation(libs.coroutines.core)
     implementation(libs.okhttp)
     implementation(libs.quickjs.kt)
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

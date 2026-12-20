@@ -64,4 +64,5 @@ data class ResolvedAudioStream(
     val mixedVideo: Boolean = false,
     val gvsPoTokenBinding: GvsPoTokenBinding? = null,
     val gvsPoTokenMinterGeneration: Long? = null,
+    val playerId: String? = null,
 )

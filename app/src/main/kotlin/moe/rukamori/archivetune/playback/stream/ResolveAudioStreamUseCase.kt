@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiNetworkConfiguration
 import moe.rukamori.archivetune.utils.YTPlayerUtils
@@ -335,8 +336,24 @@ class ResolveAudioStreamUseCase
         }
 
         /** Records a fresh native URL rejection and evicts streams minted by that generator. */
-        fun reportRejectedStream(url: String): Boolean = synchronized(inFlightLock) {
-            reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+        fun reportRejectedStream(url: String): Boolean {
+            var rejectedPlayerId: String? = null
+            val handled =
+                synchronized(inFlightLock) {
+                    if (!YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) {
+                        rejectedPlayerId =
+                            cache.values
+                                .firstOrNull { it.url == url && it.source == StreamSource.YOUTUBEI }
+                                ?.playerId
+                    }
+                    reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+                }
+            rejectedPlayerId?.let { playerId ->
+                scope.launch {
+                    runCatching { youtubeiRepository.refreshPlayerIfStale(playerId) }
+                }
+            }
+            return handled
         }
 
         /** Cancels cached/in-flight streams; the next native resolution performs one shared reset. */

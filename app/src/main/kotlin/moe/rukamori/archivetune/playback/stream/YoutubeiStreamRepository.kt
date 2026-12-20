@@ -115,6 +115,7 @@ class YoutubeiStreamRepository
         private suspend fun resolveOnce(
             request: AudioStreamRequest,
             priority: StreamResolutionPriority,
+            retriedAfterStalePlayer: Boolean = false,
         ): ResolvedAudioStream {
             val authState = request.authState
             if (authState.hasLoginCookie && !hasCompleteYouTubeLoginCookies(authState.cookie)) {
@@ -220,15 +221,38 @@ class YoutubeiStreamRepository
 
             val resolvedUrl = resolved.url.toHttpUrlOrNull()
             val verifiedStream =
-                resolvedUrl?.let { url ->
-                    verifyGvsPoToken(
-                        mediaId = request.mediaId,
-                        streamMediaId = streamMediaId,
-                        authState = authState,
-                        streamUrl = url,
-                        contentLength = resolved.contentLength,
-                        requestHeaders = resolved.requestHeaders,
-                    )
+                try {
+                    resolvedUrl?.let { url ->
+                        verifyGvsPoToken(
+                            mediaId = request.mediaId,
+                            streamMediaId = streamMediaId,
+                            authState = authState,
+                            streamUrl = url,
+                            contentLength = resolved.contentLength,
+                            requestHeaders = resolved.requestHeaders,
+                        )
+                    }
+                } catch (botFailure: YTPlayerUtils.BotDetectionPlaybackException) {
+                    val cause = botFailure.cause as? YoutubeiException
+                    val usedPlayerId = resolved.playerId
+                    if (
+                        !retriedAfterStalePlayer &&
+                        cause?.httpStatus == 403 &&
+                        usedPlayerId != null &&
+                        resolver.refreshPlayerIfStale(usedPlayerId)
+                    ) {
+                        Timber.tag(LOG_TAG).w(
+                            "Stream 403 for %s traced to rotated player %s; retrying with refreshed player",
+                            request.mediaId,
+                            usedPlayerId,
+                        )
+                        return resolveOnce(
+                            request = request,
+                            priority = priority,
+                            retriedAfterStalePlayer = true,
+                        )
+                    }
+                    throw botFailure
                 }
             val streamUrl = verifiedStream?.url ?: resolvedUrl
             val tokenBinding =
@@ -299,6 +323,7 @@ class YoutubeiStreamRepository
                 playbackTrackingUrl = resolved.playbackTrackingUrl,
                 gvsPoTokenBinding = verifiedStream?.binding,
                 gvsPoTokenMinterGeneration = verifiedStream?.minterGeneration,
+                playerId = resolved.playerId,
             )
         }
 
@@ -398,6 +423,12 @@ class YoutubeiStreamRepository
 
         suspend fun preWarmPlayer(): Boolean =
             resolver.preWarmPlayer()
+
+        suspend fun refreshPlayerInBackgroundIfNeeded(): Boolean =
+            resolver.refreshPlayerInBackgroundIfNeeded()
+
+        suspend fun refreshPlayerIfStale(playerId: String): Boolean =
+            resolver.refreshPlayerIfStale(playerId)
 
         suspend fun resetSessions() {
             resolver.resetSessions()

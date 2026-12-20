@@ -68,6 +68,7 @@ data class YoutubeiResolvedStream(
     val contentLength: Long,
     val expiresAtMs: Long,
     val runtimeVersion: String,
+    val playerId: String? = null,
     val title: String?,
     val durationSeconds: Int?,
     val thumbnailUrl: String?,

@@ -292,16 +292,25 @@ class App :
                 Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js runtime prewarm failed")
             }
 
-            // Pre-warm player-script + decipher and BotGuard WebView/minter in parallel
-            // outside StartupGate's serialized mutex so onboarding stays smooth and both
-            // are hot before the first Play tap.
+            // Warm Primary's in-memory player from YoutubeiDiskCache (0 network, ~10 ms),
+            // schedule the 6h-TTL silent player-id refresh on an isolated disposable QuickJS
+            // runtime, and pre-warm BotGuard in parallel so the first Play never waits on AST parsing.
             applicationScope.launch(Dispatchers.IO) {
                 try {
                     youtubeiStreamRepository.preWarmPlayer()
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (throwable: Throwable) {
-                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js player prewarm failed")
+                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js player disk prewarm failed")
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    youtubeiStreamRepository.refreshPlayerInBackgroundIfNeeded()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js silent player refresh failed")
                 }
             }
             applicationScope.launch(Dispatchers.IO) {

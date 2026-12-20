@@ -75,6 +75,73 @@ internal class YoutubeiHttpClient(
             playerSourceFailure(FailureKind.INTERNAL, "YouTube player script bridge failed")
         }
 
+    suspend fun fetchCurrentPlayerId(): String =
+        try {
+            var url = IFRAME_API_URL.toHttpUrlOrNull()
+                ?: throw YoutubeiException(
+                    kind = YoutubeiFailureKind.INVALID_RESPONSE,
+                    message = "Invalid YouTube iframe_api URL",
+                )
+            var extractedPlayerId: String? = null
+            for (redirectCount in 0..MAX_REDIRECTS) {
+                validateUrl(url)
+                val request = Request.Builder().url(url).get().build()
+                val nextResult =
+                    currentClient().newCall(request).await { value ->
+                        validateUrl(value.request.url)
+                        if (value.isRedirect) {
+                            if (redirectCount == MAX_REDIRECTS) {
+                                throw IOException("Too many player ID redirects")
+                            }
+                            val location = value.header("Location")
+                                ?: throw IOException("Player ID redirect did not include a location")
+                            val redirectedUrl = value.request.url.resolve(location)
+                                ?: throw IOException("Invalid player ID redirect location")
+                            validateUrl(redirectedUrl)
+                            url = redirectedUrl
+                            return@await null
+                        }
+                        if (!value.isSuccessful) {
+                            throw YoutubeiException(
+                                kind = YoutubeiFailureKind.HTTP,
+                                message = "youtubei.js player ID request failed with HTTP ${value.code}",
+                                httpStatus = value.code,
+                            )
+                        }
+                        val source = value.readLimitedBody(MAX_IFRAME_API_BYTES).toString(Charsets.UTF_8)
+                        extractPlayerIdFromIframeApi(source)
+                            ?: throw YoutubeiException(
+                                kind = YoutubeiFailureKind.DECIPHER,
+                                message = "youtubei.js could not extract the current player ID",
+                            )
+                    }
+                if (nextResult != null) {
+                    extractedPlayerId = nextResult
+                    break
+                }
+            }
+            extractedPlayerId ?: throw YoutubeiException(
+                kind = YoutubeiFailureKind.NETWORK,
+                message = "YouTube player ID redirect failed",
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: YoutubeiException) {
+            throw failure
+        } catch (timeout: SocketTimeoutException) {
+            throw YoutubeiException(
+                kind = YoutubeiFailureKind.TIMEOUT,
+                message = "YouTube player ID request timed out",
+                cause = timeout,
+            )
+        } catch (network: IOException) {
+            throw YoutubeiException(
+                kind = YoutubeiFailureKind.NETWORK,
+                message = "YouTube player ID request failed",
+                cause = network,
+            )
+        }
+
     private suspend fun executeRequest(
         requestJson: String,
         authentication: YoutubeiRequestAuthentication?,
@@ -392,7 +459,9 @@ internal class YoutubeiHttpClient(
         val client: OkHttpClient,
     )
 
-    private companion object {
+    internal companion object {
+        const val IFRAME_API_URL = "https://www.youtube.com/iframe_api"
+        const val MAX_IFRAME_API_BYTES = 256 * 1024
         const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
         const val MAX_PLAYER_SCRIPT_BYTES = 4 * 1024 * 1024
         const val MAX_REDIRECTS = 5
@@ -401,6 +470,15 @@ internal class YoutubeiHttpClient(
         const val WRITE_TIMEOUT_SECONDS = 20L
         const val CALL_TIMEOUT_SECONDS = 30L
         const val PLAYER_SOURCE_ERROR_PREFIX = "ARCHIVETUNE_PLAYER_SOURCE_ERROR|"
+        // Matches YouTube's /iframe_api escaped scriptUrl:
+        // e.g. https:\/\/www.youtube.com\/s\/player\/9f4cc5e4\/www-widgetapi.vflset\/www-widgetapi.js
+        // (exact equivalent of index.js /player\\\/([A-Za-z0-9._-]+)\\\//).
+        private val ESCAPED_PLAYER_ID_REGEX = Regex("""player\\/([A-Za-z0-9._-]+)\\/""")
+        private val UNESCAPED_PLAYER_ID_REGEX = Regex("""/s/player/([A-Za-z0-9._-]+)/""")
+
+        internal fun extractPlayerIdFromIframeApi(source: String): String? =
+            ESCAPED_PLAYER_ID_REGEX.find(source)?.groupValues?.getOrNull(1)
+                ?: UNESCAPED_PLAYER_ID_REGEX.find(source)?.groupValues?.getOrNull(1)
         val PLAYER_SCRIPT_PATH =
             Regex("^/s/player/[A-Za-z0-9._-]+/player_es6\\.vflset/[A-Za-z0-9._-]+/base\\.js$")
         val ALLOWED_METHODS = setOf("GET", "POST", "HEAD")

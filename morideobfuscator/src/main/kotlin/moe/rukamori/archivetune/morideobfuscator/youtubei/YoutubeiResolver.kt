@@ -37,12 +37,31 @@ class YoutubeiResolver(
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = YoutubeiHttpClient(networkConfigurationProvider, diagnostics)
     private val diskCache = YoutubeiDiskCache(context.applicationContext)
-    private val worker =
+    private val isolatedExtractor =
+        YoutubeiIsolatedPlayerExtractor(
+            context = context,
+            httpClient = httpClient,
+            diskCache = diskCache,
+            diagnostics = diagnostics,
+        )
+    private val worker: YoutubeiQuickJsWorker =
         YoutubeiQuickJsWorker(
             context = context,
             name = "Primary",
             httpClient = httpClient,
             diskCache = diskCache,
+            ensureFreshPlayer = { invalidatedPlayerId ->
+                refreshCoordinator.ensureFreshPlayerForCriticalPath(invalidatedPlayerId)
+            },
+            diagnostics = diagnostics,
+        )
+    private val refreshCoordinator: YoutubeiPlayerRefreshCoordinator =
+        YoutubeiPlayerRefreshCoordinator(
+            diskCache = diskCache,
+            fetchRemotePlayerId = httpClient::fetchCurrentPlayerId,
+            extractPlayer = isolatedExtractor::extractAndCache,
+            onPlayerReady = worker::notifyPlayerReady,
+            scope = applicationScope,
             diagnostics = diagnostics,
         )
     private val backgroundPermit = Semaphore(1)
@@ -53,6 +72,14 @@ class YoutubeiResolver(
 
     suspend fun preWarmPlayer(): Boolean =
         worker.preWarmPlayer()
+
+    suspend fun refreshPlayerInBackgroundIfNeeded(): Boolean {
+        val outcome = refreshCoordinator.refreshInBackgroundIfNeeded()
+        return outcome == PlayerRefreshOutcome.EXTRACTED || outcome == PlayerRefreshOutcome.PROMOTED_FROM_DISK
+    }
+
+    suspend fun refreshPlayerIfStale(failedPlayerId: String): Boolean =
+        refreshCoordinator.refreshPlayerIfStale(failedPlayerId)
 
     suspend fun resetSessions() {
         worker.resetSession()
@@ -194,6 +221,7 @@ class YoutubeiResolver(
             contentLength = value.optLong("contentLength").coerceAtLeast(0L),
             expiresAtMs = value.optLong("expiresAtMs").takeIf { it > now } ?: now + DEFAULT_STREAM_LIFETIME_MS,
             runtimeVersion = value.optString("runtimeVersion", YOUTUBEI_VERSION),
+            playerId = value.optionalString("playerId"),
             title = value.optionalString("title"),
             durationSeconds = value.optInt("durationSeconds").takeIf { it > 0 },
             thumbnailUrl = value.optionalString("thumbnailUrl"),

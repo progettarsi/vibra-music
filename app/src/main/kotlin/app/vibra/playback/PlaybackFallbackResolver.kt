@@ -163,8 +163,30 @@ class PlaybackFallbackResolver @Inject constructor(
                         mediaId = request.mediaId,
                         primary = {
                             val state = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, auth)
-                            native.resolveSingle(request.copy(authState = state, allowCatalogReplacement = false), priority)
-                                .also { probeNative(it) }
+                            val stream =
+                                native.resolveSingle(
+                                    request.copy(authState = state, allowCatalogReplacement = false),
+                                    priority,
+                                )
+                            try {
+                                probeNative(stream)
+                                stream
+                            } catch (rejected: NativeStreamRejectedException) {
+                                val usedPlayerId = stream.playerId
+                                if (
+                                    rejected.httpStatus == 403 &&
+                                    usedPlayerId != null &&
+                                    native.refreshPlayerIfStale(usedPlayerId)
+                                ) {
+                                    native
+                                        .resolveSingle(
+                                            request.copy(authState = state, allowCatalogReplacement = false),
+                                            priority,
+                                        ).also { probeNative(it) }
+                                } else {
+                                    throw rejected
+                                }
+                            }
                         },
                         fallback = {
                             resolveViaInnerTubeFallbackClients(request, probeResult = true)
