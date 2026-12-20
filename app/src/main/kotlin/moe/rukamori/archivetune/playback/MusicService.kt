@@ -7289,6 +7289,7 @@ class MusicService :
             if (::dualDeckPlayer.isInitialized) {
                 dualDeckPlayer.removeListener(audioEffectPlayerListener)
             }
+            (player as? app.vibra.playback.ProgressivePlayer)?.onTransport = null // Vibra: drop service capture.
             player.removeListener(this)
             player.removeListener(sleepTimer)
             player.release()
@@ -7418,12 +7419,49 @@ class MusicService :
     class MusicBinder internal constructor(service: MusicService) : Binder() {
         @Volatile
         private var serviceReference: MusicService? = service
+        private val destroyListenersLock = Any()
+        private var released = false
+        private val destroyListeners = mutableListOf<() -> Unit>()
+
+        val isAlive: Boolean
+            get() = serviceReference != null
 
         val service: MusicService
             get() = checkNotNull(serviceReference) { "MusicService has been destroyed" }
 
+        // Vibra: notify bound/recently-unbound clients when the service destroys itself so they
+        // can clear PlayerConnection and avoid leaking MusicService while Activity is stopped.
+        fun addOnDestroyListener(listener: () -> Unit): Boolean {
+            val alreadyReleased =
+                synchronized(destroyListenersLock) {
+                    if (released) {
+                        true
+                    } else {
+                        destroyListeners.add(listener)
+                        false
+                    }
+                }
+            if (alreadyReleased) {
+                listener()
+            }
+            return !alreadyReleased
+        }
+
+        fun removeOnDestroyListener(listener: () -> Unit) {
+            synchronized(destroyListenersLock) {
+                destroyListeners.remove(listener)
+            }
+        }
+
         internal fun release() {
             serviceReference = null
+            val listenersToNotify =
+                synchronized(destroyListenersLock) {
+                    if (released) return
+                    released = true
+                    destroyListeners.toList().also { destroyListeners.clear() }
+                }
+            listenersToNotify.forEach { it() }
         }
     }
 

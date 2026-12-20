@@ -231,9 +231,21 @@ class MainActivity : ComponentActivity() {
     private var pendingBackupRestoreUri by mutableStateOf<Uri?>(null)
 
     private var playerConnection by mutableStateOf<PlayerConnection?>(null)
+    private var activeMusicBinder: MusicBinder? = null
+    private var activeBinderDestroyListener: (() -> Unit)? = null
     private var isMusicServiceBound = false
     private var immersiveStatusBarsHidden = false
     private var initialRouteResolved = false
+
+    private fun clearBinderDestroyListener() {
+        val binder = activeMusicBinder
+        val listener = activeBinderDestroyListener
+        activeMusicBinder = null
+        activeBinderDestroyListener = null
+        if (binder != null && listener != null) {
+            binder.removeOnDestroyListener(listener)
+        }
+    }
 
     private fun markInitialRouteResolved() {
         if (!initialRouteResolved) {
@@ -249,11 +261,28 @@ class MainActivity : ComponentActivity() {
                 service: IBinder?,
             ) {
                 isMusicServiceBound = true
-                if (service is MusicBinder && !database.isClosed) {
-                    // Vibra: always dispose any previous connection before replacing it.
-                    playerConnection?.dispose()
-                    playerConnection =
-                        PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                if (service is MusicBinder && !database.isClosed && service.isAlive) {
+                    // Vibra: release any previous connection and observe service destruction so
+                    // idle-stopped MusicService instances are never retained while stopped.
+                    clearBinderDestroyListener()
+                    playerConnection?.release()
+                    val connection = PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                    playerConnection = connection
+                    val onServiceDestroyed = {
+                        runOnUiThread {
+                            connection.release()
+                            if (playerConnection === connection) {
+                                playerConnection = null
+                            }
+                            if (activeMusicBinder === service) {
+                                activeMusicBinder = null
+                                activeBinderDestroyListener = null
+                            }
+                        }
+                    }
+                    activeMusicBinder = service
+                    activeBinderDestroyListener = onServiceDestroyed
+                    service.addOnDestroyListener(onServiceDestroyed)
                     playPendingDeepLinkQueueIfReady()
                     playPendingVoiceSearchIfReady()
                 }
@@ -261,7 +290,8 @@ class MainActivity : ComponentActivity() {
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 isMusicServiceBound = false
-                playerConnection?.dispose()
+                clearBinderDestroyListener()
+                playerConnection?.release()
                 playerConnection = null
             }
         }
@@ -339,7 +369,8 @@ class MainActivity : ComponentActivity() {
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }
-        playerConnection?.dispose()
+        clearBinderDestroyListener()
+        playerConnection?.release()
         safeUnbindMusicService()
         playerConnection = null
 
