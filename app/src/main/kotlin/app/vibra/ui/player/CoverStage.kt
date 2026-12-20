@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,8 +108,18 @@ import moe.rukamori.archivetune.ui.utils.resize
  */
 
 /** Covers of the tracks before and after the current one (null where there is none). */
-fun Player.neighbourArtwork(): Pair<String?, String?> {
-    fun at(index: Int) = if (index == C.INDEX_UNSET) null else getMediaItemAt(index).metadata?.thumbnailUrl
+fun Player.neighbourArtwork(
+    peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String? = { _, _ -> null },
+): Pair<String?, String?> {
+    fun at(index: Int): String? {
+        if (index == C.INDEX_UNSET) return null
+        val item = getMediaItemAt(index)
+        return app.vibra.player.resolvePreferredCoverUrl(
+            metadata = item.metadata,
+            peekEnrichedAlbumUrl = peekEnrichedAlbumUrl,
+            fallbackUrl = item.mediaMetadata.artworkUri?.toString(),
+        )
+    }
     return at(previousMediaItemIndex) to at(nextMediaItemIndex)
 }
 
@@ -118,12 +129,19 @@ fun PrefetchCovers(urls: List<String?>) {
     val context = LocalPlatformContext.current
     LaunchedEffect(urls) {
         val loader = SingletonImageLoader.get(context)
-        urls.filterNotNull().forEach { url ->
+        urls.filterNotNull().distinct().forEach { url ->
             loader.enqueue(
                 ImageRequest
                     .Builder(context)
                     .data(url.resize(PlayerArtworkPx, PlayerArtworkPx))
                     .size(PlayerArtworkPx, PlayerArtworkPx)
+                    .build(),
+            )
+            loader.enqueue(
+                ImageRequest
+                    .Builder(context)
+                    .data(url.resize(SmallArtworkPx, SmallArtworkPx))
+                    .size(SmallArtworkPx, SmallArtworkPx)
                     .build(),
             )
             loadCover(context, url)
@@ -150,11 +168,13 @@ data class CoverCrossfadeFrame(
 @Stable
 class CoverCrossfade internal constructor(
     internal var currentUrl: String?,
+    internal var currentMediaId: String? = null,
 ) {
     internal var activeFadingUrl: String? = null
     internal var activeFadeToken: Int = 0
     internal var alphaOwnerToken: Int = 0
     internal var settledFadeToken by mutableIntStateOf(0)
+    internal var activeIsSameTrackUpgrade: Boolean = false
     internal val alpha = Animatable(0f)
 
     /** The URL whose large cover is on screen (see [onCoverDrawn]). */
@@ -177,26 +197,54 @@ class CoverCrossfade internal constructor(
     }
 }
 
+/**
+ * Pure selection of the outgoing cover URL during a cover change.
+ * Rejects stale [drawnUrl] values left over from earlier tracks (e.g. across a swipe handoff)
+ * so a track change or same-track artwork upgrade can never flash an older song's cover.
+ */
+internal fun resolveOutgoingCrossfadeUrl(
+    newUrl: String?,
+    previousUrl: String?,
+    drawnUrl: String?,
+    activeFadingUrl: String?,
+    fromSwipe: Boolean,
+    suppressCrossfade: Boolean,
+): String? {
+    if (suppressCrossfade || newUrl == null || fromSwipe || previousUrl == null) return null
+    val validDrawn = drawnUrl?.takeIf { it == previousUrl || it == activeFadingUrl }
+    return validDrawn ?: activeFadingUrl ?: previousUrl
+}
+
 @Composable
 fun rememberCoverCrossfade(
     url: String?,
     handoff: CoverHandoff,
     backdropBaker: BackdropBaker? = null,
+    suppressCrossfade: Boolean = false,
+    mediaId: String? = null,
 ): CoverCrossfadeFrame {
-    val crossfade = remember { CoverCrossfade(url) }
+    val crossfade = remember { CoverCrossfade(url, mediaId) }
     val urlChanged = url != crossfade.currentUrl
     val currentEffectiveFading =
-        if (crossfade.settledFadeToken < crossfade.activeFadeToken) crossfade.activeFadingUrl else null
+        if (!suppressCrossfade && crossfade.settledFadeToken < crossfade.activeFadeToken) {
+            crossfade.activeFadingUrl
+        } else {
+            null
+        }
     // Pure Frame-0 derivation: old cover is already composed on top in the same frame the URL changes,
     // without mutating SnapshotState during composition.
     val effectiveFading =
-        if (urlChanged) {
-            val previous = crossfade.currentUrl
-            if (url == null || handoff.fromSwipe || previous == null) {
-                null
-            } else {
-                crossfade.drawn ?: currentEffectiveFading ?: previous
-            }
+        if (suppressCrossfade) {
+            null
+        } else if (urlChanged) {
+            resolveOutgoingCrossfadeUrl(
+                newUrl = url,
+                previousUrl = crossfade.currentUrl,
+                drawnUrl = crossfade.drawn,
+                activeFadingUrl = currentEffectiveFading,
+                fromSwipe = handoff.fromSwipe,
+                suppressCrossfade = false,
+            )
         } else {
             currentEffectiveFading
         }
@@ -206,29 +254,61 @@ fun rememberCoverCrossfade(
         } else {
             crossfade.activeFadeToken
         }
+    val sameTrackUpgrade =
+        if (urlChanged) {
+            mediaId != null && mediaId == crossfade.currentMediaId && effectiveFading != null
+        } else {
+            crossfade.activeIsSameTrackUpgrade
+        }
 
     SideEffect {
+        if (suppressCrossfade && crossfade.settledFadeToken < crossfade.activeFadeToken) {
+            crossfade.settledFadeToken = crossfade.activeFadeToken
+            crossfade.activeFadingUrl = null
+            crossfade.activeIsSameTrackUpgrade = false
+        }
         if (urlChanged) {
+            if (handoff.fromSwipe && crossfade.drawn != url) {
+                crossfade.drawn = null
+            }
             crossfade.currentUrl = url
+            crossfade.currentMediaId = mediaId
             crossfade.activeFadingUrl = effectiveFading
             crossfade.activeFadeToken = effectiveToken
+            crossfade.activeIsSameTrackUpgrade = sameTrackUpgrade
             handoff.fromSwipe = false
+        } else if (mediaId != null && crossfade.currentMediaId != mediaId) {
+            crossfade.currentMediaId = mediaId
         }
     }
 
     val reducedMotion = rememberReducedMotion()
-    LaunchedEffect(url, effectiveToken, reducedMotion) {
+    LaunchedEffect(url, effectiveToken, reducedMotion, suppressCrossfade) {
+        if (suppressCrossfade) {
+            crossfade.alpha.snapTo(0f)
+            return@LaunchedEffect
+        }
         if (effectiveFading == null || crossfade.settledFadeToken >= effectiveToken) return@LaunchedEffect
         crossfade.alpha.snapTo(1f)
         crossfade.alphaOwnerToken = effectiveToken
         // Wait atomically until BOTH the incoming cover and its baked bleed backdrop are ready
         // (0 ms for prefetched neighbours) so cover, previous cover, and bleed crossfade on the exact same frame.
-        withTimeoutOrNull(DrawnTimeoutMillis) {
+        // For same-track artwork upgrades (e.g. SongCovers / enrichment), keep the already-drawn
+        // sharp cover on top until the upgraded 1080px image is actually loaded (never dissolve to blank/blurry).
+        if (sameTrackUpgrade) {
             snapshotFlow {
                 val coverReady = crossfade.drawn == url
                 val backdropReady = backdropBaker == null || url == null || backdropBaker.bitmap(url) != null
                 coverReady && backdropReady
             }.first { it }
+        } else {
+            withTimeoutOrNull(DrawnTimeoutMillis) {
+                snapshotFlow {
+                    val coverReady = crossfade.drawn == url
+                    val backdropReady = backdropBaker == null || url == null || backdropBaker.bitmap(url) != null
+                    coverReady && backdropReady
+                }.first { it }
+            }
         }
         if (reducedMotion) {
             crossfade.alpha.snapTo(0f)
@@ -236,6 +316,7 @@ fun rememberCoverCrossfade(
             crossfade.alpha.animateTo(0f, VibraMotion.dissolveSpec(reducedMotion = false))
         }
         crossfade.settledFadeToken = effectiveToken
+        crossfade.activeIsSameTrackUpgrade = false
     }
     return CoverCrossfadeFrame(state = crossfade, fadingUrl = effectiveFading)
 }
@@ -530,6 +611,8 @@ class BackdropBaker internal constructor(
 ) {
     private val baked = mutableStateMapOf<String, ImageBitmap>()
     private val bakedBlurred = mutableStateMapOf<String, ImageBitmap>()
+    private val bakedGeneration = HashMap<String, Int>()
+    private val bakedBlurredGeneration = HashMap<String, Int>()
     private val order = ArrayDeque<String>()
     private val mutex = Mutex()
     private val toneShader = StudioAToneShader()
@@ -539,17 +622,34 @@ class BackdropBaker internal constructor(
     private var lastSize: IntSize? = null
     private var lastTitleY: Float = 0f
 
-    private data class QuantizedBakeGeometry(
+    // Studio A+ backdrop depends only on slot and screen bounds (not titleY, which shifts when
+    // inline lyrics preview expands/collapses). Excluding titleY prevents redundant re-bakes.
+    internal data class QuantizedBakeGeometry(
         val left: Int,
         val top: Int,
         val right: Int,
         val bottom: Int,
         val width: Int,
         val height: Int,
-        val titleYBucket: Int,
-    )
+    ) {
+        companion object {
+            fun from(
+                slot: Rect,
+                size: IntSize,
+            ): QuantizedBakeGeometry =
+                QuantizedBakeGeometry(
+                    left = slot.left.roundToInt(),
+                    top = slot.top.roundToInt(),
+                    right = slot.right.roundToInt(),
+                    bottom = slot.bottom.roundToInt(),
+                    width = size.width,
+                    height = size.height,
+                )
+        }
+    }
 
-    fun hasBaked(url: String?): Boolean = url != null && baked.containsKey(url)
+    fun hasBaked(url: String?): Boolean =
+        url != null && baked.containsKey(url) && bakedGeneration[url] == generation
 
     /** The baked backdrop of [url], or null while it is being made. */
     fun bitmap(url: String?): ImageBitmap? = url?.let { baked[it] }
@@ -557,7 +657,7 @@ class BackdropBaker internal constructor(
     /** The same backdrop with every level at full blur (behind lyrics and queue), or null while it is being made. */
     fun blurredBitmap(url: String?): ImageBitmap? = url?.let { bakedBlurred[it] }
 
-    /** Drops every bake if the geometry changed, then bakes [urls] (current track first). */
+    /** Marks prior bakes stale on geometry change (without flashing empty) and re-bakes [urls]. */
     suspend fun bake(
         slot: Rect,
         size: IntSize,
@@ -565,25 +665,13 @@ class BackdropBaker internal constructor(
         titleY: Float = slot.bottom + slot.height * 0.06f,
     ) {
         if (size.width <= 0 || size.height <= 0 || slot.width <= 0f || slot.height <= 0f) return
-        val nextGeometry =
-            QuantizedBakeGeometry(
-                left = slot.left.roundToInt(),
-                top = slot.top.roundToInt(),
-                right = slot.right.roundToInt(),
-                bottom = slot.bottom.roundToInt(),
-                width = size.width,
-                height = size.height,
-                titleYBucket = (titleY * 0.5f).roundToInt() * 2,
-            )
+        val nextGeometry = QuantizedBakeGeometry.from(slot, size)
         if (geometry != nextGeometry) {
             geometry = nextGeometry
             lastSlot = slot
             lastSize = size
             lastTitleY = titleY
             generation++
-            baked.clear()
-            bakedBlurred.clear()
-            order.clear()
         }
         val wanted = urls.filterNotNull().distinct()
         wanted.forEach { url -> bakeOne(url, slot, size, titleY, keep = wanted) }
@@ -591,10 +679,13 @@ class BackdropBaker internal constructor(
 
     /** Drops every bake but [url]'s (the neighbours are not needed while the player is closed). */
     fun retainOnly(url: String?) {
-        order.filter { it != url }.forEach { other ->
+        val candidates = (baked.keys + bakedBlurred.keys + order).distinct()
+        candidates.filter { it != url }.forEach { other ->
             order.remove(other)
             baked.remove(other)
             bakedBlurred.remove(other)
+            bakedGeneration.remove(other)
+            bakedBlurredGeneration.remove(other)
         }
     }
 
@@ -605,7 +696,7 @@ class BackdropBaker internal constructor(
         titleY: Float,
         keep: List<String>,
     ) {
-        if (baked.containsKey(url)) return
+        if (baked.containsKey(url) && bakedGeneration[url] == generation) return
         val started = generation
         val (image, crop) = loadCover(platformContext, url) ?: return
         val bitmap = mutex.withLock { render(image, crop, slot, size, titleY, levels = BackdropBlurLevels) }
@@ -613,18 +704,22 @@ class BackdropBaker internal constructor(
         // Uploaded to the GPU now, not in the first frame that shows it.
         bitmap.prepareToDraw()
         baked[url] = bitmap
+        bakedGeneration[url] = started
+        order.remove(url)
         order.addLast(url)
         while (order.size > MaxBakes) {
             val oldest = order.firstOrNull { it !in keep } ?: break
             order.remove(oldest)
             baked.remove(oldest)
             bakedBlurred.remove(oldest)
+            bakedGeneration.remove(oldest)
+            bakedBlurredGeneration.remove(oldest)
         }
     }
 
     /** Bakes the full-blur variant only when Queue or Lyrics are opened. */
     suspend fun ensureBlurred(url: String?) {
-        if (url == null || bakedBlurred.containsKey(url)) return
+        if (url == null || (bakedBlurred.containsKey(url) && bakedBlurredGeneration[url] == generation)) return
         val slot = lastSlot ?: return
         val size = lastSize ?: return
         val titleY = lastTitleY
@@ -632,12 +727,13 @@ class BackdropBaker internal constructor(
         val (image, crop) = loadCover(platformContext, url) ?: return
         val blurred =
             mutex.withLock {
-                if (bakedBlurred.containsKey(url)) return@withLock null
+                if (bakedBlurred.containsKey(url) && bakedBlurredGeneration[url] == started) return@withLock null
                 render(image, crop, slot, size, titleY, levels = 1)
             } ?: return
         if (started != generation) return
         blurred.prepareToDraw()
         bakedBlurred[url] = blurred
+        bakedBlurredGeneration[url] = started
     }
 
     /**
@@ -1125,38 +1221,54 @@ fun NeighbourCover(
     offsetX: () -> Float,
     titleY: Float? = null,
 ) {
-    val density = LocalDensity.current
-    val crop = rememberCoverCrop(url)
-    val zoom = cachedCoverZoom(url)
-    val content = rememberGraphicsLayer()
-    var ready by remember { mutableStateOf(false) }
-    Box(Modifier
-        .offset { IntOffset(slot.left.roundToInt(), slot.top.roundToInt()) }
-        .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
-        .then(if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) Modifier.coverEdgeFade(
-            edge = { 0f },
-            bottomScrim = { crop?.bottomScrim ?: 0f },
-            titleFraction = { titleY?.let { (it - slot.top) / slot.height } ?: 1.06f },
-            lightBottom = { crop?.lightBottom == true },
-            bottomScrimColor = { lightScrimColor(crop?.plainBottom) },
-        ) else Modifier)
-        .drawWithContent {
-            content.record { this@drawWithContent.drawContent() }
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) drawLayer(content)
-            if (!ready) ready = true
-        },
-    ) {
-        VibraArtwork(
-            url = url, shape = RectangleShape, sizePx = PlayerArtworkPx, placeholderSizePx = SmallArtworkPx,
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = zoom.scale
-                scaleY = zoom.scale
-                translationX = zoom.shiftX * size.width
-                translationY = zoom.shiftY * size.height
-            },
-        )
+    key(url) {
+        val density = LocalDensity.current
+        val crop = rememberCoverCrop(url)
+        val zoom = remember(url, crop) { cachedCoverZoom(url) }
+        val content = rememberGraphicsLayer()
+        var ready by remember { mutableStateOf(false) }
+        Box(
+            Modifier
+                .offset { IntOffset(slot.left.roundToInt(), slot.top.roundToInt()) }
+                .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
+                .then(
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                        Modifier.coverEdgeFade(
+                            edge = { 0f },
+                            bottomScrim = { crop?.bottomScrim ?: 0f },
+                            titleFraction = { titleY?.let { (it - slot.top) / slot.height } ?: 1.06f },
+                            lightBottom = { crop?.lightBottom == true },
+                            bottomScrimColor = { lightScrimColor(crop?.plainBottom) },
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .drawWithContent {
+                    content.record { this@drawWithContent.drawContent() }
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) drawLayer(content)
+                    if (!ready) ready = true
+                },
+        ) {
+            VibraArtwork(
+                url = url,
+                shape = RectangleShape,
+                sizePx = PlayerArtworkPx,
+                placeholderSizePx = SmallArtworkPx,
+                entityKey = url,
+                modifier =
+                    Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.shiftX * size.width
+                        translationY = zoom.shiftY * size.height
+                    },
+            )
+        }
+        if (ready && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            UnifiedCoverField(content, slot, titleY ?: (slot.bottom + slot.height * 0.06f), crop, { 1f }, offsetX)
+        }
     }
-    if (ready && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) UnifiedCoverField(content, slot, titleY ?: (slot.bottom + slot.height * 0.06f), crop, { 1f }, offsetX)
 }
 
 /** Recent covers, already analysed (see CoverAnalysis), so neighbours and re-bakes are free. */

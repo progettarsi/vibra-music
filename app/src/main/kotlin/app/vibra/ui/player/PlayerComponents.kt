@@ -731,6 +731,7 @@ internal fun LiveLyricsPreviewRow(
     var syncOffsetMs by remember(metadata.id) { mutableIntStateOf(0) }
     var hasUnsyncedLyrics by remember(metadata.id) { mutableStateOf(false) }
     var isLoadingLyrics by remember(metadata.id) { mutableStateOf(false) }
+    var dbResolved by remember(metadata.id) { mutableStateOf(metadata.isPodcast) }
     var retriedInvalidCache by remember(metadata.id) { mutableStateOf(false) }
 
     LaunchedEffect(metadata.id) {
@@ -738,6 +739,7 @@ internal fun LiveLyricsPreviewRow(
             parsedEntries = emptyList()
             hasUnsyncedLyrics = false
             isLoadingLyrics = false
+            dbResolved = true
             return@LaunchedEffect
         }
         val artistsStr = metadata.artists.joinToString { it.name }
@@ -749,6 +751,7 @@ internal fun LiveLyricsPreviewRow(
                 // Lazily fetch lyrics in the background once the player is open.
                 snapshotFlow { latestActive() }.first { it }
                 isLoadingLyrics = true
+                dbResolved = true
                 try {
                     val fetched = withContext(Dispatchers.IO) { lyricsHelper.getFetchedLyrics(metadata) }
                     if (fetched.shouldPersist) {
@@ -770,6 +773,7 @@ internal fun LiveLyricsPreviewRow(
                 parsedEntries = emptyList()
                 hasUnsyncedLyrics = false
                 isLoadingLyrics = false
+                dbResolved = true
                 return@collectLatest
             }
             val validForTrack =
@@ -783,6 +787,7 @@ internal fun LiveLyricsPreviewRow(
                     retriedInvalidCache = true
                     snapshotFlow { latestActive() }.first { it }
                     isLoadingLyrics = true
+                    dbResolved = true
                     try {
                         val fetched =
                             withContext(Dispatchers.IO) {
@@ -799,6 +804,8 @@ internal fun LiveLyricsPreviewRow(
                     } finally {
                         isLoadingLyrics = false
                     }
+                } else {
+                    dbResolved = true
                 }
                 return@collectLatest
             }
@@ -856,6 +863,7 @@ internal fun LiveLyricsPreviewRow(
             parsedEntries = synced
             hasUnsyncedLyrics = synced.isEmpty() && hasPlain
             isLoadingLyrics = false
+            dbResolved = true
         }
     }
 
@@ -864,8 +872,10 @@ internal fun LiveLyricsPreviewRow(
         remember(parsedEntries) {
             parsedEntries.lastOrNull { !it.isInstrumental && it.time >= 0L }?.time ?: 0L
         }
-    val currentPreview by produceState<LiveLyricsPreviewContent>(
-        initialValue = LiveLyricsPreviewContent.None,
+    // Retained across isPlaying / timeline updates for the same track so toggling play/pause
+    // or reopening the player sheet never resets currentPreview to None and bounces the title.
+    var currentPreview by remember(metadata.id) { mutableStateOf<LiveLyricsPreviewContent>(LiveLyricsPreviewContent.None) }
+    LaunchedEffect(
         metadata.id,
         connection,
         parsedEntries,
@@ -876,8 +886,8 @@ internal fun LiveLyricsPreviewRow(
         isPlaying,
     ) {
         if (parsedEntries.isEmpty()) {
-            value = LiveLyricsPreviewContent.None
-            return@produceState
+            currentPreview = LiveLyricsPreviewContent.None
+            return@LaunchedEffect
         }
         fun sampleNow() {
             if (!connection.isDisposed) {
@@ -893,9 +903,11 @@ internal fun LiveLyricsPreviewRow(
                 val mappedDur = effectiveTimeline.toLyricsDurationMs(trackDur)
                 val posMs = (mappedPos + syncOffsetMs + 250L).coerceAtLeast(0L)
                 val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = mappedDur)
-                if (value != next) value = next
+                if (currentPreview != next) currentPreview = next
             }
         }
+        // Seed immediately on parsedEntries arrival so reopening the player shows the row on Frame 0.
+        sampleNow()
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { latestActive() }.collectLatest { visible ->
                 if (!visible) return@collectLatest
@@ -937,10 +949,24 @@ internal fun LiveLyricsPreviewRow(
         }
     }
 
+    var hadVisiblePreview by remember { mutableStateOf(false) }
+    val (visible, effectiveLoading) =
+        resolveLiveLyricsPreviewVisibility(
+            hasSyncedEntries = parsedEntries.isNotEmpty(),
+            currentPreview = currentPreview,
+            hasUnsyncedLyrics = hasUnsyncedLyrics,
+            isLoadingLyrics = isLoadingLyrics,
+            dbResolved = dbResolved,
+            wasVisible = hadVisiblePreview,
+        )
+    SideEffect {
+        if (dbResolved) {
+            hadVisiblePreview = visible
+        }
+    }
     val isInstrumental = parsedEntries.isNotEmpty() && currentPreview is LiveLyricsPreviewContent.Instrumental
     val syncedText = (currentPreview as? LiveLyricsPreviewContent.Line)?.text?.takeIf { it.isNotBlank() }
     val isSynced = parsedEntries.isNotEmpty() && (syncedText != null || isInstrumental)
-    val visible = isSynced || hasUnsyncedLyrics || isLoadingLyrics
     val unsyncedLabel = stringResource(R.string.vibra_show_lyrics)
     val displayLine = syncedText ?: unsyncedLabel
 
@@ -949,11 +975,30 @@ internal fun LiveLyricsPreviewRow(
         displayLine = displayLine,
         isSynced = isSynced,
         isInstrumental = isInstrumental,
-        loading = isLoadingLyrics,
+        loading = effectiveLoading,
         onClick = onClick,
         topSpacing = topSpacing,
         modifier = modifier,
     )
+}
+
+internal fun resolveLiveLyricsPreviewVisibility(
+    hasSyncedEntries: Boolean,
+    currentPreview: LiveLyricsPreviewContent,
+    hasUnsyncedLyrics: Boolean,
+    isLoadingLyrics: Boolean,
+    dbResolved: Boolean,
+    wasVisible: Boolean,
+): Pair<Boolean, Boolean> {
+    val isInstrumental = hasSyncedEntries && currentPreview is LiveLyricsPreviewContent.Instrumental
+    val hasSyncedLine = hasSyncedEntries && (currentPreview as? LiveLyricsPreviewContent.Line)?.text?.isNotBlank() == true
+    val isSynced = hasSyncedEntries && (hasSyncedLine || isInstrumental)
+    if (isSynced || hasUnsyncedLyrics) return true to false
+    if (isLoadingLyrics) return true to true
+    // Keep the slot open in loading mode during the 1-3 frames while Room resolves the new track
+    // so track skips never briefly collapse the row and bounce the title down and back up.
+    if (!dbResolved && wasVisible) return true to true
+    return false to false
 }
 
 internal sealed interface LiveLyricsPreviewContent {
@@ -1116,7 +1161,11 @@ internal fun LiveLyricsPreviewSlot(
                 LyricsLoadingDots(
                     color = ink.copy(alpha = 0.76f),
                     description = stringResource(R.string.vibra_lyrics_loading),
-                    modifier = Modifier.fillMaxWidth().padding(top = topSpacing),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = topSpacing)
+                            .padding(vertical = 6.dp),
                 )
             } else {
                 Row(
@@ -1132,7 +1181,8 @@ internal fun LiveLyricsPreviewSlot(
                                     haptics.press()
                                     onClick()
                                 },
-                            ).padding(vertical = 6.dp),
+                            ).padding(vertical = 6.dp)
+                            .defaultMinSize(minHeight = 24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

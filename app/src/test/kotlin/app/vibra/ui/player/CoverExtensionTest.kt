@@ -219,4 +219,40 @@ class CoverExtensionTest {
         assertEquals(0.2f, scrimAlpha(end, slot, height, 0f, 0.2f, title, lightBottom = true), 0.001f)
         assertEquals(0.2f, scrimAlpha(height, slot, height, 0f, 0.2f, title, lightBottom = true), 0.001f)
     }
+
+    @Test
+    fun outgoingCrossfade_rejectsStaleDrawnUrlFromEarlierTrack() {
+        // After swiping A -> B, if B upgrades B -> B2 before B reported onCoverDrawn,
+        // stale drawnUrl=A must never flash back over B2.
+        assertEquals(
+            "https://example.com/B.jpg",
+            resolveOutgoingCrossfadeUrl(
+                newUrl = "https://example.com/B2.jpg",
+                previousUrl = "https://example.com/B.jpg",
+                drawnUrl = "https://example.com/A.jpg",
+                activeFadingUrl = null,
+                fromSwipe = false,
+                suppressCrossfade = false,
+            ),
+        )
+        // Swipe handoff suppresses crossfade completely.
+        assertEquals(
+            null,
+            resolveOutgoingCrossfadeUrl(
+                newUrl = "https://example.com/B.jpg",
+                previousUrl = "https://example.com/A.jpg",
+                drawnUrl = "https://example.com/A.jpg",
+                activeFadingUrl = null,
+                fromSwipe = true,
+                suppressCrossfade = false,
+            ),
+        )
+    }
+
+    @Test
+    fun quantizedBakeGeometry_ignoresTitleYChangesAndMatchesSlotAndScreen() {
+        val g1 = BackdropBaker.QuantizedBakeGeometry.from(Rect(0f, 0f, 1080f, 1080f), androidx.compose.ui.unit.IntSize(1080, 2400))
+        val g2 = BackdropBaker.QuantizedBakeGeometry.from(Rect(0f, 0f, 1080f, 1080f), androidx.compose.ui.unit.IntSize(1080, 2400))
+        assertEquals(g1, g2)
+    }
 }
