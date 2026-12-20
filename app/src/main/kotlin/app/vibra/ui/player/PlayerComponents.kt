@@ -706,13 +706,23 @@ internal fun LiveLyricsPreviewRow(
     val database = LocalDatabase.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestActive by rememberUpdatedState(active)
-    val lyricsHelper =
+    val entryPoint =
         remember(context) {
-            EntryPointAccessors
-                .fromApplication(
-                    context.applicationContext,
-                    moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
-                ).lyricsHelper()
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
+            )
+        }
+    val lyricsHelper = remember(entryPoint) { entryPoint.lyricsHelper() }
+    val sponsorBlockController = remember(entryPoint) { entryPoint.sponsorBlockPlaybackController() }
+    val activeSponsorBlock by sponsorBlockController.activeSegments.collectAsStateWithLifecycle()
+    val sponsorBlockTimeline =
+        remember(metadata.id, activeSponsorBlock) {
+            if (activeSponsorBlock.mediaId == metadata.id && activeSponsorBlock.segments.isNotEmpty()) {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.from(activeSponsorBlock.segments)
+            } else {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+            }
         }
 
     var parsedEntries by remember(metadata.id) { mutableStateOf<List<LyricsEntry>>(emptyList()) }
@@ -848,12 +858,18 @@ internal fun LiveLyricsPreviewRow(
     }
 
     val isPlaying by connection.isPlaying.collectAsStateWithLifecycle()
+    val lastVocalStartMs =
+        remember(parsedEntries) {
+            parsedEntries.lastOrNull { !it.isInstrumental && it.time >= 0L }?.time ?: 0L
+        }
     val currentPreview by produceState<LiveLyricsPreviewContent>(
         initialValue = LiveLyricsPreviewContent.None,
         metadata.id,
         connection,
         parsedEntries,
         syncOffsetMs,
+        sponsorBlockTimeline,
+        lastVocalStartMs,
         lifecycleOwner,
         isPlaying,
     ) {
@@ -865,8 +881,16 @@ internal fun LiveLyricsPreviewRow(
             if (!connection.isDisposed) {
                 val playerDur = connection.player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
                 val trackDur = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: playerDur
-                val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
-                val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = trackDur)
+                val effectiveTimeline =
+                    if (sponsorBlockTimeline.shouldApplyToLyrics(trackDur, lastVocalStartMs)) {
+                        sponsorBlockTimeline
+                    } else {
+                        app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+                    }
+                val mappedPos = effectiveTimeline.toLyricsPositionMs(connection.player.currentPosition.coerceAtLeast(0L))
+                val mappedDur = effectiveTimeline.toLyricsDurationMs(trackDur)
+                val posMs = (mappedPos + syncOffsetMs + 250L).coerceAtLeast(0L)
+                val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = mappedDur)
                 if (value != next) value = next
             }
         }

@@ -178,6 +178,24 @@ fun LyricsV2(
     val scope = rememberCoroutineScope()
 
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    // Vibra: align LyricsV2 playback position & line clicks with SponsorBlock skipped segments.
+    val sponsorBlockController =
+        remember(context) {
+            dagger.hilt.android.EntryPointAccessors
+                .fromApplication(
+                    context.applicationContext,
+                    moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
+                ).sponsorBlockPlaybackController()
+        }
+    val activeSponsorBlock by sponsorBlockController.activeSegments.collectAsState()
+    val sponsorBlockTimeline =
+        remember(mediaMetadata?.id, activeSponsorBlock) {
+            if (mediaMetadata?.id != null && activeSponsorBlock.mediaId == mediaMetadata?.id && activeSponsorBlock.segments.isNotEmpty()) {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.from(activeSponsorBlock.segments)
+            } else {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+            }
+        }
 
     val preparedLyrics = (lyricsState as? LyricsRenderScreenState.Success)?.lyrics
     val preferences = preparedLyrics?.preferences
@@ -240,12 +258,29 @@ fun LyricsV2(
     var playbackPositionMs by remember { mutableLongStateOf(0L) }
     var currentLineIndex by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(entriesWithWords, isSynced, leadMs, lyricsSyncOffset) {
+    val lastVocalStartMs =
+        remember(entriesWithWords) {
+            entriesWithWords.lastOrNull { !it.isInstrumental && it.time >= 0L }?.time ?: 0L
+        }
+    fun resolveTimeline(): app.vibra.lyrics.SponsorBlockLyricsTimeline {
+        val videoDur =
+            player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET }
+                ?: mediaMetadata?.duration?.takeIf { it > 0 }?.times(1000L)
+                ?: 0L
+        return if (sponsorBlockTimeline.shouldApplyToLyrics(videoDur, lastVocalStartMs)) {
+            sponsorBlockTimeline
+        } else {
+            app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+        }
+    }
+
+    LaunchedEffect(entriesWithWords, isSynced, leadMs, lyricsSyncOffset, sponsorBlockTimeline, lastVocalStartMs) {
         if (!isSynced || entriesWithWords.isEmpty()) return@LaunchedEffect
         val pollIntervalMs = if (isWordSyncedFormat) 16L else 50L
         while (isActive) {
             val sliderPos = sliderPositionProvider()
-            val pos = sliderPos ?: player.currentPosition
+            val rawPos = sliderPos ?: player.currentPosition
+            val pos = resolveTimeline().toLyricsPositionMs(rawPos)
 
             playbackPositionMs = (pos + lyricsSyncOffset.toLong()).coerceAtLeast(0L)
             currentPositionMs = (playbackPositionMs + leadMs).coerceAtLeast(0L)
@@ -509,7 +544,13 @@ fun LyricsV2(
                                     alpha = animatedInstrAlpha
                                 }.then(
                                     if (lyricsClick && item.time > 0) {
-                                        Modifier.clickable { player.seekTo(item.time) }
+                                        Modifier.clickable {
+                                            val maxDur =
+                                                player.duration.takeIf {
+                                                    it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                } ?: Long.MAX_VALUE
+                                            player.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
+                                        }
                                     } else {
                                         Modifier
                                     },
@@ -711,7 +752,11 @@ fun LyricsV2(
                                                 }
                                             }
                                         } else if (lyricsClick && isSynced && item.time > 0) {
-                                            player.seekTo(item.time)
+                                            val maxDur =
+                                                player.duration.takeIf {
+                                                    it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                } ?: Long.MAX_VALUE
+                                            player.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
                                         }
                                     },
                                     onLongClick = {

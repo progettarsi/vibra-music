@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
@@ -32,6 +34,9 @@ class SponsorBlockPlaybackController
         private val getSegments: GetSponsorBlockSegmentsUseCase,
     ) {
         private val currentMediaId = MutableStateFlow<String?>(null)
+        // Vibra: expose active merged segments so lyrics renderers stay aligned across SponsorBlock skips.
+        private val _activeSegments = MutableStateFlow(ActiveSponsorBlockSegments.Empty)
+        val activeSegments: StateFlow<ActiveSponsorBlockSegments> = _activeSegments.asStateFlow()
         private var attachedPlayer: Player? = null
         private var observationJob: Job? = null
 
@@ -70,8 +75,19 @@ class SponsorBlockPlaybackController
                             currentMediaId,
                         ) { settings, mediaId -> settings to mediaId }
                             .collectLatest { (settings, mediaId) ->
-                                val activeMediaId = mediaId ?: return@collectLatest
-                                if (!settings.enabled || settings.categories.isEmpty()) return@collectLatest
+                                val activeMediaId = mediaId
+                                if (activeMediaId == null) {
+                                    _activeSegments.value = ActiveSponsorBlockSegments.Empty
+                                    return@collectLatest
+                                }
+                                // Vibra: clear stale segments from the previous track immediately.
+                                if (_activeSegments.value.mediaId != activeMediaId) {
+                                    _activeSegments.value = ActiveSponsorBlockSegments(activeMediaId, emptyList())
+                                }
+                                if (!settings.enabled || settings.categories.isEmpty()) {
+                                    _activeSegments.value = ActiveSponsorBlockSegments(activeMediaId, emptyList())
+                                    return@collectLatest
+                                }
 
                                 val segments =
                                     try {
@@ -82,9 +98,14 @@ class SponsorBlockPlaybackController
                                         Timber
                                             .tag(TAG)
                                             .w(throwable, "SponsorBlock segment lookup failed")
+                                        _activeSegments.value = ActiveSponsorBlockSegments(activeMediaId, emptyList())
                                         return@collectLatest
                                     }
-                                if (segments.isEmpty() || currentMediaId.value != activeMediaId) {
+                                if (currentMediaId.value != activeMediaId) {
+                                    return@collectLatest
+                                }
+                                _activeSegments.value = ActiveSponsorBlockSegments(activeMediaId, segments)
+                                if (segments.isEmpty()) {
                                     return@collectLatest
                                 }
 
@@ -108,6 +129,7 @@ class SponsorBlockPlaybackController
             attachedPlayer?.removeListener(playerListener)
             attachedPlayer = null
             currentMediaId.value = null
+            _activeSegments.value = ActiveSponsorBlockSegments.Empty
         }
 
         private suspend fun monitorPlayback(

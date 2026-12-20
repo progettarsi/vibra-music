@@ -11,9 +11,13 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import moe.rukamori.archivetune.lyrics.LyricsHelper
+import moe.rukamori.archivetune.sponsorblock.SponsorBlockPlaybackController
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface LyricsHelperEntryPoint {
     fun lyricsHelper(): LyricsHelper
+
+    // Vibra: expose SponsorBlock controller so leaf lyrics previews stay synced with skipped segments.
+    fun sponsorBlockPlaybackController(): SponsorBlockPlaybackController
 }
