@@ -110,6 +110,7 @@ import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraCollapsibleGlassPillButton
 import app.vibra.ui.components.VibraCollapsibleHeaderState
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGlassRole
@@ -390,6 +391,7 @@ fun VibraMediaDetailScaffold(
                             playLabel = playLabel,
                             onShuffle = onShuffle,
                             trailingHeroAction = trailingHeroAction,
+                            accentTint = backdropPalette.primaryGlow,
                             modifier = Modifier.align(Alignment.TopCenter),
                         )
                     }
@@ -549,6 +551,7 @@ private fun MediaDetailBehindHeroContent(
     playLabel: String?,
     onShuffle: (() -> Unit)?,
     trailingHeroAction: MediaDetailHeroAction?,
+    accentTint: Color,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -685,6 +688,8 @@ private fun MediaDetailBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = onPlay,
                             )
                         }
@@ -697,6 +702,8 @@ private fun MediaDetailBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = onShuffle,
                             )
                         }
@@ -711,6 +718,8 @@ private fun MediaDetailBehindHeroContent(
                                 enabled = action.enabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = action.onClick,
                             )
                         }

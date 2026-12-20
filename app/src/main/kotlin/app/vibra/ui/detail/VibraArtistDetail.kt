@@ -128,6 +128,7 @@ import app.vibra.ui.components.VibraBlurredHeader
 import app.vibra.ui.components.VibraCollapsibleGlassPillButton
 import app.vibra.ui.components.VibraCollapsibleHeaderState
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGlassRole
@@ -435,6 +436,7 @@ fun VibraArtistDetailScaffold(
                             onPlay = onPlay,
                             onShuffle = onShuffle,
                             onToggleFollow = onToggleFollow,
+                            accentTint = backdropPalette.primaryGlow,
                             modifier = Modifier.align(Alignment.TopCenter),
                         )
                     }
@@ -810,6 +812,7 @@ private fun ArtistBehindHeroContent(
     onPlay: (() -> Unit)?,
     onShuffle: (() -> Unit)?,
     onToggleFollow: (() -> Unit)?,
+    accentTint: Color,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -996,6 +999,8 @@ private fun ArtistBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = onPlay,
                             )
                         }
@@ -1008,6 +1013,8 @@ private fun ArtistBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = onShuffle,
                             )
                         }
@@ -1024,6 +1031,8 @@ private fun ArtistBehindHeroContent(
                                 useRealBlur = behindHeroBlurEnabled,
                                 interactive = heroInteractive,
                                 role = VibraGlassRole.Content,
+                                shadowElevation = VibraElevation.Soft,
+                                surfaceTint = accentTint,
                                 onClick = onToggleFollow,
                                 modifier = Modifier.animateContentSize(Liquid.spatial()),
                             )

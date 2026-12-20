@@ -313,6 +313,7 @@ fun rememberQuantizedEdgeBlur(visibilityFraction: () -> Float): Dp {
 /** Elevation levels for translucent glass surfaces (DESIGN.md §7). */
 enum class VibraElevation {
     None,
+    Soft,   // Ultra-soft ambient shadow (14% opacity) for hero glass buttons
     Level1, // Content cards
     Level2, // Floating dock
     Level3, // Modal dialogs & sheets
@@ -1510,6 +1511,7 @@ private fun getOrBakeOuterShadowBitmap(
 fun shadowBleedFor(elevation: VibraElevation): Dp =
     when (elevation) {
         VibraElevation.None, VibraElevation.Level1 -> 0.dp
+        VibraElevation.Soft -> 56.dp // 26 dp blur * 2.1 + 4 dp offsetY ≈ 58 dp -> 56 dp safe bleed
         VibraElevation.Level2 -> 56.dp // 24 dp blur * 2.1 + 8 dp offsetY ≈ 58 dp -> 56 dp safe bleed
         VibraElevation.Level3 -> 48.dp // 20 dp blur * 2.1 + 4 dp offsetY = 46 dp
         VibraElevation.Level4 -> 68.dp // 30 dp blur * 2.1 + 12 dp offsetY ≈ 75 dp -> 68 dp safe bleed
@@ -1629,6 +1631,12 @@ fun Modifier.vibraOuterShadow(
         val spec =
             remember(elevation) {
                 when (elevation) {
+                    VibraElevation.Soft ->
+                        ShadowSpec(
+                            offsetY = 4.dp,
+                            blur = 26.dp,
+                            alpha = 0.14f,
+                        )
                     VibraElevation.Level2 ->
                         ShadowSpec(
                             offsetY = 8.dp,
