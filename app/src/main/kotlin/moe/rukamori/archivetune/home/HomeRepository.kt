@@ -107,7 +107,7 @@ class HomeRepository
                     .search(
                         query = seed.searchQuery,
                         filter = YouTube.SearchFilter.FILTER_SONG,
-                        useAccountContext = true,
+                        useAccountContext = false,
                     ).getOrNullPreservingCancellation()
                     ?.items
                     .orEmpty()
