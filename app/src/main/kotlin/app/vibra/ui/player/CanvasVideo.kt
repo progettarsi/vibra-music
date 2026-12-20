@@ -72,6 +72,7 @@ import androidx.compose.runtime.Immutable
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.models.MediaMetadata
@@ -313,6 +314,7 @@ internal class CanvasPlayback(
             .apply {
                 // Decoration only: no sound, no audio track, no audio focus (the default).
                 volume = 0f
+                videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
                 trackSelectionParameters =
                     trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
                 repeatMode = Player.REPEAT_MODE_ONE
@@ -343,6 +345,7 @@ internal fun CanvasSurface(
     displayed: Boolean = true,
     onLoading: () -> Unit = {},
     onFirstFrame: () -> Unit = {},
+    onRevealed: () -> Unit = {},
     onFailed: () -> Unit = {},
     onParked: () -> Unit = {},
 ) {
@@ -350,6 +353,7 @@ internal fun CanvasSurface(
     val playback = remember(canvas, portrait) { CanvasPlayback(context, canvas, portrait) }
     val latestOnLoading by rememberUpdatedState(onLoading)
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
+    val latestOnRevealed by rememberUpdatedState(onRevealed)
     val latestOnFailed by rememberUpdatedState(onFailed)
     val latestOnParked by rememberUpdatedState(onParked)
     DisposableEffect(playback) {
@@ -361,6 +365,7 @@ internal fun CanvasSurface(
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
+    val currentDisplayed by rememberUpdatedState(displayed)
 
     LaunchedEffect(playback) {
         snapshotFlow { currentPrepare() }.collectLatest { wanted ->
@@ -397,6 +402,16 @@ internal fun CanvasSurface(
             playback.reveal.animateTo(target, VibraMotion.dissolveSpec(reducedMotion = false))
         }
         if (shown) playback.revealed()
+    }
+    LaunchedEffect(playback) {
+        snapshotFlow {
+            currentDisplayed &&
+                (playback.stage == CanvasStage.Ready || playback.stage == CanvasStage.Visible) &&
+                playback.reveal.value >= 0.999f &&
+                currentVisibility() >= 0.999f
+        }.distinctUntilChanged().collect { opaque ->
+            if (opaque) latestOnRevealed()
+        }
     }
     val video = playback.player ?: return
     val realBlurEnabled = rememberRealBlurEnabled()

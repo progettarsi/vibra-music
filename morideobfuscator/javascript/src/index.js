@@ -31,12 +31,17 @@ const SUPPORTED_AUDIO_MIME_TYPES = new Set([
   "audio/mpeg",
   "audio/3gpp",
 ]);
-// Vibra: a music video can replace the player's cover. Its picture only fills the cover
-// slot (and feeds a heavily blurred backdrop), so a light video-only stream is enough;
-// codecs in order of how widely phones decode them in hardware.
+// Vibra: a music video can replace the player's cover. We resolve a small ascending ladder
+// of video-only tiers in the best hardware-decoded codec so playback can fast-start at low
+// resolution and safely upgrade once smooth playback and bandwidth headroom are proven.
 const ARTWORK_VIDEO_MIME_TYPES = new Set(["video/mp4", "video/webm"]);
 const ARTWORK_VIDEO_CODECS = ["avc1", "vp9", "vp09"];
-const ARTWORK_VIDEO_MAX_HEIGHT = 480;
+const ARTWORK_VIDEO_MIN_HEIGHT = 144;
+const ARTWORK_VIDEO_START_MAX_HEIGHT = 280;
+const ARTWORK_VIDEO_STANDARD_MAX_HEIGHT = 480;
+const ARTWORK_VIDEO_HIGH_MAX_HEIGHT = 720;
+const ARTWORK_VIDEO_HIGH_MAX_FPS = 30;
+const ARTWORK_VIDEO_HIGH_MAX_BITRATE = 2_600_000;
 const ARTWORK_VIDEO_METERED_MAX_HEIGHT = 360;
 const YTMUSIC_CLIENT = "YTMUSIC";
 const ANONYMOUS_CLIENT = "MWEB";
@@ -276,9 +281,19 @@ function artworkVideoCodecRank(format) {
   return rank < 0 ? ARTWORK_VIDEO_CODECS.length : rank;
 }
 
+function fpsOf(format) {
+  return Number(format.fps || 0);
+}
+
 function isEligibleArtworkVideoFormat(format, maxHeight) {
   const mimeType = String(format.mime_type || "").split(";", 1)[0].toLowerCase();
   const height = Number(format.height || 0);
+  const fps = fpsOf(format);
+  const bitrate = bitrateOf(format);
+  if (height > ARTWORK_VIDEO_STANDARD_MAX_HEIGHT) {
+    if (fps > ARTWORK_VIDEO_HIGH_MAX_FPS) return false;
+    if (bitrate > ARTWORK_VIDEO_HIGH_MAX_BITRATE) return false;
+  }
   return Boolean(format.has_video) &&
     !format.has_audio &&
     !format.is_type_otf &&
@@ -286,43 +301,119 @@ function isEligibleArtworkVideoFormat(format, maxHeight) {
     !(format.drm_families && format.drm_families.length) &&
     ARTWORK_VIDEO_MIME_TYPES.has(mimeType) &&
     artworkVideoCodecRank(format) < ARTWORK_VIDEO_CODECS.length &&
-    height > 0 &&
+    height >= ARTWORK_VIDEO_MIN_HEIGHT &&
     height <= maxHeight &&
     Boolean(format.url || format.signature_cipher || format.cipher);
 }
 
-// The tallest eligible picture in the best-supported codec, the lightest at equal height.
-function selectedArtworkVideoFormat(info, request) {
-  const maxHeight = request.networkMetered ? ARTWORK_VIDEO_METERED_MAX_HEIGHT : ARTWORK_VIDEO_MAX_HEIGHT;
-  return (info.streaming_data?.adaptive_formats || [])
-    .filter((format) => isEligibleArtworkVideoFormat(format, maxHeight))
-    .sort((first, second) =>
-      artworkVideoCodecRank(first) - artworkVideoCodecRank(second) ||
-      Number(second.height) - Number(first.height) ||
-      bitrateOf(first) - bitrateOf(second))[0];
+function compareLightestArtworkFormat(first, second) {
+  const firstHighFps = fpsOf(first) > ARTWORK_VIDEO_HIGH_MAX_FPS ? 1 : 0;
+  const secondHighFps = fpsOf(second) > ARTWORK_VIDEO_HIGH_MAX_FPS ? 1 : 0;
+  return firstHighFps - secondHighFps ||
+    bitrateOf(first) - bitrateOf(second) ||
+    Number(first.height || 0) - Number(second.height || 0);
+}
+
+function pickBucketFormat(formats, minHeight, maxHeight, preferHighestHeight) {
+  const inBucket = formats.filter((format) => {
+    const h = Number(format.height || 0);
+    return h >= minHeight && h <= maxHeight;
+  });
+  if (inBucket.length === 0) return undefined;
+  return [...inBucket].sort((first, second) => {
+    const heightDelta = preferHighestHeight
+      ? Number(second.height || 0) - Number(first.height || 0)
+      : Number(first.height || 0) - Number(second.height || 0);
+    return heightDelta || compareLightestArtworkFormat(first, second);
+  })[0];
+}
+
+// Builds an ascending quality ladder (240p -> 480p -> 720p on Wi-Fi, 240p -> 360p on metered)
+// in the best hardware-decoded codec family so playback can fast-start and safely upgrade.
+function selectedArtworkVideoFormats(info, request) {
+  const maxHeight = request.networkMetered
+    ? ARTWORK_VIDEO_METERED_MAX_HEIGHT
+    : ARTWORK_VIDEO_HIGH_MAX_HEIGHT;
+  const eligible = (info.streaming_data?.adaptive_formats || [])
+    .filter((format) => isEligibleArtworkVideoFormat(format, maxHeight));
+  if (eligible.length === 0) return [];
+
+  const bestCodecRank = Math.min(...eligible.map(artworkVideoCodecRank));
+  const sameCodec = eligible.filter((format) => artworkVideoCodecRank(format) === bestCodecRank);
+
+  const selected = [];
+  const pushDistinct = (candidate) => {
+    if (!candidate) return;
+    const height = Number(candidate.height || 0);
+    const prev = selected[selected.length - 1];
+    if (prev && height <= Number(prev.height || 0)) return;
+    selected.push(candidate);
+  };
+
+  // Tier 0: Fast-start (prefer 240p; fall back to lowest available rendition if 240p is absent).
+  const start = pickBucketFormat(sameCodec, 200, ARTWORK_VIDEO_START_MAX_HEIGHT, true) ||
+    [...sameCodec].sort((a, b) =>
+      Number(a.height || 0) - Number(b.height || 0) || compareLightestArtworkFormat(a, b))[0];
+  pushDistinct(start);
+
+  // Tier 1: Standard crisp target (360p on metered, 480p preferred on unmetered).
+  if (request.networkMetered) {
+    pushDistinct(pickBucketFormat(sameCodec, 300, ARTWORK_VIDEO_METERED_MAX_HEIGHT, true));
+  } else {
+    const standard =
+      pickBucketFormat(sameCodec, 400, ARTWORK_VIDEO_STANDARD_MAX_HEIGHT, true) ||
+      pickBucketFormat(sameCodec, 300, ARTWORK_VIDEO_STANDARD_MAX_HEIGHT, true);
+    pushDistinct(standard);
+    // Tier 2: High target (up to 720p <= 30fps, capped bitrate) on unmetered only.
+    pushDistinct(pickBucketFormat(sameCodec, ARTWORK_VIDEO_STANDARD_MAX_HEIGHT + 1, ARTWORK_VIDEO_HIGH_MAX_HEIGHT, true));
+  }
+
+  return selected;
 }
 
 // Never fails the audio resolution: without a usable video the player keeps the cover.
 async function resolveArtworkVideo(youtube, request, info, supportsGvsPoToken, pinnedPlayer) {
   if (!request.artworkVideo) return null;
   try {
-    const format = selectedArtworkVideoFormat(info, request);
-    if (!format) return null;
-    const player = formatNeedsPlayer(format)
+    const formats = selectedArtworkVideoFormats(info, request);
+    if (formats.length === 0) return null;
+    const needsPlayer = formats.some(formatNeedsPlayer);
+    const player = needsPlayer
       ? (pinnedPlayer?.data ? pinnedPlayer : await getPlayer(youtube, pinnedPlayer))
       : undefined;
-    const url = applyGvsPoToken(new URL(await format.decipher(player)), {
-      supportsGvsPoToken,
-      videoPoToken: request.videoPoToken,
-      sessionPoToken: request.sessionPoToken,
-    });
-    if (url.protocol !== "https:" || url.searchParams.get("sabr") === "1") return null;
+    const variants = [];
+    for (const format of formats) {
+      try {
+        const url = applyGvsPoToken(new URL(await format.decipher(player)), {
+          supportsGvsPoToken,
+          videoPoToken: request.videoPoToken,
+          sessionPoToken: request.sessionPoToken,
+        });
+        if (url.protocol !== "https:" || url.searchParams.get("sabr") === "1") continue;
+        variants.push({
+          url: url.toString(),
+          mimeType: String(format.mime_type).split(";", 1)[0],
+          width: Number(format.width || 0),
+          height: Number(format.height || 0),
+          bitrate: bitrateOf(format),
+          fps: fpsOf(format),
+          expiresAtMs: extractExpiry(url, info.streaming_data?.expires),
+        });
+      } catch {
+        // Skip a broken tier rather than failing the remaining working tiers.
+      }
+    }
+    if (variants.length === 0) return null;
+    const primary = variants[0];
     return {
-      url: url.toString(),
-      mimeType: String(format.mime_type).split(";", 1)[0],
-      width: Number(format.width || 0),
-      height: Number(format.height || 0),
-      expiresAtMs: extractExpiry(url, info.streaming_data?.expires),
+      url: primary.url,
+      mimeType: primary.mimeType,
+      width: primary.width,
+      height: primary.height,
+      bitrate: primary.bitrate,
+      fps: primary.fps,
+      expiresAtMs: Math.min(...variants.map((variant) => variant.expiresAtMs)),
+      variants,
     };
   } catch {
     return null;

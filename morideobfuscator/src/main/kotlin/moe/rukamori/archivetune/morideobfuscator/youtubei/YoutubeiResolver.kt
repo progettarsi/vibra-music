@@ -235,12 +235,38 @@ class YoutubeiResolver(
     private fun JSONObject.toArtworkVideo(now: Long): YoutubeiArtworkVideo? {
         val url = optString("url").trim()
         if (Uri.parse(url).scheme?.lowercase() != "https") return null
+        val defaultExpiry = now + DEFAULT_STREAM_LIFETIME_MS
+        val rawVariants = optJSONArray("variants")
+        val variants =
+            buildList {
+                if (rawVariants != null) {
+                    for (index in 0 until rawVariants.length()) {
+                        val item = rawVariants.optJSONObject(index) ?: continue
+                        val variantUrl = item.optString("url").trim()
+                        if (Uri.parse(variantUrl).scheme?.lowercase() != "https") continue
+                        add(
+                            YoutubeiArtworkVideoVariant(
+                                url = variantUrl,
+                                mimeType = item.optString("mimeType", "video/mp4"),
+                                width = item.optInt("width").coerceAtLeast(0),
+                                height = item.optInt("height").coerceAtLeast(0),
+                                bitrate = item.optInt("bitrate").coerceAtLeast(0),
+                                fps = item.optInt("fps").coerceAtLeast(0),
+                                expiresAtMs = item.optLong("expiresAtMs").takeIf { it > now } ?: defaultExpiry,
+                            ),
+                        )
+                    }
+                }
+            }
         return YoutubeiArtworkVideo(
             url = url,
             mimeType = optString("mimeType", "video/mp4"),
             width = optInt("width").coerceAtLeast(0),
             height = optInt("height").coerceAtLeast(0),
-            expiresAtMs = optLong("expiresAtMs").takeIf { it > now } ?: (now + DEFAULT_STREAM_LIFETIME_MS),
+            expiresAtMs = optLong("expiresAtMs").takeIf { it > now } ?: defaultExpiry,
+            bitrate = optInt("bitrate").coerceAtLeast(0),
+            fps = optInt("fps").coerceAtLeast(0),
+            variants = variants,
         )
     }
 

@@ -78,6 +78,17 @@ data class YoutubeiResolvedStream(
     val artworkVideo: YoutubeiArtworkVideo? = null,
 )
 
+/** Vibra: one resolution tier of a music video's video-only stream. */
+data class YoutubeiArtworkVideoVariant(
+    val url: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int = 0,
+    val fps: Int = 0,
+    val expiresAtMs: Long,
+)
+
 /** Vibra: the video-only stream asked for with [YoutubeiStreamRequest.artworkVideo]. */
 data class YoutubeiArtworkVideo(
     val url: String,
@@ -85,6 +96,9 @@ data class YoutubeiArtworkVideo(
     val width: Int,
     val height: Int,
     val expiresAtMs: Long,
+    val bitrate: Int = 0,
+    val fps: Int = 0,
+    val variants: List<YoutubeiArtworkVideoVariant> = emptyList(),
 )
 
 data class YoutubeiNetworkConfiguration(
