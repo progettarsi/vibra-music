@@ -335,6 +335,7 @@ internal fun PlayerUnifiedTopBar(
     trackArtworkUrl: String?,
     onLeftClick: () -> Unit,
     onMoreClick: () -> Unit,
+    trackId: String? = null,
     titleScroll: MarqueeScroll? = null,
     moreButtonModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
@@ -391,6 +392,7 @@ internal fun PlayerUnifiedTopBar(
                                 url = trackArtworkUrl,
                                 shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
                                 sizePx = SmallArtworkPx,
+                                entityKey = trackId,
                                 modifier = Modifier.size(28.dp),
                             )
                         }
@@ -1305,6 +1307,7 @@ internal fun UpNextGlassPill(
                 url = nextTrack.thumbnailUrl,
                 shape = CircleShape,
                 sizePx = SmallArtworkPx,
+                entityKey = nextTrack.id,
                 modifier = Modifier.size(38.dp),
             )
             Spacer(Modifier.width(10.dp))

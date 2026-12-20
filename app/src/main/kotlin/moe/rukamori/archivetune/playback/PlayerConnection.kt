@@ -432,28 +432,17 @@ class PlayerConnection(
         )
     }
 
+    // Vibra: unified preferred cover resolution
     private fun applyCachedSongCover(metadata: MediaMetadata?): MediaMetadata? {
         if (metadata == null) return null
-        val albumKey = metadata.album?.id?.takeIf { it.isNotBlank() }?.let { app.vibra.metadata.MetadataNormalization.albumEntityKey(it) }
-        val albumAlias =
-            metadata.album?.title?.takeIf { it.isNotBlank() }?.let { albumTitle ->
-                app.vibra.metadata.MetadataNormalization.albumLookupAlias(
-                    metadata.artists.firstOrNull()?.name.orEmpty(),
-                    albumTitle,
-                )
-            }
-        val enrichedAlbumCover =
-            if (albumKey != null || albumAlias != null) {
-                service.metadataEnrichmentRegistry.peekImageUrl(albumKey, albumAlias)
-            } else {
-                null
-            }
-        if (!enrichedAlbumCover.isNullOrBlank()) {
-            return metadata.copy(thumbnailUrl = enrichedAlbumCover)
-        }
-        if (!metadata.isMusicVideo) return metadata
-        val cached = app.vibra.player.SongCovers.cached(metadata.id) ?: return metadata
-        return metadata.copy(thumbnailUrl = cached)
+        val preferredUrl =
+            app.vibra.player.resolvePreferredCoverUrl(
+                metadata = metadata,
+                enrichmentRegistry = service.metadataEnrichmentRegistry,
+                fallbackUrl = metadata.thumbnailUrl,
+            )
+        if (preferredUrl == null || preferredUrl == metadata.thumbnailUrl) return metadata
+        return metadata.copy(thumbnailUrl = preferredUrl)
     }
 
     private suspend fun extractLocalAudioProperties(

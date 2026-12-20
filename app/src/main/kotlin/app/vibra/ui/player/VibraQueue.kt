@@ -95,8 +95,12 @@ import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import app.vibra.domain.playback.PlaybackFacade
+import app.vibra.metadata.MetadataEnrichmentRegistry
 import app.vibra.playback.QueueEntry
+import app.vibra.player.SongCovers
+import app.vibra.player.resolvePreferredCoverUrl
 import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalMetadataEnrichment
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraSecondarySharedBlur
 import app.vibra.ui.components.LocalVibraSharedBlur
@@ -128,6 +132,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.player.QueueDragInfo
 import moe.rukamori.archivetune.ui.player.logicalDragDestinationFor
 import sh.calvin.reorderable.ReorderableItem
@@ -154,12 +159,14 @@ fun VibraQueuePanel(
     bottomControlsInset: Dp,
     shown: () -> Boolean,
     modifier: Modifier = Modifier,
+    currentArtworkUrl: String? = null,
     titleScroll: MarqueeScroll? = null,
     onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val resources = LocalResources.current
     val haptics = rememberVibraHaptics()
     val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
+    val enrichmentRegistry = LocalMetadataEnrichment.current
     val queueWindows by connection.queueRows.collectAsStateWithLifecycle()
     val currentIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
     val queueTitle by connection.queueTitle.collectAsStateWithLifecycle()
@@ -495,8 +502,16 @@ fun VibraQueuePanel(
                         )
                     }
                     item(key = "now_playing_card_${currentEntry.uid}", contentType = "now_playing") {
+                        val nowPlayingArtworkUrl =
+                            resolveQueueNowPlayingArtworkUrl(
+                                entryMetadata = currentEntry.metadata,
+                                resolvedNowPlayingMetadata = nowPlaying.metadata,
+                                activePlayerCoverUrl = currentArtworkUrl,
+                                enrichmentRegistry = enrichmentRegistry,
+                            )
                         NowPlayingGlassCard(
                             entry = currentEntry,
+                            artworkUrl = nowPlayingArtworkUrl,
                             openProgress = openProgress,
                             isClosing = isClosingQueue,
                             titleScroll = titleScroll,
@@ -777,9 +792,58 @@ private fun QueueSectionHeader(
     }
 }
 
+/**
+ * Resolves the artwork URL for the Queue's "Now Playing" card so it matches
+ * [PlayerUnifiedTopBar] (when Lyrics are open) using priority: album cover > video cover.
+ */
+internal fun resolveQueueNowPlayingArtworkUrl(
+    entryMetadata: MediaMetadata,
+    resolvedNowPlayingMetadata: MediaMetadata?,
+    activePlayerCoverUrl: String? = null,
+    peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String? = { _, _ -> null },
+    peekCachedSongCover: (mediaId: String) -> String? = SongCovers::cached,
+): String? {
+    val matchesActive = resolvedNowPlayingMetadata?.id == entryMetadata.id
+    if (matchesActive) {
+        val preferred =
+            resolvePreferredCoverUrl(
+                metadata = resolvedNowPlayingMetadata,
+                peekEnrichedAlbumUrl = peekEnrichedAlbumUrl,
+                fallbackUrl = activePlayerCoverUrl ?: entryMetadata.thumbnailUrl,
+                peekCachedSongCover = peekCachedSongCover,
+            )
+        if (!activePlayerCoverUrl.isNullOrBlank() &&
+            preferred == resolvedNowPlayingMetadata?.thumbnailUrl
+        ) {
+            return activePlayerCoverUrl
+        }
+        return preferred
+    }
+    return resolvePreferredCoverUrl(
+        metadata = entryMetadata,
+        peekEnrichedAlbumUrl = peekEnrichedAlbumUrl,
+        fallbackUrl = entryMetadata.thumbnailUrl,
+        peekCachedSongCover = peekCachedSongCover,
+    )
+}
+
+internal fun resolveQueueNowPlayingArtworkUrl(
+    entryMetadata: MediaMetadata,
+    resolvedNowPlayingMetadata: MediaMetadata?,
+    activePlayerCoverUrl: String? = null,
+    enrichmentRegistry: MetadataEnrichmentRegistry?,
+): String? =
+    resolveQueueNowPlayingArtworkUrl(
+        entryMetadata = entryMetadata,
+        resolvedNowPlayingMetadata = resolvedNowPlayingMetadata,
+        activePlayerCoverUrl = activePlayerCoverUrl,
+        peekEnrichedAlbumUrl = { albumKey, albumAlias -> enrichmentRegistry?.peekImageUrl(albumKey, albumAlias) },
+    )
+
 @Composable
 private fun NowPlayingGlassCard(
     entry: QueueEntry,
+    artworkUrl: String?,
     openProgress: () -> Float,
     isClosing: () -> Boolean,
     titleScroll: MarqueeScroll? = null,
@@ -803,9 +867,10 @@ private fun NowPlayingGlassCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VibraArtwork(
-            url = metadata.thumbnailUrl,
+            url = artworkUrl,
             shape = radii.glassThumbShape,
             sizePx = SmallArtworkPx,
+            entityKey = metadata.id,
             modifier = Modifier.size(44.dp),
         )
         Spacer(Modifier.width(12.dp))
@@ -1324,10 +1389,26 @@ private fun QueueGlassRow(
                     ).padding(horizontal = highlightBleed, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val enrichmentRegistry = LocalMetadataEnrichment.current
+            val artworkUrl =
+                remember(
+                    metadata.id,
+                    metadata.thumbnailUrl,
+                    metadata.isMusicVideo,
+                    metadata.album?.id,
+                    metadata.album?.title,
+                    enrichmentRegistry,
+                ) {
+                    resolvePreferredCoverUrl(
+                        metadata = metadata,
+                        enrichmentRegistry = enrichmentRegistry,
+                    )
+                }
             VibraArtwork(
-                url = metadata.thumbnailUrl,
+                url = artworkUrl,
                 shape = radii.glassThumbShape,
                 sizePx = SmallArtworkPx,
+                entityKey = metadata.id,
                 modifier = Modifier.size(44.dp),
             )
             Spacer(Modifier.width(12.dp))
