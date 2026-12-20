@@ -328,4 +328,48 @@ class BotGuardHardeningTest {
             assertEquals("tok-vid-primary", primary.playerToken)
             assertFalse(coordinator.isInCooldown())
         }
+
+    @Test
+    fun preWarmEngineIsReusedAcrossAuthStateChangeWithoutRecreatingWebView() =
+        runTest {
+            var currentCookie: String? = null
+            var currentNetwork = "wifi"
+            val createdEngines = mutableListOf<FakeEngine>()
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 5_000L,
+                    warmTimeoutMs = 4_500L,
+                    lockWaitTimeoutMs = 6_000L,
+                    failureCooldownMs = 15_000L,
+                    nowMs = { testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext(currentNetwork, currentCookie) },
+                    createEngine = {
+                        FakeEngine { id -> "tok-$id" }.also { createdEngines += it }
+                    },
+                )
+
+            // 1. Pre-warm before login (anonymous).
+            assertTrue(coordinator.preWarmEngine())
+            assertEquals(1, createdEngines.size)
+            assertFalse(createdEngines.first().closed.get())
+
+            // 2. Login happens: cookie changes and auth-only invalidation runs.
+            currentCookie = "SAPISID=abc"
+            coordinator.invalidateTokensForAuthChange()
+            assertFalse("Warm engine must stay alive across auth change", createdEngines.first().closed.get())
+
+            // 3. First Play after login mints session + video tokens on the SAME engine (no second WebView).
+            val postLogin = coordinator.mintRequired("vid-1", "datasync-1||")
+            assertEquals("tok-vid-1", postLogin.playerToken)
+            assertEquals("tok-datasync-1||", postLogin.sessionToken)
+            assertEquals("Must reuse pre-warmed engine across login", 1, createdEngines.size)
+
+            // 4. Network change still forces a fresh engine.
+            currentNetwork = "lte"
+            val afterNetChange = coordinator.mintRequired("vid-2", "datasync-1||")
+            assertEquals("tok-vid-2", afterNetChange.playerToken)
+            assertEquals(2, createdEngines.size)
+            assertTrue(createdEngines.first().closed.get())
+        }
 }

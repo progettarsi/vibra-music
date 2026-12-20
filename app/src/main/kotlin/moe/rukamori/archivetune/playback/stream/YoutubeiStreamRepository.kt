@@ -396,6 +396,13 @@ class YoutubeiStreamRepository
             resolver.preWarm()
         }
 
+        suspend fun preWarmPlayer(): Boolean =
+            resolver.preWarmPlayer()
+
+        suspend fun resetSessions() {
+            resolver.resetSessions()
+        }
+
         suspend fun invalidateSessions() {
             resolver.invalidateSessions()
         }

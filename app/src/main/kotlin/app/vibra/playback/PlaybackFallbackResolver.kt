@@ -359,10 +359,16 @@ class PlaybackFallbackResolver @Inject constructor(
     }
 
     private suspend fun resetNativeSessionIfRequired() {
-        sessionReset.resetIfRequired {
-            BotGuardTokenGenerator.invalidateAll()
-            native.invalidateSessions()
-        }
+        sessionReset.resetIfRequired(
+            softReset = {
+                BotGuardTokenGenerator.onAuthStateChanged()
+                native.resetSessions()
+            },
+            hardReset = {
+                BotGuardTokenGenerator.invalidateAll()
+                native.invalidateSessions()
+            },
+        )
     }
 
     private suspend fun probeNative(stream: ResolvedAudioStream) = withContext(Dispatchers.IO) {

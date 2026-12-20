@@ -22,10 +22,16 @@ class DownloadFallbackResolver @Inject constructor(
             PlaybackStage.INVIDIOUS, PlaybackStage.PIPED -> publicStreams.resolveDownload(exact, stage)
             else -> {
                 // A foreground 403 may have left a shared reset pending; perform it once.
-                sessionReset.resetIfRequired {
-                    BotGuardTokenGenerator.invalidateAll()
-                    native.invalidateSessions()
-                }
+                sessionReset.resetIfRequired(
+                    softReset = {
+                        BotGuardTokenGenerator.onAuthStateChanged()
+                        native.resetSessions()
+                    },
+                    hardReset = {
+                        BotGuardTokenGenerator.invalidateAll()
+                        native.invalidateSessions()
+                    },
+                )
                 // Vibra: a background download refreshes only its own token, never the
                 // whole app session (that would cancel the song currently resolving).
                 if (stage == PlaybackStage.REFRESHED) {

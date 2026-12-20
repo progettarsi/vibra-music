@@ -121,7 +121,7 @@ class YouTubeLoginRepository
                         }
                     val resolvedAuthState = verificationAuthState.copy(dataSyncId = resolvedDataSyncId).normalized()
                     YouTube.authState = resolvedAuthState
-                    if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateSession()
+                    if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateForAuthChange()
 
                     persistLoginSession(
                         authState = resolvedAuthState,
@@ -167,7 +167,7 @@ class YouTubeLoginRepository
                         }
                     val resolvedAuthState = initialAuthState.copy(dataSyncId = resolvedDataSyncId).normalized()
                     YouTube.authState = resolvedAuthState
-                    if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateSession()
+                    if (previousFingerprint != resolvedAuthState.fingerprint) resolveAudioStream.invalidateForAuthChange()
 
                     context.dataStore.edit { preferences ->
                         preferences[InnerTubeCookieKey] = account.innerTubeCookie

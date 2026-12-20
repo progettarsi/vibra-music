@@ -291,6 +291,28 @@ class App :
             } catch (throwable: Throwable) {
                 Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js runtime prewarm failed")
             }
+
+            // Pre-warm player-script + decipher and BotGuard WebView/minter in parallel
+            // outside StartupGate's serialized mutex so onboarding stays smooth and both
+            // are hot before the first Play tap.
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    youtubeiStreamRepository.preWarmPlayer()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js player prewarm failed")
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    BotGuardTokenGenerator.preWarm()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    Timber.tag("BotGuardTokenGen").w(throwable, "BotGuard prewarm failed")
+                }
+            }
         }
 
         applicationScope.launch(Dispatchers.IO) {
@@ -378,9 +400,15 @@ class App :
                     val resolvedAuthState = YouTube.currentPlaybackAuthState()
                     if (resolvedAuthState.requiresPlaybackCacheInvalidationFrom(observedAuthState)) {
                         resolveAudioStream.clear()
-                        BotGuardTokenGenerator.invalidateAll()
+                        BotGuardTokenGenerator.onAuthStateChanged()
                         YTPlayerUtils.clearPlaybackAuthCaches()
-                        youtubeiStreamRepository.invalidateSessions()
+                        youtubeiStreamRepository.resetSessions()
+                        resolveAudioStream.consumePendingSoftReset()
+                        // If the WebView was released while backgrounded (e.g. external 2FA during login),
+                        // re-warm it immediately in background; no-op if already warm.
+                        applicationScope.launch(Dispatchers.IO) {
+                            runCatching { BotGuardTokenGenerator.preWarm() }
+                        }
                     }
                     observedAuthState = resolvedAuthState
                 }

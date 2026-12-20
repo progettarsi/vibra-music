@@ -51,6 +51,13 @@ class YoutubeiResolver(
         worker.preWarm()
     }
 
+    suspend fun preWarmPlayer(): Boolean =
+        worker.preWarmPlayer()
+
+    suspend fun resetSessions() {
+        worker.resetSession()
+    }
+
     suspend fun resolve(
         request: YoutubeiStreamRequest,
         priority: YoutubeiResolutionPriority,

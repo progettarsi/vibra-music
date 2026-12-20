@@ -221,6 +221,23 @@ object BotGuardTokenGenerator {
     }
 
     /**
+     * Pre-warms the headless WebView + BotGuard minter in the background so the first
+     * playback only needs to mint session/video tokens (~15 ms).
+     */
+    suspend fun preWarm(): Boolean {
+        val activeCoordinator = coordinator ?: return false
+        return activeCoordinator.preWarmEngine()
+    }
+
+    /**
+     * Clears cached session/video tokens on login/account switch while keeping the
+     * login-independent WebView + BotGuard minter warm.
+     */
+    suspend fun onAuthStateChanged() {
+        coordinator?.invalidateTokensForAuthChange()
+    }
+
+    /**
      * Invalidate all cached tokens and clear failure cooldown (e.g. account/network change).
      */
     suspend fun invalidateAll() {

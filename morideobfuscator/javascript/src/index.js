@@ -118,6 +118,8 @@ let session;
 let sessionIdentity;
 let catalogSession;
 let catalogSessionIdentity;
+let cachedPlayer;
+let preWarmPlayerPromise;
 let stagedPlayerId;
 let stagedPlayerSource;
 
@@ -412,11 +414,20 @@ async function ensurePlayerMetadata(youtube) {
   const existing = youtube.session.player;
   if (Number(existing?.signature_timestamp) > 0) return existing;
 
+  if (Number(cachedPlayer?.signature_timestamp) > 0 && cachedPlayer.data) {
+    cachedPlayer.po_token = youtube.session.po_token;
+    youtube.session.player = cachedPlayer;
+    stagedPlayerId = undefined;
+    stagedPlayerSource = undefined;
+    return cachedPlayer;
+  }
+
   const playerId = await getCurrentPlayerId();
   const cache = new AndroidCache();
   const cached = await Player.fromCache(cache, playerId);
   if (Number(cached?.signature_timestamp) > 0 && cached.data) {
     cached.po_token = youtube.session.po_token;
+    cachedPlayer = cached;
     youtube.session.player = cached;
     stagedPlayerId = undefined;
     stagedPlayerSource = undefined;
@@ -435,7 +446,10 @@ async function ensurePlayerMetadata(youtube) {
 
 async function getPlayer(youtube) {
   const metadata = await ensurePlayerMetadata(youtube);
-  if (metadata.data) return metadata;
+  if (metadata.data) {
+    cachedPlayer = metadata;
+    return metadata;
+  }
 
   const source = stagedPlayerId === metadata.player_id && stagedPlayerSource
     ? stagedPlayerSource
@@ -447,11 +461,53 @@ async function getPlayer(youtube) {
       data: extractPlayerData(source),
     });
     player.po_token = youtube.session.po_token;
+    cachedPlayer = player;
     youtube.session.player = player;
     return player;
   } finally {
     stagedPlayerId = undefined;
     stagedPlayerSource = undefined;
+  }
+}
+
+async function preWarmPlayerInternal() {
+  if (Number(cachedPlayer?.signature_timestamp) > 0 && cachedPlayer.data) {
+    return { playerId: cachedPlayer.player_id, source: "memory" };
+  }
+  const playerId = await getCurrentPlayerId();
+  const cache = new AndroidCache();
+  const cached = await Player.fromCache(cache, playerId);
+  if (Number(cached?.signature_timestamp) > 0 && cached.data) {
+    cachedPlayer = cached;
+    return { playerId, source: "disk" };
+  }
+  if (cached) await cache.remove(playerId);
+
+  const source = await downloadPlayerSource(playerId);
+  const signatureTimestamp = extractSignatureTimestamp(source);
+  const player = await Player.fromSource(playerId, {
+    cache,
+    signature_timestamp: signatureTimestamp,
+    data: extractPlayerData(source),
+  });
+  cachedPlayer = player;
+  return { playerId, source: "network" };
+}
+
+async function preWarmPlayer() {
+  try {
+    if (!preWarmPlayerPromise) {
+      preWarmPlayerPromise = preWarmPlayerInternal().finally(() => {
+        preWarmPlayerPromise = undefined;
+      });
+    }
+    const result = await preWarmPlayerPromise;
+    return JSON.stringify({ ok: true, value: result });
+  } catch (error) {
+    return JSON.stringify({
+      ok: false,
+      error: normalizedFailure(error),
+    });
   }
 }
 
@@ -866,6 +922,7 @@ globalThis.ArchiveTuneYoutubei = Object.freeze({
   version: RUNTIME_VERSION,
   prepare,
   resolvePrepared,
+  preWarmPlayer,
   reset() {
     session = undefined;
     sessionIdentity = undefined;
