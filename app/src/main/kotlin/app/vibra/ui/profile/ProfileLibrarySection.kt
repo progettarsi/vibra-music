@@ -394,8 +394,8 @@ private class StatsLowerLayerNode(
 internal fun LazyGridScope.profilePinnedShelfSection(
     shelf: PinnedShelfController,
     pinnedEditMode: Boolean,
-    onTogglePinnedEditMode: () -> Unit,
     onEnterPinnedEditMode: () -> Unit,
+    onExitPinnedEditMode: () -> Unit,
     enabled: Boolean,
     contentDimAlpha: () -> Float,
     lowerExitProgress: () -> Float,
@@ -405,62 +405,8 @@ internal fun LazyGridScope.profilePinnedShelfSection(
     onOpenTarget: (ShelfTarget) -> Unit,
     onOpenMenu: (LocalItem) -> Unit,
 ) {
-    // Completely hide the Pinned section (0.dp, zero orphan header or placeholder) when empty.
+    // Completely hide the Pinned tiles (0.dp, zero placeholder) when empty.
     if (!shouldShowPinnedSection(shelf.placedTiles.size)) return
-
-    item(key = "profile_pinned_hdr", span = { GridItemSpan(2) }, contentType = "section_header") {
-        val haptics = rememberVibraHaptics()
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .animateItem(
-                        fadeInSpec = itemFadeSpec,
-                        placementSpec = itemPlacementSpec,
-                        fadeOutSpec = itemFadeSpec,
-                    )
-                    .padding(top = 26.dp, bottom = 12.dp)
-                    .statsLowerLayer(contentDimAlpha, lowerExitProgress),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            VibraSectionHeader(
-                title = stringResource(R.string.vibra_profile_pinned_title),
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (pinnedEditMode) VibraNoir.Accent else VibraNoir.Surface,
-                            CircleShape,
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (pinnedEditMode) Color.Transparent else VibraNoir.SurfaceStroke,
-                            shape = CircleShape,
-                        )
-                        .clickable(
-                            enabled = enabled,
-                            role = Role.Button,
-                            onClick = {
-                                haptics.tick()
-                                onTogglePinnedEditMode()
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(if (pinnedEditMode) R.string.vibra_profile_pinned_done else R.string.edit),
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (pinnedEditMode) VibraNoir.OnAccent else VibraNoir.Accent,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 
     val totalEntries = shelf.entries.size
     val fullRowWidth = (viewportWidth - VibraDimens.Gutter * 2).coerceAtLeast(160.dp)
@@ -504,7 +450,9 @@ internal fun LazyGridScope.profilePinnedShelfSection(
                 }
             },
             onLongClick = {
-                if (!pinnedEditMode) {
+                if (pinnedEditMode) {
+                    onExitPinnedEditMode()
+                } else {
                     onEnterPinnedEditMode()
                 }
             },
@@ -1146,22 +1094,31 @@ private fun LibraryInlineCreateButton(
 internal fun LazyGridScope.profileLibraryBrowserSection(
     library: LibraryData,
     shelf: PinnedShelfController,
+    pinnedEditMode: Boolean,
+    onEnterPinnedEditMode: () -> Unit,
+    onExitPinnedEditMode: () -> Unit,
     selectedFilter: ProfileLibraryFilter,
     onSelectFilter: (ProfileLibraryFilter) -> Unit,
     enabled: Boolean,
+    pinnedEnabled: Boolean,
     headerSwapProgress: () -> Float = { 0f },
     contentDimAlpha: () -> Float,
     lowerExitProgress: () -> Float,
+    viewportWidth: Dp,
     itemPlacementSpec: FiniteAnimationSpec<IntOffset>,
     itemFadeSpec: FiniteAnimationSpec<Float>,
     metaSizeSpec: FiniteAnimationSpec<IntSize>,
     navController: NavController,
     actions: VibraItemActions,
     onCreatePlaylist: () -> Unit,
+    onOpenShelfTarget: (ShelfTarget) -> Unit,
+    onOpenShelfMenu: (LocalItem) -> Unit,
 ) {
-    // Section B Header with compact dark-glass Create (+) shortcut that hands off smoothly
-    // to the TopBar `Edit -> Create` morph (`headerSwapProgress: 0f -> 1f`).
+    // Section Header with compact dark-glass Create (+) shortcut that hands off smoothly
+    // to the TopBar `Edit -> Create` morph (`headerSwapProgress: 0f -> 1f`), or switches to
+    // a Done pill while editing Pinned tiles (entered exclusively via long-press).
     item(key = "profile_lib_hdr", span = { GridItemSpan(2) }, contentType = "section_header") {
+        val haptics = rememberVibraHaptics()
         val showInlineCreate = !(library.isEmpty && library.isLoaded)
         Row(
             modifier =
@@ -1181,7 +1138,31 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 title = stringResource(R.string.vibra_your_library),
                 modifier = Modifier.weight(1f),
             )
-            if (showInlineCreate) {
+            if (pinnedEditMode) {
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .background(VibraNoir.Accent, CircleShape)
+                            .clickable(
+                                enabled = pinnedEnabled,
+                                role = Role.Button,
+                                onClick = {
+                                    haptics.tick()
+                                    onExitPinnedEditMode()
+                                },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.vibra_profile_pinned_done),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = VibraNoir.OnAccent,
+                        maxLines = 1,
+                    )
+                }
+            } else if (showInlineCreate) {
                 LibraryInlineCreateButton(
                     headerSwapProgress = headerSwapProgress,
                     enabled = enabled,
@@ -1276,6 +1257,25 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
 
     when (selectedFilter) {
         ProfileLibraryFilter.All -> {
+            val hasPinnedTiles = shouldShowPinnedSection(shelf.placedTiles.size)
+            if (hasPinnedTiles) {
+                profilePinnedShelfSection(
+                    shelf = shelf,
+                    pinnedEditMode = pinnedEditMode,
+                    onEnterPinnedEditMode = onEnterPinnedEditMode,
+                    onExitPinnedEditMode = onExitPinnedEditMode,
+                    enabled = pinnedEnabled,
+                    contentDimAlpha = contentDimAlpha,
+                    lowerExitProgress = lowerExitProgress,
+                    viewportWidth = viewportWidth,
+                    itemPlacementSpec = itemPlacementSpec,
+                    itemFadeSpec = itemFadeSpec,
+                    onOpenTarget = onOpenShelfTarget,
+                    onOpenMenu = onOpenShelfMenu,
+                )
+            }
+
+            val firstSubSectionTopPadding = if (hasPinnedTiles) 12.dp else 2.dp
             val playlistsPreview = if (library.playlists.size > AllModeSectionPreviewLimit) library.playlists.take(AllModeSectionPreviewLimit) else library.playlists
             val albumsPreview = if (library.albums.size > AllModeSectionPreviewLimit) library.albums.take(AllModeSectionPreviewLimit) else library.albums
             val artistsPreview = if (library.artists.size > AllModeSectionPreviewLimit) library.artists.take(AllModeSectionPreviewLimit) else library.artists
@@ -1285,7 +1285,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 profileSubSectionHeader(
                     key = "all_pl_hdr",
                     titleRes = R.string.playlists,
-                    topPadding = 2.dp,
+                    topPadding = firstSubSectionTopPadding,
                     actionCount = library.playlists.size.takeIf { it > playlistsPreview.size },
                     onAction = { onSelectFilter(ProfileLibraryFilter.Playlists) },
                     contentDimAlpha = contentDimAlpha,
@@ -1310,7 +1310,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 profileSubSectionHeader(
                     key = "all_al_hdr",
                     titleRes = R.string.albums,
-                    topPadding = if (playlistsPreview.isEmpty()) 2.dp else 22.dp,
+                    topPadding = if (playlistsPreview.isEmpty()) firstSubSectionTopPadding else 22.dp,
                     actionCount = library.albums.size.takeIf { it > albumsPreview.size },
                     onAction = { onSelectFilter(ProfileLibraryFilter.Albums) },
                     contentDimAlpha = contentDimAlpha,
@@ -1335,7 +1335,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 profileSubSectionHeader(
                     key = "all_ar_hdr",
                     titleRes = R.string.artists,
-                    topPadding = if (playlistsPreview.isEmpty() && albumsPreview.isEmpty()) 2.dp else 22.dp,
+                    topPadding = if (playlistsPreview.isEmpty() && albumsPreview.isEmpty()) firstSubSectionTopPadding else 22.dp,
                     actionCount = library.artists.size.takeIf { it > artistsPreview.size },
                     onAction = { onSelectFilter(ProfileLibraryFilter.Artists) },
                     contentDimAlpha = contentDimAlpha,
@@ -1360,7 +1360,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 profileSubSectionHeader(
                     key = "all_songs_hdr",
                     titleRes = R.string.vibra_profile_saved_songs,
-                    topPadding = if (playlistsPreview.isEmpty() && albumsPreview.isEmpty() && artistsPreview.isEmpty()) 2.dp else 22.dp,
+                    topPadding = if (playlistsPreview.isEmpty() && albumsPreview.isEmpty() && artistsPreview.isEmpty()) firstSubSectionTopPadding else 22.dp,
                     actionCount = library.likedSongs.size.takeIf { it > songsPreview.size },
                     onAction = { onSelectFilter(ProfileLibraryFilter.SavedSongs) },
                     contentDimAlpha = contentDimAlpha,

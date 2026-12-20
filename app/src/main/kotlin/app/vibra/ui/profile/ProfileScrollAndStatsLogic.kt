@@ -17,12 +17,10 @@ object ProfileScrollLogic {
      * Deterministic `LazyVerticalGrid` item index of `"profile_lib_hdr"`:
      * - index 0: `profile_header`
      * - index 1: `profile_quick_stats`
-     * - if `pinnedTileCount > 0`: `profile_pinned_hdr` (1) + `pinnedTileCount` tile items
+     * - index 2: `profile_lib_hdr` (Pinned tiles now live inside Library immediately after the header)
      */
-    fun computeLibraryAnchorIndex(pinnedTileCount: Int): Int {
-        val safePinned = pinnedTileCount.coerceAtLeast(0)
-        return if (safePinned == 0) 2 else 3 + safePinned
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun computeLibraryAnchorIndex(pinnedTileCount: Int = 0): Int = 2
 
     /**
      * Returns `true` when the Profile TopBar is already collapsed and the Library section has

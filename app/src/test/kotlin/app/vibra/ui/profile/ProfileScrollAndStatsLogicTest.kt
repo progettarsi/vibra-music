@@ -15,10 +15,10 @@ import org.junit.Test
 
 class ProfileScrollAndStatsLogicTest {
     @Test
-    fun libraryAnchorIndexAccountsForHiddenOrVisiblePinnedShelf() {
+    fun libraryAnchorIndexIsAlwaysImmediatelyAfterQuickStats() {
         assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 0))
-        assertEquals(4, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 1))
-        assertEquals(6, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 3))
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 1))
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 3))
         assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = -2))
     }
 

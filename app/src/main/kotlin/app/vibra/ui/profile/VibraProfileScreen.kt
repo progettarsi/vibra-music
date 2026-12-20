@@ -183,11 +183,11 @@ import moe.rukamori.archivetune.viewmodels.HomeViewModel
  *     `Create (+)` on TopBar right when scrolling into Library, while `{Name} + avatar`
  *     blurs out upward and `"Library"` blurs in from below (TileMode.DECAL, unbounded).
  *   • Quick Statistics bento (Your #1, minutes listened, streak) with directional
- *     Profile <-> Stats choreography (upper exits up, Pinned + Library exit down).
- *   • Section A — Customizable 2-column Pinned Shelf (hidden at 0.dp when empty; scroll-safe
- *     in-place resize & reorder with anti-vertical aspect constraint height <= width * 1.15f).
- *   • Section B — Full filterable personal library with floating category chips above the Dock
- *     once Library covers >= 1/3 of the usable viewport, plus smooth animateItem transitions.
+ *     Profile <-> Stats choreography (upper exits up, Library exits down).
+ *   • Integrated Personal Library with headerless customizable 2-column Pinned Shelf at the
+ *     top (hidden at 0.dp when empty; long-press to enter scroll-safe in-place resize &
+ *     reorder with anti-vertical aspect constraint height <= width * 1.15f), followed by the
+ *     full filterable library and floating category chips above the Dock.
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
@@ -289,8 +289,8 @@ fun VibraProfileScreen(
     BackHandler(enabled = editing, onBack = exitEditMode)
     BackHandler(enabled = pinnedEditMode && !editing) { pinnedEditMode = false }
 
-    LaunchedEffect(editing, shelf.placedTiles.isEmpty()) {
-        if (editing || shelf.placedTiles.isEmpty()) {
+    LaunchedEffect(editing, shelf.placedTiles.isEmpty(), selectedFilter) {
+        if (editing || shelf.placedTiles.isEmpty() || selectedFilter != ProfileLibraryFilter.All) {
             pinnedEditMode = false
         }
     }
@@ -558,38 +558,29 @@ fun VibraProfileScreen(
                                 )
                             }
 
-                            // 3. Section A — Customizable 2-column Pinned Shelf (0.dp when empty, in-place scroll-safe edit)
-                            profilePinnedShelfSection(
-                                shelf = shelf,
-                                pinnedEditMode = pinnedEditMode,
-                                onTogglePinnedEditMode = { pinnedEditMode = !pinnedEditMode },
-                                onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
-                                enabled = !editing,
-                                contentDimAlpha = contentDimAlpha,
-                                lowerExitProgress = statsExitProgress,
-                                viewportWidth = viewportWidth,
-                                itemPlacementSpec = itemPlacementSpec,
-                                itemFadeSpec = itemFadeSpec,
-                                onOpenTarget = openShelfTarget,
-                                onOpenMenu = { item -> if (!editing) actions.showMenu(item) },
-                            )
-
-                            // 4. Section B — Full Filterable Personal Library
+                            // 3. Full Filterable Personal Library (with headerless Pinned Shelf at the start)
                             profileLibraryBrowserSection(
                                 library = library,
                                 shelf = shelf,
+                                pinnedEditMode = pinnedEditMode,
+                                onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
+                                onExitPinnedEditMode = { pinnedEditMode = false },
                                 selectedFilter = selectedFilter,
                                 onSelectFilter = onSelectFilter,
                                 enabled = !editing && !pinnedEditMode,
+                                pinnedEnabled = !editing,
                                 headerSwapProgress = { libraryModeProgressState.value },
                                 contentDimAlpha = contentDimAlpha,
                                 lowerExitProgress = statsExitProgress,
+                                viewportWidth = viewportWidth,
                                 itemPlacementSpec = itemPlacementSpec,
                                 itemFadeSpec = itemFadeSpec,
                                 metaSizeSpec = metaSizeSpec,
                                 navController = navController,
                                 actions = actions,
                                 onCreatePlaylist = onCreatePlaylistAction,
+                                onOpenShelfTarget = openShelfTarget,
+                                onOpenShelfMenu = { item -> if (!editing) actions.showMenu(item) },
                             )
                         }
 
