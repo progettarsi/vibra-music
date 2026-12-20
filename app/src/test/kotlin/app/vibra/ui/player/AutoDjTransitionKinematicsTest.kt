@@ -5,6 +5,7 @@
 
 package app.vibra.ui.player
 
+import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -361,5 +362,160 @@ class AutoDjTransitionKinematicsTest {
             clock.step(nowNs)
         }
         assertTrue("Fast smart-commit ramp should be tracked promptly: value=${clock.value}", clock.value > 0.85f)
+    }
+
+    @Test
+    fun squareDiscSlot_normalizesPortraitVideoAndLandscapeSlotsWithoutSongVideoJump() {
+        val songSlot = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1080f)
+        val videoSlot = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1512f)
+
+        val songDisc = AutoDjTransitionKinematics.squareDiscSlot(songSlot)
+        val videoDisc = AutoDjTransitionKinematics.squareDiscSlot(videoSlot)
+
+        // Square portrait slot is unchanged.
+        assertEquals(songSlot, songDisc)
+        // Tall portrait video slot normalizes to the exact same top-aligned square (zero jump at p = 0.49).
+        assertEquals(songDisc, videoDisc)
+        assertEquals(1080f, videoDisc.width, 1e-4f)
+        assertEquals(1080f, videoDisc.height, 1e-4f)
+        assertEquals(0f, videoDisc.top, 1e-4f)
+
+        // Portrait slot with top offset keeps top alignment identical across song and video.
+        val insetSong = Rect(left = 0f, top = 96f, right = 1080f, bottom = 1176f)
+        val insetVideo = Rect(left = 0f, top = 96f, right = 1080f, bottom = 1608f)
+        assertEquals(
+            AutoDjTransitionKinematics.squareDiscSlot(insetSong),
+            AutoDjTransitionKinematics.squareDiscSlot(insetVideo),
+        )
+
+        // Wide / landscape slot centers horizontally with side == height.
+        val wideSlot = Rect(left = 0f, top = 40f, right = 1600f, bottom = 800f)
+        val wideDisc = AutoDjTransitionKinematics.squareDiscSlot(wideSlot)
+        assertEquals(760f, wideDisc.width, 1e-4f)
+        assertEquals(760f, wideDisc.height, 1e-4f)
+        assertEquals(420f, wideDisc.left, 1e-4f)
+        assertEquals(40f, wideDisc.top, 1e-4f)
+        assertEquals(wideSlot.center.x, wideDisc.center.x, 1e-4f)
+    }
+
+    @Test
+    fun discArtworkScale_matchesTallCoverAtRestAndSettlesToOneBeforeMidSpin() {
+        val songSlot = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1080f)
+        val videoSlot = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1512f)
+        val discSlot = AutoDjTransitionKinematics.squareDiscSlot(videoSlot)
+
+        // Square song slot always returns 1f.
+        for (i in 0..20) {
+            val m = i / 20f
+            assertEquals(1f, AutoDjTransitionKinematics.discArtworkScale(songSlot, discSlot, m), 1e-5f)
+        }
+
+        // Tall video slot matches coverSlot.height / discSlot.height at m = 0 (FlyingCover parity).
+        val expectedExpand = videoSlot.height / discSlot.height
+        val atStart = AutoDjTransitionKinematics.discArtworkScale(videoSlot, discSlot, 0f)
+        assertEquals(expectedExpand, atStart, 1e-4f)
+        assertEquals(videoSlot.height, discSlot.height * atStart, 1e-3f)
+
+        // Reaches 1f by BOUNDS_SETTLE_MORPH and stays 1f through m = 1f (zero mid-spin jump).
+        assertEquals(
+            1f,
+            AutoDjTransitionKinematics.discArtworkScale(videoSlot, discSlot, AutoDjTransitionKinematics.BOUNDS_SETTLE_MORPH),
+            1e-5f,
+        )
+        assertEquals(1f, AutoDjTransitionKinematics.discArtworkScale(videoSlot, discSlot, 1f), 1e-5f)
+        assertEquals(
+            AutoDjTransitionKinematics.discArtworkScale(songSlot, discSlot, 1f),
+            AutoDjTransitionKinematics.discArtworkScale(videoSlot, discSlot, 1f),
+            1e-5f,
+        )
+
+        // Monotonically non-increasing from expandRatio down to 1f.
+        var prev = Float.POSITIVE_INFINITY
+        for (i in 0..40) {
+            val m = i / 40f
+            val scale = AutoDjTransitionKinematics.discArtworkScale(videoSlot, discSlot, m)
+            assertTrue("discArtworkScale must stay in [1, expandRatio]: $scale", scale in 1f..expectedExpand + 1e-4f)
+            assertTrue("discArtworkScale must be monotonically non-increasing at m=$m", scale <= prev + 1e-6f)
+            prev = scale
+        }
+    }
+
+    @Test
+    fun polygonFitTransform_handsOffExactAtZeroAndIsIsotropicCenteredAtOne() {
+        // 1. Exact 0.00 px handoff to bounds at polyFraction = 0 even on slightly non-square bounds.
+        val handoffBounds = Rect(left = 12f, top = 24f, right = 1092f, bottom = 1156f)
+        val oddPolyLeft = 0.03f
+        val oddPolyTop = 0.01f
+        val oddPolyRight = 0.97f
+        val oddPolyBottom = 0.91f
+        val polyW = oddPolyRight - oddPolyLeft
+        val polyH = oddPolyBottom - oddPolyTop
+
+        val atZero =
+            AutoDjTransitionKinematics.polygonFitTransform(
+                bounds = handoffBounds,
+                polyLeft = oddPolyLeft,
+                polyTop = oddPolyTop,
+                polyRight = oddPolyRight,
+                polyBottom = oddPolyBottom,
+                polyFraction = 0f,
+            )
+        assertEquals(handoffBounds.left, atZero.translateX, 1e-4f)
+        assertEquals(handoffBounds.top, atZero.translateY, 1e-4f)
+        assertEquals(handoffBounds.width, polyW * atZero.scaleX, 1e-3f)
+        assertEquals(handoffBounds.height, polyH * atZero.scaleY, 1e-3f)
+
+        // 2. Exact isotropic centered fit at polyFraction = 1 for non-square odd-sided polygon in square discSlot.
+        val discBounds = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1080f)
+        val atOneOdd =
+            AutoDjTransitionKinematics.polygonFitTransform(
+                bounds = discBounds,
+                polyLeft = oddPolyLeft,
+                polyTop = oddPolyTop,
+                polyRight = oddPolyRight,
+                polyBottom = oddPolyBottom,
+                polyFraction = 1f,
+            )
+        assertEquals(atOneOdd.scaleX, atOneOdd.scaleY, 1e-5f)
+        val mappedW = polyW * atOneOdd.scaleX
+        val mappedH = polyH * atOneOdd.scaleY
+        assertEquals(discBounds.width, maxOf(mappedW, mappedH), 1e-3f)
+        assertTrue("Fitted polygon must stay within disc bounds", mappedW <= discBounds.width + 1e-3f && mappedH <= discBounds.height + 1e-3f)
+        assertEquals(discBounds.center.x, atOneOdd.translateX + mappedW * 0.5f, 1e-3f)
+        assertEquals(discBounds.center.y, atOneOdd.translateY + mappedH * 0.5f, 1e-3f)
+
+        // 3. Exact isotropic centered fit at polyFraction = 1 even when bounds itself is tall portrait.
+        val tallBounds = Rect(left = 0f, top = 0f, right = 1080f, bottom = 1512f)
+        val atOneTall =
+            AutoDjTransitionKinematics.polygonFitTransform(
+                bounds = tallBounds,
+                polyLeft = 0f,
+                polyTop = 0f,
+                polyRight = 1f,
+                polyBottom = 1f,
+                polyFraction = 1f,
+            )
+        assertEquals(1080f, atOneTall.scaleX, 1e-4f)
+        assertEquals(1080f, atOneTall.scaleY, 1e-4f)
+        assertEquals(0f, atOneTall.translateX, 1e-4f)
+        assertEquals((1512f - 1080f) * 0.5f, atOneTall.translateY, 1e-3f)
+
+        // 4. Intermediate fractions stay centered in bounds and smoothly interpolate toward isotropic scale.
+        for (i in 0..10) {
+            val t = i / 10f
+            val fit =
+                AutoDjTransitionKinematics.polygonFitTransform(
+                    bounds = tallBounds,
+                    polyLeft = oddPolyLeft,
+                    polyTop = oddPolyTop,
+                    polyRight = oddPolyRight,
+                    polyBottom = oddPolyBottom,
+                    polyFraction = t,
+                )
+            val w = polyW * fit.scaleX
+            val h = polyH * fit.scaleY
+            assertEquals(tallBounds.center.x, fit.translateX + w * 0.5f, 1e-3f)
+            assertEquals(tallBounds.center.y, fit.translateY + h * 0.5f, 1e-3f)
+        }
     }
 }
