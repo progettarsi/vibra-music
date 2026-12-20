@@ -710,7 +710,6 @@ class VibraBlurArchitectureGuardTest {
                 "detail/VibraArtistSubScreenScaffold.kt" to "ArtistGridChrome",
                 "detail/VibraMediaDetailScaffold.kt" to "MediaDetailChrome",
                 "profile/VibraProfileScreen.kt" to "ProfileChrome",
-                "profile/VibraProfileScreen.kt" to "ProfileBottomChips",
                 "profile/VibraStatsScreen.kt" to "StatsChrome",
                 "mood/VibraMoodScreen.kt" to "MoodChrome",
                 "settings/VibraSettingsComponents.kt" to "SettingsTop",

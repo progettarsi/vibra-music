@@ -269,7 +269,7 @@ fun VibraAppShell(
     val appHazeState = LocalVibraHazeState.current
     val modalHost = LocalVibraModalHost.current
     val searchFeedHaze = rememberHazeState()
-    val appSharedBlur = rememberVibraSharedBlurLayer("AppShell", region = VibraBlurRegion.BottomStrip(180.dp), minCaptureIntervalMs = 32L)
+    val appSharedBlur = rememberVibraSharedBlurLayer("AppShell", region = VibraBlurRegion.BottomStrip(220.dp), minCaptureIntervalMs = 32L)
     val searchBackdropBlur = rememberVibraSharedBlurLayer("SearchBackdrop")
     val searchFeedSharedBlur = rememberVibraSharedBlurLayer("SearchFeed", minCaptureIntervalMs = 32L)
     LaunchedEffect(dock.mode) {
@@ -293,6 +293,7 @@ fun VibraAppShell(
 
     val glassToast = remember { app.vibra.ui.components.VibraGlassToastController() }
     val shellHaptics = app.vibra.ui.haptics.rememberVibraHaptics()
+    val bottomScrimOverlayHost = remember { BottomScrimOverlayHost() }
 
     ProvideReactiveShellLocals(
         homeViewModel = homeViewModel,
@@ -308,6 +309,7 @@ fun VibraAppShell(
         app.vibra.ui.dock.LocalVibraDockState provides dock,
         app.vibra.ui.components.LocalVibraToastHost provides glassToast,
         app.vibra.ui.haptics.LocalVibraHaptics provides shellHaptics,
+        LocalBottomScrimOverlayHost provides bottomScrimOverlayHost,
     ) {
     Box(
         modifier =
@@ -455,6 +457,38 @@ fun VibraAppShell(
                 backColor = if (isMobileVibraHome) Color.Black else VibraTheme.colors.back,
                 bottomScrimAlphaScale = 1f,
             )
+        }
+
+        // ── Floating screen overlay rendered ABOVE the bottom scrim and BELOW the Dock ──
+        // Used by Profile/Library category filter chips so they stay bright in front of the
+        // bottom scrim while sharing the shell's single-pass BottomStrip blur.
+        val bottomOverlayContent = bottomScrimOverlayHost.content
+        if (dockVisible && dock.mode != DockMode.Search && bottomOverlayContent != null && bottomScrimOverlayHost.ownerRoute == route) {
+            val overlayBackColor = VibraTheme.colors.back
+            val overlayBlurStack =
+                remember(overlayBackColor) {
+                    VibraBlurStackContext(
+                        accumulatedBlur = 0.dp,
+                        backgroundColor = overlayBackColor,
+                    )
+                }
+            CompositionLocalProvider(
+                LocalPlayerAwareWindowInsets provides contentInsets,
+                LocalVibraHazeState provides appHazeState,
+                LocalVibraSharedBlur provides appSharedBlur,
+                LocalVibraBlurStack provides overlayBlurStack,
+                LocalChromeBlurEnabled provides dockChromeBlurEnabled,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (1f - playerSheet.progress * 2f).coerceIn(0f, 1f)
+                            },
+                    content = bottomOverlayContent,
+                )
+            }
         }
 
         // ── Dock (standalone 32 dp glass blur over pure backColor bottom gradient) ────
@@ -883,3 +917,34 @@ private const val SettingsRoute = "settings"
 /** Routes where the dock would get in the way of a full-display experience. */
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
 private const val LoginRoutePrefix = LOGIN_ROUTE
+
+/**
+ * Shell-level overlay host rendered above the bottom scrim (`VibraEdgeFade(EdgePosition.Bottom)`)
+ * and below the floating Dock, so screen-owned floating controls (like Library category filter
+ * chips) sit cleanly in front of the scrim while sharing the shell's single-pass blur.
+ */
+@androidx.compose.runtime.Stable
+class BottomScrimOverlayHost {
+    var ownerRoute by mutableStateOf<String?>(null)
+        private set
+    var content by mutableStateOf<(@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)?>(null)
+        private set
+
+    fun set(
+        route: String,
+        overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+    ) {
+        ownerRoute = route
+        content = overlay
+    }
+
+    fun clear(route: String) {
+        if (ownerRoute == route) {
+            ownerRoute = null
+            content = null
+        }
+    }
+}
+
+val LocalBottomScrimOverlayHost =
+    androidx.compose.runtime.staticCompositionLocalOf<BottomScrimOverlayHost?> { null }
