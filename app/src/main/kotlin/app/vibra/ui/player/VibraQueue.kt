@@ -108,6 +108,7 @@ import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
@@ -787,10 +788,10 @@ private fun NowPlayingGlassCard(
                     val t = QueueTransitionMath.listContentAlpha(openProgress(), isClosing())
                     alpha = t
                     translationY = (1f - t) * 8.dp.toPx()
-                }.clip(shape)
-                .background(PlayerGlassTokens.CardSurface, shape)
-                .border(1.dp, PlayerGlassTokens.Stroke, shape)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                }.vibraGlassSurface(
+                    shape = shape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                ).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VibraArtwork(

@@ -328,13 +328,15 @@ internal fun HomeWideCoverCard(
                 }
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .border(0.75.dp, colors.hairlineDivider, shape)
-                        .clearAndSetSemantics {},
-            )
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .border(0.75.dp, colors.cardHairlineStroke, shape)
+                            .clearAndSetSemantics {},
+                )
+            }
         }
     }
 }
@@ -475,7 +477,7 @@ internal fun HomeWideBleedCard(
                     ).vibraGlassCard(
                         shape = shape,
                         fill = cardFill,
-                        stroke = colors.hairlineDivider,
+                        stroke = colors.cardHairlineStroke,
                         strokeWidth = 0.75.dp,
                     ),
         ) {

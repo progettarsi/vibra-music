@@ -160,7 +160,7 @@ private fun HomeTrackRow(
                     .size(VibraDimens.RowThumbnail)
                     .clip(thumbShape)
                     .background(HomeCoverTileFallbackFill, thumbShape)
-                    .border(0.75.dp, colors.hairlineDivider, thumbShape),
+                    .border(0.75.dp, colors.cardHairlineStroke, thumbShape),
             contentAlignment = Alignment.Center,
         ) {
             VibraArtwork(

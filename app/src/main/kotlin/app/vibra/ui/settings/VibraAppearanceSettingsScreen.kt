@@ -70,6 +70,7 @@ import moe.rukamori.archivetune.constants.HomeShowSectionTitlesKey
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
 import moe.rukamori.archivetune.constants.PureBlackKey
+import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
 import moe.rukamori.archivetune.constants.UseSystemLanguageKey
 import moe.rukamori.archivetune.settings.AppLocaleApplier
 import moe.rukamori.archivetune.utils.isLowRamDevice
@@ -96,6 +97,7 @@ fun VibraAppearanceSettingsScreen(
     val (useSystemLanguage, setUseSystemLanguage) = rememberPreference(UseSystemLanguageKey, true)
     val (appLanguage, setAppLanguage) = rememberPreference(AppLanguageKey, "en")
     val (pureBlack, setPureBlack) = rememberPreference(PureBlackKey, false)
+    val (surfaceStrokeEnabled, setSurfaceStrokeEnabled) = rememberPreference(SurfaceStrokeEnabledKey, false)
     val (roundingMode, setRoundingMode) = rememberEnumPreference(RoundingModeKey, RoundingMode.AUTOMATIC)
     val (disableAnimations, setDisableAnimations) = rememberPreference(DisableAnimationsKey, context.isLowRamDevice())
     val (enableHaptics, setEnableHaptics) = rememberPreference(EnableHapticFeedbackKey, true)
@@ -215,6 +217,14 @@ fun VibraAppearanceSettingsScreen(
                         subtitle = stringResource(R.string.vibra_settings_pure_black_desc),
                         checked = pureBlack,
                         onCheckedChange = setPureBlack,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_surface_stroke_title),
+                        subtitle = stringResource(R.string.vibra_settings_surface_stroke_desc),
+                        checked = surfaceStrokeEnabled,
+                        onCheckedChange = setSurfaceStrokeEnabled,
                     )
                 }
                 row {

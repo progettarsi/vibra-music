@@ -603,6 +603,8 @@
     <string name="vibra_settings_section_interface">Interfaccia</string>
     <string name="vibra_settings_language">Lingua</string>
     <string name="vibra_settings_pure_black_desc">Sfondo nero puro OLED</string>
+    <string name="vibra_settings_surface_stroke_title">Contorno superfici</string>
+    <string name="vibra_settings_surface_stroke_desc">Mostra il bordo vetro da 1 dp su card e controlli</string>
     <string name="vibra_settings_hide_videos_title">Nascondi video musicali</string>
     <string name="vibra_settings_hide_videos_desc">Mostra solo tracce audio in tutta l’app</string>
     <string name="vibra_settings_notif_playback">Controlli riproduzione</string>

@@ -626,6 +626,8 @@
     <string name="vibra_settings_section_interface">Interface</string>
     <string name="vibra_settings_language">Language</string>
     <string name="vibra_settings_pure_black_desc">True OLED black background</string>
+    <string name="vibra_settings_surface_stroke_title">Surface borders</string>
+    <string name="vibra_settings_surface_stroke_desc">Show 1 dp glass perimeter outline on cards and controls</string>
     <string name="vibra_settings_hide_videos_title">Hide music videos</string>
     <string name="vibra_settings_hide_videos_desc">Show audio tracks only across the app</string>
     <string name="vibra_settings_notif_playback">Playback controls</string>

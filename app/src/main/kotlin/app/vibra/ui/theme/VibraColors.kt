@@ -57,37 +57,37 @@ data class VibraColors(
     /** Unified 60% Noir glass circle inside Top Result. */
     val searchActionButtonFill: Color get() = surface
 
+    /** Subtle card/cover perimeter hairline that follows the surface-stroke toggle. */
+    val cardHairlineStroke: Color
+        get() = if (surfaceStroke.alpha > 0f) hairlineDivider else Color.Transparent
+
     fun pureBlack(apply: Boolean): VibraColors =
         if (apply) {
-            copy(
-                back = Color.Black,
-                surface = Color(0x99121215), // 60% deep charcoal so cards still separate on OLED black
-                surfaceFallback = Color(0xEB121215), // ~92% when blur disabled
-                tappedSurface = Color(0x991C1C20), // 60% pressed surface
-                floatingSurface = Color(0xCC1E1E23), // 80% elevated floating Dock on OLED black
-                floatingSurfaceFallback = Color(0xF21E1E23), // ~95% when blur disabled
-            )
+            copy(back = Color.Black)
         } else {
             this
         }
+
+    fun surfaceStroke(enabled: Boolean): VibraColors =
+        if (enabled) this else copy(surfaceStroke = Color.Transparent)
 }
 
 /**
- * Default Noir Moderno dark token set with 3-tier tonal hierarchy:
- * deep canvas (#0F0F11) -> glass cards (#1C1C20 @ 60%) -> floating Dock (#242429 @ 78%).
+ * Default Noir Moderno dark token set:
+ * deep canvas (#0B0B0D) -> unified OLED charcoal surfaces & floating Dock (#121215 @ 70%).
  */
 val VibraDarkColors =
     VibraColors(
-        back = Color(0xFF0F0F11),
+        back = Color(0xFF0B0B0D),
         accent = Color(0xFFFFFFFF),
         onAccent = Color(0xFF14141A),
         muted = Color(0x99FFFFFF), // 60%
         secondary = Color(0x80FFFFFF), // 50%
-        surface = Color(0x991C1C20), // 60% elevated above deep Noir canvas
-        surfaceFallback = Color(0xEB1C1C20), // ~92% when blur disabled
-        tappedSurface = Color(0x9926262B), // 60%
-        floatingSurface = Color(0xC7242429), // 78% elevated floating glass (Dock)
-        floatingSurfaceFallback = Color(0xF2242429), // ~95% when blur disabled
+        surface = Color(0xB3121215), // 70% OLED charcoal glass
+        surfaceFallback = Color(0xEB121215), // ~92% when blur disabled
+        tappedSurface = Color(0xB31C1C20), // 70% pressed surface
+        floatingSurface = Color(0xB3121215), // 70% floating glass (Dock)
+        floatingSurfaceFallback = Color(0xF2121215), // ~95% when blur disabled
         surfaceStroke = Color(0x1AFFFFFF), // 10%
         hairlineDivider = Color(0x14FFFFFF), // 8%
         badgeFill = Color(0x1EFFFFFF), // 12% subtle circular icon badge
@@ -205,9 +205,9 @@ val VibraDarkColorScheme: ColorScheme =
         scrim = Color.Black,
         surfaceBright = Color(0xFF2C2C32),
         surfaceDim = VibraDarkColors.back,
-        surfaceContainerLowest = Color(0xFF0A0A0C),
-        surfaceContainerLow = Color(0xFF141417),
-        surfaceContainer = Color(0xFF1C1C20),
+        surfaceContainerLowest = Color(0xFF08080A),
+        surfaceContainerLow = Color(0xFF111113),
+        surfaceContainer = Color(0xFF121215),
         surfaceContainerHigh = Color(0xFF242429),
         surfaceContainerHighest = Color(0xFF2E2E34),
     )

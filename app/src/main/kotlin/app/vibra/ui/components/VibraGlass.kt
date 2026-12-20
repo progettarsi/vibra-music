@@ -652,7 +652,12 @@ fun Modifier.vibraGlassSurface(
         val vibraColors = VibraTheme.colors
         val resolvedTint = if (tint == Color.Unspecified) vibraColors.surface else tint
         val resolvedFallback = if (fallbackTint == Color.Unspecified) vibraColors.surfaceFallback else fallbackTint
-        val resolvedStroke = if (strokeColor == Color.Unspecified) vibraColors.surfaceStroke else strokeColor
+        val resolvedStroke =
+            when {
+                strokeColor == Color.Unspecified -> vibraColors.surfaceStroke
+                vibraColors.surfaceStroke.alpha == 0f && strokeColor == VibraNoir.SurfaceStroke -> Color.Transparent
+                else -> strokeColor
+            }
         val sharedBlur = LocalVibraSharedBlur.current
         val hazeState = LocalVibraHazeState.current
         val stack = LocalVibraBlurStack.current
@@ -913,7 +918,12 @@ private class VibraGlassCardDrawNode(
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
         val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val resolvedStroke =
+            when {
+                stroke == Color.Unspecified -> vibraColors.surfaceStroke
+                vibraColors.surfaceStroke.alpha == 0f && stroke == VibraNoir.SurfaceStroke -> Color.Transparent
+                else -> stroke
+            }
         val resolvedShape = shape ?: currentValueOf(LocalVibraShapes).large
         val outline = resolveOutline(resolvedShape, size, layoutDirection, this)
         val strokePx = strokeWidth.toPx()
@@ -1169,7 +1179,12 @@ private class GroupedGlassDrawNode(
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
         val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val resolvedStroke =
+            when {
+                stroke == Color.Unspecified -> vibraColors.surfaceStroke
+                vibraColors.surfaceStroke.alpha == 0f && stroke == VibraNoir.SurfaceStroke -> Color.Transparent
+                else -> stroke
+            }
         val hairlineColor = vibraColors.hairlineDivider
         val backingActive = currentValueOf(LocalVirtualizedGlassBackingActive)
         val r = radius ?: currentValueOf(LocalVibraRadii).glassCard

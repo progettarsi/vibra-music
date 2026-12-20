@@ -43,25 +43,26 @@ fun VibraCard(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     shape: Shape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape,
-    containerColor: Color = app.vibra.ui.theme.VibraNoir.Surface,
-    strokeColor: Color = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
+    containerColor: Color = app.vibra.ui.theme.VibraTheme.colors.surface,
+    strokeColor: Color = app.vibra.ui.theme.VibraTheme.colors.surfaceStroke,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val borderMod = if (strokeColor.alpha > 0f) Modifier.border(1.dp, strokeColor, shape) else Modifier
     val cardModifier =
         when {
             onLongClick != null ->
                 modifier
                     .interactiveLongSurface(shape, onLongClick, containerColor, onClick = onClick ?: {})
-                    .border(1.dp, strokeColor, shape)
+                    .then(borderMod)
             onClick != null ->
                 modifier
                     .interactiveSurface(shape, containerColor, onClick = onClick)
-                    .border(1.dp, strokeColor, shape)
+                    .then(borderMod)
             else ->
                 modifier
                     .clip(shape)
                     .background(containerColor)
-                    .border(1.dp, strokeColor, shape)
+                    .then(borderMod)
         }
     Column(modifier = cardModifier, content = content)
 }

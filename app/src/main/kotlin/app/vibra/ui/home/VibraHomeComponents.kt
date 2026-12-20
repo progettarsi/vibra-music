@@ -701,12 +701,13 @@ fun HomeUpcomingReleasesCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val strokeColor = VibraTheme.colors.surfaceStroke
                 Box(
                     modifier =
                         Modifier
                             .size(46.dp)
                             .clip(coverShape)
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape),
+                            .border(0.75.dp, strokeColor, coverShape),
                 ) {
                     VibraArtwork(
                         url = release.artworkUrl,
@@ -751,7 +752,7 @@ fun HomeUpcomingReleasesCard(
                         Modifier
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.10f))
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape)
+                            .border(0.75.dp, strokeColor, CircleShape)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -791,7 +792,7 @@ fun HomeUpcomingReleasesCard(
                             .background(bellFill)
                             .border(
                                 width = 0.75.dp,
-                                color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
+                                color = if (isReminded) Color.Transparent else strokeColor,
                                 shape = CircleShape,
                             ).clickable(
                                 interactionSource = remember { MutableInteractionSource() },

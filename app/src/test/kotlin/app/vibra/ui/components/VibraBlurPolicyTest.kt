@@ -105,8 +105,8 @@ class VibraBlurPolicyTest {
 
         val modalCardLayer = scrimLayer.push(addedBlur = VibraBlurTokens.SurfaceBlur, addedTint = VibraNoir.Surface)
         assertEquals(34.dp, modalCardLayer.accumulatedBlur)
-        // SrcOver alpha: 0.60 + 0.45 * (1 - 0.60) = 0.78
-        assertEquals(0.78f, modalCardLayer.backdropTint.alpha, 0.01f)
+        // SrcOver alpha: 0.70 + 0.45 * (1 - 0.70) = 0.835
+        assertEquals(0.835f, modalCardLayer.backdropTint.alpha, 0.01f)
 
         val nestedControlLayer = modalCardLayer.push(addedBlur = VibraBlurTokens.SurfaceBlur, addedTint = VibraNoir.Surface)
         assertEquals(VibraBlurTokens.MaxStackedBlur, nestedControlLayer.accumulatedBlur)

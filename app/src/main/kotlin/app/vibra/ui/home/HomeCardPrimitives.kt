@@ -332,13 +332,15 @@ internal fun HomeCoverTile(
         }
 
         // Discreet 0.75 dp hairline border over artwork (preserves edge definition on pure black OLED)
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .border(0.75.dp, colors.hairlineDivider, shape)
-                    .clearAndSetSemantics {},
-        )
+        if (colors.cardHairlineStroke.alpha > 0f) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .border(0.75.dp, colors.cardHairlineStroke, shape)
+                        .clearAndSetSemantics {},
+            )
+        }
     }
 }
 

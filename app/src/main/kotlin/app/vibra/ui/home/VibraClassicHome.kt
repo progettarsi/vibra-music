@@ -1056,7 +1056,7 @@ private fun ClassicQuickPickPill(
                         },
                 ).clip(pillShape)
                 .background(colors.surface, pillShape)
-                .border(0.75.dp, colors.hairlineDivider, pillShape)
+                .border(0.75.dp, colors.cardHairlineStroke, pillShape)
                 .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1076,13 +1076,15 @@ private fun ClassicQuickPickPill(
                 fallbackIcon = fallbackIcon,
                 modifier = Modifier.fillMaxSize(),
             )
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .border(0.5.dp, colors.hairlineDivider, thumbShape)
-                        .clearAndSetSemantics {},
-            )
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .border(0.5.dp, colors.cardHairlineStroke, thumbShape)
+                            .clearAndSetSemantics {},
+                )
+            }
         }
         Text(
             text = title,
@@ -1202,13 +1204,15 @@ private fun ClassicCarouselCard(
                 fallbackIcon = fallbackIcon,
                 modifier = Modifier.fillMaxSize(),
             )
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .border(0.75.dp, colors.hairlineDivider, coverShape)
-                        .clearAndSetSemantics {},
-            )
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .border(0.75.dp, colors.cardHairlineStroke, coverShape)
+                            .clearAndSetSemantics {},
+                )
+            }
         }
 
         Spacer(Modifier.height(8.dp))

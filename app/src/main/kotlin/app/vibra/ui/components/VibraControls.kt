@@ -85,6 +85,7 @@ fun VibraChip(
         label = "chipText",
     )
     val glassTint = if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+    val surfaceStroke = VibraTheme.colors.surfaceStroke
     val strokeAlpha = (1f - selectedProgress).coerceIn(0f, 1f)
     val baseSurfaceMod =
         if (useRealBlur) {
@@ -109,10 +110,10 @@ fun VibraChip(
                 drawContent()
             }
             .then(
-                if (strokeAlpha > 0.001f) {
+                if (strokeAlpha > 0.001f && surfaceStroke.alpha > 0f) {
                     Modifier.border(
                         width = 1.dp,
-                        color = VibraNoir.SurfaceStroke.copy(alpha = VibraNoir.SurfaceStroke.alpha * strokeAlpha),
+                        color = surfaceStroke.copy(alpha = surfaceStroke.alpha * strokeAlpha),
                         shape = CircleShape,
                     )
                 } else {
@@ -277,8 +278,9 @@ fun VibraTextField(
     val shape = LocalVibraRadii.current.glassCardShape
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val unfocusedStroke = VibraTheme.colors.surfaceStroke
     val stroke by animateColorAsState(
-        targetValue = if (focused) Color(0x4DFFFFFF) else VibraNoir.SurfaceStroke,
+        targetValue = if (focused) Color(0x4DFFFFFF) else unfocusedStroke,
         animationSpec = VibraMotion.screen(),
         label = "fieldStroke",
     )

@@ -27,10 +27,11 @@ class VibraColorsTest {
     }
 
     @Test
-    fun `pureBlack preserves tonal separation across canvas, cards, and dock`() {
+    fun `pureBlack preserves tonal separation across canvas and unified surfaces`() {
         val oled = VibraDarkColors.pureBlack(true)
         assertEquals(Color.Black, oled.back)
         assertTrue(oled.surface.red > oled.back.red)
-        assertTrue(oled.floatingSurface.red > oled.surface.red)
+        assertEquals(VibraDarkColors.surface, oled.surface)
+        assertEquals(VibraDarkColors.floatingSurface, oled.floatingSurface)
     }
 }
