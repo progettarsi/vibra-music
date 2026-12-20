@@ -98,6 +98,7 @@ import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.playback.QueueEntry
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalVibraBlurStack
+import app.vibra.ui.components.LocalVibraSecondarySharedBlur
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.ProvideVibraBlurStack
@@ -474,8 +475,8 @@ fun VibraQueuePanel(
                         .fillMaxSize()
                         .vibraSharedBlurSource(
                             layer = queueSharedBlur,
-                            enabled = { openProgress() > 0.001f },
-                            frozen = { openProgress() < 0.995f || queueSheet.isDragging },
+                            enabled = { QueueTransitionMath.listContentAlpha(openProgress(), isClosingQueue()) > 0.005f },
+                            frozen = { queueSheet.isDragging },
                         ).nestedScroll(pullToClose),
                 contentPadding =
                     PaddingValues(
@@ -596,8 +597,7 @@ fun VibraQueuePanel(
         }
 
         // Unified VIBRA v2 top & bottom progressive scroll blur sampling queueSharedBlur
-        // (2-band graduated optical blur on API 33+ HIGH, downscaled masked blur on LOW, Haze fallback on API < 31)
-        // plus floating Shuffle · Repeat · Sleep Timer buttons sharing the exact same blur pass.
+        // (2-band graduated optical blur on API 33+ HIGH, downscaled masked blur on LOW, Haze fallback on API < 31).
         androidx.compose.runtime.CompositionLocalProvider(LocalVibraSharedBlur provides queueSharedBlur) {
             VibraEdgeFade(
                 edge = EdgePosition.Top,
@@ -619,8 +619,14 @@ fun VibraQueuePanel(
                 fadeOuterEdge = true,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
-            val bottomEdgeBlur =
-                rememberQuantizedEdgeBlur { bottomEdgeFractionState.value * overlayEdgeAlpha() }
+        }
+        // Floating Shuffle · Repeat · Sleep Timer buttons composite BOTH the live parent
+        // playerSharedBlur (100% opaque luminous ArtworkAtmosphere) AND synchronized
+        // queueSharedBlur (scrolling queue rows over transparent background) with stacked
+        // optical blur (bottomEdgeBlur + SurfaceBlur) so they refract cleanly over VibraEdgeFade.
+        val bottomEdgeBlur =
+            rememberQuantizedEdgeBlur { bottomEdgeFractionState.value * overlayEdgeAlpha() }
+        androidx.compose.runtime.CompositionLocalProvider(LocalVibraSecondarySharedBlur provides queueSharedBlur) {
             ProvideVibraBlurStack(addedBlur = bottomEdgeBlur) {
                 QueueActionRow(
                     nowPlaying = nowPlaying,
@@ -792,6 +798,7 @@ private fun NowPlayingGlassCard(
                 }.vibraGlassSurface(
                     shape = shape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
                 ).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

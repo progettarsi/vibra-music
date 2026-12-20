@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.theme.VibraNoir
@@ -66,8 +67,9 @@ internal fun VibraLiveSyncOffsetBar(
                 .vibraGlassSurface(
                     shape = CircleShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = VibraNoir.Surface,
+                    tint = Color.Unspecified,
                     strokeColor = VibraNoir.SurfaceStroke,
+                    role = VibraGlassRole.Content,
                 ).padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,

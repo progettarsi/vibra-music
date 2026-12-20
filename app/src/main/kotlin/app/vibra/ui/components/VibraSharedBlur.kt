@@ -83,7 +83,7 @@ enum class VibraBlurVibrancy { Standard, Content }
 object VibraNativeBlurCache {
     private val effects = ConcurrentHashMap<Int, Any>()
 
-    private val VibrantContentColorFilter: ColorMatrixColorFilter by lazy {
+    internal val vibrantContentColorFilter: ColorMatrixColorFilter by lazy {
         val sat = ColorMatrix().apply { setSaturation(1.42f) }
         val gainLift =
             ColorMatrix(
@@ -110,20 +110,12 @@ object VibraNativeBlurCache {
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    fun get(
-        radiusPx: Float,
-        vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
-    ): AndroidRenderEffect? {
+    fun get(radiusPx: Float): AndroidRenderEffect? {
         if (radiusPx <= 0.5f) return null
         val q = quantizePx(radiusPx)
-        val key = ((q * 10f).roundToInt() shl 1) or vibrancy.ordinal
+        val key = (q * 10f).roundToInt()
         return effects.getOrPut(key) {
-            val blurEffect = AndroidRenderEffect.createBlurEffect(q, q, AndroidShader.TileMode.CLAMP)
-            when (vibrancy) {
-                VibraBlurVibrancy.Standard -> blurEffect
-                VibraBlurVibrancy.Content ->
-                    AndroidRenderEffect.createColorFilterEffect(VibrantContentColorFilter, blurEffect)
-            }
+            AndroidRenderEffect.createBlurEffect(q, q, AndroidShader.TileMode.CLAMP)
         } as AndroidRenderEffect
     }
 
@@ -309,6 +301,7 @@ class VibraSharedBlurLayer(
     private var rawGeneration: Long = 0L
     private val generationState = mutableLongStateOf(0L)
     internal val generation: Long get() = generationState.longValue
+    internal val currentRawGeneration: Long get() = rawGeneration
 
     // Incremented ONLY by discard() (never by bumpGeneration()) and read inside
     // vibraSharedBlurSource so background ON_STOP or critical onTrimMemory forces a clean
@@ -341,8 +334,8 @@ class VibraSharedBlurLayer(
     private val hostPosVersionState = mutableIntStateOf(0)
     internal val hostPositionVersion: Int get() = hostPosVersionState.intValue
 
-    private val downscaledSources = HashMap<Long, DownscaledSourceSlot>(2)
-    private val slots = HashMap<BlurSlotKey, SharedBlurSlot>(4)
+    private val downscaledSources = LinkedHashMap<Long, DownscaledSourceSlot>(4, 0.75f, true)
+    private val slots = LinkedHashMap<BlurSlotKey, SharedBlurSlot>(12, 0.75f, true)
 
     /** Limits display-list capture and FBO baking during fast scrolling, then schedules a trailing capture. */
     internal fun shouldCaptureNow(): Boolean {
@@ -441,9 +434,14 @@ class VibraSharedBlurLayer(
         val dsKey = ((downscale.toLong() and 0xFL) shl 32) or (bgArgb.toLong() and 0xFFFFFFFFL)
         var dsSlot = downscaledSources[dsKey]
         if (dsSlot == null) {
-            if (downscaledSources.size >= 2) {
-                downscaledSources.values.forEach { discardRenderNode(it.node) }
-                downscaledSources.clear()
+            if (downscaledSources.size >= MAX_DOWNSCALED_SOURCES) {
+                // Evict only the single least-recently-used slot WITHOUT calling discardDisplayList()
+                // synchronously mid-frame so earlier siblings in the same RecordingCanvas render intact.
+                val oldest = downscaledSources.entries.iterator()
+                if (oldest.hasNext()) {
+                    oldest.next()
+                    oldest.remove()
+                }
             }
             dsSlot = DownscaledSourceSlot(createCompositedBlurNode("${label}DownSrc"))
             downscaledSources[dsKey] = dsSlot
@@ -507,10 +505,15 @@ class VibraSharedBlurLayer(
 
         var slot = slots[key]
         if (slot == null) {
-            if (slots.size >= 4) {
-                // Keep per-scope VRAM bounded (at most 4 radius buckets per layer).
-                slots.values.forEach { discardSlot(it) }
-                slots.clear()
+            if (slots.size >= MAX_BLUR_SLOTS) {
+                // Evict only the single least-recently-used bucket WITHOUT calling discardDisplayList()
+                // mid-frame: destroying a RenderNode's display list while an earlier sibling in the
+                // same frame already drew it into RecordingCanvas causes HWUI to drop that blur quad.
+                val oldest = slots.entries.iterator()
+                if (oldest.hasNext()) {
+                    oldest.next()
+                    oldest.remove()
+                }
             }
             slot = createSharedBlurSlot(label)
             slots[key] = slot
@@ -629,10 +632,22 @@ class VibraSharedBlurLayer(
         lastHostWindowPos = Offset.Unspecified
         discardVersionState.intValue += 1
     }
+
+    private companion object {
+        const val MAX_DOWNSCALED_SOURCES = 4
+        const val MAX_BLUR_SLOTS = 12
+    }
 }
 
 /** Currently active shared blur layer for foreground [vibraGlassSurface] / [VibraEdgeFade] consumers. */
 val LocalVibraSharedBlur = compositionLocalOf<VibraSharedBlurLayer?> { null }
+
+/**
+ * Optional foreground shared blur layer composited on top of [LocalVibraSharedBlur] inside
+ * [vibraSharedBlurSample] with a transparent background (e.g., scrolling Queue rows over the
+ * Player's luminous ArtworkAtmosphere backdrop) so glass controls refract BOTH layers cleanly.
+ */
+val LocalVibraSecondarySharedBlur = compositionLocalOf<VibraSharedBlurLayer?> { null }
 
 /**
  * When `true` (e.g., an underneath page during a `PageFrame` transition), [vibraSharedBlurSource]
@@ -758,6 +773,7 @@ fun Modifier.vibraSharedBlurSample(
     composed {
         val coordsHolder = remember { CoordinatesHolder() }
         val selfWindowPos = remember { mutableStateOf(Offset.Unspecified) }
+        val secondaryLayer = LocalVibraSecondarySharedBlur.current
         this
             .onPlaced { coords ->
                 coordsHolder.coordinates = coords
@@ -769,7 +785,11 @@ fun Modifier.vibraSharedBlurSample(
                 @Suppress("UNUSED_VARIABLE")
                 val sourceGen = layer.generation
                 @Suppress("UNUSED_VARIABLE")
+                val secondaryGen = secondaryLayer?.generation ?: 0L
+                @Suppress("UNUSED_VARIABLE")
                 val hostPosV = layer.hostPositionVersion
+                @Suppress("UNUSED_VARIABLE")
+                val secondaryHostPosV = secondaryLayer?.hostPositionVersion ?: 0
                 @Suppress("UNUSED_VARIABLE")
                 val selfPos = selfWindowPos.value
 
@@ -793,6 +813,32 @@ fun Modifier.vibraSharedBlurSample(
                     scale(scaleX = baked.downscale.toFloat(), scaleY = baked.downscale.toFloat(), pivot = Offset.Zero) {
                         drawIntoCanvas { canvas ->
                             drawNativeRenderNode(canvas.nativeCanvas, baked.textureNode)
+                        }
+                    }
+                }
+                if (secondaryLayer != null) {
+                    val secondaryHost = secondaryLayer.hostCoordinates
+                    if (secondaryHost != null && secondaryHost.isAttached) {
+                        val secondaryRadius = minOf(blurRadius, VibraBlurTokens.SurfaceBlur)
+                        val secondaryBaked =
+                            secondaryLayer.getOrBakeBlurredTexture(
+                                radiusPx = secondaryRadius.toPx(),
+                                backgroundColor = Color.Transparent,
+                                vibrancy = VibraBlurVibrancy.Standard,
+                            )
+                        if (secondaryBaked != null) {
+                            val rel2 = secondaryHost.localPositionOf(self, Offset.Zero)
+                            translate(left = -rel2.x, top = -(rel2.y - secondaryBaked.regionTopPx)) {
+                                scale(
+                                    scaleX = secondaryBaked.downscale.toFloat(),
+                                    scaleY = secondaryBaked.downscale.toFloat(),
+                                    pivot = Offset.Zero,
+                                ) {
+                                    drawIntoCanvas { canvas ->
+                                        drawNativeRenderNode(canvas.nativeCanvas, secondaryBaked.textureNode)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -834,7 +880,9 @@ fun Modifier.vibraSharedMaskedEdgeSample(
                 if (selfWindowPos.value != pos) selfWindowPos.value = pos
             }
             .drawBehind {
-                val sourceGen = layer.generation
+                @Suppress("UNUSED_VARIABLE")
+                val sourceGenState = layer.generation
+                val sourceGen = layer.currentRawGeneration
                 @Suppress("UNUSED_VARIABLE")
                 val hostPosV = layer.hostPositionVersion
                 @Suppress("UNUSED_VARIABLE")
@@ -1106,6 +1154,12 @@ internal fun discardRenderNode(node: Any) {
 internal val BilinearLayerPaint =
     AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
 
+internal val BilinearVibrantLayerPaint: AndroidPaint by lazy {
+    AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = VibraNativeBlurCache.vibrantContentColorFilter
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.Q)
 private fun createCompositedBlurNode(name: String): Any =
     RenderNode(name).apply {
@@ -1163,7 +1217,7 @@ private fun bakeSharedBlurSlot(
     val inner = slot.innerBlurNode as RenderNode
     inner.setPosition(0, 0, smallW, smallH)
     inner.setClipToBounds(true)
-    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius, vibrancy))
+    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius))
 
     val innerCanvas = inner.beginRecording()
     try {
@@ -1175,7 +1229,9 @@ private fun bakeSharedBlurSlot(
     val cached = slot.cachedTextureNode as RenderNode
     cached.setPosition(0, 0, smallW, smallH)
     cached.setClipToBounds(true)
-    cached.setUseCompositingLayer(true, BilinearLayerPaint)
+    val layerPaint =
+        if (vibrancy == VibraBlurVibrancy.Content) BilinearVibrantLayerPaint else BilinearLayerPaint
+    cached.setUseCompositingLayer(true, layerPaint)
 
     val cacheCanvas = cached.beginRecording()
     try {
@@ -1204,7 +1260,7 @@ private fun bakeSharedBlurSlotDirect(
     val inner = slot.innerBlurNode as RenderNode
     inner.setPosition(0, 0, smallW, smallH)
     inner.setClipToBounds(true)
-    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius, vibrancy))
+    inner.setRenderEffect(VibraNativeBlurCache.get(smallRadius))
 
     val innerCanvas = inner.beginRecording()
     try {
@@ -1224,7 +1280,9 @@ private fun bakeSharedBlurSlotDirect(
     val cached = slot.cachedTextureNode as RenderNode
     cached.setPosition(0, 0, smallW, smallH)
     cached.setClipToBounds(true)
-    cached.setUseCompositingLayer(true, BilinearLayerPaint)
+    val layerPaint =
+        if (vibrancy == VibraBlurVibrancy.Content) BilinearVibrantLayerPaint else BilinearLayerPaint
+    cached.setUseCompositingLayer(true, layerPaint)
 
     val cacheCanvas = cached.beginRecording()
     try {

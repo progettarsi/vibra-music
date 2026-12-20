@@ -978,8 +978,7 @@ fun VibraPlayerSheet(
                                 frozen = {
                                     sheet.progress < 0.995f ||
                                         sheet.isDragging ||
-                                        coverSwipe.offsetPx != 0f ||
-                                        (queueSheet.progress >= 0.995f && !queueSheet.isDragging)
+                                        coverSwipe.offsetPx != 0f
                                 },
                             ),
                 ) {
