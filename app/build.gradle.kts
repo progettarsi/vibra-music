@@ -47,6 +47,8 @@ val vibraUpdateUrl =
 // Vibra (custom-algo, personal testing only): -PvibraBeta=true builds the optimized release as a separate
 // "vibra beta" app (own id, no self-update). Never published.
 val vibraBeta = providers.gradleProperty("vibraBeta").orNull == "true"
+val vibraBetaVersionCode =
+    providers.gradleProperty("vibraBetaVersionCode").orNull?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 val vibraReleaseUpdateUrl = "https://api.github.com/repos/progettarsi/vibra-music/releases/latest"
 
 // Vibra: signing material belongs to the user and never lives in versioned configuration.
@@ -72,7 +74,7 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = 30
+        versionCode = if (vibraBeta && vibraBetaVersionCode != null) vibraBetaVersionCode else 30
         versionName = if (vibraBeta) "2.0.2-beta" else "2.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
