@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
     lateinit var networkStateMonitor: app.vibra.network.NetworkStateMonitor
 
     private lateinit var navController: NavHostController
+    private var shellControllerRef: VibraShellController? = null
     private var pendingIntent: Intent? = null
     private var pendingDeepLinkQueue: Queue? = null
     private var pendingVoiceSearchQuery: String? = null
@@ -833,6 +834,12 @@ class MainActivity : ComponentActivity() {
                 }
                 val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
                 val shellController = remember { VibraShellController() }
+                DisposableEffect(shellController) {
+                    shellControllerRef = shellController
+                    onDispose {
+                        if (shellControllerRef === shellController) shellControllerRef = null
+                    }
+                }
                 val startDestination =
                     when {
                         intent?.action == ACTION_MUSIC_RECOGNITION -> MusicRecognitionRoute
@@ -859,6 +866,7 @@ class MainActivity : ComponentActivity() {
                             initialIntent != null &&
                                 (
                                     initialIntent.action == ACTION_SEARCH ||
+                                        initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
                                         !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
                                         isBackupUri(initialIntent.data) ||
                                         initialIntent.data != null ||
@@ -1077,6 +1085,12 @@ class MainActivity : ComponentActivity() {
         navController: NavHostController,
     ) {
         if (intent == null) return
+        // Vibra: tapping cover/metadata on a home screen widget opens directly onto the active player.
+        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+            intent.removeExtra(EXTRA_OPEN_PLAYER)
+            shellControllerRef?.openPlayer()
+            return
+        }
         intent.getStringExtra("navigate_to")?.takeIf { it.isNotBlank() }?.let { route ->
             if (isAllowedInternalNavigationRoute(route)) {
                 runCatching {
@@ -1407,6 +1421,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
+        const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"
         private val WhitespaceRegex = Regex("\\s+")
     }
 }

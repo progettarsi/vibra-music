@@ -727,4 +727,28 @@
     <string name="vibra_podcast_save">Save</string>
     <string name="vibra_podcast_saved">Saved</string>
     <string name="vibra_podcast_go_to_show">Go to podcast</string>
+
+    <!-- Official Home Screen Widgets (4x2 & 2x2) -->
+    <string name="vibra_widget_4x2_label">VIBRA · 4×2</string>
+    <string name="vibra_widget_4x2_description">Rectangular player with cover, track details, and expressive controls</string>
+    <string name="vibra_widget_2x2_label">VIBRA · 2×2</string>
+    <string name="vibra_widget_2x2_description">Full-bleed square cover with exponential scrim and Play/Pause button</string>
+    <string name="vibra_widget_idle_title">Nothing playing</string>
+    <string name="vibra_widget_idle_subtitle">Tap to open VIBRA</string>
+    <string name="vibra_widget_settings_section">Widgets</string>
+    <string name="vibra_widget_settings_row_title">Home screen widget</string>
+    <string name="vibra_widget_settings_row_subtitle">Surface mode and blur opacity for 4×2</string>
+    <string name="vibra_widget_config_title">Widget style</string>
+    <string name="vibra_widget_config_subtitle">Applies to all active 4×2 VIBRA widgets</string>
+    <string name="vibra_widget_config_preview_label">Preview</string>
+    <string name="vibra_widget_config_surface_label">Surface</string>
+    <string name="vibra_widget_mode_blur_title">Translucent Blur</string>
+    <string name="vibra_widget_mode_blur_desc">Semi-transparent dark glass for launchers with system blur (One UI)</string>
+    <string name="vibra_widget_mode_solid_title">Noir Solid</string>
+    <string name="vibra_widget_mode_solid_desc">Universal matte #111114 surface for every Android launcher</string>
+    <string name="vibra_widget_mode_dynamic_title">Dynamic Solid</string>
+    <string name="vibra_widget_mode_dynamic_desc">Dark muted tint extracted from the current album cover</string>
+    <string name="vibra_widget_config_opacity_label">Blur opacity</string>
+    <string name="vibra_widget_config_opacity_hint">Higher values improve contrast on bright wallpapers</string>
+    <string name="vibra_widget_config_apply">Apply</string>
 </resources>

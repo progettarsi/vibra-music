@@ -250,6 +250,7 @@ class App :
         app.vibra.ui.components.trimOuterShadowCache()
         app.vibra.ui.components.trimBlurredHeaderCache()
         app.vibra.ui.components.trimSharedBlurCaches()
+        app.vibra.widget.VibraWidgetArtworkLoader.trimMemory() // Vibra
         if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
             app.vibra.ui.components.discardAllSharedBlurLayers()
             applicationScope.launch(Dispatchers.IO) {

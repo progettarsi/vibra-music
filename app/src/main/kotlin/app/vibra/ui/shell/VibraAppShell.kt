@@ -151,9 +151,16 @@ object VibraRoutes {
  */
 class VibraShellController {
     internal val dock = VibraDockState()
+    private val _openPlayerSignal = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val openPlayerSignal: kotlinx.coroutines.flow.StateFlow<Long> = _openPlayerSignal
 
     /** Opens the dock search, e.g. for the "Search" launcher shortcut. */
     fun openSearch(initialQuery: String = "") = dock.openSearch(initialQuery)
+
+    /** Expands the active full player sheet, e.g. when tapping a VIBRA home screen widget. */
+    fun openPlayer() {
+        _openPlayerSignal.value += 1L
+    }
 }
 
 /**
@@ -252,6 +259,16 @@ fun VibraAppShell(
             )
 
     SystemBarsForPlayer(playerSheet, playerSystemBars)
+
+    val openPlayerSignal by controller.openPlayerSignal.collectAsStateWithLifecycle()
+    var lastHandledOpenPlayerSignal by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    LaunchedEffect(openPlayerSignal, hasActiveMedia) {
+        if (openPlayerSignal > lastHandledOpenPlayerSignal && hasActiveMedia) {
+            lastHandledOpenPlayerSignal = openPlayerSignal
+            if (dock.mode == DockMode.Search) dock.closeSearch()
+            playerSheet.expand()
+        }
+    }
 
     // Folding the search away on navigation (back closes it from inside the overlay).
     LaunchedEffect(route) { if (dock.mode == DockMode.Search && route?.startsWith("search/") == true) dock.closeSearch() }

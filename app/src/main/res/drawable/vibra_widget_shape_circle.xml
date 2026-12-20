@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="50dp"
+    android:height="50dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Full circle (r=46) matching optical mass of vibra_widget_shape_cookie (paused / idle state) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 50,4 A 46,46 0 1 0 50,96 A 46,46 0 1 0 50,4 Z" />
+</vector>

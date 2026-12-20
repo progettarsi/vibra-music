@@ -392,11 +392,6 @@ dependencies {
 
     implementation(libs.shimmer)
 
-    // Glance Widget support
-    implementation("androidx.glance:glance:1.2.0")
-    implementation("androidx.glance:glance-appwidget:1.2.0")
-    implementation("androidx.glance:glance-material3:1.2.0")
-
     implementation(libs.media3)
     implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
     implementation("androidx.media3:media3-exoplayer-dash:${libs.versions.media3.get()}")

@@ -52,8 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.canvas.CanvasEnabledKey
+import app.vibra.widget.VibraWidgetConfig
+import app.vibra.widget.VibraWidgetConfigActivity
+import app.vibra.widget.VibraWidgetStore
+import app.vibra.widget.VibraWidgetSurfaceMode
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
@@ -103,6 +108,15 @@ fun VibraAppearanceSettingsScreen(
     val (enableHaptics, setEnableHaptics) = rememberPreference(EnableHapticFeedbackKey, true)
     val (canvasEnabled, setCanvasEnabled) = rememberPreference(CanvasEnabledKey, true)
     val (hideVideo, setHideVideo) = rememberPreference(HideVideoKey, false)
+    val widgetConfig by
+        remember(context) { VibraWidgetStore.observeConfig(context) }
+            .collectAsStateWithLifecycle(initialValue = VibraWidgetConfig())
+    val widgetSurfaceLabel =
+        when (widgetConfig.surfaceMode) {
+            VibraWidgetSurfaceMode.TRANSLUCENT_BLUR -> stringResource(R.string.vibra_widget_mode_blur_title)
+            VibraWidgetSurfaceMode.NOIR_SOLID -> stringResource(R.string.vibra_widget_mode_solid_title)
+            VibraWidgetSurfaceMode.DYNAMIC_SOLID -> stringResource(R.string.vibra_widget_mode_dynamic_title)
+        }
 
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var showRoundingDialog by rememberSaveable { mutableStateOf(false) }
@@ -270,6 +284,22 @@ fun VibraAppearanceSettingsScreen(
                         subtitle = stringResource(R.string.vibra_settings_hide_videos_desc),
                         checked = hideVideo,
                         onCheckedChange = setHideVideo,
+                    )
+                }
+            }
+        }
+
+        item(key = "widgets_section", contentType = "section") {
+            VibraSettingsSectionHeader(title = stringResource(R.string.vibra_widget_settings_section))
+            VibraSettingsCard {
+                row {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.vibra_widget_settings_row_title),
+                        subtitle = stringResource(R.string.vibra_widget_settings_row_subtitle),
+                        value = widgetSurfaceLabel,
+                        onClick = {
+                            context.startActivity(VibraWidgetConfigActivity.intent(context))
+                        },
                     )
                 }
             }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep exact 28dp / 12dp iOS 60% squircle geometry on API 31+ instead of circular system radius -->
+    <dimen name="vibra_widget_outer_radius">28dp</dimen>
+    <dimen name="vibra_widget_cover_radius">12dp</dimen>
+</resources>
