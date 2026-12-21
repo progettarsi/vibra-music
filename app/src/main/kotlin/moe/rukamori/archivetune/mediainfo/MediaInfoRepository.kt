@@ -7,11 +7,16 @@
 
 package moe.rukamori.archivetune.mediainfo
 
+import app.vibra.mediainfo.TrackDetailsExtras
+import app.vibra.mediainfo.TrackDetailsMapper
 import app.vibra.modules.core.ExternalSourceRouter
+import app.vibra.spotify.db.SpotifyMatchCache
+import app.vibra.spotify.db.SpotifyRemoteState
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.db.MusicDatabase
@@ -22,12 +27,48 @@ class MediaInfoRepository @Inject constructor(
     private val database: MusicDatabase,
     private val externalSourceRouter: ExternalSourceRouter,
 ) {
+    // Vibra: enrich local track details with provenance, AutoDJ/Algo audio analysis, and personal listening stats.
+    private data class TrackEnrichmentSnapshot(
+        val spotifyTrackId: String?,
+        val hasSpotifyLink: Boolean,
+        val algoFeature: app.vibra.algo.db.AlgoSongFeature?,
+        val algoTags: List<app.vibra.algo.db.AlgoSongTag>,
+        val djProfile: app.vibra.dj.db.DjTrackProfileEntity?,
+    )
+
+    private fun loadEnrichment(videoId: String): Flow<TrackEnrichmentSnapshot> = flow {
+        val spotifyMatch = runCatching {
+            database.spotifySync.matchByLocal(SpotifyMatchCache.KIND_TRACK, videoId)
+        }.getOrNull()
+        val spotifyImportId = spotifyMatch?.sourceId ?: runCatching {
+            database.spotifyImportSourceIdForLocal(videoId)
+        }.getOrNull()
+        val hasSpotifyRemote = spotifyImportId != null || runCatching {
+            database.spotifySync.hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_LIKED_TRACK, videoId) ||
+                database.spotifySync.hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_PLAYLIST_ITEM, videoId)
+        }.getOrDefault(false)
+        val algoFeature = runCatching { database.algo.features(listOf(videoId)).firstOrNull() }.getOrNull()
+        val algoTags = runCatching { database.algo.tags(listOf(videoId)) }.getOrDefault(emptyList())
+        val djProfile = runCatching { database.dj.get(videoId) }.getOrNull()
+        emit(
+            TrackEnrichmentSnapshot(
+                spotifyTrackId = spotifyImportId,
+                hasSpotifyLink = hasSpotifyRemote,
+                algoFeature = algoFeature,
+                algoTags = algoTags,
+                djProfile = djProfile,
+            ),
+        )
+    }
+
     fun observeLocal(videoId: String): Flow<LocalMediaInfo> =
         combine(
             database.song(videoId),
             database.format(videoId),
             externalSourceRouter.activeStreamInfo,
-        ) { song, format, activeStreams ->
+            database.observeSongListeningStats(videoId),
+            loadEnrichment(videoId),
+        ) { song, format, activeStreams, listeningStats, enrichment ->
             val ext = activeStreams[videoId]
             val resolvedFormat = if (ext != null) {
                 MediaInfoFormat(
@@ -36,7 +77,7 @@ class MediaInfoRepository @Inject constructor(
                     codecs = ext.codec ?: ext.qualityLabel,
                     bitrate = ext.bitrateBps ?: 0,
                     sampleRate = ext.sampleRateHz,
-                    loudnessDb = null,
+                    loudnessDb = format?.loudnessDb ?: format?.perceptualLoudnessDb,
                     contentLength = 0L,
                     sourceLabel = ext.sourceLabel,
                     bitDepth = ext.bitDepth,
@@ -49,19 +90,41 @@ class MediaInfoRepository @Inject constructor(
                         codecs = it.codecs,
                         bitrate = it.bitrate,
                         sampleRate = it.sampleRate,
-                        loudnessDb = it.loudnessDb,
+                        loudnessDb = it.loudnessDb ?: it.perceptualLoudnessDb,
                         contentLength = it.contentLength,
                     )
                 }
             }
+            val isLocal = song?.song?.isLocal == true || videoId.isLocalMediaId()
+            val extras = TrackDetailsExtras(
+                source = TrackDetailsMapper.resolveSource(
+                    isLocal = isLocal,
+                    hasSpotifyLink = enrichment.hasSpotifyLink,
+                    spotifyTrackId = enrichment.spotifyTrackId,
+                    isMusicVideo = song?.song?.isMusicVideo == true,
+                    isPodcast = song?.song?.isPodcast == true,
+                    externalAudioSource = ext?.sourceLabel,
+                ),
+                analysis = TrackDetailsMapper.resolveAudioAnalysis(
+                    feature = enrichment.algoFeature,
+                    djProfile = enrichment.djProfile,
+                    tags = enrichment.algoTags,
+                    formatLoudnessDb = resolvedFormat?.loudnessDb,
+                ),
+                personalStats = TrackDetailsMapper.resolvePersonalStats(
+                    row = listeningStats,
+                    songTotalPlayTimeMs = song?.song?.totalPlayTime ?: 0L,
+                ),
+            )
             LocalMediaInfo(
                 title = song?.title,
                 artists = song?.artists?.takeIf { it.isNotEmpty() }?.joinToString { it.name },
                 artwork = song?.thumbnailUrl,
-                isLocal = song?.song?.isLocal == true || videoId.isLocalMediaId(),
+                isLocal = isLocal,
                 albumName = song?.song?.albumName,
                 durationSeconds = song?.song?.duration?.takeIf { it > 0 },
                 format = resolvedFormat,
+                extras = extras,
             )
         }.flowOn(Dispatchers.IO)
 

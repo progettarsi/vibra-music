@@ -115,6 +115,35 @@ class MediaInfoViewModelTest {
         assertNull(details[R.string.media_info_itag])
     }
 
+    @Test
+    fun propagatesExtrasAndFormatsLoudness() {
+        val extras = app.vibra.mediainfo.TrackDetailsExtras(
+            source = app.vibra.mediainfo.TrackSourceInfo(
+                kind = app.vibra.mediainfo.TrackSourceKind.SPOTIFY,
+                spotifyTrackId = "sp-track-1",
+            ),
+            analysis = null,
+            personalStats = app.vibra.mediainfo.TrackPersonalStats(
+                playCount = 7,
+                totalPlayTimeMs = 900_000L,
+                lastPlayedEpochMillis = 1_766_331_000_000L,
+            ),
+        )
+        val format = MediaInfoFormat(251, "audio/webm", "opus", 160_000, 48_000, -6.34, 4_200_000L)
+        val data = MediaInfoData(
+            local = MediaInfoState.Success(
+                LocalMediaInfo("Song", "Artist", null, isLocal = false, format = format, extras = extras),
+            ),
+            metadata = MediaInfoState.Empty,
+            statistics = MediaInfoState.Empty,
+        )
+
+        val result = mapMediaInfo("track-id", data, Locale.US) { "4.2 MB" }
+        assertEquals(extras, result.extras)
+        val details = (result.technicalDetails as MediaInfoState.Success).data.associate { it.labelRes to it.value }
+        assertEquals("-6.3 dB", details[R.string.loudness])
+    }
+
     private fun map(data: MediaInfoData, locale: Locale = Locale.US) =
         mapMediaInfo("track-id", data, locale) { error("No file size expected") }
 }

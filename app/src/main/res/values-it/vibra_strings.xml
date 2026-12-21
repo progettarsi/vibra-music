@@ -242,6 +242,25 @@
     <string name="vibra_media_info_on_phone">Sul telefono</string>
     <string name="vibra_media_info_local_title">Numeri e descrizione non disponibili</string>
     <string name="vibra_media_info_local_body">Questo brano è un file sul telefono, quindi non ha visualizzazioni né descrizione online.</string>
+    <string name="vibra_media_info_source">Sorgente</string>
+    <string name="vibra_media_info_source_youtube">YouTube</string>
+    <string name="vibra_media_info_source_youtube_video">YouTube Video</string>
+    <string name="vibra_media_info_source_youtube_podcast">YouTube Podcast</string>
+    <string name="vibra_media_info_source_spotify">Spotify</string>
+    <string name="vibra_media_info_source_local">Locale</string>
+    <string name="vibra_media_info_spotify_id">ID Spotify</string>
+    <string name="vibra_media_info_analysis">Analisi audio e AutoDJ</string>
+    <string name="vibra_media_info_bpm">BPM</string>
+    <string name="vibra_media_info_energy">Energia stimata</string>
+    <string name="vibra_media_info_energy_low">Bassa</string>
+    <string name="vibra_media_info_energy_medium">Media</string>
+    <string name="vibra_media_info_energy_high">Alta</string>
+    <string name="vibra_media_info_key">Tonalità</string>
+    <string name="vibra_media_info_tags">Tag audio</string>
+    <string name="vibra_media_info_listening">Il tuo ascolto</string>
+    <string name="vibra_media_info_plays">Ascolti</string>
+    <string name="vibra_media_info_time_listened">Tempo ascoltato</string>
+    <string name="vibra_media_info_last_played">Ultimo ascolto</string>
 
     <string name="vibra_lyrics_select_verse">Seleziona verso</string>
     <string name="vibra_lyrics_card_preview">Anteprima della card. %1$s</string>
