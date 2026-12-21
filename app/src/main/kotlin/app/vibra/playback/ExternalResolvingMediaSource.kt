@@ -60,7 +60,7 @@ import java.util.UUID
  */
 @UnstableApi
 class ExternalAwareMediaSourceFactory(
-    private val context: android.content.Context,
+    context: android.content.Context,
     private val baseFactory: MediaSource.Factory,
     private val router: ExternalSourceRouter,
     private val database: MusicDatabase,
@@ -77,6 +77,8 @@ class ExternalAwareMediaSourceFactory(
     private val hybridTrackResolver: HybridTrackPlaybackResolver? = null,
     private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit = { _, _ -> },
 ) : MediaSource.Factory {
+
+    private val appContext: android.content.Context = context.applicationContext
 
     override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory =
         apply { baseFactory.setDrmSessionManagerProvider(drmSessionManagerProvider) }
@@ -150,7 +152,7 @@ class ExternalAwareMediaSourceFactory(
         val httpFactory = OkHttpDataSource.Factory(baseOkHttpClient).apply {
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
         }
-        val dataFactory: DataSource.Factory = DefaultDataSource.Factory(context, httpFactory)
+        val dataFactory: DataSource.Factory = DefaultDataSource.Factory(appContext, httpFactory)
         return DefaultMediaSourceFactory(dataFactory)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
             .apply {

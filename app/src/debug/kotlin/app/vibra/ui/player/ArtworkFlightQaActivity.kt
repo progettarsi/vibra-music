@@ -239,8 +239,9 @@ private fun Fixture(geometry: Intent, command: Intent, serial: Int) {
             }
             if (mode != "poses" && offered && sheet.isOpenOrOpening)
               ArtworkVideoSurface(
-                stream,
-                master,
+                stream = stream,
+                masterKey = master,
+                masterProvider = { master },
                 active = { frame().videoOpacity > .001f },
                 visibility = { frame().videoOpacity },
                 current = current,
