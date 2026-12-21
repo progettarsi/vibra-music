@@ -36,32 +36,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import androidx.compose.ui.graphics.Color as ComposeColor
 
-internal const val MaxExportVerses = 4
-
-@Immutable
-internal data class LyricsCardContent(
-    val title: String,
-    val subtitle: String,
-    val coverUrl: String?,
-    val verses: List<String>,
-)
-
-internal enum class LyricsCardFormat(val height: Int) {
-    Square(1080),
-    Story(1920),
-    ;
-
-    val aspectRatio: Float get() = LyricsCardWidth.toFloat() / height
-}
-
-internal enum class LyricsCardStyle {
-    Cover,
-    Atmosphere,
-    Dark,
-    Light,
-}
-
-private const val LyricsCardWidth = 1080
 private const val Margin = 72
 private const val TextWidth = LyricsCardWidth - 2 * Margin
 
