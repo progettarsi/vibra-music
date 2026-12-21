@@ -88,7 +88,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.vibra.ui.motion.rememberReducedMotion
-import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
 import moe.rukamori.archivetune.ui.theme.PlayerColorExtractor
 
 /*
@@ -839,3 +838,51 @@ private fun glowBlobBrush(
     )
 
 private const val DriftPeriodMs = 26_000
+
+/** Extracts a cached 2+ color gradient from an artwork URL for atmosphere/editorial surfaces. */
+@Composable
+fun rememberArtworkGradient(
+    thumbnailUrl: String?,
+    fallbackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+): List<Color> {
+    val context = LocalContext.current
+    val fallbackList = remember(fallbackColor) { listOf(fallbackColor, fallbackColor.copy(alpha = 0.5f)) }
+    val initialColors =
+        remember(thumbnailUrl, fallbackColor) {
+            if (thumbnailUrl.isNullOrBlank()) {
+                fallbackList
+            } else {
+                val derivedKey =
+                    "grad|${app.vibra.performance.ArtworkPalettes.normalizeUrlForCache(thumbnailUrl)}|${fallbackColor.toArgb()}"
+                app.vibra.performance.ArtworkPalettes.peekDerived<List<Color>>(derivedKey) ?: fallbackList
+            }
+        }
+    var colors by remember(thumbnailUrl, fallbackColor) { mutableStateOf(initialColors) }
+
+    LaunchedEffect(thumbnailUrl, fallbackColor) {
+        if (thumbnailUrl.isNullOrBlank()) return@LaunchedEffect
+        val derivedKey =
+            "grad|${app.vibra.performance.ArtworkPalettes.normalizeUrlForCache(thumbnailUrl)}|${fallbackColor.toArgb()}"
+        app.vibra.performance.ArtworkPalettes.peekDerived<List<Color>>(derivedKey)?.let { cached ->
+            colors = cached
+            return@LaunchedEffect
+        }
+        val palette = app.vibra.performance.ArtworkPalettes.load(context, thumbnailUrl)
+        if (palette != null) {
+            val extractedColors =
+                PlayerColorExtractor.extractGradientColors(
+                    palette = palette,
+                    fallbackColor = fallbackColor.toArgb(),
+                )
+            val resolved =
+                when {
+                    extractedColors.size >= 2 -> extractedColors
+                    extractedColors.isNotEmpty() -> listOf(extractedColors[0], extractedColors[0].copy(alpha = 0.5f))
+                    else -> fallbackList
+                }
+            app.vibra.performance.ArtworkPalettes.putDerived(derivedKey, resolved)
+            colors = resolved
+        }
+    }
+    return colors
+}

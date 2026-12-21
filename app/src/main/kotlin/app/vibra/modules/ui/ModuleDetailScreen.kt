@@ -68,8 +68,11 @@ import app.vibra.ui.settings.VibraSettingsSectionHeader
 import app.vibra.ui.settings.VibraSettingsSliderRow
 import app.vibra.ui.settings.VibraSettingsSwitchRow
 import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import moe.rukamori.archivetune.R
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -141,14 +144,22 @@ fun ModuleDetailScreen(
         onBack = navController::navigateUp,
     ) {
         item(key = "header", contentType = "summary") {
+            val screenTint = LocalVibraContentSurfaceTint.current
+            val cardFill = resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+            val cardStroke = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .clip(VibraSettingsTokens.CardShape)
-                        .background(colors.surface, VibraSettingsTokens.CardShape)
-                        .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
-                        .padding(16.dp),
+                        .background(cardFill, VibraSettingsTokens.CardShape)
+                        .then(
+                            if (cardStroke.alpha > 0f) {
+                                Modifier.border(1.dp, cardStroke, VibraSettingsTokens.CardShape)
+                            } else {
+                                Modifier
+                            },
+                        ).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val author = mod.info.author?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
@@ -233,15 +244,23 @@ fun ModuleDetailScreen(
 
         if (mod.choices.isNotEmpty()) {
             item(key = "choices", contentType = "section") {
+                val screenTint = LocalVibraContentSurfaceTint.current
+                val cardFill = resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+                val cardStroke = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
                 VibraSettingsSectionHeader(title = stringResource(R.string.options))
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .clip(VibraSettingsTokens.CardShape)
-                            .background(colors.surface, VibraSettingsTokens.CardShape)
-                            .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
-                            .padding(16.dp),
+                            .background(cardFill, VibraSettingsTokens.CardShape)
+                            .then(
+                                if (cardStroke.alpha > 0f) {
+                                    Modifier.border(1.dp, cardStroke, VibraSettingsTokens.CardShape)
+                                } else {
+                                    Modifier
+                                },
+                            ).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     mod.choices.forEach { choice ->
@@ -367,7 +386,7 @@ fun ModuleDetailScreen(
 
         if (serverCap != null) {
             item(key = "servers", contentType = "section") {
-                VibraSettingsSectionHeader(title = "Servers")
+                VibraSettingsSectionHeader(title = stringResource(R.string.vibra_modules_servers))
                 VibraSettingsCard {
                     serverCap.servers.forEach { srv ->
                         row {

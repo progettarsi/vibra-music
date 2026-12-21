@@ -28,15 +28,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
+import app.vibra.ui.browse.VibraBrowseStateCard
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
 import app.vibra.ui.detail.VibraArtistListSubScreenScaffold
 import app.vibra.ui.detail.VibraDetailTrackRow
 import app.vibra.ui.detail.VibraMediaDetailFormat
 import app.vibra.ui.navigation.rememberVibraItemActions
-import app.vibra.ui.theme.VibraIcons
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.ArtistSongSortDescendingKey
@@ -140,11 +141,13 @@ fun ArtistSongsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Vibra: align Sort hero controls with Content glass role & Noir empty state.
                 VibraGlassPillButton(
                     text = sortLabel,
                     icon = null,
                     height = 44.dp,
                     useRealBlur = true,
+                    role = VibraGlassRole.Content,
                     onClick = { onSortTypeChange(nextSortType) },
                 )
                 VibraGlassIconButton(
@@ -153,40 +156,51 @@ fun ArtistSongsScreen(
                     size = 44.dp,
                     iconSize = 16.dp,
                     useRealBlur = true,
+                    role = VibraGlassRole.Content,
                     onClick = { onSortDescendingChange(!sortDescending) },
                 )
             }
         },
     ) {
-        vibraGlassItems(
-            items = songs,
-            key = { _, song -> song.id },
-        ) { index, song, position ->
-            VibraDetailTrackRow(
-                title = song.song.title,
-                subtitle = song.artists.joinToString { it.name }.ifBlank { artistName },
-                leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
-                position = position,
-                songId = song.id,
-                durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
-                isExplicit = song.song.explicit,
-                isActive = song.id == mediaMetadata?.id,
-                isPlaying = isPlaying,
-                onClick = {
-                    if (song.id == mediaMetadata?.id) {
-                        playerConnection.player.togglePlayPause()
-                    } else {
-                        playerConnection.playQueue(
-                            ListQueue(
-                                title = artistName.ifBlank { allSongsTitle },
-                                items = songs.lazyMediaItems { metadataOf(it) },
-                                startIndex = index,
-                            ),
-                        )
-                    }
-                },
-                onLongClick = { itemActions.showMenu(song) },
-            )
+        if (songs.isEmpty() && artist != null) {
+            item(key = "artist_songs_empty", contentType = "empty_state") {
+                VibraBrowseStateCard(
+                    title = stringResource(R.string.vibra_profile_empty_songs_title),
+                    body = stringResource(R.string.vibra_profile_empty_songs_body),
+                    iconRes = R.drawable.ic_solar_music_note,
+                )
+            }
+        } else {
+            vibraGlassItems(
+                items = songs,
+                key = { _, song -> song.id },
+            ) { index, song, position ->
+                VibraDetailTrackRow(
+                    title = song.song.title,
+                    subtitle = song.artists.joinToString { it.name }.ifBlank { artistName },
+                    leading = DetailTrackLeading.Thumbnail(song.song.thumbnailUrl),
+                    position = position,
+                    songId = song.id,
+                    durationText = VibraMediaDetailFormat.formatTrackDuration(song.song.duration),
+                    isExplicit = song.song.explicit,
+                    isActive = song.id == mediaMetadata?.id,
+                    isPlaying = isPlaying,
+                    onClick = {
+                        if (song.id == mediaMetadata?.id) {
+                            playerConnection.player.togglePlayPause()
+                        } else {
+                            playerConnection.playQueue(
+                                ListQueue(
+                                    title = artistName.ifBlank { allSongsTitle },
+                                    items = songs.lazyMediaItems { metadataOf(it) },
+                                    startIndex = index,
+                                ),
+                            )
+                        }
+                    },
+                    onLongClick = { itemActions.showMenu(song) },
+                )
+            }
         }
     }
 }

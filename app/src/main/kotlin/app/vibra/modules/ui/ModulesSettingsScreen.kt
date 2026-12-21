@@ -71,8 +71,11 @@ import app.vibra.ui.settings.VibraSettingsSectionHeader
 import app.vibra.ui.settings.VibraSettingsSwitch
 import app.vibra.ui.settings.VibraSettingsSwitchRow
 import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import coil3.compose.AsyncImage
 import moe.rukamori.archivetune.R
 
@@ -199,14 +202,22 @@ fun ModulesSettingsScreen(
                 topPadding = if (audioModulesById.isEmpty()) 2.dp else VibraSettingsTokens.SectionTopSpacing,
             )
             if (entries.isEmpty()) {
+                val screenTint = LocalVibraContentSurfaceTint.current
+                val emptyFill = resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+                val emptyStroke = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .clip(VibraSettingsTokens.CardShape)
-                            .background(colors.surface, VibraSettingsTokens.CardShape)
-                            .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
-                            .padding(24.dp),
+                            .background(emptyFill, VibraSettingsTokens.CardShape)
+                            .then(
+                                if (emptyStroke.alpha > 0f) {
+                                    Modifier.border(1.dp, emptyStroke, VibraSettingsTokens.CardShape)
+                                } else {
+                                    Modifier
+                                },
+                            ).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -369,7 +380,7 @@ private fun InstalledModuleRow(
             is ModuleHealth.Rejected -> h.reason
             ModuleHealth.BitChordExclusiveAuth -> stringResource(R.string.vibra_modules_status_bitchord_auth)
             ModuleHealth.BlockedUiOnly -> stringResource(R.string.vibra_modules_ui_blocked_short)
-            ModuleHealth.BlockedAudioFxOnly -> "Audio FX blocked"
+            ModuleHealth.BlockedAudioFxOnly -> stringResource(R.string.vibra_modules_audio_fx_blocked)
         }
 
     Row(
@@ -539,14 +550,22 @@ private fun PreviewConfirmationCard(
     onInstall: () -> Unit,
 ) {
     val colors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
+    val cardFill = resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+    val cardStroke = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(VibraSettingsTokens.CardShape)
-                .background(colors.surface, VibraSettingsTokens.CardShape)
-                .border(1.dp, colors.surfaceStroke, VibraSettingsTokens.CardShape)
-                .padding(16.dp),
+                .background(cardFill, VibraSettingsTokens.CardShape)
+                .then(
+                    if (cardStroke.alpha > 0f) {
+                        Modifier.border(1.dp, cardStroke, VibraSettingsTokens.CardShape)
+                    } else {
+                        Modifier
+                    },
+                ).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (detection) {

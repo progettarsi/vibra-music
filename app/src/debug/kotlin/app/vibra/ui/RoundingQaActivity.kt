@@ -23,12 +23,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.navigation.compose.rememberNavController
 import app.vibra.ui.components.*
+import app.vibra.ui.settings.VibraAppearanceSettingsScreen
 import app.vibra.ui.theme.*
 import java.io.File
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.ui.component.PreferenceEntry
 import moe.rukamori.archivetune.ui.component.PreferenceGroup
-import moe.rukamori.archivetune.ui.screens.settings.AppearanceSettings
 import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import org.json.JSONObject
 
@@ -76,7 +76,7 @@ class RoundingQaActivity : ComponentActivity() {
           CompositionLocalProvider(
             moe.rukamori.archivetune.LocalPlayerAwareWindowInsets provides WindowInsets.systemBars
           ) {
-            AppearanceSettings(rememberNavController())
+            VibraAppearanceSettingsScreen(rememberNavController())
           }
         } else RoundingGallery()
       }

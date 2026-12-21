@@ -751,4 +751,20 @@
     <string name="vibra_widget_config_opacity_label">Blur opacity</string>
     <string name="vibra_widget_config_opacity_hint">Higher values improve contrast on bright wallpapers</string>
     <string name="vibra_widget_config_apply">Apply</string>
+    <string name="vibra_modules_servers">Servers</string>
+    <string name="vibra_modules_audio_fx_blocked">Audio FX blocked</string>
+    <plurals name="vibra_n_releases">
+        <item quantity="one">%d release</item>
+        <item quantity="other">%d releases</item>
+    </plurals>
+    <string name="vibra_local_scan_short">Scan</string>
+    <string name="vibra_local_empty_permission_desc">Allow storage access to scan and play audio files saved on this device.</string>
+    <string name="vibra_local_empty_scan_desc">Tap Scan above to look for offline audio files stored on this device.</string>
+    <string name="vibra_downloads_empty_desc">Songs, albums, and playlists you download for offline listening will appear here.</string>
+    <string name="vibra_downloads_progress_empty_desc">Active and queued downloads will appear here while they finish.</string>
+    <string name="vibra_downloads_search_empty_desc">Try a different title, artist, or playlist name.</string>
+    <plurals name="vibra_n_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
 </resources>

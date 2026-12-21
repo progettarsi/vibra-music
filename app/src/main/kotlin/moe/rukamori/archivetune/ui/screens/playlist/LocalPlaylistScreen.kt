@@ -40,7 +40,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -78,6 +77,8 @@ import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.VibraAlertDialog
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraGlassCard
+import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
 import app.vibra.ui.detail.DetailTrackOpticalInset
@@ -698,9 +699,15 @@ fun LocalPlaylistScreen(
                                 color = VibraNoir.Accent,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { confirmSyncRepeat = status }) {
-                                Text(stringResource(R.string.retry), color = VibraNoir.Accent)
-                            }
+                            // Vibra: Noir glass pill replaces legacy M3 TextButton.
+                            VibraGlassPillButton(
+                                text = stringResource(R.string.retry),
+                                icon = null,
+                                onClick = { confirmSyncRepeat = status },
+                                height = 36.dp,
+                                useRealBlur = false,
+                                role = VibraGlassRole.Content,
+                            )
                         }
                     }
                 }

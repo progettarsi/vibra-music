@@ -48,7 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -100,8 +100,8 @@ fun LoginScreen(
     onNavigateBack: (() -> Unit)? = null,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
-    val context = LocalContext.current
     val colors = VibraTheme.colors
+    val webViewBackgroundArgb = colors.back.toArgb()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topBarClearance = statusTop + VibraDimens.TopBarButtonHeight + 20.dp
 
@@ -146,6 +146,8 @@ fun LoginScreen(
                             .fillMaxSize(),
                     factory = { context ->
                         WebView(context).apply {
+                            // Vibra: match Noir canvas before page load to prevent initial white WebView flash.
+                            setBackgroundColor(webViewBackgroundArgb)
                             val cookieManager = CookieManager.getInstance()
                             webViewClient =
                                 YouTubeLoginWebViewClient(

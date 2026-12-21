@@ -153,12 +153,19 @@ class VibraBlurArchitectureGuardTest {
                 "home/VibraHomeScreen.kt",
                 "profile/VibraProfileScreen.kt",
                 "profile/VibraStatsScreen.kt",
-                "library/VibraLibrary.kt",
                 "detail/VibraMediaDetailScaffold.kt",
                 "detail/VibraArtistDetail.kt",
                 "detail/VibraArtistSubScreenScaffold.kt",
                 "mood/VibraMoodScreen.kt",
                 "settings/VibraSettingsComponents.kt",
+                "browse/VibraBrowseScaffold.kt",
+                "browse/VibraYouTubeBrowseScreen.kt",
+                "history/VibraHistoryScreen.kt",
+                "local/VibraLocalSongsScreen.kt",
+                "downloads/VibraDownloadLibraryScreen.kt",
+                "recognition/VibraMusicRecognitionDetailsScreen.kt",
+                "news/VibraNewsScreen.kt",
+                "news/VibraViewNewsScreen.kt",
             )
         val violations = mutableListOf<String>()
         for (rel in screenFiles) {
@@ -253,7 +260,6 @@ class VibraBlurArchitectureGuardTest {
                 "shell/VibraAppShell.kt",
                 "search/VibraSearchLayer.kt",
                 "home/VibraHomeScreen.kt",
-                "library/VibraLibrary.kt",
                 "profile/VibraProfileScreen.kt",
                 "profile/VibraStatsScreen.kt",
                 "detail/VibraArtistDetail.kt",
@@ -262,6 +268,12 @@ class VibraBlurArchitectureGuardTest {
                 "mood/VibraMoodScreen.kt",
                 "player/VibraPlayer.kt",
                 "player/VibraQueue.kt",
+                "browse/VibraBrowseScaffold.kt",
+                "browse/VibraYouTubeBrowseScreen.kt",
+                "history/VibraHistoryScreen.kt",
+                "local/VibraLocalSongsScreen.kt",
+                "downloads/VibraDownloadLibraryScreen.kt",
+                "news/VibraNewsScreen.kt",
             )
         val missingStack = mutableListOf<String>()
         for (rel in requiredStackHosts) {
@@ -507,7 +519,6 @@ class VibraBlurArchitectureGuardTest {
         val requiredSharedBlurHosts =
             setOf(
                 "home/VibraHomeScreen.kt",
-                "library/VibraLibrary.kt",
                 "profile/VibraProfileScreen.kt",
                 "profile/VibraStatsScreen.kt",
                 "detail/VibraArtistDetail.kt",
@@ -519,6 +530,14 @@ class VibraBlurArchitectureGuardTest {
                 "player/VibraPlayer.kt",
                 "player/VibraQueue.kt",
                 "settings/VibraSettingsComponents.kt",
+                "browse/VibraBrowseScaffold.kt",
+                "browse/VibraYouTubeBrowseScreen.kt",
+                "history/VibraHistoryScreen.kt",
+                "local/VibraLocalSongsScreen.kt",
+                "downloads/VibraDownloadLibraryScreen.kt",
+                "recognition/VibraMusicRecognitionDetailsScreen.kt",
+                "news/VibraNewsScreen.kt",
+                "news/VibraViewNewsScreen.kt",
             )
         val missing = mutableListOf<String>()
         for (rel in requiredSharedBlurHosts) {
@@ -629,7 +648,6 @@ class VibraBlurArchitectureGuardTest {
         val centralizedFiles =
             listOf(
                 "components/VibraAlbumCover.kt",
-                "components/VibraGridLinkCard.kt",
                 "settings/VibraSettingsComponents.kt",
                 "home/HomeWideCards.kt",
                 "home/HomeQuickAccessRow.kt",
@@ -702,7 +720,6 @@ class VibraBlurArchitectureGuardTest {
     fun `scrolling chrome VibraSharedBlurLayer hosts throttle captures to 32ms`() {
         val requiredThrottledUiLayers =
             listOf(
-                "library/VibraLibrary.kt" to "LibraryChrome",
                 "detail/VibraArtistDetail.kt" to "ArtistChrome",
                 "detail/VibraArtistSubScreenScaffold.kt" to "ArtistSubChrome",
                 "detail/VibraArtistSubScreenScaffold.kt" to "ArtistGridChrome",
@@ -714,6 +731,15 @@ class VibraBlurArchitectureGuardTest {
                 "settings/VibraSettingsComponents.kt" to "SettingsScrollTop",
                 "home/VibraHomeTabletLegacy.kt" to "HomeChrome",
                 "search/VibraSearchLayer.kt" to "SearchFeed",
+                "browse/VibraBrowseScaffold.kt" to "BrowseListChrome",
+                "browse/VibraBrowseScaffold.kt" to "BrowseGridChrome",
+                "browse/VibraYouTubeBrowseScreen.kt" to "YouTubeBrowseChrome",
+                "history/VibraHistoryScreen.kt" to "HistoryTop",
+                "local/VibraLocalSongsScreen.kt" to "LocalSongsTop",
+                "downloads/VibraDownloadLibraryScreen.kt" to "DownloadsTop",
+                "recognition/VibraMusicRecognitionDetailsScreen.kt" to "RecognitionDetailsTop",
+                "news/VibraNewsScreen.kt" to "NewsTop",
+                "news/VibraViewNewsScreen.kt" to "ViewNewsTop",
             )
         val missing = mutableListOf<String>()
         for ((rel, label) in requiredThrottledUiLayers) {
@@ -946,7 +972,13 @@ class VibraBlurArchitectureGuardTest {
                 "mood/VibraMoodScreen.kt",
                 "profile/VibraProfileScreen.kt",
                 "profile/VibraStatsScreen.kt",
-                "library/VibraLibrary.kt",
+                "browse/VibraBrowseScaffold.kt",
+                "browse/VibraYouTubeBrowseScreen.kt",
+                "history/VibraHistoryScreen.kt",
+                "local/VibraLocalSongsScreen.kt",
+                "downloads/VibraDownloadLibraryScreen.kt",
+                "news/VibraNewsScreen.kt",
+                "news/VibraViewNewsScreen.kt",
             )
         val ptrViolations = mutableListOf<String>()
         for (rel in nonHomeScreens) {

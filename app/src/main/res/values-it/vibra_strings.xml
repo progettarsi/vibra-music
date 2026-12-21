@@ -640,6 +640,8 @@
     <string name="vibra_profile_avatar_shape">Forma avatar</string>
     <string name="vibra_profile_name_label">Nome</string>
     <string name="vibra_profile_pinned_title">Fissati</string>
+    <string name="vibra_profile_restore_backup">Ripristina da backup</string>
+    <string name="vibra_profile_restore_backup_sub">Da un file di backup di vibra</string>
     <string name="vibra_profile_pinned_empty_hint">Tieni premuta una playlist, un album o un artista qui sotto per fissarlo nello scaffale.</string>
     <string name="vibra_profile_saved_songs">Brani salvati</string>
     <string name="vibra_profile_tile_compact">Compatto</string>
@@ -733,4 +735,20 @@
     <string name="vibra_widget_config_opacity_label">Opacità blur</string>
     <string name="vibra_widget_config_opacity_hint">Valori più alti migliorano il contrasto sugli sfondi chiari</string>
     <string name="vibra_widget_config_apply">Applica</string>
+    <string name="vibra_modules_servers">Server</string>
+    <string name="vibra_modules_audio_fx_blocked">Audio FX bloccato</string>
+    <plurals name="vibra_n_releases">
+        <item quantity="one">%d uscita</item>
+        <item quantity="other">%d uscite</item>
+    </plurals>
+    <string name="vibra_local_scan_short">Scansiona</string>
+    <string name="vibra_local_empty_permission_desc">Consenti l\'accesso alla memoria per scansionare e riprodurre i file audio salvati su questo dispositivo.</string>
+    <string name="vibra_local_empty_scan_desc">Tocca Scansiona qui sopra per cercare i file audio offline salvati su questo dispositivo.</string>
+    <string name="vibra_downloads_empty_desc">I brani, gli album e le playlist che scarichi per l\'ascolto offline appariranno qui.</string>
+    <string name="vibra_downloads_progress_empty_desc">I download attivi e in coda appariranno qui mentre vengono completati.</string>
+    <string name="vibra_downloads_search_empty_desc">Prova con un altro titolo, artista o nome di playlist.</string>
+    <plurals name="vibra_n_items">
+        <item quantity="one">%d elemento</item>
+        <item quantity="other">%d elementi</item>
+    </plurals>
 </resources>

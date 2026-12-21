@@ -92,8 +92,8 @@ import app.vibra.ui.theme.VibraEditorialWide
 import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.resolveContentGlassColor
 import app.vibra.ui.theme.resolveContentGlassStroke
+import app.vibra.ui.components.rememberArtworkGradient
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
 
 /**
  * Pure-GPU native Compose 1.13 Level-1 content shadow (DESIGN.md §7: y 4 · blur 12 · 33%)

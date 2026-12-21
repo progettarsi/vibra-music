@@ -5,9 +5,14 @@
 
 package app.vibra.ui.library
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.vibra.algo.features.TagVocabulary
 import app.vibra.algo.net.OkHttpAlgoHttp
@@ -16,6 +21,8 @@ import app.vibra.algo.net.parseMusicBrainzArtist
 import app.vibra.canvas.AppleArtistArtParser
 import app.vibra.canvas.AppleArtistArtRepository
 import app.vibra.domain.library.LibraryFacade
+import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.library.pinnedFirst
 import app.vibra.spotify.SpotifyFolderRepository
 import app.vibra.spotify.SpotifyResolvedFolder
 import app.vibra.spotify.SpotifySyncRepository
@@ -63,6 +70,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
+import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
@@ -843,3 +851,56 @@ private fun <T> Flow<T>.retainIn(
         .stateIn(scope ?: owner.viewModelScope, SharingStarted.WhileSubscribed(StopTimeoutMillis), initial)
 
 private const val StopTimeoutMillis = 5_000L
+
+/** Snapshot of the user's library used by Profile / Library sections. */
+@Immutable
+data class LibraryData(
+    val playlists: List<Playlist>,
+    val likedSongs: List<Song>,
+    val likedCount: Int,
+    val onRepeat: List<Song>,
+    val albums: List<Album>,
+    val artists: List<Artist>,
+    val isLoaded: Boolean = true,
+) {
+    val isEmpty: Boolean
+        get() = playlists.isEmpty() && likedSongs.isEmpty() && onRepeat.isEmpty() && albums.isEmpty() && artists.isEmpty()
+}
+
+/** Full (untruncated) library snapshot used by the integrated Profile screen. */
+@Composable
+fun rememberFullLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()): LibraryData {
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val liked by viewModel.allLikedSongs.collectAsStateWithLifecycle()
+    val likedCount by viewModel.likedCount.collectAsStateWithLifecycle()
+    val onRepeat by viewModel.onRepeat.collectAsStateWithLifecycle()
+    val albums by viewModel.allAlbums.collectAsStateWithLifecycle()
+    val artists by viewModel.allArtists.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.loaded.collectAsStateWithLifecycle()
+    val pinnedRaw by rememberVibraSetting(app.vibra.library.PinnedPlaylistsKey, "")
+    val pinned = remember(pinnedRaw) { app.vibra.library.decodePinnedPlaylists(pinnedRaw) }
+    return LibraryData(
+        playlists = remember(playlists, pinned) { playlists.asReversed().pinnedFirst(pinned) { it.id } },
+        likedSongs = liked,
+        likedCount = maxOf(likedCount, liked.size),
+        onRepeat = onRepeat,
+        albums = albums,
+        artists = artists,
+        isLoaded = isLoaded,
+    )
+}
+
+/** Computes a monotonic 0..1 progress fraction across Spotify sync phases. */
+internal fun spotifySyncProgressFraction(state: SpotifySyncState): Float {
+    val withinPhase =
+        if (state.total > 0) (state.processed.toFloat() / state.total.toFloat()).coerceIn(0f, 1f) else 0.5f
+    return when (state.phase) {
+        "pushing" -> 0.06f
+        "playlists" -> 0.08f + withinPhase * 0.27f
+        "artists" -> 0.35f + withinPhase * 0.15f
+        "albums" -> 0.50f + withinPhase * 0.15f
+        "songs" -> 0.65f + withinPhase * 0.33f
+        "complete" -> 1f
+        else -> 0.04f
+    }.coerceIn(0.02f, 0.99f)
+}

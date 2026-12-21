@@ -20,7 +20,8 @@ import moe.rukamori.archivetune.db.entities.ArtistEntity
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
-import moe.rukamori.archivetune.ui.screens.settings.SpotifyLoginSheet
+// Vibra: shared Noir SpotifyLoginSheet lives in app.vibra.spotify.
+import app.vibra.spotify.SpotifyLoginSheet
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.reportException
 import java.text.Normalizer

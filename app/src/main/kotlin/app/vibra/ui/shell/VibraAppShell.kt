@@ -132,7 +132,6 @@ import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
 import moe.rukamori.archivetune.ui.screens.LOGIN_ROUTE
 import moe.rukamori.archivetune.ui.screens.navigationBuilder
-import moe.rukamori.archivetune.ui.screens.search.OnlineSearchScreen
 import moe.rukamori.archivetune.ui.screens.search.onlineSearchResultRoute
 import moe.rukamori.archivetune.ui.utils.appBarScrollBehavior
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
@@ -231,17 +230,20 @@ fun VibraAppShell(
     val library = currentLibraryFacade()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val isSettingsRoute = route == SettingsRoute || route?.startsWith("$SettingsRoute/") == true
+    val isCompactDockRoute = isSettingsRoute || isLibrarySubScreenRoute(route)
     @Suppress("StateFlowValueCalledInComposition")
     val hasActiveMedia by
         remember(connection) {
             connection?.mediaMetadata?.map { it != null }?.distinctUntilChanged() ?: flowOf(false)
         }.collectAsStateWithLifecycle(initialValue = connection?.mediaMetadata?.value != null)
-    // Screens that own the whole display hide the dock; Settings hides it when idle
-    // and reduces it to the standalone mini-player pill while media is active.
+    // Screens that own the whole display hide the dock; Settings and Library sub-screens
+    // hide it when idle and reduce it to the standalone expanded mini-player pill while
+    // media is active (avoiding duplicate Search buttons and recursive Profile navigation).
+    val isFullScreenRoute = route != null && (route in FullScreenRoutes || route.startsWith(LoginRoutePrefix))
     val dockVisible =
-        (route == null || route !in FullScreenRoutes && !route.startsWith(LoginRoutePrefix)) &&
-            (!isSettingsRoute || hasActiveMedia || dock.mode == DockMode.Search)
-    val miniPlayerOnly = isSettingsRoute && dock.mode != DockMode.Search
+        !isFullScreenRoute &&
+            (!isCompactDockRoute || hasActiveMedia || dock.mode == DockMode.Search)
+    val miniPlayerOnly = isCompactDockRoute && dock.mode != DockMode.Search
     val spinActive by remember(dockVisible, playerSheet) {
         derivedStateOf { dockVisible || playerSheet.isOpenOrOpening }
     }
@@ -312,6 +314,14 @@ fun VibraAppShell(
     val shellHaptics = app.vibra.ui.haptics.rememberVibraHaptics()
     val bottomScrimOverlayHost = remember { BottomScrimOverlayHost() }
 
+    val activeBottomOverlay =
+        if (!isFullScreenRoute && dock.mode != DockMode.Search && bottomScrimOverlayHost.ownerRoute == route) {
+            bottomScrimOverlayHost.content
+        } else {
+            null
+        }
+    val hasBottomOverlay = activeBottomOverlay != null
+
     ProvideReactiveShellLocals(
         homeViewModel = homeViewModel,
         connection = connection,
@@ -358,7 +368,7 @@ fun VibraAppShell(
                     )
                     .vibraSharedBlurSource(
                         layer = appSharedBlur,
-                        enabled = { dockVisible && dockChromeBlurEnabled && dock.mode != DockMode.Search },
+                        enabled = { (dockVisible || hasBottomOverlay) && dockChromeBlurEnabled && dock.mode != DockMode.Search },
                         frozen = { modalHost?.isActiveOrAnimating == true || playerSheet.isOpenOrOpening },
                     )
                     .then(shellHazeMod),
@@ -447,7 +457,7 @@ fun VibraAppShell(
         // clear completely behind the floating Dock; other screens keep a tighter +44 dp reach so
         // floating Library/Profile chips above the Dock stay bright and unobstructed.
         AnimatedVisibility(
-            visible = dockVisible && dock.mode != DockMode.Search,
+            visible = (dockVisible || hasBottomOverlay) && dock.mode != DockMode.Search,
             enter = fadeIn(Liquid.effects()),
             exit = fadeOut(Liquid.effects()),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -479,8 +489,7 @@ fun VibraAppShell(
         // ── Floating screen overlay rendered ABOVE the bottom scrim and BELOW the Dock ──
         // Used by Profile/Library category filter chips so they stay bright in front of the
         // bottom scrim while sharing the shell's single-pass BottomStrip blur.
-        val bottomOverlayContent = bottomScrimOverlayHost.content
-        if (dockVisible && dock.mode != DockMode.Search && bottomOverlayContent != null && bottomScrimOverlayHost.ownerRoute == route) {
+        if (activeBottomOverlay != null) {
             val overlayBackColor = VibraTheme.colors.back
             val overlayBlurStack =
                 remember(overlayBackColor) {
@@ -503,7 +512,7 @@ fun VibraAppShell(
                             .graphicsLayer {
                                 alpha = (1f - playerSheet.progress * 2f).coerceIn(0f, 1f)
                             },
-                    content = bottomOverlayContent,
+                    content = activeBottomOverlay,
                 )
             }
         }
@@ -839,7 +848,6 @@ private fun VibraNavHost(
     // The engine screens expect collapsing app-bar behaviours; Vibra keeps them so every
     // inherited screen scrolls exactly as before.
     val topAppBarScrollBehavior = appBarScrollBehavior()
-    val libraryScrollBehavior = appBarScrollBehavior()
 
     NavHost(
         navController = navController,
@@ -878,7 +886,6 @@ private fun VibraNavHost(
             navController = navController,
             scrollBehavior = topAppBarScrollBehavior,
             homeViewModel = homeViewModel,
-            libraryScrollBehavior = libraryScrollBehavior,
         )
         composable(route = VibraRoutes.Profile) {
             VibraProfileScreen(navController = navController, homeViewModel = homeViewModel)
@@ -930,6 +937,33 @@ private val MaxOriginCorner = 28.dp
 
 /** Root of the engine's settings graph (opened from the profile's dock button). */
 private const val SettingsRoute = "settings"
+
+/**
+ * Library & Profile sub-screens that use the compact Settings-style dock (expanded
+ * mini-player pill only, hiding the Profile & Search side buttons so there is no
+ * duplicate Search action or recursive Profile navigation).
+ */
+private val LibrarySubScreenRoutes =
+    setOf(
+        "history",
+        "local_songs",
+        "account",
+        "spotify_liked_songs",
+        VibraRoutes.Stats,
+    )
+
+private val LibrarySubScreenPrefixes =
+    listOf(
+        "auto_playlist/",
+        "local_playlist/",
+        "cache_playlist/",
+        "top_playlist/",
+        "spotify_playlist/",
+    )
+
+private fun isLibrarySubScreenRoute(route: String?): Boolean =
+    route != null &&
+        (route in LibrarySubScreenRoutes || LibrarySubScreenPrefixes.any { route.startsWith(it) })
 
 /** Routes where the dock would get in the way of a full-display experience. */
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
