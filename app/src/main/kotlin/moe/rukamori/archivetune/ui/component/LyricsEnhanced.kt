@@ -651,8 +651,18 @@ fun LyricsEnhanced(
                                                     if (line.lineText().isNotBlank()) toggleVerse(index)
                                                     false
                                                 }
-                                                lyricsClick && line.start > 0 -> {
-                                                    player.seekTo(line.start.toLong())
+                                                lyricsClick && line.start >= 0 -> {
+                                                    // Vibra: map lyric timestamp back to player timeline across SponsorBlock skips.
+                                                    val maxDur =
+                                                        player.duration.takeIf {
+                                                            it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                        } ?: Long.MAX_VALUE
+                                                    player.seekTo(
+                                                        lyricsRenderViewModel.toPlayerPositionMs(
+                                                            line.start.toLong(),
+                                                            maxDur,
+                                                        ),
+                                                    )
                                                     true
                                                 }
                                                 else -> false

@@ -10,7 +10,6 @@
 package moe.rukamori.archivetune.ui.component
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +53,7 @@ import app.vibra.ui.components.VibraFieldShape
 import app.vibra.ui.components.vibraOutlinedTextFieldColors
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -187,8 +187,7 @@ private fun SeparatorChip(
         modifier =
             Modifier
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f), CircleShape)
-                .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+                .background(VibraTheme.colors.controlSurface, CircleShape)
                 .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -220,6 +220,7 @@ import moe.rukamori.archivetune.lyrics.LyricsHelper
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.PersistPlayerState
 import moe.rukamori.archivetune.models.PersistQueue
+import moe.rukamori.archivetune.models.resolvedArtistLine
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind
@@ -260,7 +261,6 @@ import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.utils.isLowDataModeActive
 import moe.rukamori.archivetune.utils.reportException
 import moe.rukamori.archivetune.utils.retryWithoutPlaybackLoginContext
-import moe.rukamori.archivetune.widget.LoadWidgetInsightsUseCase
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import java.io.EOFException
@@ -305,9 +305,6 @@ class MusicService :
 
     @Inject
     lateinit var androidAutoSettings: AndroidAutoSettingsUseCases
-
-    @Inject
-    internal lateinit var loadWidgetInsightsUseCase: LoadWidgetInsightsUseCase
 
     @Inject
     lateinit var equalizerPlaybackController: EqualizerPlaybackController
@@ -541,6 +538,9 @@ class MusicService :
     private val audioFocusVolumeFactor = MutableStateFlow(1f)
     private var effectiveVolumeRampJob: Job? = null
     private var nextStreamPreloadScheduleJob: Job? = null
+    // Vibra: reactive best-cover observer for official widgets (SongCovers + MetadataEnrichmentRegistry).
+    private var widgetBestCoverJob: Job? = null
+    private var widgetObservedKey: String? = null
     private val playbackRecoveryBackoff = app.vibra.playback.PlaybackRecoveryBackoff()
     private val microFadeController by lazy { app.vibra.playback.AudioMicroFadeController(scope) }
     private val externalUpgradeSession = app.vibra.playback.ExternalUpgradeSessionTracker()
@@ -1259,8 +1259,6 @@ class MusicService :
 
     private var scrobbleManager: moe.rukamori.archivetune.utils.ScrobbleManager? = null
 
-    private lateinit var widgetUpdater: MusicServiceWidgetUpdater
-
     val autoAddedMediaIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
 
@@ -1547,13 +1545,8 @@ class MusicService :
                     removeMusicVideoItems()
                 }
             }
-        widgetUpdater =
-            MusicServiceWidgetUpdater(
-                service = this,
-                player = player,
-                scope = scope,
-                loadWidgetInsights = loadWidgetInsightsUseCase,
-            )
+        // Vibra: mark playback service active for official 4x2 & 2x2 widgets.
+        app.vibra.widget.VibraWidgetUpdater.onServiceStarted()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioOutputResolver = AudioOutputResolver(audioManager)
@@ -1764,6 +1757,14 @@ class MusicService :
 
         currentSong.debounce(300).collect(scope) { song ->
             updateNotification()
+            // Vibra: if Room hydrated album metadata for the current track, re-evaluate widget best cover.
+            if (song != null &&
+                song.id == player.currentMediaItem?.mediaId &&
+                (song.album != null || !song.song.albumId.isNullOrBlank()) &&
+                widgetObservedKey == "${song.id}||"
+            ) {
+                updateWidget()
+            }
 
             if (song != null && player.playWhenReady && player.playbackState == Player.STATE_READY) {
 
@@ -2136,6 +2137,7 @@ class MusicService :
                 (player as ProgressivePlayer).load(initialStatus.items, initialStatus.mediaItemIndex, initialStatus.position, false)
                 currentMediaMetadata.value = player.currentMetadata
                 updateNotification()
+                updateWidget() // Vibra
             } finally {
                 if (hydrationGeneration == restoredQueueHydrationGeneration.get()) isHydratingRestoredQueue = false
             }
@@ -2176,6 +2178,7 @@ class MusicService :
 
             currentMediaMetadata.value = player.currentMetadata.takeIf { player.mediaItemCount > 0 }
             updateNotification()
+            updateWidget() // Vibra
         }
     }
 
@@ -2189,9 +2192,12 @@ class MusicService :
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
-                ).setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }.setAcceptsDelayedFocusGain(true)
+                ).setOnAudioFocusChangeListener(
+                    { focusChange ->
+                        handleAudioFocusChange(focusChange)
+                    },
+                    android.os.Handler(mainLooper),
+                ).setAcceptsDelayedFocusGain(true)
                 .build()
     }
 
@@ -2609,6 +2615,8 @@ class MusicService :
                 var hasPreWarmed = false
                 var preWarmStartedAtMs = 0L
                 var hasPreparedStandby = false
+                // Vibra: track incoming music-video cover preload once per AutoDJ target.
+                var preloadedIncomingCoverMediaId: String? = null
                 var djAnalysisAttempts = 0
                 var djNeedsUpgrade = false
                 var djPlan: app.vibra.dj.DjTransitionPlan? = null
@@ -2675,6 +2683,15 @@ class MusicService :
                             djCachePreWarmer?.preWarmHead(target.mediaId, inUri)
                         }
 
+                        // Vibra: resolve incoming music-video square album cover ahead of AutoDJ approaching.
+                        if (djMode &&
+                            remainingToTrigger in 1L..AUTO_DJ_COVER_PRELOAD_LEAD_MS &&
+                            preloadedIncomingCoverMediaId != target.mediaId
+                        ) {
+                            preloadedIncomingCoverMediaId = target.mediaId
+                            preloadIncomingAutoDjCover(target.mediaId, inItem?.metadata)
+                        }
+
                         if (djMode && remainingToTrigger in 1L..AUTO_DJ_CANVAS_FADE_LEAD_MS) {
                             val currentVisual = autoDjTransition.value
                             if (!currentVisual.active &&
@@ -2694,11 +2711,11 @@ class MusicService :
                                         outgoingMediaId = currentMediaId,
                                         outgoingTitle = outMeta?.title ?: outItem?.mediaMetadata?.title?.toString().orEmpty(),
                                         outgoingArtists = buildAutoDjArtists(outMeta, outItem),
-                                        outgoingThumbnailUrl = outMeta?.thumbnailUrl ?: outItem?.mediaMetadata?.artworkUri?.toString(),
+                                        outgoingThumbnailUrl = resolveAutoDjCoverUrl(outMeta, outItem),
                                         incomingMediaId = target.mediaId,
                                         incomingTitle = inMeta?.title ?: inItem?.mediaMetadata?.title?.toString().orEmpty(),
                                         incomingArtists = buildAutoDjArtists(inMeta, inItem),
-                                        incomingThumbnailUrl = inMeta?.thumbnailUrl ?: inItem?.mediaMetadata?.artworkUri?.toString(),
+                                        incomingThumbnailUrl = resolveAutoDjCoverUrl(inMeta, inItem),
                                         durationMs = activeDuration,
                                     )
                             }
@@ -3114,16 +3131,16 @@ class MusicService :
                         outMeta?.title
                             ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty()
                     val outgoingArtists = buildAutoDjArtists(outMeta, outgoingPlayer.currentMediaItem)
-                    val outgoingThumbUrl =
-                        outMeta?.thumbnailUrl
-                            ?: outgoingPlayer.currentMediaItem?.mediaMetadata?.artworkUri?.toString()
+                    // Vibra: resolve enriched/square album covers for AutoDJ decks + kick off preload if needed.
+                    if (emitAutoDjVisual) {
+                        preloadIncomingAutoDjCover(target.mediaId, inMeta)
+                    }
+                    val outgoingThumbUrl = resolveAutoDjCoverUrl(outMeta, outgoingPlayer.currentMediaItem)
                     val incomingTitle =
                         inMeta?.title
                             ?: targetItem.mediaMetadata.title?.toString().orEmpty()
                     val incomingArtists = buildAutoDjArtists(inMeta, targetItem)
-                    val incomingThumbUrl =
-                        inMeta?.thumbnailUrl
-                            ?: targetItem.mediaMetadata.artworkUri?.toString()
+                    val incomingThumbUrl = resolveAutoDjCoverUrl(inMeta, targetItem)
                     if (emitAutoDjVisual && !autoDjTransition.value.approaching && !autoDjTransition.value.active) {
                         autoDjTransition.value =
                             app.vibra.domain.playback.AutoDjVisualTransition(
@@ -3184,6 +3201,12 @@ class MusicService :
                     var lastOutSpeedUpdateMs = -1L
                     val visualTransitionId = if (emitAutoDjVisual) ++autoDjVisualSeq else 0L
                     if (emitAutoDjVisual) {
+                        // Vibra: re-resolve covers right before frame 0 of active so any preload
+                        // that completed during the 400 ms warm pre-start is captured before Deck B spins.
+                        val activeOutgoingThumbUrl =
+                            resolveAutoDjCoverUrl(outMeta, outgoingPlayer.currentMediaItem) ?: outgoingThumbUrl
+                        val activeIncomingThumbUrl =
+                            resolveAutoDjCoverUrl(inMeta, targetItem) ?: incomingThumbUrl
                         autoDjTransition.value =
                             app.vibra.domain.playback.AutoDjVisualTransition(
                                 active = true,
@@ -3192,11 +3215,11 @@ class MusicService :
                                 outgoingMediaId = outgoingMediaId,
                                 outgoingTitle = outgoingTitle,
                                 outgoingArtists = outgoingArtists,
-                                outgoingThumbnailUrl = outgoingThumbUrl,
+                                outgoingThumbnailUrl = activeOutgoingThumbUrl,
                                 incomingMediaId = target.mediaId,
                                 incomingTitle = incomingTitle,
                                 incomingArtists = incomingArtists,
-                                incomingThumbnailUrl = incomingThumbUrl,
+                                incomingThumbnailUrl = activeIncomingThumbUrl,
                                 progress = 0f,
                                 durationMs = remainingDurationMs,
                                 resolution = app.vibra.domain.playback.AutoDjTransitionResolution.NONE,
@@ -3693,6 +3716,50 @@ class MusicService :
                 listOf(MediaMetadata.Artist(id = null, name = it))
             }.orEmpty()
 
+    // Vibra: single-source cover resolution for AutoDJ decks (enriched album > cached song cover > raw).
+    private fun resolveAutoDjCoverUrl(
+        meta: MediaMetadata?,
+        item: MediaItem?,
+    ): String? =
+        app.vibra.player.resolvePreferredCoverUrl(
+            metadata = meta,
+            enrichmentRegistry = if (::metadataEnrichmentRegistry.isInitialized) metadataEnrichmentRegistry else null,
+            fallbackUrl = item?.mediaMetadata?.artworkUri?.toString(),
+        )
+
+    // Vibra: warm SongCovers before AutoDJ starts spinning; only upgrades approaching state, never active.
+    private fun preloadIncomingAutoDjCover(
+        mediaId: String,
+        inMeta: MediaMetadata?,
+    ) {
+        if (inMeta == null || !inMeta.isMusicVideo) return
+        if (app.vibra.player.SongCovers.cached(mediaId) != null) return
+        val currentPreferred = resolveAutoDjCoverUrl(inMeta, null)
+        if (!currentPreferred.isNullOrBlank() && currentPreferred != inMeta.thumbnailUrl) return
+        scope.launch(Dispatchers.IO) {
+            val resolved =
+                try {
+                    app.vibra.player.SongCovers.coverFor(inMeta)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            if (resolved.isNullOrBlank()) return@launch
+            withContext(Dispatchers.Main) {
+                val current = autoDjTransition.value
+                val preferred = resolveAutoDjCoverUrl(inMeta, null) ?: resolved
+                if (!current.active &&
+                    current.approaching &&
+                    current.incomingMediaId == mediaId &&
+                    current.incomingThumbnailUrl != preferred
+                ) {
+                    autoDjTransition.value = current.copy(incomingThumbnailUrl = preferred)
+                }
+            }
+        }
+    }
+
     private fun resolveCrossfadeTargetIndex(target: CrossfadeTarget): Int {
         target.occurrenceUid?.let { uid -> return (player as? ProgressivePlayer)?.queue?.indexOf(uid) ?: C.INDEX_UNSET }
         if (target.index in 0 until player.mediaItemCount &&
@@ -3875,16 +3942,22 @@ class MusicService :
         return player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
     }
 
+    // Vibra: mark audio-focus-driven pauses so onPlayWhenReadyChanged does not clear auto-resume intent.
+    private fun pausePlayerForAudioFocus() {
+        if (!player.playWhenReady) return
+        audioFocusState.onProgrammaticPauseForFocus()
+        player.pause()
+    }
+
     private fun ensureAudioFocusForActivePlayback(): Boolean {
         if (!player.playWhenReady) return true
         if (requestAudioFocus()) return true
-        if (player.playWhenReady) {
-            player.pause()
-        }
+        pausePlayerForAudioFocus()
         return false
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
+        if (!::player.isInitialized) return
         val transition = audioFocusState.onFocusChange(focusChange, player.playWhenReady)
         audioFocusVolumeFactor.value = transition.volumeFactor
         when (transition.command) {
@@ -3896,9 +3969,7 @@ class MusicService :
             }
             AudioFocusCommand.PAUSE -> {
                 microFadeController.cancel { applyEffectiveVolumeImmediately() }
-                if (player.playWhenReady) {
-                    player.pause()
-                }
+                pausePlayerForAudioFocus()
             }
             AudioFocusCommand.ABANDON_AND_PAUSE -> {
                 microFadeController.cancel { applyEffectiveVolumeImmediately() }
@@ -5639,7 +5710,7 @@ class MusicService :
         syncTrackedPodcastSnapshot()
         updatePodcastProgressTicker(player.isPlaying)
 
-        widgetUpdater.update()
+        updateWidget()
 
         scrobbleManager?.onSongStop()
 
@@ -5754,8 +5825,7 @@ class MusicService :
             scheduleCrossfade()
         }
 
-        widgetUpdater.update()
-        widgetUpdater.updateProgressTracking()
+        updateWidget()
 
         scope.launch {
             saveQueueToDisk()
@@ -5768,13 +5838,20 @@ class MusicService :
         reason: Int,
     ) {
         super.onPlayWhenReadyChanged(playWhenReady, reason)
-        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-            audioFocusState.onUserPause()
+        if (playWhenReady) {
+            audioFocusState.onPlaybackResumed()
+        }
+        // Vibra: ignore programmatic pauses initiated for transient/delayed audio focus loss.
+        val isUserPause =
+            !playWhenReady &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+                audioFocusState.onUserRequestPauseCallback()
+        if (isUserPause) {
             waitingForNetworkConnection.value = false
             pendingNetworkRecoverySnapshot = null
         }
         // Vibra: a user pause cancels recovery; a terminal pause keeps the final error latched.
-        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+        if (isUserPause &&
             playbackAttempts.state.value.phase == PlaybackAttemptPhase.RECOVERING
         ) {
             playbackErrorRecoveryJob?.cancel()
@@ -5817,10 +5894,15 @@ class MusicService :
         }
         updateAudiblePlaybackRecovery()
 
-        widgetUpdater.update()
-        widgetUpdater.updateProgressTracking()
+        updateWidget()
         // Vibra: a downloaded update waits for the music to stop before installing.
         app.vibra.update.VibraUpdates.onPlaybackChanged(isPlaying)
+    }
+
+    // Vibra: refresh official widgets when track metadata or artwork URI updates asynchronously.
+    override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+        super.onMediaMetadataChanged(mediaMetadata)
+        updateWidget()
     }
 
     private fun scheduleNextStreamPreload() {
@@ -7229,6 +7311,10 @@ class MusicService :
         podcastProgressTickerJob?.cancel()
         podcastProgressTickerJob = null
         app.vibra.update.VibraUpdates.onPlaybackChanged(false) // Vibra
+        widgetBestCoverJob?.cancel() // Vibra
+        widgetBestCoverJob = null // Vibra
+        widgetObservedKey = null // Vibra
+        app.vibra.widget.VibraWidgetUpdater.onServiceDestroyed(applicationContext) // Vibra
         binder.release()
         equalizerPlaybackController.detach(this)
         sponsorBlockPlaybackController.detach()
@@ -7289,6 +7375,7 @@ class MusicService :
             if (::dualDeckPlayer.isInitialized) {
                 dualDeckPlayer.removeListener(audioEffectPlayerListener)
             }
+            (player as? app.vibra.playback.ProgressivePlayer)?.onTransport = null // Vibra: drop service capture.
             player.removeListener(this)
             player.removeListener(sleepTimer)
             player.release()
@@ -7385,7 +7472,17 @@ class MusicService :
         }
         when (intent?.action) {
             "moe.rukamori.archivetune.WIDGET_PLAY_PAUSE" -> {
-                if (player.isPlaying) player.pause() else player.play()
+                // Vibra: harden background toggle from official widgets (prepare if idle, guard empty queue).
+                if (player.mediaItemCount > 0) {
+                    if (player.isPlaying) {
+                        player.pause()
+                    } else {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
+                        player.play()
+                    }
+                }
             }
 
             "moe.rukamori.archivetune.WIDGET_SKIP_NEXT" -> {
@@ -7410,20 +7507,205 @@ class MusicService :
 
     // ── Widget Support ────────────────────────────────────────────────────────────
 
+    // Vibra: event-driven push to official 4x2 & 2x2 widgets (zero polling), resolving the app's best cover.
     fun updateWidget() {
-        widgetUpdater.update()
-        widgetUpdater.updateProgressTracking()
+        val mediaItem = player.currentMediaItem
+        val exoMeta = mediaItem?.mediaMetadata
+        val baseMeta =
+            currentMediaMetadata.value?.takeIf { it.id == mediaItem?.mediaId }
+                ?: mediaItem?.metadata
+        val richMeta = enrichWidgetMetadataFromCurrentSong(baseMeta, mediaItem?.mediaId)
+        val registry = if (::metadataEnrichmentRegistry.isInitialized) metadataEnrichmentRegistry else null
+        val rawFallback =
+            richMeta?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: exoMeta?.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+        val preferredUrl =
+            app.vibra.player.resolvePreferredCoverUrl(
+                metadata = richMeta,
+                enrichmentRegistry = registry,
+                fallbackUrl = rawFallback,
+            )
+        val fallbackUrl =
+            rawFallback?.takeIf { it != preferredUrl }
+                ?: exoMeta?.artworkUri?.toString()?.takeIf { it.isNotBlank() && it != preferredUrl }
+        val title =
+            richMeta?.title?.takeIf { it.isNotBlank() }
+                ?: exoMeta?.title?.toString()
+        val artist =
+            richMeta?.resolvedArtistLine()?.takeIf { it.isNotBlank() }
+                ?: exoMeta?.artist?.toString()
+        app.vibra.widget.VibraWidgetUpdater.schedulePlaybackUpdate(
+            context = applicationContext,
+            mediaId = mediaItem?.mediaId,
+            title = title,
+            artist = artist,
+            artworkUri = preferredUrl?.toUri(),
+            fallbackArtworkUri = fallbackUrl?.toUri(),
+            isPlaying = player.isPlaying,
+            hasTrack = mediaItem != null,
+        )
+        observeBestCoverForWidget(richMeta)
+    }
+
+    // Vibra: supplement missing album metadata on MediaItem with the live Room song row when available.
+    private fun enrichWidgetMetadataFromCurrentSong(
+        metadata: MediaMetadata?,
+        mediaId: String?,
+    ): MediaMetadata? {
+        if (metadata == null || metadata.album != null || mediaId.isNullOrBlank()) return metadata
+        val dbSong = currentSong.value?.takeIf { it.id == mediaId } ?: return metadata
+        val albumId = dbSong.album?.id ?: dbSong.song.albumId
+        val albumTitle = dbSong.album?.title ?: dbSong.song.albumName
+        if (albumId.isNullOrBlank() && albumTitle.isNullOrBlank()) return metadata
+        return metadata.copy(
+            album = MediaMetadata.Album(id = albumId.orEmpty(), title = albumTitle.orEmpty()),
+        )
+    }
+
+    // Vibra: observe async SongCovers & MetadataEnrichmentRegistry upgrades for the active widget track.
+    private fun observeBestCoverForWidget(metadata: MediaMetadata?) {
+        if (metadata == null || !app.vibra.widget.VibraWidgetUpdater.hasInstalledWidgets(applicationContext)) {
+            widgetBestCoverJob?.cancel()
+            widgetBestCoverJob = null
+            widgetObservedKey = null
+            return
+        }
+        val key = "${metadata.id}|${metadata.album?.id.orEmpty()}|${metadata.album?.title.orEmpty()}"
+        if (widgetObservedKey == key && widgetBestCoverJob?.isActive == true) return
+
+        widgetBestCoverJob?.cancel()
+        widgetObservedKey = key
+        val registry = if (::metadataEnrichmentRegistry.isInitialized) metadataEnrichmentRegistry else null
+        val albumKey =
+            metadata.album?.id
+                ?.takeIf { it.isNotBlank() }
+                ?.let { app.vibra.metadata.MetadataNormalization.albumEntityKey(it) }
+        val albumAlias =
+            metadata.album?.title
+                ?.takeIf { it.isNotBlank() }
+                ?.let { albumTitle ->
+                    app.vibra.metadata.MetadataNormalization.albumLookupAlias(
+                        metadata.artists.firstOrNull()?.name.orEmpty(),
+                        albumTitle,
+                    )
+                }
+        val initialEnriched =
+            if (registry != null && (albumKey != null || albumAlias != null)) {
+                registry.peekImageUrl(albumKey, albumAlias)
+            } else {
+                null
+            }
+        widgetBestCoverJob =
+            scope.launch(Dispatchers.IO) {
+                if (initialEnriched == null && metadata.isMusicVideo && app.vibra.player.SongCovers.cached(metadata.id) == null) {
+                    launch {
+                        val cover =
+                            try {
+                                app.vibra.player.SongCovers.coverFor(metadata)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (!cover.isNullOrBlank()) {
+                            withContext(Dispatchers.Main) {
+                                if (player.currentMediaItem?.mediaId == metadata.id) {
+                                    updateWidget()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (registry != null && (albumKey != null || albumAlias != null)) {
+                    launch {
+                        var lastSeen = initialEnriched
+                        registry.observeImageUrl(albumKey, albumAlias).collect { enrichedUrl ->
+                            if (!enrichedUrl.isNullOrBlank() && enrichedUrl != lastSeen) {
+                                lastSeen = enrichedUrl
+                                withContext(Dispatchers.Main) {
+                                    if (player.currentMediaItem?.mediaId == metadata.id) {
+                                        updateWidget()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val albumId = metadata.album?.id?.takeIf { it.isNotBlank() }
+                    val albumTitle = metadata.album?.title?.takeIf { it.isNotBlank() }
+                    val artistName = metadata.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                    if (
+                        !metadata.isPodcast &&
+                        !metadata.id.isLocalMediaId() &&
+                        albumId != null &&
+                        albumTitle != null &&
+                        artistName != null
+                    ) {
+                        launch {
+                            try {
+                                registry.enrichAlbum(
+                                    albumId = albumId,
+                                    albumTitle = albumTitle,
+                                    artistName = artistName,
+                                    includeMotion = false,
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            }
     }
 
     class MusicBinder internal constructor(service: MusicService) : Binder() {
         @Volatile
         private var serviceReference: MusicService? = service
+        private val destroyListenersLock = Any()
+        private var released = false
+        private val destroyListeners = mutableListOf<() -> Unit>()
+
+        val isAlive: Boolean
+            get() = serviceReference != null
 
         val service: MusicService
             get() = checkNotNull(serviceReference) { "MusicService has been destroyed" }
 
+        // Vibra: notify bound/recently-unbound clients when the service destroys itself so they
+        // can clear PlayerConnection and avoid leaking MusicService while Activity is stopped.
+        fun addOnDestroyListener(listener: () -> Unit): Boolean {
+            val alreadyReleased =
+                synchronized(destroyListenersLock) {
+                    if (released) {
+                        true
+                    } else {
+                        destroyListeners.add(listener)
+                        false
+                    }
+                }
+            if (alreadyReleased) {
+                listener()
+            }
+            return !alreadyReleased
+        }
+
+        fun removeOnDestroyListener(listener: () -> Unit) {
+            synchronized(destroyListenersLock) {
+                destroyListeners.remove(listener)
+            }
+        }
+
         internal fun release() {
             serviceReference = null
+            val listenersToNotify =
+                synchronized(destroyListenersLock) {
+                    if (released) return
+                    released = true
+                    destroyListeners.toList().also { destroyListeners.clear() }
+                }
+            listenersToNotify.forEach { it() }
         }
     }
 
@@ -7478,6 +7760,8 @@ class MusicService :
         const val MIN_CROSSFADE_DURATION_MS = 500L
         const val CROSSFADE_END_GUARD_MS = 150L
         const val AUTO_DJ_CANVAS_FADE_LEAD_MS = 2_200L
+        // Vibra: start preloading incoming music-video square album cover ahead of AutoDJ.
+        const val AUTO_DJ_COVER_PRELOAD_LEAD_MS = 20_000L
         const val AUTO_DJ_CANVAS_FADE_CANCEL_HYSTERESIS_MS = 2_800L
         const val CROSSFADE_PREPARE_AHEAD_MS = 30_000L
         const val CROSSFADE_READY_TIMEOUT_MS = 5_000L

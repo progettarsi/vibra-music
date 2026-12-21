@@ -3,7 +3,6 @@ package app.vibra.ui.components
 
 import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 
 /** Compact Noir title header shared by control panels (Equalizer, Tempo/Pitch, Create/Edit Playlist). */
@@ -58,6 +58,7 @@ fun ControlSliderRow(
   valueLabel: String? = null,
 ) {
   val haptics = rememberVibraHaptics()
+  val colors = VibraTheme.colors
   Row(
     modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -69,8 +70,10 @@ fun ControlSliderRow(
         Modifier
           .size(38.dp)
           .clip(CircleShape)
-          .background(Color.White.copy(alpha = if (decEnabled) 0.08f else 0.03f), CircleShape)
-          .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+          .background(
+            if (decEnabled) colors.controlSurface else colors.nestedSurface.copy(alpha = 0.03f),
+            CircleShape,
+          )
           .clickable(enabled = decEnabled, role = Role.Button) {
             haptics.tick()
             onDecrease()
@@ -101,8 +104,10 @@ fun ControlSliderRow(
         Modifier
           .size(38.dp)
           .clip(CircleShape)
-          .background(Color.White.copy(alpha = if (incEnabled) 0.08f else 0.03f), CircleShape)
-          .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+          .background(
+            if (incEnabled) colors.controlSurface else colors.nestedSurface.copy(alpha = 0.03f),
+            CircleShape,
+          )
           .clickable(enabled = incEnabled, role = Role.Button) {
             haptics.tick()
             onIncrease()
@@ -130,12 +135,12 @@ fun ControlModeChoice(label: String, selected: Boolean, first: Boolean, onClick:
       topEnd = if (first) 4.dp else 14.dp,
       bottomEnd = if (first) 4.dp else 14.dp,
     )
+  val colors = VibraTheme.colors
   Box(
     modifier =
       Modifier
         .clip(shape)
-        .background(if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.07f), shape)
-        .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, shape)
+        .background(if (selected) colors.accent else colors.nestedSurface, shape)
         .semantics {
           role = Role.RadioButton
           this.selected = selected

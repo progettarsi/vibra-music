@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.sponsorblock
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.net.URI
@@ -47,10 +48,22 @@ data class SponsorBlockSettings(
     }
 }
 
+@Immutable
 data class SponsorBlockSegment(
     val startMs: Long,
     val endMs: Long,
 )
+
+// Vibra: active merged SponsorBlock segments for the currently playing track (used to keep synced lyrics aligned).
+@Immutable
+data class ActiveSponsorBlockSegments(
+    val mediaId: String? = null,
+    val segments: List<SponsorBlockSegment> = emptyList(),
+) {
+    companion object {
+        val Empty = ActiveSponsorBlockSegments()
+    }
+}
 
 internal data class SponsorBlockRawSegment(
     val segment: List<Double>,

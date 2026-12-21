@@ -87,6 +87,24 @@ class PlayerConnectionLifecycleTest {
         assertTrue(lateJob.isCancelled)
     }
 
+    @Test
+    fun disposeDropsPlayerAndListenerReferences() {
+        val listeners = mutableListOf<Player.Listener>()
+        val player = recordingPlayer(listeners)
+        val listener = object : Player.Listener {}
+        val session = ConnectionSession(player, listener).apply { attach() }
+
+        val playerField = ConnectionSession::class.java.getDeclaredField("playerRef").apply { isAccessible = true }
+        val listenerField = ConnectionSession::class.java.getDeclaredField("listenerRef").apply { isAccessible = true }
+        assertTrue(playerField.get(session) === player)
+        assertTrue(listenerField.get(session) === listener)
+
+        session.dispose()
+
+        assertEquals(null, playerField.get(session))
+        assertEquals(null, listenerField.get(session))
+    }
+
     private fun recordingPlayer(
         listeners: MutableList<Player.Listener>,
         onRemove: () -> Unit = {},

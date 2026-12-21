@@ -5,6 +5,8 @@
 
 package app.vibra.player
 
+import app.vibra.metadata.MetadataEnrichmentRegistry
+import app.vibra.metadata.MetadataNormalization
 import java.text.Normalizer
 import java.util.LinkedHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +62,58 @@ object SongCovers {
         return match.thumbnail.resize(width = 1080, height = 1080, ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal)
     }
 }
+
+/**
+ * Single-source-of-truth cover resolver used by both [moe.rukamori.archivetune.playback.PlayerConnection]
+ * and [moe.rukamori.archivetune.playback.MusicService] AutoDJ decks:
+ * 1. Enriched album artwork from [peekEnrichedAlbumUrl] (if non-blank).
+ * 2. Cached square song cover from [peekCachedSongCover] for music videos (if non-blank).
+ * 3. Raw [MediaMetadata.thumbnailUrl] (if non-blank), else [fallbackUrl].
+ */
+fun resolvePreferredCoverUrl(
+    metadata: MediaMetadata?,
+    peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String?,
+    fallbackUrl: String? = null,
+    peekCachedSongCover: (mediaId: String) -> String? = SongCovers::cached,
+): String? {
+    if (metadata == null) return fallbackUrl?.takeIf { it.isNotBlank() }
+    val albumKey =
+        metadata.album?.id?.takeIf { it.isNotBlank() }?.let { MetadataNormalization.albumEntityKey(it) }
+    val albumAlias =
+        metadata.album?.title?.takeIf { it.isNotBlank() }?.let { albumTitle ->
+            MetadataNormalization.albumLookupAlias(
+                metadata.artists.firstOrNull()?.name.orEmpty(),
+                albumTitle,
+            )
+        }
+    val enrichedAlbumCover =
+        if (albumKey != null || albumAlias != null) {
+            peekEnrichedAlbumUrl(albumKey, albumAlias)
+        } else {
+            null
+        }
+    if (!enrichedAlbumCover.isNullOrBlank()) {
+        return enrichedAlbumCover
+    }
+    if (metadata.isMusicVideo) {
+        val cached = peekCachedSongCover(metadata.id)
+        if (!cached.isNullOrBlank()) return cached
+    }
+    return metadata.thumbnailUrl?.takeIf { it.isNotBlank() }
+        ?: fallbackUrl?.takeIf { it.isNotBlank() }
+}
+
+/** Convenience overload delegating enriched album lookup to [enrichmentRegistry]. */
+fun resolvePreferredCoverUrl(
+    metadata: MediaMetadata?,
+    enrichmentRegistry: MetadataEnrichmentRegistry?,
+    fallbackUrl: String? = null,
+): String? =
+    resolvePreferredCoverUrl(
+        metadata = metadata,
+        peekEnrichedAlbumUrl = { albumKey, albumAlias -> enrichmentRegistry?.peekImageUrl(albumKey, albumAlias) },
+        fallbackUrl = fallbackUrl,
+    )
 
 private const val MAX_LOOKUP_ENTRIES = 256
 

@@ -89,6 +89,7 @@ import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraBottomSheet
 import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.VibraButton
@@ -148,8 +149,9 @@ internal fun LyricsSelectionBar(
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (sharePressed) colors.tappedSurface else colors.surface,
+                        tint = if (sharePressed) colors.contentGlassTapped else Color.Unspecified,
                         strokeColor = colors.surfaceStroke,
+                        role = VibraGlassRole.Content,
                     ).foundationClickable(
                         interactionSource = shareInteraction,
                         indication = null,
@@ -187,8 +189,9 @@ internal fun LyricsSelectionBar(
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (cancelPressed) colors.tappedSurface else colors.surface,
+                        tint = if (cancelPressed) colors.contentGlassTapped else Color.Unspecified,
                         strokeColor = colors.surfaceStroke,
+                        role = VibraGlassRole.Content,
                     ).foundationClickable(
                         interactionSource = cancelInteraction,
                         indication = null,
@@ -460,10 +463,10 @@ private fun LyricsFormatSelector(
     onSelect: (LyricsCardFormat) -> Unit,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     BoxWithConstraints(
         Modifier.widthIn(max = 284.dp).fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.06f), CircleShape)
-            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+            .background(colors.nestedSurface, CircleShape)
             .padding(3.dp).selectableGroup(),
     ) {
         val segmentWidth = maxWidth / 2
@@ -536,7 +539,7 @@ private fun LyricsStyleSelector(
                     LyricsCardStyle.Light -> R.string.vibra_lyrics_style_light
                 }
             val bgColor by animateColorAsState(
-                if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.06f),
+                if (selected) VibraTheme.colors.accent else VibraTheme.colors.nestedSurface,
                 Liquid.effects(),
                 label = "lyrics style bg",
             )
@@ -551,7 +554,6 @@ private fun LyricsStyleSelector(
                         .heightIn(min = 36.dp)
                         .clip(CircleShape)
                         .background(bgColor, CircleShape)
-                        .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
                         .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) {
                             if (!selected) {
                                 haptics.toggle(true)

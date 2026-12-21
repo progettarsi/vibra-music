@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -162,8 +163,71 @@ object AutoDjTransitionKinematics {
         val incomingTitle: TitleLayerTransform,
     )
 
+    @Immutable
+    data class PolygonFitTransform(
+        val scaleX: Float,
+        val scaleY: Float,
+        val translateX: Float,
+        val translateY: Float,
+    )
+
     /**
-     * Bounds shrink/expand progression (`0` = full viewport, `1` = `coverSlot`).
+     * Normalizes any [coverSlot] (including tall portrait videoclip slots) into a canonical square
+     * disc slot, top-aligned in portrait so `1080×1080` song slots and `1080×1512` video slots
+     * produce the exact same disc frame with zero jump when crossing Song ↔ Video mid-spin.
+     */
+    fun squareDiscSlot(coverSlot: Rect): Rect {
+        val side = minOf(coverSlot.width, coverSlot.height).coerceAtLeast(1f)
+        val left = coverSlot.left + (coverSlot.width - side) * 0.5f
+        val top = coverSlot.top
+        return Rect(left, top, left + side, top + side)
+    }
+
+    /**
+     * Scale factor applied to the fixed square [discSlot] artwork around top-center so that at
+     * `morphProgress == 0` a tall videoclip [coverSlot] matches `FlyingCover`'s tall
+     * `ContentScale.Crop` pixel-for-pixel, then relaxes smoothly to `1f` by [BOUNDS_SETTLE_MORPH]
+     * — guaranteeing zero mid-spin jump when [coverSlot] flips Song ↔ Video at `p = 0.49`.
+     */
+    fun discArtworkScale(
+        coverSlot: Rect,
+        discSlot: Rect,
+        morphProgress: Float,
+    ): Float {
+        if (coverSlot.height <= discSlot.height + 1f) return 1f
+        val expandRatio = coverSlot.height / discSlot.height.coerceAtLeast(1f)
+        return 1f + (expandRatio - 1f) * (1f - clipBoundsFraction(morphProgress))
+    }
+
+    /**
+     * Computes the transform mapping a polygon bounding box `[polyLeft, polyTop, polyRight, polyBottom]`
+     * into [bounds]. At `polyFraction == 0` it matches `Outline.Rounded(bounds)` to 0.00 px; at
+     * `polyFraction == 1` it guarantees 100% isotropic uniform scaling (`scaleX == scaleY`)
+     * centered in [bounds] even for odd-sided MD3 polygons like `Cookie7Sided` / `Cookie9Sided`.
+     */
+    fun polygonFitTransform(
+        bounds: Rect,
+        polyLeft: Float,
+        polyTop: Float,
+        polyRight: Float,
+        polyBottom: Float,
+        polyFraction: Float,
+    ): PolygonFitTransform {
+        val bw = (polyRight - polyLeft).coerceAtLeast(1e-3f)
+        val bh = (polyBottom - polyTop).coerceAtLeast(1e-3f)
+        val rawScaleX = bounds.width / bw
+        val rawScaleY = bounds.height / bh
+        val uniformScale = minOf(rawScaleX, rawScaleY)
+        val t = polyFraction.coerceIn(0f, 1f)
+        val sx = rawScaleX + (uniformScale - rawScaleX) * t
+        val sy = rawScaleY + (uniformScale - rawScaleY) * t
+        val tx = bounds.left + (bounds.width - bw * sx) * 0.5f
+        val ty = bounds.top + (bounds.height - bh * sy) * 0.5f
+        return PolygonFitTransform(scaleX = sx, scaleY = sy, translateX = tx, translateY = ty)
+    }
+
+    /**
+     * Bounds shrink/expand progression (`0` = full viewport, `1` = `discSlot`).
      * Reaches ~96% by [POLYGON_MORPH_START] so MD3 polygon petals bloom on a near-square frame
      * without vertical stretching.
      */
@@ -881,15 +945,16 @@ private class DeckMorphShapeCache(
     private fun ensureSettledPath(): Path {
         settledComposePath?.let { return it }
         val androidPath = morph.toPath(1f, android.graphics.Path())
-        val bw = (polyBounds[2] - polyBounds[0]).coerceAtLeast(1e-3f)
-        val bh = (polyBounds[3] - polyBounds[1]).coerceAtLeast(1e-3f)
-        val matrix =
-            android.graphics.Matrix().apply {
-                setTranslate(-polyBounds[0], -polyBounds[1])
-                postScale(slot.width / bw, slot.height / bh)
-                postTranslate(slot.left, slot.top)
-            }
-        androidPath.transform(matrix)
+        applyPolygonFitToMatrix(
+            matrix = scratchMatrix,
+            bounds = slot,
+            polyLeft = polyBounds[0],
+            polyTop = polyBounds[1],
+            polyRight = polyBounds[2],
+            polyBottom = polyBounds[3],
+            polyFraction = 1f,
+        )
+        androidPath.transform(scratchMatrix)
         return androidPath.asComposePath().also {
             settledComposePath = it
             settledOutline = Outline.Generic(it)
@@ -1030,18 +1095,50 @@ private class DeckMorphShapeCache(
             val b1 = rectBounds[1] + (polyBounds[1] - rectBounds[1]) * polyT
             val b2 = rectBounds[2] + (polyBounds[2] - rectBounds[2]) * polyT
             val b3 = rectBounds[3] + (polyBounds[3] - rectBounds[3]) * polyT
-            val bw = (b2 - b0).coerceAtLeast(1e-3f)
-            val bh = (b3 - b1).coerceAtLeast(1e-3f)
-            scratchMatrix.reset()
-            scratchMatrix.setTranslate(-b0, -b1)
-            scratchMatrix.postScale(bounds.width / bw, bounds.height / bh)
-            scratchMatrix.postTranslate(bounds.left, bounds.top)
+            applyPolygonFitToMatrix(
+                matrix = scratchMatrix,
+                bounds = bounds,
+                polyLeft = b0,
+                polyTop = b1,
+                polyRight = b2,
+                polyBottom = b3,
+                polyFraction = polyT,
+            )
             androidPath.transform(scratchMatrix)
             val composePath = ringComposePaths[idx]
             lastDynamicPath = composePath
             return Outline.Generic(composePath)
         }
     }
+}
+
+/**
+ * Writes the exact same isotropic-fit transform as [AutoDjTransitionKinematics.polygonFitTransform]
+ * directly into [matrix] with zero per-frame object allocations (120 Hz compliant).
+ */
+private fun applyPolygonFitToMatrix(
+    matrix: android.graphics.Matrix,
+    bounds: Rect,
+    polyLeft: Float,
+    polyTop: Float,
+    polyRight: Float,
+    polyBottom: Float,
+    polyFraction: Float,
+) {
+    val bw = (polyRight - polyLeft).coerceAtLeast(1e-3f)
+    val bh = (polyBottom - polyTop).coerceAtLeast(1e-3f)
+    val rawScaleX = bounds.width / bw
+    val rawScaleY = bounds.height / bh
+    val uniformScale = minOf(rawScaleX, rawScaleY)
+    val t = polyFraction.coerceIn(0f, 1f)
+    val sx = rawScaleX + (uniformScale - rawScaleX) * t
+    val sy = rawScaleY + (uniformScale - rawScaleY) * t
+    val tx = bounds.left + (bounds.width - bw * sx) * 0.5f
+    val ty = bounds.top + (bounds.height - bh * sy) * 0.5f
+    matrix.reset()
+    matrix.setTranslate(-polyLeft, -polyTop)
+    matrix.postScale(sx, sy)
+    matrix.postTranslate(tx, ty)
 }
 
 /**
@@ -1060,6 +1157,7 @@ internal fun AutoDjTransitionOverlay(
     screenCorners: WindowCornerPixels,
     visibility: () -> Float,
     timerBlurRadius: () -> Float = { 0f },
+    outgoingThumbnailOverride: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val transition = controller.renderedTransition ?: return
@@ -1082,8 +1180,9 @@ internal fun AutoDjTransitionOverlay(
             )
         }
 
-    val slotWidthPx = coverSlot.width.coerceAtLeast(1f)
-    val slotHeightPx = coverSlot.height.coerceAtLeast(1f)
+    val discSlot = AutoDjTransitionKinematics.squareDiscSlot(coverSlot)
+    val discWidthPx = discSlot.width.coerceAtLeast(1f)
+    val discHeightPx = discSlot.height.coerceAtLeast(1f)
     val deviceCornerPx =
         maxOf(
             screenCorners.topLeft,
@@ -1094,16 +1193,17 @@ internal fun AutoDjTransitionOverlay(
     val minDetachedCornerPx = with(density) { 28.dp.toPx() }
     val activeFloatAmp =
         if (motionAllowed) {
-            with(density) { (7.5.dp.toPx() / slotWidthPx).coerceIn(0.01f, 0.035f) }
+            with(density) { (7.5.dp.toPx() / discWidthPx).coerceIn(0.01f, 0.035f) }
         } else {
             0f
         }
 
-    val outgoingBaked = backdropBaker.bitmap(transition.outgoingThumbnailUrl)
+    val outgoingUrl = outgoingThumbnailOverride ?: transition.outgoingThumbnailUrl
+    val outgoingBaked = backdropBaker.bitmap(outgoingUrl)
     val incomingBaked = backdropBaker.bitmap(transition.incomingThumbnailUrl)
     val sameBackdropUrl =
-        transition.outgoingThumbnailUrl != null &&
-            transition.outgoingThumbnailUrl == transition.incomingThumbnailUrl
+        outgoingUrl != null &&
+            outgoingUrl == transition.incomingThumbnailUrl
 
     Box(
         modifier =
@@ -1223,11 +1323,13 @@ internal fun AutoDjTransitionOverlay(
                 modifier =
                     Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .graphicsLayer { alpha = 1f - controller.progress.value },
             ) {
                 AutoDjFullBleedScene(
-                    url = transition.outgoingThumbnailUrl,
+                    url = outgoingUrl,
                     coverSlot = coverSlot,
+                    discSlot = discSlot,
                     titleY = titleY,
                     backdropBaker = backdropBaker,
                     accent = outgoingAccent,
@@ -1238,11 +1340,13 @@ internal fun AutoDjTransitionOverlay(
                 modifier =
                     Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .graphicsLayer { alpha = controller.progress.value },
             ) {
                 AutoDjFullBleedScene(
                     url = transition.incomingThumbnailUrl,
                     coverSlot = coverSlot,
+                    discSlot = discSlot,
                     titleY = titleY,
                     backdropBaker = backdropBaker,
                     accent = incomingAccent,
@@ -1254,11 +1358,12 @@ internal fun AutoDjTransitionOverlay(
 
         // 2. Deck A (Outgoing track — folds smoothly via rounded squircle into MD3 shape, spins, exits left)
         AutoDjDeckSurface(
-            url = transition.outgoingThumbnailUrl,
+            url = outgoingUrl,
             coverSlot = coverSlot,
+            discSlot = discSlot,
             titleY = titleY,
-            slotWidthPx = slotWidthPx,
-            slotHeightPx = slotHeightPx,
+            discWidthPx = discWidthPx,
+            discHeightPx = discHeightPx,
             deviceCornerPx = deviceCornerPx,
             minDetachedCornerPx = minDetachedCornerPx,
             backdropBaker = backdropBaker,
@@ -1276,9 +1381,10 @@ internal fun AutoDjTransitionOverlay(
         AutoDjDeckSurface(
             url = transition.incomingThumbnailUrl,
             coverSlot = coverSlot,
+            discSlot = discSlot,
             titleY = titleY,
-            slotWidthPx = slotWidthPx,
-            slotHeightPx = slotHeightPx,
+            discWidthPx = discWidthPx,
+            discHeightPx = discHeightPx,
             deviceCornerPx = deviceCornerPx,
             minDetachedCornerPx = minDetachedCornerPx,
             backdropBaker = backdropBaker,
@@ -1298,9 +1404,10 @@ internal fun AutoDjTransitionOverlay(
 private fun AutoDjDeckSurface(
     url: String?,
     coverSlot: Rect,
+    discSlot: Rect,
     titleY: Float?,
-    slotWidthPx: Float,
-    slotHeightPx: Float,
+    discWidthPx: Float,
+    discHeightPx: Float,
     deviceCornerPx: Float,
     minDetachedCornerPx: Float,
     backdropBaker: BackdropBaker,
@@ -1312,9 +1419,9 @@ private fun AutoDjDeckSurface(
     discProvider: () -> AutoDjTransitionKinematics.DiscTransform,
 ) {
     val morphShapeCache =
-        remember(coverSlot, morph, polyBounds, deviceCornerPx, minDetachedCornerPx) {
+        remember(discSlot, morph, polyBounds, deviceCornerPx, minDetachedCornerPx) {
             DeckMorphShapeCache(
-                slot = coverSlot,
+                slot = discSlot,
                 morph = morph,
                 rectBounds = RoundedUnitSquareBounds,
                 polyBounds = polyBounds,
@@ -1339,11 +1446,11 @@ private fun AutoDjDeckSurface(
                     }
                     transformOrigin =
                         TransformOrigin(
-                            pivotFractionX = coverSlot.center.x / size.width.coerceAtLeast(1f),
-                            pivotFractionY = coverSlot.center.y / size.height.coerceAtLeast(1f),
+                            pivotFractionX = discSlot.center.x / size.width.coerceAtLeast(1f),
+                            pivotFractionY = discSlot.center.y / size.height.coerceAtLeast(1f),
                         )
-                    translationX = disc.translationXFraction * slotWidthPx
-                    translationY = disc.translationYFraction * slotHeightPx
+                    translationX = disc.translationXFraction * discWidthPx
+                    translationY = disc.translationYFraction * discHeightPx
                     scaleX = disc.scale
                     scaleY = disc.scale
                     rotationZ = disc.rotationDegrees
@@ -1356,6 +1463,7 @@ private fun AutoDjDeckSurface(
         AutoDjFullBleedScene(
             url = url,
             coverSlot = coverSlot,
+            discSlot = discSlot,
             titleY = titleY,
             backdropBaker = backdropBaker,
             accent = accent,
@@ -1368,6 +1476,7 @@ private fun AutoDjDeckSurface(
 private fun AutoDjFullBleedScene(
     url: String?,
     coverSlot: Rect,
+    discSlot: Rect,
     titleY: Float?,
     backdropBaker: BackdropBaker,
     accent: ArtworkAccent,
@@ -1377,8 +1486,8 @@ private fun AutoDjFullBleedScene(
     val baked = backdropBaker.bitmap(url)
     val coverCrop = rememberCoverCrop(url)
     val zoom = remember(url, coverCrop) { cachedCoverZoom(url) }
-    val slotWidthDp = with(density) { coverSlot.width.toDp() }
-    val slotHeightDp = with(density) { coverSlot.height.toDp() }
+    val discWidthDp = with(density) { discSlot.width.toDp() }
+    val discHeightDp = with(density) { discSlot.height.toDp() }
     val fallbackBrush =
         remember(accent.color) {
             Brush.verticalGradient(
@@ -1390,7 +1499,7 @@ private fun AutoDjFullBleedScene(
             )
         }
 
-    // Layer 1: Full-screen blurred backdrop (skipped once bounds have settled inside coverSlot)
+    // Layer 1: Full-screen blurred backdrop (skipped once bounds have settled inside discSlot)
     Canvas(modifier = Modifier.fillMaxSize()) {
         if (morphProgress() >= AutoDjTransitionKinematics.BOUNDS_SETTLE_MORPH + 0.04f) return@Canvas
         if (baked != null) {
@@ -1404,17 +1513,38 @@ private fun AutoDjFullBleedScene(
         }
     }
 
-    // Layer 2: Sharp artwork positioned at coverSlot, seamlessly fading its bottom edge into the
-    // backdrop at morphProgress = 0 and becoming a crisp solid cover inside the MD3 disc.
+    // Layer 2: Sharp artwork laid out in the fixed square discSlot (never re-measures when
+    // coverSlot flips Song ↔ Video mid-spin) and scaled around top-center so morphProgress = 0
+    // matches FlyingCover's tall ContentScale.Crop pixel-for-pixel while settling cleanly to 1f
+    // inside the MD3 disc.
     Box(
         modifier =
             Modifier
-                .offset { IntOffset(coverSlot.left.roundToInt(), coverSlot.top.roundToInt()) }
-                .size(slotWidthDp, slotHeightDp)
+                .offset { IntOffset(discSlot.left.roundToInt(), discSlot.top.roundToInt()) }
+                .size(discWidthDp, discHeightDp)
+                .graphicsLayer {
+                    val slotScale =
+                        AutoDjTransitionKinematics.discArtworkScale(
+                            coverSlot = coverSlot,
+                            discSlot = discSlot,
+                            morphProgress = morphProgress(),
+                        )
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                    scaleX = slotScale
+                    scaleY = slotScale
+                }
                 .coverEdgeFade(
                     edge = { AutoDjTransitionKinematics.coverEdgeSolidFraction(morphProgress()) },
                     bottomScrim = { coverCrop?.bottomScrim ?: MinBottomScrim },
-                    titleFraction = { titleY?.let { (it - coverSlot.top) / coverSlot.height } ?: 1.06f },
+                    titleFraction = {
+                        val slotScale =
+                            AutoDjTransitionKinematics.discArtworkScale(
+                                coverSlot = coverSlot,
+                                discSlot = discSlot,
+                                morphProgress = morphProgress(),
+                            )
+                        titleY?.let { (it - discSlot.top) / (discSlot.height * slotScale).coerceAtLeast(1f) } ?: 1.06f
+                    },
                 ),
     ) {
         VibraArtwork(

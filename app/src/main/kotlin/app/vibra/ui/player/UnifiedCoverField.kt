@@ -115,6 +115,7 @@ internal fun UnifiedCoverField(
     visibility: () -> Float,
     offsetX: () -> Float = { 0f },
     blurRadius: () -> Float = { 0f },
+    ready: () -> Boolean = { true },
 ) {
     val focused = rememberGraphicsLayer()
     val maskCache = remember { FocusMaskCache() }
@@ -122,7 +123,7 @@ internal fun UnifiedCoverField(
         alpha = visibility()
         translationX = offsetX()
     }) {
-        if (visibility() <= 0.001f || content.size.width <= 0 || content.size.height <= 0) return@Canvas
+        if (!ready() || visibility() <= 0.001f || content.size.width <= 0 || content.size.height <= 0) return@Canvas
         val canvas = size
         val maskBrush = maskCache.brushFor(slot)
         focused.compositingStrategy = CompositingStrategy.Offscreen

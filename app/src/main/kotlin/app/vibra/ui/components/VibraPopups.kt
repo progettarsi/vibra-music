@@ -624,72 +624,19 @@ fun VibraDialogButton(
   enabled: Boolean = true,
   primary: Boolean = false,
   destructive: Boolean = false,
-  shapes: ButtonShapes = ButtonDefaults.shapes(),
+  @Suppress("UNUSED_PARAMETER") shapes: ButtonShapes = ButtonDefaults.shapes(),
   content: @Composable RowScope.() -> Unit,
 ) {
   val actionStyle = LocalDialogActionStyle.current
   val effectivePrimary = primary || actionStyle == DialogActionStyle.Confirm
-  val pillShape = androidx.compose.foundation.shape.CircleShape
-  if (effectivePrimary || destructive) {
-    VibraDialogPillButton(
-      onClick = onClick,
-      modifier = modifier.then(LocalDialogActionModifier.current),
-      enabled = enabled,
-      primary = effectivePrimary,
-      destructive = destructive,
-      content = content,
-    )
-  } else {
-    val haptics = rememberVibraHaptics()
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-      targetValue = if (pressed) 0.96f else 1f,
-      animationSpec = app.vibra.ui.motion.VibraMotion.press(),
-      label = "dialogSecondaryScale",
-    )
-    androidx.compose.foundation.layout.Row(
-      modifier =
-        modifier
-          .then(LocalDialogActionModifier.current)
-          .heightIn(min = VibraDialogTokens.FooterButtonHeight)
-          .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-          }
-          .vibraGlassSurface(
-            shape = pillShape,
-            blurRadius = VibraBlurTokens.SurfaceBlur,
-            tint = if (pressed) app.vibra.ui.theme.VibraNoir.TappedSurface else app.vibra.ui.theme.VibraNoir.Surface,
-            strokeColor = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
-          )
-          .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            role = androidx.compose.ui.semantics.Role.Button,
-            onClick = {
-              haptics.press()
-              onClick()
-            },
-          )
-          .padding(horizontal = 18.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      val contentColor = app.vibra.ui.theme.VibraNoir.Accent.copy(alpha = if (enabled) 1f else 0.45f)
-      CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides contentColor) {
-        ProvideTextStyle(
-          MaterialTheme.typography.titleSmall.copy(
-            fontWeight = FontWeight.SemiBold,
-            color = contentColor,
-          )
-        ) {
-          content()
-        }
-      }
-    }
-  }
+  VibraDialogPillButton(
+    onClick = onClick,
+    modifier = modifier.then(LocalDialogActionModifier.current),
+    enabled = enabled,
+    primary = effectivePrimary,
+    destructive = destructive,
+    content = content,
+  )
 }
 
 /** Shape of the filled text fields used in dialogs and sheets. */

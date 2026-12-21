@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Concentric widget geometry: outer (28dp) - padding (16dp) = cover (12dp) -->
+    <dimen name="vibra_widget_outer_radius">28dp</dimen>
+    <dimen name="vibra_widget_padding">16dp</dimen>
+    <dimen name="vibra_widget_padding_end">22dp</dimen>
+    <dimen name="vibra_widget_cover_radius">12dp</dimen>
+    <dimen name="vibra_widget_2x2_padding">14dp</dimen>
+
+    <!-- Compact 5x6 grid geometry: outer (24dp) - padding (13dp) = cover (11dp) -->
+    <dimen name="vibra_widget_outer_radius_compact">24dp</dimen>
+    <dimen name="vibra_widget_padding_compact">13dp</dimen>
+    <dimen name="vibra_widget_padding_end_compact">16dp</dimen>
+    <dimen name="vibra_widget_cover_radius_compact">11dp</dimen>
+</resources>

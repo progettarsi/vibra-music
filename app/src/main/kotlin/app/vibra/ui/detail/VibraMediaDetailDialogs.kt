@@ -38,18 +38,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraDialog
 import app.vibra.ui.components.VibraDialogDivider
 import app.vibra.ui.components.VibraDialogHeader
 import app.vibra.ui.components.VibraDialogOptionRow
 import app.vibra.ui.components.VibraDialogSection
 import app.vibra.ui.components.VibraDialogTokens
-import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
 
 /**
@@ -154,7 +153,7 @@ fun <T : Enum<T>> VibraDetailSortDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(VibraDialogTokens.RowShape)
-                                .background(if (isCurrent) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                                .background(if (isCurrent) VibraTheme.colors.controlSurface else Color.Transparent)
                                 .semantics { this.semanticsSelected = isCurrent }
                                 .clickable(role = Role.RadioButton) {
                                     haptics.press()
@@ -221,18 +220,12 @@ private fun SortDirectionSegment(
         animationSpec = VibraMotion.screen(),
         label = "sortDirContent",
     )
+    val colors = VibraTheme.colors
     val shape = VibraDialogTokens.QuickTileShape
     val surfaceMod =
-        if (selected) {
-            Modifier.clip(shape).background(VibraNoir.Accent, shape)
-        } else {
-            Modifier.vibraGlassSurface(
-                shape = shape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = VibraNoir.Surface,
-                strokeColor = VibraNoir.SurfaceStroke,
-            )
-        }
+        Modifier
+            .clip(shape)
+            .background(if (selected) colors.accent else colors.nestedSurface, shape)
 
     Row(
         modifier =

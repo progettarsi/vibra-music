@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="164dp"
+    android:height="164dp"
+    android:viewportWidth="164"
+    android:viewportHeight="164">
+    <!-- iOS 60% corner smoothing squircle for 2x2 static preview & initial inflation -->
+    <path
+        android:fillColor="#FF111114"
+        android:pathData="M 44.8,0 L 119.2,0 C 134.881,0 142.722,0 148.712,3.052 A 28,28 0 0 1 160.948,15.288 C 164,21.278 164,29.119 164,44.8 L 164,119.2 C 164,134.881 164,142.722 160.948,148.712 A 28,28 0 0 1 148.712,160.948 C 142.722,164 134.881,164 119.2,164 L 44.8,164 C 29.119,164 21.278,164 15.288,160.948 A 28,28 0 0 1 3.052,148.712 C 0,142.722 0,134.881 0,119.2 L 0,44.8 C 0,29.119 0,21.278 3.052,15.288 A 28,28 0 0 1 15.288,3.052 C 21.278,0 29.119,0 44.8,0 Z" />
+</vector>

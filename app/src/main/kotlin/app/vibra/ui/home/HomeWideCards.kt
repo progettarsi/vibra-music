@@ -79,10 +79,12 @@ import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.motion.independentTapFeedback
 import app.vibra.ui.motion.vibraPressScale
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -328,13 +330,15 @@ internal fun HomeWideCoverCard(
                 }
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .border(0.75.dp, colors.hairlineDivider, shape)
-                        .clearAndSetSemantics {},
-            )
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .border(0.75.dp, colors.cardHairlineStroke, shape)
+                            .clearAndSetSemantics {},
+                )
+            }
         }
     }
 }
@@ -433,7 +437,7 @@ internal fun HomeWideBleedCard(
             block.card.isPodcast ||
             block.card.kind == app.vibra.ui.components.MediaCardKind.Podcast ||
             block.card.category == HomeItemCategory.PODCAST
-    val cardFill = if (pressed) colors.tappedSurface else colors.surface
+    val cardFill = if (pressed) colors.contentGlassTapped else Color.Unspecified
     val cardHeight = if (isPodcastCard && !block.description.isNullOrBlank()) 114.dp else 106.dp
     val showKicker =
         !isPodcastCard &&
@@ -475,8 +479,9 @@ internal fun HomeWideBleedCard(
                     ).vibraGlassCard(
                         shape = shape,
                         fill = cardFill,
-                        stroke = colors.hairlineDivider,
+                        stroke = colors.cardHairlineStroke,
                         strokeWidth = 0.75.dp,
+                        enableSharedBlur = true,
                     ),
         ) {
             // Keep bleedWidth >= cardHeight so 180x180 ContentScale.Crop never slices the horizontal fade.
@@ -512,7 +517,13 @@ internal fun HomeWideBleedCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                     // Cached horizontal dissolve matching exact composited card tone (zero seam on LOW/loading)
-                    val dissolveBase = compositeOverlayTint(Color.Black, cardFill)
+                    val screenTint = LocalVibraContentSurfaceTint.current
+                    val resolvedFallbackFill =
+                        resolveContentGlassColor(
+                            if (pressed) colors.contentGlassTapped else colors.contentGlassFallback,
+                            screenTint,
+                        )
+                    val dissolveBase = compositeOverlayTint(Color.Black, resolvedFallbackFill)
                     Box(
                         modifier =
                             Modifier

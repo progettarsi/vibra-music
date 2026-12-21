@@ -58,8 +58,8 @@ import moe.rukamori.archivetune.utils.isLocalMediaId
  * ensuring idempotent teardown on stop/reconnect and guarding commands once disposed.
  */
 internal class ConnectionSession(
-    private val player: Player,
-    private val listener: Player.Listener,
+    player: Player,
+    listener: Player.Listener,
 ) {
     @Volatile
     private var disposed: Boolean = false
@@ -68,15 +68,21 @@ internal class ConnectionSession(
     val isDisposed: Boolean
         get() = disposedState.value || disposed
 
+    private var playerRef: Player? = player
+    private var listenerRef: Player.Listener? = listener
     private var attached = false
     private val jobs = mutableListOf<Job>()
 
     fun attach() {
-        synchronized(this) {
-            if (disposed || attached) return
-            attached = true
-            player.addListener(listener)
-        }
+        val pair =
+            synchronized(this) {
+                if (disposed || attached) return
+                val targetPlayer = playerRef ?: return
+                val targetListener = listenerRef ?: return
+                attached = true
+                targetPlayer to targetListener
+            }
+        pair.first.addListener(pair.second)
     }
 
     fun track(job: Job): Job {
@@ -99,17 +105,28 @@ internal class ConnectionSession(
 
     fun dispose() {
         val toCancel: List<Job>
-        val shouldDetach: Boolean
+        val detachPlayer: Player?
+        val detachListener: Player.Listener?
         synchronized(this) {
             if (disposed) return
             disposed = true
             disposedState.value = true
-            shouldDetach = attached
+            if (attached) {
+                detachPlayer = playerRef
+                detachListener = listenerRef
+            } else {
+                detachPlayer = null
+                detachListener = null
+            }
             attached = false
+            playerRef = null
+            listenerRef = null
             toCancel = jobs.toList()
             jobs.clear()
         }
-        if (shouldDetach) player.removeListener(listener)
+        if (detachPlayer != null && detachListener != null) {
+            detachPlayer.removeListener(detachListener)
+        }
         toCancel.forEach { it.cancel() }
     }
 }
@@ -122,8 +139,20 @@ class PlayerConnection(
     scope: CoroutineScope,
 ) : Player.Listener {
     private val appContext = context.applicationContext
-    val service = binder.service
-    val player = service.player
+    // Vibra: nullable backing refs so release() drops MusicService/Player even if Compose's
+    // stopped SlotTable or SnapshotMutableState still holds this PlayerConnection instance.
+    @Volatile
+    private var serviceRef: MusicService? = binder.service
+
+    @Volatile
+    private var playerRef: Player? = binder.service.player
+
+    val service: MusicService
+        get() = checkNotNull(serviceRef) { "MusicService has been destroyed" }
+
+    val player: Player
+        get() = checkNotNull(playerRef) { "MusicService has been destroyed" }
+
     val localPlayer get() = service.localPlayer
 
     private val session = ConnectionSession(player, this)
@@ -403,28 +432,17 @@ class PlayerConnection(
         )
     }
 
+    // Vibra: unified preferred cover resolution
     private fun applyCachedSongCover(metadata: MediaMetadata?): MediaMetadata? {
         if (metadata == null) return null
-        val albumKey = metadata.album?.id?.takeIf { it.isNotBlank() }?.let { app.vibra.metadata.MetadataNormalization.albumEntityKey(it) }
-        val albumAlias =
-            metadata.album?.title?.takeIf { it.isNotBlank() }?.let { albumTitle ->
-                app.vibra.metadata.MetadataNormalization.albumLookupAlias(
-                    metadata.artists.firstOrNull()?.name.orEmpty(),
-                    albumTitle,
-                )
-            }
-        val enrichedAlbumCover =
-            if (albumKey != null || albumAlias != null) {
-                service.metadataEnrichmentRegistry.peekImageUrl(albumKey, albumAlias)
-            } else {
-                null
-            }
-        if (!enrichedAlbumCover.isNullOrBlank()) {
-            return metadata.copy(thumbnailUrl = enrichedAlbumCover)
-        }
-        if (!metadata.isMusicVideo) return metadata
-        val cached = app.vibra.player.SongCovers.cached(metadata.id) ?: return metadata
-        return metadata.copy(thumbnailUrl = cached)
+        val preferredUrl =
+            app.vibra.player.resolvePreferredCoverUrl(
+                metadata = metadata,
+                enrichmentRegistry = service.metadataEnrichmentRegistry,
+                fallbackUrl = metadata.thumbnailUrl,
+            )
+        if (preferredUrl == null || preferredUrl == metadata.thumbnailUrl) return metadata
+        return metadata.copy(thumbnailUrl = preferredUrl)
     }
 
     private suspend fun extractLocalAudioProperties(
@@ -681,4 +699,12 @@ class PlayerConnection(
     }
 
     fun dispose() = session.dispose()
+
+    // Vibra: release strong references to MusicService and Player once the service is destroyed
+    // or this connection is replaced.
+    fun release() {
+        session.dispose()
+        serviceRef = null
+        playerRef = null
+    }
 }

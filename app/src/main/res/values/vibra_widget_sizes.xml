@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="vibra_widget_4x2_support_cell_sizes">
+        <item>4x2</item>
+        <item>5x2</item>
+        <item>4x3</item>
+        <item>5x3</item>
+        <item>3x2</item>
+    </string-array>
+</resources>

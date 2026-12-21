@@ -95,19 +95,26 @@ import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import app.vibra.domain.playback.PlaybackFacade
+import app.vibra.metadata.MetadataEnrichmentRegistry
 import app.vibra.playback.QueueEntry
+import app.vibra.player.SongCovers
+import app.vibra.player.resolvePreferredCoverUrl
 import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalMetadataEnrichment
 import app.vibra.ui.components.LocalVibraBlurStack
+import app.vibra.ui.components.LocalVibraSecondarySharedBlur
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.MarqueeScroll
 import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
+import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
@@ -125,6 +132,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.player.QueueDragInfo
 import moe.rukamori.archivetune.ui.player.logicalDragDestinationFor
 import sh.calvin.reorderable.ReorderableItem
@@ -151,12 +159,14 @@ fun VibraQueuePanel(
     bottomControlsInset: Dp,
     shown: () -> Boolean,
     modifier: Modifier = Modifier,
+    currentArtworkUrl: String? = null,
     titleScroll: MarqueeScroll? = null,
     onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val resources = LocalResources.current
     val haptics = rememberVibraHaptics()
     val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
+    val enrichmentRegistry = LocalMetadataEnrichment.current
     val queueWindows by connection.queueRows.collectAsStateWithLifecycle()
     val currentIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
     val queueTitle by connection.queueTitle.collectAsStateWithLifecycle()
@@ -472,8 +482,8 @@ fun VibraQueuePanel(
                         .fillMaxSize()
                         .vibraSharedBlurSource(
                             layer = queueSharedBlur,
-                            enabled = { openProgress() > 0.001f },
-                            frozen = { openProgress() < 0.995f || queueSheet.isDragging },
+                            enabled = { QueueTransitionMath.listContentAlpha(openProgress(), isClosingQueue()) > 0.005f },
+                            frozen = { queueSheet.isDragging },
                         ).nestedScroll(pullToClose),
                 contentPadding =
                     PaddingValues(
@@ -492,8 +502,16 @@ fun VibraQueuePanel(
                         )
                     }
                     item(key = "now_playing_card_${currentEntry.uid}", contentType = "now_playing") {
+                        val nowPlayingArtworkUrl =
+                            resolveQueueNowPlayingArtworkUrl(
+                                entryMetadata = currentEntry.metadata,
+                                resolvedNowPlayingMetadata = nowPlaying.metadata,
+                                activePlayerCoverUrl = currentArtworkUrl,
+                                enrichmentRegistry = enrichmentRegistry,
+                            )
                         NowPlayingGlassCard(
                             entry = currentEntry,
+                            artworkUrl = nowPlayingArtworkUrl,
                             openProgress = openProgress,
                             isClosing = isClosingQueue,
                             titleScroll = titleScroll,
@@ -594,8 +612,7 @@ fun VibraQueuePanel(
         }
 
         // Unified VIBRA v2 top & bottom progressive scroll blur sampling queueSharedBlur
-        // (2-band graduated optical blur on API 33+ HIGH, downscaled masked blur on LOW, Haze fallback on API < 31)
-        // plus floating Shuffle · Repeat · Sleep Timer buttons sharing the exact same blur pass.
+        // (2-band graduated optical blur on API 33+ HIGH, downscaled masked blur on LOW, Haze fallback on API < 31).
         androidx.compose.runtime.CompositionLocalProvider(LocalVibraSharedBlur provides queueSharedBlur) {
             VibraEdgeFade(
                 edge = EdgePosition.Top,
@@ -617,8 +634,14 @@ fun VibraQueuePanel(
                 fadeOuterEdge = true,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
-            val bottomEdgeBlur =
-                rememberQuantizedEdgeBlur { bottomEdgeFractionState.value * overlayEdgeAlpha() }
+        }
+        // Floating Shuffle · Repeat · Sleep Timer buttons composite BOTH the live parent
+        // playerSharedBlur (100% opaque luminous ArtworkAtmosphere) AND synchronized
+        // queueSharedBlur (scrolling queue rows over transparent background) with stacked
+        // optical blur (bottomEdgeBlur + SurfaceBlur) so they refract cleanly over VibraEdgeFade.
+        val bottomEdgeBlur =
+            rememberQuantizedEdgeBlur { bottomEdgeFractionState.value * overlayEdgeAlpha() }
+        androidx.compose.runtime.CompositionLocalProvider(LocalVibraSecondarySharedBlur provides queueSharedBlur) {
             ProvideVibraBlurStack(addedBlur = bottomEdgeBlur) {
                 QueueActionRow(
                     nowPlaying = nowPlaying,
@@ -769,9 +792,58 @@ private fun QueueSectionHeader(
     }
 }
 
+/**
+ * Resolves the artwork URL for the Queue's "Now Playing" card so it matches
+ * [PlayerUnifiedTopBar] (when Lyrics are open) using priority: album cover > video cover.
+ */
+internal fun resolveQueueNowPlayingArtworkUrl(
+    entryMetadata: MediaMetadata,
+    resolvedNowPlayingMetadata: MediaMetadata?,
+    activePlayerCoverUrl: String? = null,
+    peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String? = { _, _ -> null },
+    peekCachedSongCover: (mediaId: String) -> String? = SongCovers::cached,
+): String? {
+    val matchesActive = resolvedNowPlayingMetadata?.id == entryMetadata.id
+    if (matchesActive) {
+        val preferred =
+            resolvePreferredCoverUrl(
+                metadata = resolvedNowPlayingMetadata,
+                peekEnrichedAlbumUrl = peekEnrichedAlbumUrl,
+                fallbackUrl = activePlayerCoverUrl ?: entryMetadata.thumbnailUrl,
+                peekCachedSongCover = peekCachedSongCover,
+            )
+        if (!activePlayerCoverUrl.isNullOrBlank() &&
+            preferred == resolvedNowPlayingMetadata?.thumbnailUrl
+        ) {
+            return activePlayerCoverUrl
+        }
+        return preferred
+    }
+    return resolvePreferredCoverUrl(
+        metadata = entryMetadata,
+        peekEnrichedAlbumUrl = peekEnrichedAlbumUrl,
+        fallbackUrl = entryMetadata.thumbnailUrl,
+        peekCachedSongCover = peekCachedSongCover,
+    )
+}
+
+internal fun resolveQueueNowPlayingArtworkUrl(
+    entryMetadata: MediaMetadata,
+    resolvedNowPlayingMetadata: MediaMetadata?,
+    activePlayerCoverUrl: String? = null,
+    enrichmentRegistry: MetadataEnrichmentRegistry?,
+): String? =
+    resolveQueueNowPlayingArtworkUrl(
+        entryMetadata = entryMetadata,
+        resolvedNowPlayingMetadata = resolvedNowPlayingMetadata,
+        activePlayerCoverUrl = activePlayerCoverUrl,
+        peekEnrichedAlbumUrl = { albumKey, albumAlias -> enrichmentRegistry?.peekImageUrl(albumKey, albumAlias) },
+    )
+
 @Composable
 private fun NowPlayingGlassCard(
     entry: QueueEntry,
+    artworkUrl: String?,
     openProgress: () -> Float,
     isClosing: () -> Boolean,
     titleScroll: MarqueeScroll? = null,
@@ -787,16 +859,18 @@ private fun NowPlayingGlassCard(
                     val t = QueueTransitionMath.listContentAlpha(openProgress(), isClosing())
                     alpha = t
                     translationY = (1f - t) * 8.dp.toPx()
-                }.clip(shape)
-                .background(PlayerGlassTokens.CardSurface, shape)
-                .border(1.dp, PlayerGlassTokens.Stroke, shape)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                }.vibraGlassSurface(
+                    shape = shape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
+                ).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VibraArtwork(
-            url = metadata.thumbnailUrl,
+            url = artworkUrl,
             shape = radii.glassThumbShape,
             sizePx = SmallArtworkPx,
+            entityKey = metadata.id,
             modifier = Modifier.size(44.dp),
         )
         Spacer(Modifier.width(12.dp))
@@ -1315,10 +1389,26 @@ private fun QueueGlassRow(
                     ).padding(horizontal = highlightBleed, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val enrichmentRegistry = LocalMetadataEnrichment.current
+            val artworkUrl =
+                remember(
+                    metadata.id,
+                    metadata.thumbnailUrl,
+                    metadata.isMusicVideo,
+                    metadata.album?.id,
+                    metadata.album?.title,
+                    enrichmentRegistry,
+                ) {
+                    resolvePreferredCoverUrl(
+                        metadata = metadata,
+                        enrichmentRegistry = enrichmentRegistry,
+                    )
+                }
             VibraArtwork(
-                url = metadata.thumbnailUrl,
+                url = artworkUrl,
                 shape = radii.glassThumbShape,
                 sizePx = SmallArtworkPx,
+                entityKey = metadata.id,
                 modifier = Modifier.size(44.dp),
             )
             Spacer(Modifier.width(12.dp))
@@ -1387,6 +1477,7 @@ private fun QueueActionRow(
             active = nowPlaying.shuffleEnabled,
             size = 54.dp,
             iconSize = 22.dp,
+            role = VibraGlassRole.Content,
             onClick = {
                 val enable = !nowPlaying.shuffleEnabled
                 haptics.toggle(on = enable)
@@ -1399,6 +1490,7 @@ private fun QueueActionRow(
             active = nowPlaying.repeatMode != REPEAT_MODE_OFF,
             size = 54.dp,
             iconSize = 22.dp,
+            role = VibraGlassRole.Content,
             onClick = {
                 haptics.tick()
                 connection.toggleRepeatMode()

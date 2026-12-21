@@ -64,6 +64,7 @@ import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
@@ -277,7 +278,7 @@ private fun HomeQuickDialPill(
     val pillShape = radii.glassRowShape
     val isArtist = item.kind == MediaCardKind.Artist
     val thumbShape = if (isArtist) CircleShape else radii.glassThumbShape
-    val surfaceFill = if (pressed) colors.tappedSurface else colors.surface
+    val surfaceFill = if (pressed) colors.contentGlassTapped else Color.Unspecified
 
     Row(
         modifier =
@@ -290,6 +291,7 @@ private fun HomeQuickDialPill(
                     shape = pillShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
                     tint = surfaceFill,
+                    role = VibraGlassRole.Content,
                 ).combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -596,7 +598,11 @@ fun HomeUpcomingReleasesCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .vibraGlassSurface(shape = cardShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                .vibraGlassSurface(
+                    shape = cardShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    role = VibraGlassRole.Content,
+                )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -701,12 +707,13 @@ fun HomeUpcomingReleasesCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val strokeColor = VibraTheme.colors.surfaceStroke
                 Box(
                     modifier =
                         Modifier
                             .size(46.dp)
                             .clip(coverShape)
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, coverShape),
+                            .border(0.75.dp, strokeColor, coverShape),
                 ) {
                     VibraArtwork(
                         url = release.artworkUrl,
@@ -751,7 +758,7 @@ fun HomeUpcomingReleasesCard(
                         Modifier
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.10f))
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape)
+                            .border(0.75.dp, strokeColor, CircleShape)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -791,7 +798,7 @@ fun HomeUpcomingReleasesCard(
                             .background(bellFill)
                             .border(
                                 width = 0.75.dp,
-                                color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
+                                color = if (isReminded) Color.Transparent else strokeColor,
                                 shape = CircleShape,
                             ).clickable(
                                 interactionSource = remember { MutableInteractionSource() },

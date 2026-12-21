@@ -91,6 +91,7 @@ import app.vibra.ui.components.VibraBlurredHeader
 import app.vibra.ui.components.VibraEdgeFade
 import app.vibra.ui.components.VibraGlassIconButton
 import app.vibra.ui.components.VibraGlassPillButton
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraGridLinkCard
 import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraMarquee
@@ -613,6 +614,7 @@ fun VibraLibraryScreen(
                                                 text = stringResource(R.string.vibra_open_profile),
                                                 icon = null,
                                                 useRealBlur = false,
+                                                role = VibraGlassRole.Content,
                                                 onClick = { navController.navigate(app.vibra.ui.shell.VibraRoutes.Profile) },
                                             )
                                             app.vibra.ui.components.VibraPrimaryWhiteButton(
@@ -1064,6 +1066,7 @@ private fun LibraryBehindHeroContent(
                 height = 53.dp,
                 useRealBlur = behindHeroBlurEnabled,
                 interactive = actionsInteractive,
+                role = VibraGlassRole.Content,
                 onClick = onPlay,
             )
             VibraGlassIconButton(
@@ -1072,6 +1075,7 @@ private fun LibraryBehindHeroContent(
                 size = 53.dp,
                 useRealBlur = behindHeroBlurEnabled,
                 interactive = actionsInteractive,
+                role = VibraGlassRole.Content,
                 onClick = onShuffle,
             )
         }

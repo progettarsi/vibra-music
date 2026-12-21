@@ -86,6 +86,7 @@ import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.VibraTheme
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -395,12 +396,12 @@ private fun WrappedBrandSelector(
     onSelect: (StatsWrappedBrand) -> Unit,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     BoxWithConstraints(
         Modifier
             .widthIn(max = 284.dp)
             .fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.06f), CircleShape)
-            .border(1.dp, VibraNoir.SurfaceStroke, CircleShape)
+            .background(colors.nestedSurface, CircleShape)
             .padding(3.dp)
             .selectableGroup(),
     ) {
@@ -495,7 +496,7 @@ private fun WrappedPaletteSelector(
         for (option in StatsWrappedPalette.entries) {
             val selected = palette == option
             val bgColor by animateColorAsState(
-                if (selected) VibraNoir.Accent else Color.White.copy(alpha = 0.06f),
+                if (selected) VibraTheme.colors.accent else VibraTheme.colors.nestedSurface,
                 Liquid.effects(),
                 label = "wrapped palette bg",
             )
@@ -510,7 +511,6 @@ private fun WrappedPaletteSelector(
                         .heightIn(min = 36.dp)
                         .clip(CircleShape)
                         .background(bgColor, CircleShape)
-                        .border(1.dp, if (selected) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
                         .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) {
                             if (!selected) {
                                 haptics.toggle(true)

@@ -273,32 +273,42 @@ class YoutubeiStreamRepository
                 YouTube.streamOkHttpProxy.type().name,
             )
             val verifiedPot = verifiedStream?.url?.queryParameter("pot")?.takeIf { it.isNotBlank() }
-            resolved.artworkVideo?.let { video ->
-                val syncedVideoUrl =
-                    if (verifiedPot != null) {
-                        video.url.toHttpUrlOrNull()?.let { parsed ->
-                            if (!parsed.queryParameter("pot").isNullOrBlank()) {
-                                parsed
-                                    .newBuilder()
-                                    .setQueryParameter("pot", verifiedPot)
-                                    .build()
-                                    .toString()
-                            } else {
-                                video.url
-                            }
-                        } ?: video.url
+            fun syncPot(rawUrl: String): String {
+                if (verifiedPot == null) return rawUrl
+                return rawUrl.toHttpUrlOrNull()?.let { parsed ->
+                    if (!parsed.queryParameter("pot").isNullOrBlank()) {
+                        parsed
+                            .newBuilder()
+                            .setQueryParameter("pot", verifiedPot)
+                            .build()
+                            .toString()
                     } else {
-                        video.url
+                        rawUrl
+                    }
+                } ?: rawUrl
+            }
+            resolved.artworkVideo?.let { video ->
+                val syncedVariants =
+                    video.variants.map { variant ->
+                        ArtworkVideoVariant(
+                            url = syncPot(variant.url),
+                            mimeType = variant.mimeType,
+                            width = variant.width,
+                            height = variant.height,
+                            bitrate = variant.bitrate,
+                            fps = variant.fps,
+                        )
                     }
                 ArtworkVideoStreams.publish(
                     ArtworkVideoStream(
                         mediaId = request.mediaId,
-                        url = syncedVideoUrl,
+                        url = syncPot(video.url),
                         requestHeaders = resolved.requestHeaders,
                         mimeType = video.mimeType,
                         width = video.width,
                         height = video.height,
                         expiresAtMs = video.expiresAtMs,
+                        variants = syncedVariants,
                     ),
                 )
             }

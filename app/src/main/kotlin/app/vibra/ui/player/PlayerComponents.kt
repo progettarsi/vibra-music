@@ -110,6 +110,7 @@ import app.vibra.ui.components.SleepTimerPanelState
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.rememberRealBlurEnabled
 import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGlassSurface
@@ -128,9 +129,12 @@ import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.compensateDurationMillis
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
 import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.ceil
@@ -181,6 +185,7 @@ internal fun PlayerCircleButton(
     activeIconTint: Color? = null,
     inactiveContainer: Color = PlayerGlassTokens.Surface,
     useRealBlur: Boolean = true,
+    role: VibraGlassRole = VibraGlassRole.Chrome,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -194,21 +199,56 @@ internal fun PlayerCircleButton(
         animationSpec = Liquid.effects(),
         label = "playerCircleInk",
     )
-    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
     val baseGlassMod =
-        if (useRealBlur) {
-            Modifier.vibraGlassSurface(
-                shape = CircleShape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = glassFill,
-                strokeColor = PlayerGlassTokens.Stroke,
-            )
+        if (role == VibraGlassRole.Content) {
+            val vibraColors = VibraTheme.colors
+            val isDefaultInactive = inactiveContainer == PlayerGlassTokens.Surface
+            if (useRealBlur) {
+                val contentTint =
+                    when {
+                        pressed -> vibraColors.contentGlassTapped
+                        isDefaultInactive -> Color.Unspecified
+                        else -> inactiveContainer
+                    }
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = contentTint,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                    role = VibraGlassRole.Content,
+                )
+            } else {
+                val screenTint = LocalVibraContentSurfaceTint.current
+                val baseFill =
+                    when {
+                        pressed -> vibraColors.contentGlassTapped
+                        isDefaultInactive -> vibraColors.contentGlassFallback
+                        else -> inactiveContainer
+                    }
+                val resolvedFill = resolveContentGlassColor(baseFill, screenTint)
+                Modifier.vibraGlassCard(
+                    shape = CircleShape,
+                    fill = resolvedFill,
+                    stroke = PlayerGlassTokens.Stroke,
+                    enableSharedBlur = false,
+                )
+            }
         } else {
-            Modifier.vibraGlassCard(
-                shape = CircleShape,
-                fill = glassFill,
-                stroke = PlayerGlassTokens.Stroke,
-            )
+            val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else inactiveContainer
+            if (useRealBlur) {
+                Modifier.vibraGlassSurface(
+                    shape = CircleShape,
+                    blurRadius = VibraBlurTokens.SurfaceBlur,
+                    tint = glassFill,
+                    strokeColor = PlayerGlassTokens.Stroke,
+                )
+            } else {
+                Modifier.vibraGlassCard(
+                    shape = CircleShape,
+                    fill = glassFill,
+                    stroke = PlayerGlassTokens.Stroke,
+                )
+            }
         }
     Box(
         modifier =
@@ -295,6 +335,7 @@ internal fun PlayerUnifiedTopBar(
     trackArtworkUrl: String?,
     onLeftClick: () -> Unit,
     onMoreClick: () -> Unit,
+    trackId: String? = null,
     titleScroll: MarqueeScroll? = null,
     moreButtonModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
@@ -351,6 +392,7 @@ internal fun PlayerUnifiedTopBar(
                                 url = trackArtworkUrl,
                                 shape = app.vibra.ui.theme.adaptiveRoundedCornerShape(8.dp),
                                 sizePx = SmallArtworkPx,
+                                entityKey = trackId,
                                 modifier = Modifier.size(28.dp),
                             )
                         }
@@ -666,19 +708,30 @@ internal fun LiveLyricsPreviewRow(
     val database = LocalDatabase.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestActive by rememberUpdatedState(active)
-    val lyricsHelper =
+    val entryPoint =
         remember(context) {
-            EntryPointAccessors
-                .fromApplication(
-                    context.applicationContext,
-                    moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
-                ).lyricsHelper()
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                moe.rukamori.archivetune.di.LyricsHelperEntryPoint::class.java,
+            )
+        }
+    val lyricsHelper = remember(entryPoint) { entryPoint.lyricsHelper() }
+    val sponsorBlockController = remember(entryPoint) { entryPoint.sponsorBlockPlaybackController() }
+    val activeSponsorBlock by sponsorBlockController.activeSegments.collectAsStateWithLifecycle()
+    val sponsorBlockTimeline =
+        remember(metadata.id, activeSponsorBlock) {
+            if (activeSponsorBlock.mediaId == metadata.id && activeSponsorBlock.segments.isNotEmpty()) {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.from(activeSponsorBlock.segments)
+            } else {
+                app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+            }
         }
 
     var parsedEntries by remember(metadata.id) { mutableStateOf<List<LyricsEntry>>(emptyList()) }
     var syncOffsetMs by remember(metadata.id) { mutableIntStateOf(0) }
     var hasUnsyncedLyrics by remember(metadata.id) { mutableStateOf(false) }
     var isLoadingLyrics by remember(metadata.id) { mutableStateOf(false) }
+    var dbResolved by remember(metadata.id) { mutableStateOf(metadata.isPodcast) }
     var retriedInvalidCache by remember(metadata.id) { mutableStateOf(false) }
 
     LaunchedEffect(metadata.id) {
@@ -686,6 +739,7 @@ internal fun LiveLyricsPreviewRow(
             parsedEntries = emptyList()
             hasUnsyncedLyrics = false
             isLoadingLyrics = false
+            dbResolved = true
             return@LaunchedEffect
         }
         val artistsStr = metadata.artists.joinToString { it.name }
@@ -697,6 +751,7 @@ internal fun LiveLyricsPreviewRow(
                 // Lazily fetch lyrics in the background once the player is open.
                 snapshotFlow { latestActive() }.first { it }
                 isLoadingLyrics = true
+                dbResolved = true
                 try {
                     val fetched = withContext(Dispatchers.IO) { lyricsHelper.getFetchedLyrics(metadata) }
                     if (fetched.shouldPersist) {
@@ -718,6 +773,7 @@ internal fun LiveLyricsPreviewRow(
                 parsedEntries = emptyList()
                 hasUnsyncedLyrics = false
                 isLoadingLyrics = false
+                dbResolved = true
                 return@collectLatest
             }
             val validForTrack =
@@ -731,6 +787,7 @@ internal fun LiveLyricsPreviewRow(
                     retriedInvalidCache = true
                     snapshotFlow { latestActive() }.first { it }
                     isLoadingLyrics = true
+                    dbResolved = true
                     try {
                         val fetched =
                             withContext(Dispatchers.IO) {
@@ -747,6 +804,8 @@ internal fun LiveLyricsPreviewRow(
                     } finally {
                         isLoadingLyrics = false
                     }
+                } else {
+                    dbResolved = true
                 }
                 return@collectLatest
             }
@@ -804,32 +863,51 @@ internal fun LiveLyricsPreviewRow(
             parsedEntries = synced
             hasUnsyncedLyrics = synced.isEmpty() && hasPlain
             isLoadingLyrics = false
+            dbResolved = true
         }
     }
 
     val isPlaying by connection.isPlaying.collectAsStateWithLifecycle()
-    val currentPreview by produceState<LiveLyricsPreviewContent>(
-        initialValue = LiveLyricsPreviewContent.None,
+    val lastVocalStartMs =
+        remember(parsedEntries) {
+            parsedEntries.lastOrNull { !it.isInstrumental && it.time >= 0L }?.time ?: 0L
+        }
+    // Retained across isPlaying / timeline updates for the same track so toggling play/pause
+    // or reopening the player sheet never resets currentPreview to None and bounces the title.
+    var currentPreview by remember(metadata.id) { mutableStateOf<LiveLyricsPreviewContent>(LiveLyricsPreviewContent.None) }
+    LaunchedEffect(
         metadata.id,
         connection,
         parsedEntries,
         syncOffsetMs,
+        sponsorBlockTimeline,
+        lastVocalStartMs,
         lifecycleOwner,
         isPlaying,
     ) {
         if (parsedEntries.isEmpty()) {
-            value = LiveLyricsPreviewContent.None
-            return@produceState
+            currentPreview = LiveLyricsPreviewContent.None
+            return@LaunchedEffect
         }
         fun sampleNow() {
             if (!connection.isDisposed) {
                 val playerDur = connection.player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
                 val trackDur = metadata.duration.takeIf { it > 0 }?.times(1000L) ?: playerDur
-                val posMs = (connection.player.currentPosition.coerceAtLeast(0L) + syncOffsetMs + 250L).coerceAtLeast(0L)
-                val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = trackDur)
-                if (value != next) value = next
+                val effectiveTimeline =
+                    if (sponsorBlockTimeline.shouldApplyToLyrics(trackDur, lastVocalStartMs)) {
+                        sponsorBlockTimeline
+                    } else {
+                        app.vibra.lyrics.SponsorBlockLyricsTimeline.Empty
+                    }
+                val mappedPos = effectiveTimeline.toLyricsPositionMs(connection.player.currentPosition.coerceAtLeast(0L))
+                val mappedDur = effectiveTimeline.toLyricsDurationMs(trackDur)
+                val posMs = (mappedPos + syncOffsetMs + 250L).coerceAtLeast(0L)
+                val next = liveLyricsPreviewContentAt(parsedEntries, posMs, songDurationMs = mappedDur)
+                if (currentPreview != next) currentPreview = next
             }
         }
+        // Seed immediately on parsedEntries arrival so reopening the player shows the row on Frame 0.
+        sampleNow()
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { latestActive() }.collectLatest { visible ->
                 if (!visible) return@collectLatest
@@ -871,10 +949,24 @@ internal fun LiveLyricsPreviewRow(
         }
     }
 
+    var hadVisiblePreview by remember { mutableStateOf(false) }
+    val (visible, effectiveLoading) =
+        resolveLiveLyricsPreviewVisibility(
+            hasSyncedEntries = parsedEntries.isNotEmpty(),
+            currentPreview = currentPreview,
+            hasUnsyncedLyrics = hasUnsyncedLyrics,
+            isLoadingLyrics = isLoadingLyrics,
+            dbResolved = dbResolved,
+            wasVisible = hadVisiblePreview,
+        )
+    SideEffect {
+        if (dbResolved) {
+            hadVisiblePreview = visible
+        }
+    }
     val isInstrumental = parsedEntries.isNotEmpty() && currentPreview is LiveLyricsPreviewContent.Instrumental
     val syncedText = (currentPreview as? LiveLyricsPreviewContent.Line)?.text?.takeIf { it.isNotBlank() }
     val isSynced = parsedEntries.isNotEmpty() && (syncedText != null || isInstrumental)
-    val visible = isSynced || hasUnsyncedLyrics || isLoadingLyrics
     val unsyncedLabel = stringResource(R.string.vibra_show_lyrics)
     val displayLine = syncedText ?: unsyncedLabel
 
@@ -883,11 +975,30 @@ internal fun LiveLyricsPreviewRow(
         displayLine = displayLine,
         isSynced = isSynced,
         isInstrumental = isInstrumental,
-        loading = isLoadingLyrics,
+        loading = effectiveLoading,
         onClick = onClick,
         topSpacing = topSpacing,
         modifier = modifier,
     )
+}
+
+internal fun resolveLiveLyricsPreviewVisibility(
+    hasSyncedEntries: Boolean,
+    currentPreview: LiveLyricsPreviewContent,
+    hasUnsyncedLyrics: Boolean,
+    isLoadingLyrics: Boolean,
+    dbResolved: Boolean,
+    wasVisible: Boolean,
+): Pair<Boolean, Boolean> {
+    val isInstrumental = hasSyncedEntries && currentPreview is LiveLyricsPreviewContent.Instrumental
+    val hasSyncedLine = hasSyncedEntries && (currentPreview as? LiveLyricsPreviewContent.Line)?.text?.isNotBlank() == true
+    val isSynced = hasSyncedEntries && (hasSyncedLine || isInstrumental)
+    if (isSynced || hasUnsyncedLyrics) return true to false
+    if (isLoadingLyrics) return true to true
+    // Keep the slot open in loading mode during the 1-3 frames while Room resolves the new track
+    // so track skips never briefly collapse the row and bounce the title down and back up.
+    if (!dbResolved && wasVisible) return true to true
+    return false to false
 }
 
 internal sealed interface LiveLyricsPreviewContent {
@@ -1050,7 +1161,11 @@ internal fun LiveLyricsPreviewSlot(
                 LyricsLoadingDots(
                     color = ink.copy(alpha = 0.76f),
                     description = stringResource(R.string.vibra_lyrics_loading),
-                    modifier = Modifier.fillMaxWidth().padding(top = topSpacing),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = topSpacing)
+                            .padding(vertical = 6.dp),
                 )
             } else {
                 Row(
@@ -1066,7 +1181,8 @@ internal fun LiveLyricsPreviewSlot(
                                     haptics.press()
                                     onClick()
                                 },
-                            ).padding(vertical = 6.dp),
+                            ).padding(vertical = 6.dp)
+                            .defaultMinSize(minHeight = 24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1197,20 +1313,24 @@ internal fun UpNextGlassPill(
         animationSpec = VibraMotion.press(),
         label = "upNextScale",
     )
-    val glassFill = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface
+    val vibraColors = VibraTheme.colors
     val surfaceMod =
         if (useRealBlur) {
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
                 blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = glassFill,
+                tint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified,
                 strokeColor = PlayerGlassTokens.Stroke,
+                role = VibraGlassRole.Content,
             )
         } else {
+            val screenTint = LocalVibraContentSurfaceTint.current
+            val baseFill = if (pressed) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
             Modifier.vibraGlassCard(
                 shape = CircleShape,
-                fill = glassFill,
+                fill = resolveContentGlassColor(baseFill, screenTint),
                 stroke = PlayerGlassTokens.Stroke,
+                enableSharedBlur = false,
             )
         }
     Row(
@@ -1237,6 +1357,7 @@ internal fun UpNextGlassPill(
                 url = nextTrack.thumbnailUrl,
                 shape = CircleShape,
                 sizePx = SmallArtworkPx,
+                entityKey = nextTrack.id,
                 modifier = Modifier.size(38.dp),
             )
             Spacer(Modifier.width(10.dp))
@@ -1335,8 +1456,10 @@ internal fun QueueSleepTimerButton(
         animationSpec = Liquid.effects(),
         label = "queueSleepInk",
     )
+    val vibraColors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
     SideEffect {
-        panel.buttonColor = PlayerGlassTokens.Surface
+        panel.buttonColor = resolveContentGlassColor(vibraColors.contentGlassTint, screenTint)
         panel.buttonContentColor = content
     }
     val description = stringResource(if (active) R.string.vibra_sleep_timer_active else R.string.sleep_timer)
@@ -1353,8 +1476,9 @@ internal fun QueueSleepTimerButton(
                 .vibraGlassSurface(
                     shape = CircleShape,
                     blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) PlayerGlassTokens.TappedSurface else PlayerGlassTokens.Surface,
+                    tint = if (pressed) vibraColors.contentGlassTapped else Color.Unspecified,
                     strokeColor = PlayerGlassTokens.Stroke,
+                    role = VibraGlassRole.Content,
                 ).foundationClickable(
                     interactionSource = interactionSource,
                     indication = null,

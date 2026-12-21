@@ -53,4 +53,22 @@ class ArtworkVideoStreamsTest {
         assertEquals(16f / 9f, stream("unknown").copy(width = 0).aspectRatio, 1e-6f)
         assertEquals(854f / 480f, stream("known").aspectRatio, 1e-6f)
     }
+
+    @Test
+    fun orderedVariants_sortsAscendingAndFallsBackToPrimary() {
+        val single = stream("single")
+        assertEquals(1, single.orderedVariants.size)
+        assertEquals(480, single.orderedVariants.first().height)
+
+        val multi =
+            single.copy(
+                variants =
+                    listOf(
+                        ArtworkVideoVariant("https://example.invalid/720", "video/mp4", 1280, 720, bitrate = 1_800_000, fps = 30),
+                        ArtworkVideoVariant("https://example.invalid/240", "video/mp4", 426, 240, bitrate = 220_000, fps = 30),
+                        ArtworkVideoVariant("https://example.invalid/480", "video/mp4", 854, 480, bitrate = 900_000, fps = 30),
+                    ),
+            )
+        assertEquals(listOf(240, 480, 720), multi.orderedVariants.map { it.height })
+    }
 }

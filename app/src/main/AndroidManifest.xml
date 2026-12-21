@@ -45,6 +45,10 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.google.android.projection.gearhead" />
@@ -288,93 +292,47 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-<receiver
-    android:name=".widget.MusicWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_music_info" />
-</receiver>
+        <!-- Vibra: official 4x2 & 2x2 home screen widgets (Issue #2) -->
+        <activity
+            android:name="app.vibra.widget.VibraWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/vibra_widget_config_title"
+            android:theme="@style/Theme.ArchiveTune">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
 
-<receiver
-    android:name=".widget.AlbumArtWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_album_art_info" />
-</receiver>
+        <receiver
+            android:name="app.vibra.widget.VibraWidget4x2Provider"
+            android:exported="true"
+            android:label="@string/vibra_widget_4x2_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibra_widget_4x2_info" />
+            <meta-data
+                android:name="com.sec.android.appwidget.widgetinfo"
+                android:resource="@xml/vibra_widget_4x2_supported_cell_sizes" />
+        </receiver>
 
-<receiver
-    android:name=".widget.NowPlayingCardWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_now_playing_card_info" />
-</receiver>
+        <receiver
+            android:name="app.vibra.widget.VibraWidget2x2Provider"
+            android:exported="true"
+            android:label="@string/vibra_widget_2x2_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibra_widget_2x2_info" />
+        </receiver>
 
-<receiver
-    android:name=".widget.PlaybackDeckWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_playback_deck_info" />
-</receiver>
-
-<receiver
-    android:name=".widget.PlaybackCapsuleWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_playback_capsule_info" />
-</receiver>
-
-<receiver
-    android:name=".widget.PlaybackSpotlightWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_playback_spotlight_info" />
-</receiver>
-
-<receiver
-    android:name=".widget.PlaybackCommandWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_playback_command_info" />
-</receiver>
-
-<receiver
-    android:name=".widget.ListeningInsightsWidgetReceiver"
-    android:exported="true">
-    <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-    </intent-filter>
-    <meta-data
-        android:name="android.appwidget.provider"
-        android:resource="@xml/widget_listening_insights_info" />
-</receiver>
+        <receiver
+            android:name="app.vibra.widget.VibraWidgetActionReceiver"
+            android:exported="false" />
 
 
         <activity

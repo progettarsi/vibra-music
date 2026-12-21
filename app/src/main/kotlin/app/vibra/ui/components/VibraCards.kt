@@ -31,7 +31,12 @@ import app.vibra.ui.motion.interactiveLongSurface
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberTapBounce
 import app.vibra.ui.motion.tapBounce
-import app.vibra.ui.theme.VibraShapes
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
+import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 
 /**
  * The basic Vibra surface: a surface-container card with 32 dp corners (every Figma home
@@ -42,26 +47,54 @@ fun VibraCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
-    shape: Shape = app.vibra.ui.theme.LocalVibraRadii.current.glassCardShape,
-    containerColor: Color = app.vibra.ui.theme.VibraNoir.Surface,
-    strokeColor: Color = app.vibra.ui.theme.VibraNoir.SurfaceStroke,
+    shape: Shape = LocalVibraRadii.current.glassCardShape,
+    containerColor: Color = Color.Unspecified,
+    strokeColor: Color = Color.Unspecified,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val cardModifier =
+    val vibraColors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
+    val resolvedStroke =
         when {
-            onLongClick != null ->
-                modifier
-                    .interactiveLongSurface(shape, onLongClick, containerColor, onClick = onClick ?: {})
-                    .border(1.dp, strokeColor, shape)
-            onClick != null ->
-                modifier
-                    .interactiveSurface(shape, containerColor, onClick = onClick)
-                    .border(1.dp, strokeColor, shape)
-            else ->
-                modifier
-                    .clip(shape)
-                    .background(containerColor)
-                    .border(1.dp, strokeColor, shape)
+            strokeColor == Color.Unspecified ->
+                resolveContentGlassStroke(vibraColors.surfaceStroke, screenTint)
+            strokeColor == VibraNoir.SurfaceStroke || strokeColor == vibraColors.surfaceStroke ->
+                resolveContentGlassStroke(
+                    if (vibraColors.surfaceStroke.alpha == 0f) Color.Transparent else strokeColor,
+                    screenTint,
+                )
+            else -> strokeColor
+        }
+    val cardModifier =
+        if (onClick == null && onLongClick == null && containerColor == Color.Unspecified) {
+            modifier.vibraGlassCard(
+                shape = shape,
+                stroke = resolvedStroke,
+                enableSharedBlur = true,
+            )
+        } else {
+            val resolvedContainer =
+                if (containerColor == Color.Unspecified) {
+                    resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
+                } else {
+                    containerColor
+                }
+            val borderMod = if (resolvedStroke.alpha > 0f) Modifier.border(1.dp, resolvedStroke, shape) else Modifier
+            when {
+                onLongClick != null ->
+                    modifier
+                        .interactiveLongSurface(shape, onLongClick, resolvedContainer, onClick = onClick ?: {})
+                        .then(borderMod)
+                onClick != null ->
+                    modifier
+                        .interactiveSurface(shape, resolvedContainer, onClick = onClick)
+                        .then(borderMod)
+                else ->
+                    modifier
+                        .clip(shape)
+                        .background(resolvedContainer)
+                        .then(borderMod)
+            }
         }
     Column(modifier = cardModifier, content = content)
 }

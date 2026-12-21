@@ -11,8 +11,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.abs
 
 /**
  * Runtime Noir Moderno design tokens provided via [LocalVibraColors] / [VibraTheme.colors].
@@ -29,6 +32,10 @@ data class VibraColors(
     val surface: Color,
     val surfaceFallback: Color,
     val tappedSurface: Color,
+    val cardSurface: Color,
+    val nestedSurface: Color,
+    val nestedTapped: Color,
+    val controlSurface: Color,
     val floatingSurface: Color,
     val floatingSurfaceFallback: Color,
     val surfaceStroke: Color,
@@ -44,6 +51,9 @@ data class VibraColors(
     val chargeLow: Color,
     val chargeMid: Color,
     val chargeHigh: Color,
+    val contentGlassTint: Color = Color(0x8524262E),
+    val contentGlassFallback: Color = Color(0xBD24262E),
+    val contentGlassTapped: Color = Color(0x9E2E313B),
 ) {
     /** Unified 60% Noir glass surface over blurred search backdrop. */
     val searchGlassFill: Color get() = surface
@@ -57,37 +67,41 @@ data class VibraColors(
     /** Unified 60% Noir glass circle inside Top Result. */
     val searchActionButtonFill: Color get() = surface
 
+    /** Subtle card/cover perimeter hairline that follows the surface-stroke toggle. */
+    val cardHairlineStroke: Color
+        get() = if (surfaceStroke.alpha > 0f) hairlineDivider else Color.Transparent
+
     fun pureBlack(apply: Boolean): VibraColors =
         if (apply) {
-            copy(
-                back = Color.Black,
-                surface = Color(0x99121215), // 60% deep charcoal so cards still separate on OLED black
-                surfaceFallback = Color(0xEB121215), // ~92% when blur disabled
-                tappedSurface = Color(0x991C1C20), // 60% pressed surface
-                floatingSurface = Color(0xCC1E1E23), // 80% elevated floating Dock on OLED black
-                floatingSurfaceFallback = Color(0xF21E1E23), // ~95% when blur disabled
-            )
+            copy(back = Color.Black)
         } else {
             this
         }
+
+    fun surfaceStroke(enabled: Boolean): VibraColors =
+        if (enabled) this else copy(surfaceStroke = Color.Transparent)
 }
 
 /**
- * Default Noir Moderno dark token set with 3-tier tonal hierarchy:
- * deep canvas (#0F0F11) -> glass cards (#1C1C20 @ 60%) -> floating Dock (#242429 @ 78%).
+ * Default Noir Moderno dark token set:
+ * deep canvas (#0B0B0D) -> unified OLED charcoal surfaces & floating Dock (#121215 @ 70%).
  */
 val VibraDarkColors =
     VibraColors(
-        back = Color(0xFF0F0F11),
+        back = Color(0xFF0B0B0D),
         accent = Color(0xFFFFFFFF),
         onAccent = Color(0xFF14141A),
         muted = Color(0x99FFFFFF), // 60%
         secondary = Color(0x80FFFFFF), // 50%
-        surface = Color(0x991C1C20), // 60% elevated above deep Noir canvas
-        surfaceFallback = Color(0xEB1C1C20), // ~92% when blur disabled
-        tappedSurface = Color(0x9926262B), // 60%
-        floatingSurface = Color(0xC7242429), // 78% elevated floating glass (Dock)
-        floatingSurfaceFallback = Color(0xF2242429), // ~95% when blur disabled
+        surface = Color(0xB3121215), // 70% OLED charcoal glass
+        surfaceFallback = Color(0xEB121215), // ~92% when blur disabled
+        tappedSurface = Color(0xB31C1C20), // 70% pressed surface
+        cardSurface = Color(0xFF16161A), // Opaque Layer 1 card/group over canvas (0 GPU blur)
+        nestedSurface = Color(0x0FFFFFFF), // White @ 6% additive Layer 2 inside sheets/dialogs/cards
+        nestedTapped = Color(0x1AFFFFFF), // White @ 10% pressed state for nested rows/tiles
+        controlSurface = Color(0x17FFFFFF), // White @ 9% additive Layer 3 for pills/badges/controls
+        floatingSurface = Color(0xB3121215), // 70% floating glass (Dock)
+        floatingSurfaceFallback = Color(0xF2121215), // ~95% when blur disabled
         surfaceStroke = Color(0x1AFFFFFF), // 10%
         hairlineDivider = Color(0x14FFFFFF), // 8%
         badgeFill = Color(0x1EFFFFFF), // 12% subtle circular icon badge
@@ -101,10 +115,155 @@ val VibraDarkColors =
         chargeLow = Color(0x55FFFFFF),
         chargeMid = Color(0xFF6B8AFF),
         chargeHigh = Color(0xFFFFB74D),
+        contentGlassTint = Color(0x8524262E), // 52% frosted slate content glass
+        contentGlassFallback = Color(0xBD24262E), // 74% fallback (LITE / API < 31 / no backdropBlur)
+        contentGlassTapped = Color(0x9E2E313B), // 62% pressed state for content glass
     )
 
 /** CompositionLocal supplying the active [VibraColors] token set. */
 val LocalVibraColors = staticCompositionLocalOf { VibraDarkColors }
+
+/**
+ * Dynamic per-screen ambient tint harmonized into content-page frosted glass surfaces
+ * ([VibraColors.contentGlassTint], [VibraColors.contentGlassFallback], and optional borders).
+ * Defaults to [Color.Unspecified] (neutral frosted slate).
+ */
+val LocalVibraContentSurfaceTint = compositionLocalOf { Color.Unspecified }
+
+/** Pure Kotlin sRGB -> HSL conversion returning `[hue (0..360), saturation (0..1), lightness (0..1)]`. */
+internal fun colorToHsl(color: Color): FloatArray {
+    val r = color.red.coerceIn(0f, 1f)
+    val g = color.green.coerceIn(0f, 1f)
+    val b = color.blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val l = (max + min) * 0.5f
+    val s =
+        if (d <= 1e-6f) {
+            0f
+        } else {
+            (d / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-6f)).coerceIn(0f, 1f)
+        }
+    val rawH =
+        when {
+            d <= 1e-6f -> 0f
+            max == r -> 60f * (((g - b) / d) % 6f)
+            max == g -> 60f * (((b - r) / d) + 2f)
+            else -> 60f * (((r - g) / d) + 4f)
+        }
+    val h = if (rawH < 0f) rawH + 360f else rawH
+    return floatArrayOf(h, s, l)
+}
+
+private fun hslToColor(
+    h: Float,
+    s: Float,
+    l: Float,
+    alpha: Float = 1f,
+): Color {
+    val clampedS = s.coerceIn(0f, 1f)
+    val clampedL = l.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * clampedL - 1f)) * clampedS
+    val hPrime = ((h % 360f + 360f) % 360f) / 60f
+    val x = c * (1f - abs(hPrime % 2f - 1f))
+    val m = clampedL - c * 0.5f
+    val r1: Float
+    val g1: Float
+    val b1: Float
+    when {
+        hPrime < 1f -> {
+            r1 = c
+            g1 = x
+            b1 = 0f
+        }
+        hPrime < 2f -> {
+            r1 = x
+            g1 = c
+            b1 = 0f
+        }
+        hPrime < 3f -> {
+            r1 = 0f
+            g1 = c
+            b1 = x
+        }
+        hPrime < 4f -> {
+            r1 = 0f
+            g1 = x
+            b1 = c
+        }
+        hPrime < 5f -> {
+            r1 = x
+            g1 = 0f
+            b1 = c
+        }
+        else -> {
+            r1 = c
+            g1 = 0f
+            b1 = x
+        }
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = alpha.coerceIn(0f, 1f),
+    )
+}
+
+/**
+ * Harmonizes a content-page frosted glass fill [base] toward [screenTint] while clamping the tint
+ * into a dark-UI-safe HSL band (`L in [0.16, 0.28]`, `S in [0.0, 0.62]`) and preserving [base]'s alpha.
+ *
+ * On neutral screens without an ambient tint ([Color.Unspecified] / transparent, e.g. Settings,
+ * Library, Profile, neutral chips), maps the frosted slate tokens onto the neutral OLED charcoal
+ * Dock palette (`#121215` / `#1C1C20`) so neutral surfaces match the Dock while tinted screens
+ * (Player, Album, Artist, Mood, Stats) preserve the frosted slate glass unchanged.
+ */
+fun resolveContentGlassColor(
+    base: Color,
+    screenTint: Color,
+    tintMix: Float = 0.30f,
+): Color {
+    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) {
+        return when (base) {
+            VibraDarkColors.contentGlassTint -> VibraDarkColors.surface
+            VibraDarkColors.contentGlassFallback -> VibraDarkColors.surfaceFallback
+            VibraDarkColors.contentGlassTapped -> VibraDarkColors.tappedSurface
+            else -> base
+        }
+    }
+    val hsl = colorToHsl(screenTint)
+    val normalized =
+        hslToColor(
+            h = hsl[0],
+            s = hsl[1].coerceIn(0f, 0.62f),
+            l = hsl[2].coerceIn(0.16f, 0.28f),
+            alpha = 1f,
+        )
+    return lerp(base.copy(alpha = 1f), normalized, tintMix.coerceIn(0f, 1f)).copy(alpha = base.alpha)
+}
+
+/**
+ * Harmonizes an optional content-page glass perimeter stroke toward [screenTint] as a flat uniform
+ * color. Strictly returns [Color.Transparent] whenever [baseStroke] is disabled (`alpha <= 0f`).
+ */
+fun resolveContentGlassStroke(
+    baseStroke: Color,
+    screenTint: Color,
+): Color {
+    if (baseStroke.alpha <= 0f) return Color.Transparent
+    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) return baseStroke
+    val hsl = colorToHsl(screenTint)
+    val normalizedTint =
+        hslToColor(
+            h = hsl[0],
+            s = hsl[1].coerceIn(0f, 0.55f),
+            l = hsl[2].coerceIn(0.35f, 0.65f),
+            alpha = 1f,
+        )
+    return lerp(Color.White, normalizedTint, 0.25f).copy(alpha = 0.14f)
+}
 
 /** Idiomatic Compose accessor for Vibra design tokens. */
 object VibraTheme {
@@ -133,6 +292,13 @@ object VibraNoir {
     val Surface = VibraDarkColors.surface
     val SurfaceFallback = VibraDarkColors.surfaceFallback
     val TappedSurface = VibraDarkColors.tappedSurface
+    val CardSurface = VibraDarkColors.cardSurface
+    val ContentGlassTint = VibraDarkColors.contentGlassTint
+    val ContentGlassFallback = VibraDarkColors.contentGlassFallback
+    val ContentGlassTapped = VibraDarkColors.contentGlassTapped
+    val NestedSurface = VibraDarkColors.nestedSurface
+    val NestedTapped = VibraDarkColors.nestedTapped
+    val ControlSurface = VibraDarkColors.controlSurface
     val SurfaceStroke = VibraDarkColors.surfaceStroke
     val HairlineDivider = VibraDarkColors.hairlineDivider
     val BadgeFill = VibraDarkColors.badgeFill
@@ -205,9 +371,9 @@ val VibraDarkColorScheme: ColorScheme =
         scrim = Color.Black,
         surfaceBright = Color(0xFF2C2C32),
         surfaceDim = VibraDarkColors.back,
-        surfaceContainerLowest = Color(0xFF0A0A0C),
-        surfaceContainerLow = Color(0xFF141417),
-        surfaceContainer = Color(0xFF1C1C20),
+        surfaceContainerLowest = Color(0xFF08080A),
+        surfaceContainerLow = Color(0xFF111113),
+        surfaceContainer = Color(0xFF121215),
         surfaceContainerHigh = Color(0xFF242429),
         surfaceContainerHighest = Color(0xFF2E2E34),
     )

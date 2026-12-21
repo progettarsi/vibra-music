@@ -124,6 +124,7 @@ import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.LocalMoodFlight
 import app.vibra.ui.shell.LocalPageFlight
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
@@ -357,7 +358,10 @@ fun VibraMoodScreen(
                     }
 
                     // Layer 1: Single flat LazyColumn feed (pull-to-refresh is exclusive to Home)
-                    CompositionLocalProvider(LocalVibraSharedBlur provides backdropBlur) {
+                    CompositionLocalProvider(
+                        LocalVibraSharedBlur provides backdropBlur,
+                        LocalVibraContentSurfaceTint provides descriptor.baseColor,
+                    ) {
                         Box(
                             modifier =
                                 Modifier

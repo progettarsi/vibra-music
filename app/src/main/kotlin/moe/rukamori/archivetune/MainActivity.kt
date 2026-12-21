@@ -143,6 +143,7 @@ import moe.rukamori.archivetune.constants.DisableScreenshotKey
 import moe.rukamori.archivetune.constants.EnableHapticFeedbackKey
 import moe.rukamori.archivetune.constants.FontPreferenceKey
 import moe.rukamori.archivetune.constants.PureBlackKey
+import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
 import moe.rukamori.archivetune.constants.StopMusicOnTaskClearKey
 import moe.rukamori.archivetune.constants.UseSystemFontKey
 import moe.rukamori.archivetune.constants.UseSystemLanguageKey
@@ -224,15 +225,28 @@ class MainActivity : ComponentActivity() {
     lateinit var networkStateMonitor: app.vibra.network.NetworkStateMonitor
 
     private lateinit var navController: NavHostController
+    private var shellControllerRef: VibraShellController? = null
     private var pendingIntent: Intent? = null
     private var pendingDeepLinkQueue: Queue? = null
     private var pendingVoiceSearchQuery: String? = null
     private var pendingBackupRestoreUri by mutableStateOf<Uri?>(null)
 
     private var playerConnection by mutableStateOf<PlayerConnection?>(null)
+    private var activeMusicBinder: MusicBinder? = null
+    private var activeBinderDestroyListener: (() -> Unit)? = null
     private var isMusicServiceBound = false
     private var immersiveStatusBarsHidden = false
     private var initialRouteResolved = false
+
+    private fun clearBinderDestroyListener() {
+        val binder = activeMusicBinder
+        val listener = activeBinderDestroyListener
+        activeMusicBinder = null
+        activeBinderDestroyListener = null
+        if (binder != null && listener != null) {
+            binder.removeOnDestroyListener(listener)
+        }
+    }
 
     private fun markInitialRouteResolved() {
         if (!initialRouteResolved) {
@@ -248,11 +262,28 @@ class MainActivity : ComponentActivity() {
                 service: IBinder?,
             ) {
                 isMusicServiceBound = true
-                if (service is MusicBinder && !database.isClosed) {
-                    // Vibra: always dispose any previous connection before replacing it.
-                    playerConnection?.dispose()
-                    playerConnection =
-                        PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                if (service is MusicBinder && !database.isClosed && service.isAlive) {
+                    // Vibra: release any previous connection and observe service destruction so
+                    // idle-stopped MusicService instances are never retained while stopped.
+                    clearBinderDestroyListener()
+                    playerConnection?.release()
+                    val connection = PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                    playerConnection = connection
+                    val onServiceDestroyed = {
+                        runOnUiThread {
+                            connection.release()
+                            if (playerConnection === connection) {
+                                playerConnection = null
+                            }
+                            if (activeMusicBinder === service) {
+                                activeMusicBinder = null
+                                activeBinderDestroyListener = null
+                            }
+                        }
+                    }
+                    activeMusicBinder = service
+                    activeBinderDestroyListener = onServiceDestroyed
+                    service.addOnDestroyListener(onServiceDestroyed)
                     playPendingDeepLinkQueueIfReady()
                     playPendingVoiceSearchIfReady()
                 }
@@ -260,7 +291,8 @@ class MainActivity : ComponentActivity() {
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 isMusicServiceBound = false
-                playerConnection?.dispose()
+                clearBinderDestroyListener()
+                playerConnection?.release()
                 playerConnection = null
             }
         }
@@ -338,7 +370,8 @@ class MainActivity : ComponentActivity() {
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }
-        playerConnection?.dispose()
+        clearBinderDestroyListener()
+        playerConnection?.release()
         safeUnbindMusicService()
         playerConnection = null
 
@@ -496,6 +529,7 @@ class MainActivity : ComponentActivity() {
             val useDarkTheme = true
             val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
             val pureBlack = pureBlackEnabled && useDarkTheme
+            val surfaceStrokeEnabled by rememberPreference(SurfaceStrokeEnabledKey, defaultValue = false)
 
             LaunchedEffect(legacyUseSystemFont) {
                 if (!legacyUseSystemFont) return@LaunchedEffect
@@ -508,6 +542,7 @@ class MainActivity : ComponentActivity() {
             ArchiveTuneTheme(
                 darkTheme = useDarkTheme,
                 pureBlack = pureBlack,
+                surfaceStrokeEnabled = surfaceStrokeEnabled,
                 disableAnimations = disableAnimations,
                 fontPreference = fontPreference,
                 customFontUri = customFontUri,
@@ -799,6 +834,12 @@ class MainActivity : ComponentActivity() {
                 }
                 val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
                 val shellController = remember { VibraShellController() }
+                DisposableEffect(shellController) {
+                    shellControllerRef = shellController
+                    onDispose {
+                        if (shellControllerRef === shellController) shellControllerRef = null
+                    }
+                }
                 val startDestination =
                     when {
                         intent?.action == ACTION_MUSIC_RECOGNITION -> MusicRecognitionRoute
@@ -825,6 +866,7 @@ class MainActivity : ComponentActivity() {
                             initialIntent != null &&
                                 (
                                     initialIntent.action == ACTION_SEARCH ||
+                                        initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
                                         !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
                                         isBackupUri(initialIntent.data) ||
                                         initialIntent.data != null ||
@@ -1043,6 +1085,12 @@ class MainActivity : ComponentActivity() {
         navController: NavHostController,
     ) {
         if (intent == null) return
+        // Vibra: tapping cover/metadata on a home screen widget opens directly onto the active player.
+        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+            intent.removeExtra(EXTRA_OPEN_PLAYER)
+            shellControllerRef?.openPlayer()
+            return
+        }
         intent.getStringExtra("navigate_to")?.takeIf { it.isNotBlank() }?.let { route ->
             if (isAllowedInternalNavigationRoute(route)) {
                 runCatching {
@@ -1373,6 +1421,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
+        const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"
         private val WhitespaceRegex = Regex("\\s+")
     }
 }

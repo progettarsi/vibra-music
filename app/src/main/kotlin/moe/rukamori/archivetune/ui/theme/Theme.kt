@@ -58,6 +58,7 @@ fun rememberArchiveTuneLyricsFontFamily(): FontFamily {
 fun ArchiveTuneTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     pureBlack: Boolean = false,
+    surfaceStrokeEnabled: Boolean = false,
     disableAnimations: Boolean = false,
     fontPreference: AppFontPreference = AppFontPreference.DEFAULT,
     customFontUri: String = "",
@@ -113,8 +114,8 @@ fun ArchiveTuneTheme(
     // Vibra: global chrome always uses Noir Moderno; Profile color stays local (DESIGN.md §9).
     val applyPureBlack = darkTheme && pureBlack
     val vibraColors =
-        remember(applyPureBlack) {
-            VibraDarkColors.pureBlack(applyPureBlack)
+        remember(applyPureBlack, surfaceStrokeEnabled) {
+            VibraDarkColors.pureBlack(applyPureBlack).surfaceStroke(surfaceStrokeEnabled)
         }
     val colorScheme =
         remember(darkTheme, applyPureBlack) {

@@ -252,13 +252,16 @@ fun VibraAlbumCover(
             }
         }
 
-        // Crisp 1 dp 10% white perimeter stroke on top of artwork + scrim
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .border(1.dp, VibraNoir.SurfaceStroke, shape),
-        )
+        // Crisp 1 dp perimeter stroke on top of artwork + scrim
+        val coverStroke = app.vibra.ui.theme.VibraTheme.colors.surfaceStroke
+        if (coverStroke.alpha > 0f) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .border(1.dp, coverStroke, shape),
+            )
+        }
     }
 }
 

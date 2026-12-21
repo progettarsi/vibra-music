@@ -6,10 +6,15 @@
 package app.vibra.ui.player
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
-import app.vibra.ui.motion.VibraMotion
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -28,33 +32,47 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import app.vibra.ui.components.VibraRenderMode
+import app.vibra.ui.components.rememberVibraRenderMode
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import app.vibra.ui.motion.rememberReducedMotion
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.playback.ChunkedDataSource
 import moe.rukamori.archivetune.playback.MusicService
 import moe.rukamori.archivetune.playback.stream.ArtworkVideoStream
 import moe.rukamori.archivetune.playback.stream.ArtworkVideoStreams
+import moe.rukamori.archivetune.playback.stream.ArtworkVideoVariant
 import okhttp3.OkHttpClient
 
 /*
@@ -62,16 +80,15 @@ import okhttp3.OkHttpClient
  *  ARTWORK VIDEO — a music video playing in place of the cover
  * ─────────────────────────────────────────────────────────────────────────────────────
  *
- *  When the track is a music video the engine resolves, with its audio, a light
- *  video-only stream (ArtworkVideoStreams). The cover layer then plays it on top of the
- *  cover image: muted, centre-cropped like a cover, and following the audio player
- *  (play/pause, seeks, speed). Drift beyond DriftToleranceMillis is corrected by a seek
- *  that lands a little ahead of the audio and waits for it there (see align).
+ *  When the track is a music video the engine resolves, with its audio, an ascending
+ *  ladder of light video-only tiers (ArtworkVideoStreams). Playback always fast-starts
+ *  on the lightest tier behind the static cover, verifies sustained native smoothness
+ *  via ArtworkVideoHealthMonitor before dissolving in, and returns smoothly to the cover
+ *  on any stall, rebuffer, seek, or player reopen.
  *
- *  Cost is kept to the settled player: the video player is built only once the sheet is
- *  fully open, pauses while the queue, the lyrics or another app cover it, and is
- *  released when the sheet closes. Until its first frame, or if anything fails, the cover
- *  image underneath simply stays.
+ *  Once sustained smoothness, buffer health, and measured throughput headroom are proven,
+ *  ArtworkVideoQualityController pre-warms the next tier in a hidden standby decoder
+ *  underneath the active surface and crossfades atomically with zero stutter or ping-pong.
  *
  *  The backdrop follows the video frame by frame: the cover's content, video included, is
  *  drawn a second time, small and blurred, by LiveCoverExtension (no pixel is read back).
@@ -108,36 +125,99 @@ class CurrentArtworkVideo {
     internal var playback by mutableStateOf<ArtworkVideoPlayback?>(null)
 }
 
-/** One video stream played into one surface (see the file header). */
+/** One bound ExoPlayer instance paired with its own sync & real-time smoothness monitor. */
+@Stable
+internal class ArtworkVideoSlot(
+    val id: Long,
+    val tier: Int,
+    val variant: ArtworkVideoVariant,
+    val player: ExoPlayer,
+    val sync: ArtworkVideoSyncController = ArtworkVideoSyncController(),
+    val health: ArtworkVideoHealthMonitor = ArtworkVideoHealthMonitor(),
+) {
+    @Volatile
+    var hasFirstFrame: Boolean = false
+
+    @Volatile
+    var failed: Boolean = false
+}
+
+/** One video stream played into one (or temporarily two during upgrade) surfaces. */
 @Stable
 internal class ArtworkVideoPlayback(
     private val context: Context,
     val stream: ArtworkVideoStream,
-    private val source: (ArtworkVideoStream) -> MediaSource = ::mediaSource,
+    private val customSource: ((ArtworkVideoStream) -> MediaSource)? = null,
 ) {
-    var player by mutableStateOf<ExoPlayer?>(null)
+    private val variants: List<ArtworkVideoVariant> = stream.orderedVariants
+    private val quality = ArtworkVideoQualityController(variants)
+    private val bandwidth = ArtworkVideoBandwidthEstimator()
+
+    var activeSlot by mutableStateOf<ArtworkVideoSlot?>(null)
         private set
-    var hasFrame by mutableStateOf(false)
+    var standbySlot by mutableStateOf<ArtworkVideoSlot?>(null)
+        private set
+    var isSmoothlyVisible by mutableStateOf(false)
+        private set
+    var isWarmingUp by mutableStateOf(false)
         private set
     var failed by mutableStateOf(false)
         private set
 
-    /** 0 → 1 while the video, and the live backdrop with it, dissolve in over the cover. */
+    val player: ExoPlayer?
+        get() = activeSlot?.player
+
+    /** 0 → 1 while the verified smooth video, and the live backdrop with it, dissolve in over the cover. */
     val reveal = Animatable(0f)
 
-    // Wakes the sync loop early: the audio played, paused, jumped or changed speed, or the
-    // video became ready after a seek.
+    /** 0 → 1 while an upgraded standby surface dissolves cleanly under the outgoing active surface. */
+    val swapProgress = Animatable(0f)
+
+    // Wakes the sync loop early: audio state changes, video state changes, or swap completion.
     private val nudge = Channel<Unit>(Channel.CONFLATED)
+    private var swapJob: Job? = null
 
-    // How far ahead of the audio a seek lands (see align); grows when seeks take longer.
-    private var seekLead = InitialSeekLeadMillis
-    private var seeking = false
+    @OptIn(UnstableApi::class)
+    private val transferListener =
+        object : TransferListener {
+            override fun onTransferInitializing(
+                source: DataSource,
+                dataSpec: DataSpec,
+                isNetwork: Boolean,
+            ) = Unit
 
-    /** Builds the player while [prepareWhen] holds (releasing it after parking), then keeps it following [master] while [active] holds. */
+            override fun onTransferStart(
+                source: DataSource,
+                dataSpec: DataSpec,
+                isNetwork: Boolean,
+            ) {
+                if (isNetwork) bandwidth.onTransferStart(SystemClock.elapsedRealtime())
+            }
+
+            override fun onBytesTransferred(
+                source: DataSource,
+                dataSpec: DataSpec,
+                isNetwork: Boolean,
+                bytesTransferred: Int,
+            ) {
+                if (isNetwork) bandwidth.onBytesTransferred(SystemClock.elapsedRealtime(), bytesTransferred)
+            }
+
+            override fun onTransferEnd(
+                source: DataSource,
+                dataSpec: DataSpec,
+                isNetwork: Boolean,
+            ) {
+                if (isNetwork) bandwidth.onTransferEnd(SystemClock.elapsedRealtime())
+            }
+        }
+
+    /** Builds the player while [prepareWhen] holds (releasing after parking), keeping it synced while [active] holds. */
     suspend fun follow(
         master: Player,
         active: () -> Boolean,
         prepareWhen: () -> Boolean = active,
+        allowUpgrades: () -> Boolean = { true },
     ) = coroutineScope {
         val listener =
             object : Player.Listener {
@@ -145,6 +225,10 @@ internal class ArtworkVideoPlayback(
                     player: Player,
                     events: Player.Events,
                 ) {
+                    if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+                        activeSlot?.sync?.onMasterDiscontinuity()
+                        standbySlot?.sync?.onMasterDiscontinuity()
+                    }
                     if (events.containsAny(
                             Player.EVENT_IS_PLAYING_CHANGED,
                             Player.EVENT_POSITION_DISCONTINUITY,
@@ -158,31 +242,45 @@ internal class ArtworkVideoPlayback(
             }
         snapshotFlow(prepareWhen).collectLatest { wanted ->
             if (!wanted) {
-                player?.playWhenReady = false
+                cancelSwapAndStandby()
+                isSmoothlyVisible = false
+                isWarmingUp = false
+                activeSlot?.let { slot ->
+                    slot.player.playWhenReady = false
+                    slot.health.reset()
+                }
+                quality.onActiveHealth(SystemClock.elapsedRealtime(), isHealthy = false, failure = VideoHealthFailure.NONE)
                 delay(ParkDelayMillis)
-                if (player != null) {
-                    hasFrame = false
-                    seeking = false
-                    release()
+                if (activeSlot != null) {
+                    releaseForPark()
                 }
                 return@collectLatest
             }
             if (failed) return@collectLatest
-            // It starts where the audio will be once it is ready, so its first frame — the one
-            // the cover dissolves into — is already the right one (not the video's opening).
-            val video = player ?: build(startAt = master.currentPosition + if (master.isPlaying) seekLead else 0L).also {
-                seeking = master.isPlaying
-                player = it
-            }
+            ensureActiveSlot(master)
             snapshotFlow(active).collectLatest { activeNow ->
                 if (!activeNow || failed) {
-                    video.playWhenReady = false
+                    cancelSwapAndStandby()
+                    isSmoothlyVisible = false
+                    isWarmingUp = false
+                    activeSlot?.let { slot ->
+                        slot.player.playWhenReady = false
+                        slot.health.reset()
+                    }
+                    quality.onActiveHealth(SystemClock.elapsedRealtime(), isHealthy = false, failure = VideoHealthFailure.NONE)
                     return@collectLatest
                 }
+                val currentSlot = ensureActiveSlot(master)
+                // Reopening always verifies smooth playback behind the cover before revealing.
+                isSmoothlyVisible = false
+                isWarmingUp = true
+                currentSlot.health.reset()
+                currentSlot.sync.onResume()
                 master.addListener(listener)
                 try {
                     while (!failed) {
-                        val wait = align(video, master, true)
+                        val slot = ensureActiveSlot(master)
+                        val wait = tick(slot, master, allowUpgrades = allowUpgrades(), scope = this)
                         if (wait == Long.MAX_VALUE) {
                             nudge.receive()
                         } else {
@@ -191,103 +289,548 @@ internal class ArtworkVideoPlayback(
                     }
                 } finally {
                     master.removeListener(listener)
-                    video.playWhenReady = false
+                    cancelSwapAndStandby()
+                    isSmoothlyVisible = false
+                    isWarmingUp = false
+                    activeSlot?.let { slot ->
+                        slot.player.playWhenReady = false
+                        slot.health.reset()
+                    }
                 }
             }
         }
     }
 
     fun release() {
-        val existing = player
-        player = null
-        hasFrame = false
-        seeking = false
-        existing?.release()
+        cancelSwapAndStandby()
+        val existing = activeSlot
+        activeSlot = null
+        isSmoothlyVisible = false
+        isWarmingUp = false
+        bandwidth.reset()
+        existing?.player?.release()
     }
 
-    /**
-     * Brings the video to the audio's position and play state; returns how long until the
-     * next check. A seek takes a moment (download, decode from a keyframe) while the audio
-     * keeps going, so a playing seek lands [seekLead] ahead and the video waits there,
-     * paused, for the audio to arrive — then both run together.
-     */
-    private fun align(
-        video: ExoPlayer,
+    private fun releaseForPark() {
+        cancelSwapAndStandby()
+        val existing = activeSlot
+        activeSlot = null
+        isSmoothlyVisible = false
+        isWarmingUp = false
+        quality.onParked()
+        existing?.player?.release()
+    }
+
+    private fun ensureActiveSlot(master: Player): ArtworkVideoSlot {
+        activeSlot?.let { return it }
+        val startAt = computeStartPosition(master)
+        val tier = quality.currentTier
+        return createSlot(tier = tier, startAt = startAt, isStandby = false).also {
+            activeSlot = it
+        }
+    }
+
+    private fun computeStartPosition(master: Player): Long =
+        (master.currentPosition + if (master.isPlaying) InitialSeekLeadMillis else 0L).coerceAtLeast(0L)
+
+    private fun tick(
+        slot: ArtworkVideoSlot,
         master: Player,
-        active: Boolean,
+        allowUpgrades: Boolean,
+        scope: kotlinx.coroutines.CoroutineScope,
     ): Long {
-        if (!active || master.currentMediaItem?.mediaId != stream.mediaId) {
-            video.playWhenReady = false
-            return SyncIntervalMillis
+        val nowMs = SystemClock.elapsedRealtime()
+        val mediaMatches = master.currentMediaItem?.mediaId == stream.mediaId
+        val masterPlaying = master.isPlaying
+        val masterPositionMs = master.currentPosition
+        val masterSpeed = master.playbackParameters.speed
+
+        // Active decoder failed: step down to tier 0 cleanly if upgraded, else mark track failed.
+        if (slot.failed) {
+            cancelSwapAndStandby()
+            isSmoothlyVisible = false
+            if (slot.tier > 0) {
+                quality.onActiveHealth(nowMs, isHealthy = false, failure = VideoHealthFailure.BUFFERING_STALL)
+                rebuildActiveAtTier(tier = quality.currentTier, master = master)
+                return WarmupCheckIntervalMillis
+            } else {
+                failed = true
+                isWarmingUp = false
+                ArtworkVideoStreams.markFailed(stream.mediaId)
+                return Long.MAX_VALUE
+            }
         }
-        val speed = master.playbackParameters.speed
-        if (video.playbackParameters.speed != speed) video.setPlaybackSpeed(speed)
-        val target = master.currentPosition
-        val playing = master.isPlaying
-        val duration = video.duration
-        // A video shorter than its audio rests on its last frame.
-        if (duration != C.TIME_UNSET && target >= duration - DriftToleranceMillis) {
-            video.playWhenReady = false
-            return if (playing) SyncIntervalMillis else Long.MAX_VALUE
+
+        val activeDecision = alignSlot(slot, master, mediaMatches, masterPlaying, masterSpeed, masterPositionMs, nowMs)
+        if (activeDecision.seekToMs != null) {
+            // Seeking always hides the video behind the cover until fresh smooth frames resume.
+            slot.health.reset()
+            isSmoothlyVisible = false
         }
-        if (video.playbackState == Player.STATE_BUFFERING) {
-            video.playWhenReady = false
-            return SyncIntervalMillis
+
+        val activeVideoPos = slot.player.currentPosition
+        val activeDuration = slot.player.duration
+        val activeBufferAhead = (slot.player.bufferedPosition - activeVideoPos).coerceAtLeast(0L)
+        val activeAbsDrift = abs(activeVideoPos - masterPositionMs)
+
+        val healthSnapshot =
+            slot.health.evaluate(
+                nowMs = nowMs,
+                active = true,
+                mediaMatches = mediaMatches,
+                seekInFlight = slot.sync.isSeekInFlight,
+                masterPlaying = masterPlaying,
+                absDriftMs = activeAbsDrift,
+                bufferedAheadMs = activeBufferAhead,
+                videoPositionMs = activeVideoPos,
+                videoDurationMs = activeDuration,
+                videoPlaybackState = slot.player.playbackState,
+            )
+
+        isSmoothlyVisible = healthSnapshot.isHealthy
+        isWarmingUp = !healthSnapshot.isHealthy && mediaMatches && !failed
+
+        when (val healthAction = quality.onActiveHealth(nowMs, healthSnapshot.isHealthy, healthSnapshot.failure)) {
+            QualityAction.None -> Unit
+            QualityAction.AbortStandby -> cancelSwapAndStandby()
+            is QualityAction.StepDownTo -> {
+                cancelSwapAndStandby()
+                rebuildActiveAtTier(tier = healthAction.targetTier, master = master)
+                return WarmupCheckIntervalMillis
+            }
+            is QualityAction.StartPrewarm, is QualityAction.CommitSwap -> Unit
         }
-        val ahead = video.currentPosition - target
-        if (seeking && ahead < -DriftToleranceMillis) seekLead = (seekLead * 3 / 2).coerceAtMost(MaxSeekLeadMillis)
-        seeking = false
-        val lead = if (playing) seekLead else 0L
-        if (ahead < -DriftToleranceMillis || ahead > lead + DriftToleranceMillis) {
-            video.playWhenReady = false
-            video.seekTo(target + lead)
-            seeking = playing
-            return SyncIntervalMillis
+
+        // Advance standby pre-warming or evaluate safe upgrade eligibility.
+        val currentStandby = standbySlot
+        if (currentStandby != null) {
+            if (quality.state is QualityUpgradeState.Prewarming || quality.state is QualityUpgradeState.Swapping) {
+                val standbyDecision =
+                    alignSlot(currentStandby, master, mediaMatches, masterPlaying, masterSpeed, masterPositionMs, nowMs)
+                if (standbyDecision.seekToMs != null) {
+                    currentStandby.health.reset()
+                }
+                if (quality.state is QualityUpgradeState.Prewarming) {
+                    val standbyPos = currentStandby.player.currentPosition
+                    val standbyBufferAhead = (currentStandby.player.bufferedPosition - standbyPos).coerceAtLeast(0L)
+                    val standbyAbsDrift = abs(standbyPos - masterPositionMs)
+                    val standbyHealth =
+                        currentStandby.health.evaluate(
+                            nowMs = nowMs,
+                            active = true,
+                            mediaMatches = mediaMatches,
+                            seekInFlight = currentStandby.sync.isSeekInFlight,
+                            masterPlaying = masterPlaying,
+                            absDriftMs = standbyAbsDrift,
+                            bufferedAheadMs = standbyBufferAhead,
+                            videoPositionMs = standbyPos,
+                            videoDurationMs = currentStandby.player.duration,
+                            videoPlaybackState = currentStandby.player.playbackState,
+                        )
+                    when (
+                        quality.evaluateStandby(
+                            nowMs = nowMs,
+                            standbyHealthy = standbyHealth.isHealthy,
+                            standbyAbsDriftMs = standbyAbsDrift,
+                            standbyFailed = currentStandby.failed,
+                        )
+                    ) {
+                        QualityAction.AbortStandby -> cancelSwapAndStandby()
+                        is QualityAction.CommitSwap -> startSeamlessSwap(currentStandby, scope)
+                        else -> Unit
+                    }
+                }
+            }
+        } else if (healthSnapshot.isHealthy && allowUpgrades && customSource == null) {
+            val remainingTrackMs =
+                if (activeDuration != C.TIME_UNSET && activeDuration > 0L) {
+                    (activeDuration - masterPositionMs).coerceAtLeast(0L)
+                } else {
+                    C.TIME_UNSET
+                }
+            val upgradeAction =
+                quality.evaluateUpgrade(
+                    nowMs = nowMs,
+                    allowUpgrades = true,
+                    activeHealthy = true,
+                    masterPlaying = masterPlaying,
+                    activeBufferAheadMs = activeBufferAhead,
+                    remainingTrackMs = remainingTrackMs,
+                    estimatedBitrateBps = bandwidth.estimatedBitrateBps,
+                )
+            if (upgradeAction is QualityAction.StartPrewarm) {
+                val startAt = computeStartPosition(master)
+                standbySlot = createSlot(tier = upgradeAction.targetTier, startAt = startAt, isStandby = true)
+            }
         }
-        if (playing && ahead > DriftToleranceMillis) {
-            // Landed ahead: hold the frame until the audio gets there.
-            video.playWhenReady = false
-            return (ahead / speed).toLong()
+
+        return when {
+            !masterPlaying && activeDecision.nextCheckDelayMs == Long.MAX_VALUE -> Long.MAX_VALUE
+            !healthSnapshot.isHealthy || standbySlot != null -> minOf(activeDecision.nextCheckDelayMs, WarmupCheckIntervalMillis)
+            else -> minOf(activeDecision.nextCheckDelayMs, HealthWatchIntervalMillis)
         }
-        video.playWhenReady = playing
-        return if (playing) SyncIntervalMillis else Long.MAX_VALUE
+    }
+
+    private fun alignSlot(
+        slot: ArtworkVideoSlot,
+        master: Player,
+        mediaMatches: Boolean,
+        masterPlaying: Boolean,
+        masterSpeed: Float,
+        masterPositionMs: Long,
+        nowMs: Long,
+    ): ArtworkVideoSyncDecision {
+        val video = slot.player
+        val decision =
+            slot.sync.evaluate(
+                nowMs = nowMs,
+                active = true,
+                mediaMatches = mediaMatches,
+                masterPlaying = masterPlaying,
+                masterSpeed = masterSpeed,
+                masterPositionMs = masterPositionMs,
+                videoPositionMs = video.currentPosition,
+                videoDurationMs = video.duration,
+                videoPlaybackState = video.playbackState,
+                hasFirstFrame = slot.hasFirstFrame,
+            )
+        if (abs(video.playbackParameters.speed - decision.playbackSpeed) > SpeedEpsilon) {
+            video.setPlaybackSpeed(decision.playbackSpeed)
+        }
+        decision.seekToMs?.let { targetMs ->
+            video.seekTo(targetMs)
+        }
+        if (video.playWhenReady != decision.playWhenReady) {
+            video.playWhenReady = decision.playWhenReady
+        }
+        return decision
+    }
+
+    private fun startSeamlessSwap(
+        incoming: ArtworkVideoSlot,
+        scope: kotlinx.coroutines.CoroutineScope,
+    ) {
+        if (swapJob?.isActive == true) return
+        swapJob =
+            scope.launch {
+                swapProgress.snapTo(0f)
+                swapProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = SwapDissolveMillis, easing = FastOutSlowInEasing),
+                )
+                val outgoing = activeSlot
+                if (standbySlot === incoming && !incoming.failed && isSmoothlyVisible) {
+                    activeSlot = incoming
+                    standbySlot = null
+                    swapProgress.snapTo(0f)
+                    quality.onSwapCompleted(SystemClock.elapsedRealtime())
+                    outgoing?.player?.release()
+                    nudge.trySend(Unit)
+                } else {
+                    swapProgress.snapTo(0f)
+                }
+            }
+    }
+
+    private fun rebuildActiveAtTier(
+        tier: Int,
+        master: Player,
+    ) {
+        val previous = activeSlot
+        isSmoothlyVisible = false
+        val startAt = computeStartPosition(master)
+        activeSlot = createSlot(tier = tier, startAt = startAt, isStandby = false)
+        previous?.player?.release()
+    }
+
+    private fun cancelSwapAndStandby() {
+        swapJob?.cancel()
+        swapJob = null
+        val existingStandby = standbySlot
+        standbySlot = null
+        existingStandby?.player?.release()
     }
 
     @OptIn(UnstableApi::class)
-    private fun build(startAt: Long): ExoPlayer =
-        ExoPlayer
-            .Builder(context)
-            .setLoadControl(
-                DefaultLoadControl
-                    .Builder()
-                    .setBufferDurationsMs(MinBufferMillis, MaxBufferMillis, StartBufferMillis, StartBufferMillis)
-                    .build(),
-            ).build()
-            .apply {
-                volume = 0f
-                addListener(
-                    object : Player.Listener {
-                        override fun onRenderedFirstFrame() {
-                            if (player !== this@apply || failed) return
-                            hasFrame = true
-                        }
+    private fun createSlot(
+        tier: Int,
+        startAt: Long,
+        isStandby: Boolean,
+    ): ArtworkVideoSlot {
+        val variant = quality.variantAt(tier)
+        val slotId = NextSlotId.incrementAndGet()
+        val startBuffer = if (tier == 0) FastStartBufferMillis else HighTierStartBufferMillis
+        val rebuffer = if (tier == 0) FastRebufferMillis else HighTierRebufferMillis
+        val minBuffer = if (tier == 0) FastMinBufferMillis else HighTierMinBufferMillis
+        val maxBuffer = if (tier == 0) FastMaxBufferMillis else HighTierMaxBufferMillis
 
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (player !== this@apply) return
-                            nudge.trySend(Unit)
-                        }
+        val renderersFactory =
+            DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        forceEnableMediaCodecAsynchronousQueueing()
+                    }
+                }
+        val exo =
+            ExoPlayer
+                .Builder(context, renderersFactory)
+                .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                .setLoadControl(
+                    DefaultLoadControl
+                        .Builder()
+                        .setBufferDurationsMs(minBuffer, maxBuffer, startBuffer, rebuffer)
+                        .build(),
+                ).build()
 
-                        override fun onPlayerError(error: PlaybackException) {
-                            if (player !== this@apply) return
-                            failed = true
-                            hasFrame = false
-                            ArtworkVideoStreams.markFailed(stream.mediaId)
-                        }
-                    },
-                )
-                setMediaSource(source(stream), startAt)
-                prepare()
+        val slot = ArtworkVideoSlot(id = slotId, tier = tier, variant = variant, player = exo)
+        slot.sync.onInitialSeekStarted(SystemClock.elapsedRealtime())
+
+        exo.apply {
+            volume = 0f
+            videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            trackSelectionParameters =
+                trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            setVideoFrameMetadataListener { _, _, _, _ ->
+                slot.health.onFrameRendered(SystemClock.elapsedRealtime())
             }
+            addAnalyticsListener(
+                object : AnalyticsListener {
+                    override fun onDroppedVideoFrames(
+                        eventTime: AnalyticsListener.EventTime,
+                        droppedFrames: Int,
+                        elapsedMs: Long,
+                    ) {
+                        slot.health.onFramesDropped(SystemClock.elapsedRealtime(), droppedFrames)
+                    }
+                },
+            )
+            addListener(
+                object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        val isOwner = if (isStandby) standbySlot === slot else activeSlot === slot
+                        if (!isOwner || slot.failed) return
+                        slot.hasFirstFrame = true
+                        nudge.trySend(Unit)
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        val isOwner = if (isStandby) standbySlot === slot else activeSlot === slot
+                        if (!isOwner) return
+                        nudge.trySend(Unit)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        slot.failed = true
+                        nudge.trySend(Unit)
+                    }
+                },
+            )
+            val mediaSource = buildMediaSource(variant)
+            setMediaSource(mediaSource, startAt)
+            prepare()
+        }
+        return slot
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildMediaSource(variant: ArtworkVideoVariant): MediaSource {
+        customSource?.let { provider ->
+            return provider(
+                stream.copy(
+                    url = variant.url,
+                    mimeType = variant.mimeType,
+                    width = variant.width,
+                    height = variant.height,
+                ),
+            )
+        }
+        return mediaSource(
+            url = variant.url,
+            requestHeaders = stream.requestHeaders,
+            transferListener = transferListener,
+        )
+    }
+
+    private companion object {
+        val NextSlotId = AtomicLong(0L)
+    }
+}
+
+internal data class ArtworkVideoSyncDecision(
+    val playWhenReady: Boolean,
+    val playbackSpeed: Float,
+    val seekToMs: Long?,
+    val nextCheckDelayMs: Long,
+)
+
+/**
+ * Pure sync controller keeping the muted artwork video locked to the master audio player without
+ * seek-thrashing. Small/medium drift (<= [SoftSyncMaxDriftMillis]) is absorbed smoothly via
+ * playback speed modulation; hard seeks are reserved for real jumps and rate-limited by cooldown.
+ */
+internal class ArtworkVideoSyncController {
+    private var correctingSpeed = false
+    private var seekInFlight = false
+    private var lastSeekAtMs = Long.MIN_VALUE
+
+    val isSeekInFlight: Boolean
+        get() = seekInFlight
+
+    fun onInitialSeekStarted(nowMs: Long) {
+        seekInFlight = true
+        lastSeekAtMs = nowMs
+        correctingSpeed = false
+    }
+
+    fun onMasterDiscontinuity() {
+        lastSeekAtMs = Long.MIN_VALUE
+        seekInFlight = false
+    }
+
+    fun onResume() {
+        if (!seekInFlight) {
+            lastSeekAtMs = Long.MIN_VALUE
+        }
+        correctingSpeed = false
+    }
+
+    fun reset() {
+        correctingSpeed = false
+        seekInFlight = false
+        lastSeekAtMs = Long.MIN_VALUE
+    }
+
+    fun evaluate(
+        nowMs: Long,
+        active: Boolean,
+        mediaMatches: Boolean,
+        masterPlaying: Boolean,
+        masterSpeed: Float,
+        masterPositionMs: Long,
+        videoPositionMs: Long,
+        videoDurationMs: Long,
+        videoPlaybackState: Int,
+        hasFirstFrame: Boolean,
+    ): ArtworkVideoSyncDecision {
+        val safeSpeed = masterSpeed.coerceAtLeast(0.25f)
+        if (!active || !mediaMatches) {
+            return ArtworkVideoSyncDecision(
+                playWhenReady = false,
+                playbackSpeed = safeSpeed,
+                seekToMs = null,
+                nextCheckDelayMs = SyncIntervalMillis,
+            )
+        }
+        if (videoDurationMs != C.TIME_UNSET && masterPositionMs >= videoDurationMs - SyncDeadbandMillis) {
+            return ArtworkVideoSyncDecision(
+                playWhenReady = false,
+                playbackSpeed = safeSpeed,
+                seekToMs = null,
+                nextCheckDelayMs = if (masterPlaying) SyncIntervalMillis else Long.MAX_VALUE,
+            )
+        }
+        if (seekInFlight &&
+            ((videoPlaybackState == Player.STATE_READY && hasFirstFrame) ||
+                (lastSeekAtMs != Long.MIN_VALUE && nowMs - lastSeekAtMs >= SeekInFlightTimeoutMillis))
+        ) {
+            seekInFlight = false
+        }
+        // Never pause playWhenReady while buffering: let ExoPlayer resume on the exact frame its
+        // buffer threshold is met, then gently rate-match any small drift without flushing buffers.
+        if (videoPlaybackState == Player.STATE_BUFFERING || videoPlaybackState == Player.STATE_IDLE) {
+            return ArtworkVideoSyncDecision(
+                playWhenReady = masterPlaying,
+                playbackSpeed = safeSpeed,
+                seekToMs = null,
+                nextCheckDelayMs = SyncIntervalMillis,
+            )
+        }
+
+        val driftMs = videoPositionMs - masterPositionMs
+        val absDriftMs = abs(driftMs)
+        val cooldownReady = lastSeekAtMs == Long.MIN_VALUE || nowMs - lastSeekAtMs >= HardSeekCooldownMillis
+
+        if (!masterPlaying) {
+            correctingSpeed = false
+            if (absDriftMs > PausedSeekToleranceMillis && !seekInFlight && cooldownReady) {
+                seekInFlight = true
+                lastSeekAtMs = nowMs
+                val targetMs = clampToDuration(masterPositionMs, videoDurationMs)
+                return ArtworkVideoSyncDecision(
+                    playWhenReady = false,
+                    playbackSpeed = safeSpeed,
+                    seekToMs = targetMs,
+                    nextCheckDelayMs = SyncIntervalMillis,
+                )
+            }
+            return ArtworkVideoSyncDecision(
+                playWhenReady = false,
+                playbackSpeed = safeSpeed,
+                seekToMs = null,
+                nextCheckDelayMs = Long.MAX_VALUE,
+            )
+        }
+
+        if (absDriftMs > SoftSyncMaxDriftMillis && !seekInFlight && cooldownReady) {
+            seekInFlight = true
+            lastSeekAtMs = nowMs
+            correctingSpeed = false
+            val targetMs = clampToDuration(masterPositionMs + InitialSeekLeadMillis, videoDurationMs)
+            return ArtworkVideoSyncDecision(
+                playWhenReady = true,
+                playbackSpeed = safeSpeed,
+                seekToMs = targetMs,
+                nextCheckDelayMs = SyncIntervalMillis,
+            )
+        }
+
+        if (absDriftMs <= SyncSettledMillis) {
+            correctingSpeed = false
+        } else if (absDriftMs >= SyncDeadbandMillis) {
+            correctingSpeed = true
+        }
+
+        if (!correctingSpeed) {
+            return ArtworkVideoSyncDecision(
+                playWhenReady = true,
+                playbackSpeed = safeSpeed,
+                seekToMs = null,
+                nextCheckDelayMs = SyncIntervalMillis,
+            )
+        }
+
+        val adjustedSpeed =
+            if (driftMs < 0L) {
+                val boost = (absDriftMs / 1_000f * SpeedCorrectionSlope).coerceIn(MinSpeedCorrection, MaxSpeedBoost)
+                safeSpeed * (1f + boost)
+            } else {
+                val slowdown = (absDriftMs / 1_000f * SpeedCorrectionSlope).coerceIn(MinSpeedCorrection, MaxSpeedSlowdown)
+                (safeSpeed * (1f - slowdown)).coerceAtLeast(0.25f)
+            }
+        return ArtworkVideoSyncDecision(
+            playWhenReady = true,
+            playbackSpeed = adjustedSpeed,
+            seekToMs = null,
+            nextCheckDelayMs = SoftSyncIntervalMillis,
+        )
+    }
+
+    private fun clampToDuration(
+        positionMs: Long,
+        durationMs: Long,
+    ): Long {
+        val clampedMin = positionMs.coerceAtLeast(0L)
+        return if (durationMs != C.TIME_UNSET && durationMs > 0L) {
+            clampedMin.coerceAtMost((durationMs - SyncDeadbandMillis).coerceAtLeast(0L))
+        } else {
+            clampedMin
+        }
+    }
 }
 
 /**
@@ -304,7 +847,7 @@ internal fun ArtworkVideoSurface(
     current: CurrentArtworkVideo?,
     pictureAspect: Float? = null,
     modifier: Modifier = Modifier,
-    source: (ArtworkVideoStream) -> MediaSource = ::mediaSource,
+    source: ((ArtworkVideoStream) -> MediaSource)? = null,
     prepareWhen: () -> Boolean = active,
     displayed: Boolean = true,
     onLoading: () -> Unit = {},
@@ -328,48 +871,97 @@ internal fun ArtworkVideoSurface(
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
-    LaunchedEffect(playback, master) { playback.follow(master, { currentActive() }, { currentPrepare() }) }
-    LaunchedEffect(playback, playback.player, playback.hasFrame, playback.failed) {
+    val renderMode = rememberVibraRenderMode()
+    val animationsDisabled = rememberReducedMotion()
+    val upgradesAllowed by rememberUpdatedState(renderMode != VibraRenderMode.LITE && !animationsDisabled)
+
+    LaunchedEffect(playback, master) {
+        playback.follow(
+            master = master,
+            active = { currentActive() },
+            prepareWhen = { currentPrepare() },
+            allowUpgrades = { upgradesAllowed },
+        )
+    }
+    LaunchedEffect(playback, playback.activeSlot, playback.isSmoothlyVisible, playback.failed) {
         when {
             playback.failed -> latestOnFailed()
-            playback.hasFrame -> latestOnFirstFrame()
-            playback.player != null -> latestOnLoading()
+            playback.isSmoothlyVisible -> latestOnFirstFrame()
+            playback.activeSlot != null -> latestOnLoading()
             else -> latestOnParked()
         }
     }
-    val shown = displayed && playback.hasFrame && !playback.failed
+    val shown = displayed && playback.isSmoothlyVisible && !playback.failed
     if (current != null) {
         DisposableEffect(current, playback, shown) {
             if (shown) current.playback = playback
             onDispose { if (current.playback === playback) current.playback = null }
         }
     }
-    // The cover dissolves into the video once its first frame is on the surface.
-    val animationsDisabled = rememberReducedMotion()
+    // Dissolve smoothly between cover and video only when smoothness is verified.
     LaunchedEffect(playback, shown) {
         val target = if (shown) 1f else 0f
         if (animationsDisabled || (shown && currentVisibility() <= 0.001f)) {
-            // Un frame pronto prima di metà apertura attende dietro la stessa curva del foglio.
             playback.reveal.snapTo(target)
         } else {
             playback.reveal.animateTo(target, VibraMotion.dissolveSpec(reducedMotion = false))
         }
     }
-    val video = playback.player ?: return
-    val bandZoom = videoBandZoom(stream.aspectRatio, pictureAspect)
-    key(video) {
-        AndroidView(
-            factory = { viewContext -> TextureView(viewContext).also(video::setVideoTextureView) },
-            onRelease = video::clearVideoTextureView,
-            modifier =
-                modifier
-                    .centreCrop(stream.aspectRatio)
-                    .graphicsLayer {
-                        alpha = playback.reveal.value * visibility()
-                        scaleX = bandZoom
-                        scaleY = bandZoom
-                    },
-        )
+
+    val activeSlot = playback.activeSlot ?: return
+    val standbySlot = playback.standbySlot
+    val slots =
+        if (standbySlot != null) {
+            listOf(standbySlot, activeSlot)
+        } else {
+            listOf(activeSlot)
+        }
+    val bandZoom = videoBandZoom(activeSlot.variant.aspectRatio, pictureAspect)
+
+    Box(
+        modifier =
+            modifier
+                .centreCrop(activeSlot.variant.aspectRatio)
+                .graphicsLayer {
+                    scaleX = bandZoom
+                    scaleY = bandZoom
+                },
+    ) {
+        slots.forEach { slot ->
+            key(slot.id) {
+                val isPrimary = slot === activeSlot
+                AndroidView(
+                    factory = { viewContext -> TextureView(viewContext).also(slot.player::setVideoTextureView) },
+                    onRelease = slot.player::clearVideoTextureView,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isPrimary) 1f else 0f)
+                            .graphicsLayer {
+                                val sheetVis = currentVisibility()
+                                val baseReveal = playback.reveal.value * sheetVis
+                                alpha =
+                                    if (isPrimary) {
+                                        val swapFade = if (standbySlot != null) 1f - playback.swapProgress.value else 1f
+                                        val visibleAlpha = baseReveal * swapFade
+                                        if (visibleAlpha > 0.001f) {
+                                            visibleAlpha
+                                        } else if (playback.isWarmingUp && sheetVis > 0.001f) {
+                                            // Keep HWUI draining SurfaceTexture frames (<1/255, invisible)
+                                            // so MediaCodec BufferQueue never stalls during warm-up.
+                                            WarmupAlpha
+                                        } else {
+                                            0f
+                                        }
+                                    } else {
+                                        // Standby lives underneath the opaque active TextureView so
+                                        // its SurfaceTexture drains freely and reveals seamlessly on swap.
+                                        if (baseReveal > 0.001f) baseReveal else 0f
+                                    }
+                            },
+                )
+            }
+        }
     }
 }
 
@@ -389,12 +981,55 @@ private fun Modifier.centreCrop(aspectRatio: Float): Modifier =
     }
 
 @OptIn(UnstableApi::class)
-private fun mediaSource(stream: ArtworkVideoStream): ProgressiveMediaSource {
-    val http = OkHttpDataSource.Factory(VideoHttp.client).setDefaultRequestProperties(stream.requestHeaders)
-    // googlevideo throttles long open-ended reads: the same chunked requests as the audio.
+private fun mediaSource(
+    url: String,
+    requestHeaders: Map<String, String>,
+    transferListener: TransferListener? = null,
+): ProgressiveMediaSource {
+    val knownContentLength = parseContentLengthFromUrl(url)
+    val http =
+        OkHttpDataSource
+            .Factory(VideoHttp.client)
+            .setDefaultRequestProperties(requestHeaders)
+            .apply { if (transferListener != null) setTransferListener(transferListener) }
+    // googlevideo throttles long open-ended reads: attach known clen so ChunkedDataSource chunks every 2 MB.
     val chunked = DataSource.Factory { ChunkedDataSource(http.createDataSource(), MusicService.CHUNK_LENGTH) }
-    return ProgressiveMediaSource.Factory(chunked).createMediaSource(MediaItem.fromUri(stream.url))
+    val resolved =
+        ResolvingDataSource.Factory(chunked) { dataSpec ->
+            resolveArtworkVideoDataSpec(dataSpec, knownContentLength)
+        }
+    return ProgressiveMediaSource.Factory(resolved).createMediaSource(MediaItem.fromUri(url))
 }
+
+internal fun parseContentLengthFromUrl(url: String): Long? =
+    ClenQueryRegex.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L }
+
+internal fun resolveArtworkVideoLength(
+    position: Long,
+    requestedLength: Long,
+    knownContentLength: Long?,
+): Long {
+    if (knownContentLength == null || knownContentLength <= 0L || position < 0L || position >= knownContentLength) {
+        return requestedLength
+    }
+    val remaining = knownContentLength - position
+    return if (requestedLength == C.LENGTH_UNSET.toLong()) {
+        remaining
+    } else {
+        minOf(requestedLength, remaining)
+    }
+}
+
+@OptIn(UnstableApi::class)
+internal fun resolveArtworkVideoDataSpec(
+    dataSpec: DataSpec,
+    knownContentLength: Long?,
+): DataSpec {
+    val length = resolveArtworkVideoLength(dataSpec.position, dataSpec.length, knownContentLength)
+    return if (length == dataSpec.length) dataSpec else dataSpec.subrange(0L, length)
+}
+
+private val ClenQueryRegex = Regex("""(?:[?&])clen=(\d+)""")
 
 private object VideoHttp {
     val client: OkHttpClient by lazy {
@@ -411,21 +1046,63 @@ private object VideoHttp {
 private const val RequestDelayMillis = 1_500L
 
 /** Time the closed/backgrounded video player stays warm before releasing its MediaCodec decoder. */
-private const val ParkDelayMillis = 2_000L
+private const val ParkDelayMillis = 10_000L
 
-/** How often the video is checked against the audio (events also trigger a check). */
+/** How often the video is checked against the audio at steady state (events also trigger a check). */
 private const val SyncIntervalMillis = 500L
 
-/** Drift between video and audio tolerated before a seek; below it lips still read in sync. */
-private const val DriftToleranceMillis = 250L
+/** Health watchdog cadence while smoothly visible so stalls hide back to cover promptly. */
+private const val HealthWatchIntervalMillis = 250L
 
-/** How far ahead of a playing audio a seek first lands, and at most (see align). */
-private const val InitialSeekLeadMillis = 600L
-private const val MaxSeekLeadMillis = 3_000L
+/** Responsive check cadence while warming up behind the cover or pre-warming an upgrade tier. */
+private const val WarmupCheckIntervalMillis = 120L
 
-private const val MinBufferMillis = 4_000
-private const val MaxBufferMillis = 15_000
-private const val StartBufferMillis = 500
+/** Faster cadence while gently modulating playback speed so convergence settles cleanly. */
+private const val SoftSyncIntervalMillis = 250L
 
-/** The cover dissolving into the video (and the cover's backdrop into the live one). */
-private const val RevealMillis = 900
+/** Drift below which video and audio are considered in lip-sync (no speed modulation). */
+private const val SyncDeadbandMillis = 120L
+
+/** Hysteresis exit threshold once speed modulation is active. */
+private const val SyncSettledMillis = 60L
+
+/** Maximum drift absorbed smoothly via playback speed before resorting to a keyframe seek. */
+private const val SoftSyncMaxDriftMillis = 3_500L
+
+/** Tolerance before seeking a paused video to match a paused master position. */
+private const val PausedSeekToleranceMillis = 500L
+
+/** Minimum interval between automatic hard seeks (bypassed on explicit master discontinuities). */
+private const val HardSeekCooldownMillis = 3_000L
+
+/** Safety timeout to clear an in-flight seek flag if the decoder stalls unexpectedly. */
+private const val SeekInFlightTimeoutMillis = 2_500L
+
+/** Modest lead applied to a playing seek target to offset keyframe fetch latency. */
+private const val InitialSeekLeadMillis = 500L
+
+/** Rate-matching PLL bounds: imperceptible speed modulation that preserves smooth 24/30/60 fps. */
+private const val SpeedCorrectionSlope = 0.12f
+private const val MinSpeedCorrection = 0.04f
+private const val MaxSpeedBoost = 0.20f
+private const val MaxSpeedSlowdown = 0.18f
+private const val SpeedEpsilon = 0.005f
+
+/** Crossfade duration when promoting a verified higher-resolution standby surface. */
+private const val SwapDissolveMillis = 220
+
+/**
+ * Non-zero alpha (< 0.5/255, rounds to 0 in 8-bit framebuffer) used strictly during hidden
+ * warm-up so Android HWUI does not cull TextureView.updateTexImage() and stall MediaCodec.
+ */
+private const val WarmupAlpha = 0.0015f
+
+private const val FastMinBufferMillis = 6_000
+private const val FastMaxBufferMillis = 12_000
+private const val FastStartBufferMillis = 1_200
+private const val FastRebufferMillis = 1_800
+
+private const val HighTierMinBufferMillis = 8_000
+private const val HighTierMaxBufferMillis = 15_000
+private const val HighTierStartBufferMillis = 1_800
+private const val HighTierRebufferMillis = 2_500

@@ -86,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import app.vibra.ui.theme.LocalVibraColors
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.LocalVibraShapes
 import app.vibra.ui.theme.SmoothCornerShape
@@ -93,6 +94,8 @@ import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
 import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.extractCornerRadiiPx
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
@@ -189,6 +192,9 @@ object VibraBlurTokens {
      * luma shift < 0.35 RGB levels).
      */
     const val SurfaceGrainAlpha: Float = 0.018f
+
+    /** Slightly richer tactile micro-grain for frosted content-page glass cards and grouped surfaces. */
+    const val ContentGrainAlpha: Float = 0.024f
 
     /**
      * Optical blur summation for overlapping glass surfaces in ONE hardware blur pass.
@@ -307,6 +313,7 @@ fun rememberQuantizedEdgeBlur(visibilityFraction: () -> Float): Dp {
 /** Elevation levels for translucent glass surfaces (DESIGN.md §7). */
 enum class VibraElevation {
     None,
+    Soft,   // Ultra-soft ambient shadow (14% opacity) for hero glass buttons
     Level1, // Content cards
     Level2, // Floating dock
     Level3, // Modal dialogs & sheets
@@ -503,6 +510,7 @@ fun VibraVirtualizedGlassGroupBackdrop(
                         .vibraGlassSurface(
                             shape = shape,
                             blurRadius = VibraBlurTokens.SurfaceBlur,
+                            role = VibraGlassRole.Content,
                         ),
             )
         }
@@ -631,9 +639,29 @@ fun rememberVibraBlurTier(): VibraBlurTier = rememberVibraRenderMode().toLegacyB
 @Composable
 fun rememberRealBlurEnabled(): Boolean = rememberVibraRenderMode() == VibraRenderMode.FULL
 
+/** Visual role selecting between app chrome glass (TopBar/Dock/Dialog) and vibrant frosted content glass. */
+enum class VibraGlassRole { Chrome, Content }
+
+private fun resolveContentSurfaceStroke(
+    requestedStroke: Color,
+    vibraColors: app.vibra.ui.theme.VibraColors,
+    screenTint: Color,
+): Color =
+    when {
+        requestedStroke == Color.Unspecified ->
+            resolveContentGlassStroke(vibraColors.surfaceStroke, screenTint)
+        requestedStroke == VibraNoir.SurfaceStroke || requestedStroke == vibraColors.surfaceStroke ->
+            resolveContentGlassStroke(
+                if (vibraColors.surfaceStroke.alpha == 0f) Color.Transparent else requestedStroke,
+                screenTint,
+            )
+        else -> requestedStroke
+    }
+
 /**
  * Unified real-time Haze 2.0.1 glass surface for foreground chrome elements
- * (Dock pills, TopBar pills, Player controls, Search chips, Modal dialogs, Floating action pills).
+ * (Dock pills, TopBar pills, Player controls, Search chips, Modal dialogs, Floating action pills)
+ * and content-page glass surfaces ([VibraGlassRole.Content]).
  * Automatically sums its [blurRadius] with [LocalVibraBlurStack] so overlapping glass surfaces
  * accumulate blur depth in ONE hardware pass (`HazePerformanceMode.Performance`, 0.5x linear).
  * Never apply this to scrolling list/grid items (`LazyColumn`/`LazyGrid`/`HorizontalPager`).
@@ -647,12 +675,37 @@ fun Modifier.vibraGlassSurface(
     enabled: Boolean = true,
     backgroundColor: Color? = null,
     performanceMode: HazePerformanceMode = HazePerformanceMode.Performance,
+    role: VibraGlassRole = VibraGlassRole.Chrome,
 ): Modifier =
     composed {
         val vibraColors = VibraTheme.colors
-        val resolvedTint = if (tint == Color.Unspecified) vibraColors.surface else tint
-        val resolvedFallback = if (fallbackTint == Color.Unspecified) vibraColors.surfaceFallback else fallbackTint
-        val resolvedStroke = if (strokeColor == Color.Unspecified) vibraColors.surfaceStroke else strokeColor
+        val rawStroke =
+            when {
+                strokeColor == Color.Unspecified -> vibraColors.surfaceStroke
+                vibraColors.surfaceStroke.alpha == 0f && strokeColor == VibraNoir.SurfaceStroke -> Color.Transparent
+                else -> strokeColor
+            }
+        val resolvedTint: Color
+        val resolvedFallback: Color
+        val resolvedStroke: Color
+        val vibrancy: VibraBlurVibrancy
+        val grainToken: Float
+        if (role == VibraGlassRole.Content) {
+            val screenTint = LocalVibraContentSurfaceTint.current
+            val baseTint = if (tint == Color.Unspecified) vibraColors.contentGlassTint else tint
+            val baseFallback = if (fallbackTint == Color.Unspecified) vibraColors.contentGlassFallback else fallbackTint
+            resolvedTint = resolveContentGlassColor(baseTint, screenTint)
+            resolvedFallback = resolveContentGlassColor(baseFallback, screenTint)
+            resolvedStroke = resolveContentSurfaceStroke(strokeColor, vibraColors, screenTint)
+            vibrancy = VibraBlurVibrancy.Content
+            grainToken = VibraBlurTokens.ContentGrainAlpha
+        } else {
+            resolvedTint = if (tint == Color.Unspecified) vibraColors.surface else tint
+            resolvedFallback = if (fallbackTint == Color.Unspecified) vibraColors.surfaceFallback else fallbackTint
+            resolvedStroke = rawStroke
+            vibrancy = VibraBlurVibrancy.Standard
+            grainToken = VibraBlurTokens.SurfaceGrainAlpha
+        }
         val sharedBlur = LocalVibraSharedBlur.current
         val hazeState = LocalVibraHazeState.current
         val stack = LocalVibraBlurStack.current
@@ -665,7 +718,7 @@ fun Modifier.vibraGlassSurface(
                 (sharedBlur != null || hazeState != null)
         val grainAlpha =
             if (renderMode == VibraRenderMode.FULL && chromeBlurEnabled) {
-                VibraBlurTokens.SurfaceGrainAlpha
+                grainToken
             } else {
                 0f
             }
@@ -684,6 +737,7 @@ fun Modifier.vibraGlassSurface(
                         backgroundColor = effectiveBg,
                         fallbackTint = effectiveFallback,
                         grainAlpha = grainAlpha,
+                        vibrancy = vibrancy,
                     )
 
                 realBlur && hazeState != null -> {
@@ -715,18 +769,69 @@ fun Modifier.vibraGlassSurface(
     }
 
 /**
- * Zero-blur translucent Noir glass card for short/fixed cards (Home Bento, Settings groups,
- * QuickStatistics, Recent searches). Sits over cached pre-blurred headers or #171717 at 0 GPU blur cost.
+ * Frosted glass card for content blocks (Home Bento, Settings groups, QuickStatistics, Profile/Mood cards).
+ * When [enableSharedBlur] is `true` and an ancestor [LocalVibraSharedBlur] is active on API 31+ in
+ * [VibraRenderMode.FULL], samples the shared single-pass backdrop blur with [VibraBlurVibrancy.Content]
+ * (0 extra blur passes, never falls back to per-card `hazeBlur`). Otherwise renders a harmonized
+ * frosted fallback surface at 0 GPU blur cost.
  */
 fun Modifier.vibraGlassCard(
     shape: Shape? = null,
     fill: Color = Color.Unspecified,
     stroke: Color = Color.Unspecified,
     strokeWidth: Dp = 1.dp,
-): Modifier =
-    this
-        .then(VibraGlassCardClipElement(shape))
-        .then(VibraGlassCardDrawElement(shape, fill, stroke, strokeWidth))
+    enableSharedBlur: Boolean = (fill == Color.Unspecified),
+): Modifier {
+    if (!enableSharedBlur) {
+        return this
+            .then(VibraGlassCardClipElement(shape))
+            .then(VibraGlassCardDrawElement(shape, fill, stroke, strokeWidth))
+    }
+    return composed {
+        val sharedBlur = LocalVibraSharedBlur.current
+        val renderMode = rememberVibraRenderMode()
+        val chromeBlurEnabled = LocalChromeBlurEnabled.current
+        if (sharedBlur != null &&
+            renderMode == VibraRenderMode.FULL &&
+            chromeBlurEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        ) {
+            val vibraColors = VibraTheme.colors
+            val screenTint = LocalVibraContentSurfaceTint.current
+            val resolvedShape = shape ?: LocalVibraShapes.current.large
+            val baseTint = if (fill == Color.Unspecified) vibraColors.contentGlassTint else fill
+            val baseFallback = if (fill == Color.Unspecified) vibraColors.contentGlassFallback else fill
+            val resolvedTint = resolveContentGlassColor(baseTint, screenTint)
+            val resolvedFallback = resolveContentGlassColor(baseFallback, screenTint)
+            val resolvedStroke = resolveContentSurfaceStroke(stroke, vibraColors, screenTint)
+            val stack = LocalVibraBlurStack.current
+            val effectiveBlur = VibraBlurTokens.stackedBlur(stack.accumulatedBlur, VibraBlurTokens.SurfaceBlur)
+            val effectiveTint = compositeOverlayTint(stack.backdropTint, resolvedTint)
+            val effectiveFallback = compositeOverlayTint(stack.backdropTint, resolvedFallback)
+            val sampled =
+                this
+                    .clip(resolvedShape)
+                    .vibraSharedBlurSample(
+                        layer = sharedBlur,
+                        blurRadius = effectiveBlur,
+                        tint = effectiveTint,
+                        backgroundColor = stack.backgroundColor,
+                        fallbackTint = effectiveFallback,
+                        grainAlpha = VibraBlurTokens.ContentGrainAlpha,
+                        vibrancy = VibraBlurVibrancy.Content,
+                    )
+            if (strokeWidth > 0.dp && resolvedStroke.alpha > 0f) {
+                sampled.border(strokeWidth, resolvedStroke, resolvedShape)
+            } else {
+                sampled
+            }
+        } else {
+            this
+                .then(VibraGlassCardClipElement(shape))
+                .then(VibraGlassCardDrawElement(shape, fill, stroke, strokeWidth))
+        }
+    }
+}
 
 /**
  * Convenience container for small fixed glass groups (Settings groups, Home small blocks).
@@ -735,8 +840,8 @@ fun Modifier.vibraGlassCard(
 fun VibraGlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = VibraShapes.Large,
-    fill: Color = VibraTheme.colors.surface,
-    stroke: Color = VibraTheme.colors.surfaceStroke,
+    fill: Color = Color.Unspecified,
+    stroke: Color = Color.Unspecified,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -912,8 +1017,14 @@ private class VibraGlassCardDrawNode(
 
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
+        val screenTint = currentValueOf(LocalVibraContentSurfaceTint)
+        val resolvedFill =
+            if (fill == Color.Unspecified) {
+                resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
+            } else {
+                fill
+            }
+        val resolvedStroke = resolveContentSurfaceStroke(stroke, vibraColors, screenTint)
         val resolvedShape = shape ?: currentValueOf(LocalVibraShapes).large
         val outline = resolveOutline(resolvedShape, size, layoutDirection, this)
         val strokePx = strokeWidth.toPx()
@@ -1168,8 +1279,6 @@ private class GroupedGlassDrawNode(
 
     override fun ContentDrawScope.draw() {
         val vibraColors = currentValueOf(LocalVibraColors)
-        val resolvedFill = if (fill == Color.Unspecified) vibraColors.surface else fill
-        val resolvedStroke = if (stroke == Color.Unspecified) vibraColors.surfaceStroke else stroke
         val hairlineColor = vibraColors.hairlineDivider
         val backingActive = currentValueOf(LocalVirtualizedGlassBackingActive)
         val r = radius ?: currentValueOf(LocalVibraRadii).glassCard
@@ -1192,6 +1301,15 @@ private class GroupedGlassDrawNode(
             }
             return
         }
+
+        val screenTint = currentValueOf(LocalVibraContentSurfaceTint)
+        val resolvedFill =
+            if (fill == Color.Unspecified) {
+                resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
+            } else {
+                fill
+            }
+        val resolvedStroke = resolveContentSurfaceStroke(stroke, vibraColors, screenTint)
 
         if (resolvedFill.alpha > 0f) {
             drawRect(color = resolvedFill)
@@ -1393,6 +1511,7 @@ private fun getOrBakeOuterShadowBitmap(
 fun shadowBleedFor(elevation: VibraElevation): Dp =
     when (elevation) {
         VibraElevation.None, VibraElevation.Level1 -> 0.dp
+        VibraElevation.Soft -> 56.dp // 26 dp blur * 2.1 + 4 dp offsetY ≈ 58 dp -> 56 dp safe bleed
         VibraElevation.Level2 -> 56.dp // 24 dp blur * 2.1 + 8 dp offsetY ≈ 58 dp -> 56 dp safe bleed
         VibraElevation.Level3 -> 48.dp // 20 dp blur * 2.1 + 4 dp offsetY = 46 dp
         VibraElevation.Level4 -> 68.dp // 30 dp blur * 2.1 + 12 dp offsetY ≈ 75 dp -> 68 dp safe bleed
@@ -1512,6 +1631,12 @@ fun Modifier.vibraOuterShadow(
         val spec =
             remember(elevation) {
                 when (elevation) {
+                    VibraElevation.Soft ->
+                        ShadowSpec(
+                            offsetY = 4.dp,
+                            blur = 26.dp,
+                            alpha = 0.14f,
+                        )
                     VibraElevation.Level2 ->
                         ShadowSpec(
                             offsetY = 8.dp,

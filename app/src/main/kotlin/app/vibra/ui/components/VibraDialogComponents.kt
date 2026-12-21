@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 
 /**
  * Shared visual tokens for Vibra's bottom-anchored Noir glass dialogs & action sheets.
@@ -433,37 +434,27 @@ private fun VibraDialogDragHandle(controller: VibraModalSheetController?) {
 }
 
 /**
- * Inner grouped surface inside [VibraDialogSheet].
- * Automatically stacks blur (`34 + 20 -> 44 dp`) and dark opacity (`SrcOver`) over the dialog
- * shell in ONE GPU pass, bordered by the signature `1 dp` `VibraNoir.SurfaceStroke`.
+ * Inner grouped surface inside [VibraDialogSheet] (Layer 2).
+ * Uses the flat additive [VibraColors.nestedSurface] fill with zero redundant GPU blur and zero
+ * decorative stroke, preserving crisp tonal separation over Layer 1 glass.
  *
- * Set [useRealBlur] = `false` ONLY when placed inside a virtualized `LazyColumn` item to obey
- * `DESIGN.md §7` (never apply live blur per-row).
+ * Pass a non-transparent [strokeColor] only for semantic accents (e.g. error containers).
  */
 @Composable
 fun VibraDialogSection(
     modifier: Modifier = Modifier,
     shape: Shape = VibraDialogTokens.SectionShape,
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    strokeColor: Color = VibraNoir.SurfaceStroke,
-    useRealBlur: Boolean = true,
+    strokeColor: Color = Color.Transparent,
+    @Suppress("UNUSED_PARAMETER") useRealBlur: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = VibraTheme.colors
     val surfaceMod =
-        if (useRealBlur) {
-            Modifier.vibraGlassSurface(
-                shape = shape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = VibraNoir.Surface,
-                strokeColor = strokeColor,
-            )
-        } else {
-            Modifier.vibraGlassCard(
-                shape = shape,
-                fill = VibraNoir.Surface,
-                stroke = strokeColor,
-            )
-        }
+        Modifier
+            .clip(shape)
+            .background(colors.nestedSurface, shape)
+            .then(if (strokeColor.alpha > 0f) Modifier.border(1.dp, strokeColor, shape) else Modifier)
     Column(
         modifier =
             modifier
@@ -471,7 +462,7 @@ fun VibraDialogSection(
                 .then(surfaceMod)
                 .padding(contentPadding),
     ) {
-        CompositionLocalProvider(LocalContentColor provides VibraNoir.Accent) {
+        CompositionLocalProvider(LocalContentColor provides colors.accent) {
             content()
         }
     }
@@ -507,8 +498,7 @@ fun VibraDialogHeader(
                     Modifier
                         .size(46.dp)
                         .clip(badgeShape)
-                        .background(iconContainerColor)
-                        .border(1.dp, VibraNoir.SurfaceStroke, badgeShape),
+                        .background(iconContainerColor),
                 contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalContentColor provides iconTint) {
@@ -581,7 +571,6 @@ fun VibraDialogMediaHeader(
             modifier =
                 Modifier
                     .size(artworkSize)
-                    .border(1.dp, VibraNoir.SurfaceStroke, artworkShape)
                     .then(
                         if (onArtworkClick != null) {
                             Modifier.clickable(role = Role.Button, onClick = onArtworkClick)
@@ -652,31 +641,19 @@ fun VibraDialogQuickActionTile(
         label = "dialogQuickTileContent",
     )
 
+    val colors = VibraTheme.colors
     val shape = VibraDialogTokens.QuickTileShape
-    val surfaceMod =
+    val containerColor =
         when {
-            selected ->
-                Modifier
-                    .clip(shape)
-                    .background(VibraNoir.Accent, shape)
-
-            destructive ->
-                Modifier
-                    .vibraGlassSurface(
-                        shape = shape,
-                        blurRadius = VibraBlurTokens.SurfaceBlur,
-                        tint = if (pressed) VibraNoir.DangerContainer.copy(alpha = 0.34f) else VibraNoir.DangerContainer,
-                        strokeColor = VibraNoir.Danger.copy(alpha = 0.28f),
-                    )
-
-            else ->
-                Modifier.vibraGlassSurface(
-                    shape = shape,
-                    blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) VibraNoir.TappedSurface else VibraNoir.Surface,
-                    strokeColor = VibraNoir.SurfaceStroke,
-                )
+            selected -> colors.accent
+            destructive -> if (pressed) colors.dangerContainer.copy(alpha = 0.34f) else colors.dangerContainer
+            pressed -> colors.nestedTapped
+            else -> colors.nestedSurface
         }
+    val surfaceMod =
+        Modifier
+            .clip(shape)
+            .background(containerColor, shape)
 
     Column(
         modifier =
@@ -766,11 +743,12 @@ fun VibraDialogOptionRow(
             destructive -> VibraNoir.Danger
             else -> VibraNoir.Muted
         }
+    val colors = VibraTheme.colors
     val pressBg =
         when {
             !pressed -> Color.Transparent
-            destructive -> VibraNoir.DangerContainer
-            else -> Color.White.copy(alpha = 0.06f)
+            destructive -> colors.dangerContainer
+            else -> colors.nestedTapped
         }
 
     Row(
@@ -864,15 +842,14 @@ fun VibraDialogPillBadge(
     onClick: (() -> Unit)? = null,
 ) {
     val haptics = rememberVibraHaptics()
-    val bg = if (emphasized) VibraNoir.Accent else Color.White.copy(alpha = 0.09f)
-    val textColor = if (emphasized) VibraNoir.OnAccent else VibraNoir.Accent
-    val stroke = if (emphasized) Color.Transparent else VibraNoir.SurfaceStroke
+    val colors = VibraTheme.colors
+    val bg = if (emphasized) colors.accent else colors.controlSurface
+    val textColor = if (emphasized) colors.onAccent else colors.accent
     Box(
         modifier =
             modifier
                 .clip(CircleShape)
                 .background(bg, CircleShape)
-                .border(1.dp, stroke, CircleShape)
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(role = Role.Button) {
@@ -900,7 +877,7 @@ fun VibraDialogPillBadge(
  * Unified pill button for dialog footers & actions:
  * - `primary = true, destructive = false`: crisp white Noir CTA (`#FFFFFF` / `#14141A`)
  * - `destructive = true`: calibrated danger pill (`VibraNoir.Danger` or `VibraNoir.DangerSoft`)
- * - `primary = false`: stacked glass pill (`vibraGlassSurface(CircleShape)` + `1 dp` stroke)
+ * - `primary = false`: flat Layer 3 additive pill (`controlSurface`, `nestedTapped` on press)
  */
 @Composable
 fun VibraDialogPillButton(
@@ -915,6 +892,7 @@ fun VibraDialogPillButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -927,53 +905,33 @@ fun VibraDialogPillButton(
         contentColorOverride
             ?: when {
                 primary && destructive -> Color(0xFF1A0909)
-                primary -> VibraNoir.OnAccent
-                destructive -> VibraNoir.Danger
-                else -> VibraNoir.Accent
+                primary -> colors.onAccent
+                destructive -> colors.danger
+                else -> colors.accent
             }
 
-    val surfaceMod =
+    val containerColor =
         when {
             containerColorOverride != null ->
-                Modifier
-                    .clip(CircleShape)
-                    .background(
-                        containerColorOverride.copy(alpha = if (enabled) containerColorOverride.alpha else 0.35f),
-                        CircleShape,
-                    )
+                containerColorOverride.copy(alpha = if (enabled) containerColorOverride.alpha else 0.35f)
 
             primary && destructive ->
-                Modifier
-                    .clip(CircleShape)
-                    .background(
-                        VibraNoir.Danger.copy(alpha = if (enabled) 1f else 0.35f),
-                        CircleShape,
-                    )
+                colors.danger.copy(alpha = if (enabled) 1f else 0.35f)
 
             primary ->
-                Modifier
-                    .clip(CircleShape)
-                    .background(
-                        VibraNoir.Accent.copy(alpha = if (enabled) 1f else 0.35f),
-                        CircleShape,
-                    )
+                colors.accent.copy(alpha = if (enabled) 1f else 0.35f)
 
             destructive ->
-                Modifier.vibraGlassSurface(
-                    shape = CircleShape,
-                    blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) VibraNoir.DangerContainer.copy(alpha = 0.35f) else VibraNoir.DangerContainer,
-                    strokeColor = VibraNoir.Danger.copy(alpha = 0.28f),
-                )
+                if (pressed) colors.dangerContainer.copy(alpha = 0.35f) else colors.dangerContainer
 
-            else ->
-                Modifier.vibraGlassSurface(
-                    shape = CircleShape,
-                    blurRadius = VibraBlurTokens.SurfaceBlur,
-                    tint = if (pressed) VibraNoir.TappedSurface else VibraNoir.Surface,
-                    strokeColor = VibraNoir.SurfaceStroke,
-                )
+            pressed -> colors.nestedTapped
+
+            else -> colors.controlSurface
         }
+    val surfaceMod =
+        Modifier
+            .clip(CircleShape)
+            .background(containerColor, CircleShape)
 
     Row(
         modifier =

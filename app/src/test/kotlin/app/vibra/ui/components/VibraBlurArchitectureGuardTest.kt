@@ -229,10 +229,8 @@ class VibraBlurArchitectureGuardTest {
                 "dock/VibraDock.kt",
                 "player/PlayerComponents.kt",
                 "lyrics/LyricsExportDialog.kt",
-                "components/VibraConfirmDialog.kt",
+                "components/VibraDialogComponents.kt",
                 "components/VibraModalHost.kt",
-                "components/VibraPopups.kt",
-                "components/VibraAlertDialog.kt",
             )
         val missingSurface = mutableListOf<String>()
         for (rel in requiredSurfaceFiles) {

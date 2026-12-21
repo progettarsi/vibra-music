@@ -70,6 +70,7 @@ fun VibraChip(
     blurRadius: Dp = VibraBlurTokens.SurfaceBlur,
     enabled: Boolean = true,
     useTickHaptic: Boolean = false,
+    role: VibraGlassRole = VibraGlassRole.Content,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -84,21 +85,42 @@ fun VibraChip(
         animationSpec = VibraMotion.screen(),
         label = "chipText",
     )
-    val glassTint = if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+    val vibraColors = VibraTheme.colors
+    val screenTint = app.vibra.ui.theme.LocalVibraContentSurfaceTint.current
+    val surfaceStroke =
+        if (role == VibraGlassRole.Content) {
+            app.vibra.ui.theme.resolveContentGlassStroke(vibraColors.surfaceStroke, screenTint)
+        } else {
+            vibraColors.surfaceStroke
+        }
     val strokeAlpha = (1f - selectedProgress).coerceIn(0f, 1f)
     val baseSurfaceMod =
         if (useRealBlur) {
+            val blurTint =
+                if (role == VibraGlassRole.Content) {
+                    if (pressed && enabled) vibraColors.contentGlassTapped else Color.Unspecified
+                } else {
+                    if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+                }
             Modifier.vibraGlassSurface(
                 shape = CircleShape,
                 blurRadius = blurRadius,
-                tint = glassTint,
+                tint = blurTint,
                 strokeColor = Color.Transparent,
                 enabled = useRealBlur && selectedProgress < 0.995f,
+                role = role,
             )
         } else {
+            val fallbackFill =
+                if (role == VibraGlassRole.Content) {
+                    val baseFill = if (pressed && enabled) vibraColors.contentGlassTapped else vibraColors.contentGlassFallback
+                    app.vibra.ui.theme.resolveContentGlassColor(baseFill, screenTint)
+                } else {
+                    if (pressed && enabled) VibraNoir.TappedSurface else VibraNoir.Surface
+                }
             Modifier
                 .clip(CircleShape)
-                .background(glassTint, CircleShape)
+                .background(fallbackFill, CircleShape)
         }
     val surfaceMod =
         baseSurfaceMod
@@ -109,10 +131,10 @@ fun VibraChip(
                 drawContent()
             }
             .then(
-                if (strokeAlpha > 0.001f) {
+                if (strokeAlpha > 0.001f && surfaceStroke.alpha > 0f) {
                     Modifier.border(
                         width = 1.dp,
-                        color = VibraNoir.SurfaceStroke.copy(alpha = VibraNoir.SurfaceStroke.alpha * strokeAlpha),
+                        color = surfaceStroke.copy(alpha = surfaceStroke.alpha * strokeAlpha),
                         shape = CircleShape,
                     )
                 } else {
@@ -193,7 +215,6 @@ fun VibraSwitch(
                 .size(width = 48.dp, height = 28.dp)
                 .clip(CircleShape)
                 .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
-                .border(1.dp, if (checked) Color.Transparent else VibraNoir.SurfaceStroke, CircleShape)
                 .then(clickMod),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -277,8 +298,9 @@ fun VibraTextField(
     val shape = LocalVibraRadii.current.glassCardShape
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val unfocusedStroke = VibraTheme.colors.surfaceStroke
     val stroke by animateColorAsState(
-        targetValue = if (focused) Color(0x4DFFFFFF) else VibraNoir.SurfaceStroke,
+        targetValue = if (focused) Color(0x4DFFFFFF) else unfocusedStroke,
         animationSpec = VibraMotion.screen(),
         label = "fieldStroke",
     )

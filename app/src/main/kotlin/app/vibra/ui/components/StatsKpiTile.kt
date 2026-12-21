@@ -58,11 +58,7 @@ fun StatsKpiTile(
     val colors = VibraTheme.colors
     val containerMod =
         if (showContainer) {
-            Modifier.vibraGlassCard(
-                shape = cardShape,
-                fill = colors.surface,
-                stroke = colors.surfaceStroke,
-            )
+            Modifier.vibraGlassCard(shape = cardShape)
         } else {
             Modifier
         }

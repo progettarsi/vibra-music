@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- Alpha 0x94 (148) strictly inside 1..254 so One UI Home enables live wallpaper blur from initial inflation -->
+    <solid android:color="#940E0E11" />
+    <corners android:radius="@dimen/vibra_widget_outer_radius" />
+</shape>

@@ -5,7 +5,6 @@
 package app.vibra.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalContentColor
@@ -23,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 
 enum class DialogActionStyle {
   Confirm,
@@ -43,7 +43,7 @@ fun VibraAlertDialog(
   title: (@Composable () -> Unit)? = null,
   text: (@Composable () -> Unit)? = null,
   shape: Shape = VibraDialogTokens.SectionShape,
-  containerColor: Color = VibraNoir.Surface,
+  containerColor: Color = VibraTheme.colors.nestedSurface,
   iconContentColor: Color = VibraNoir.Accent,
   titleContentColor: Color = VibraNoir.Accent,
   textContentColor: Color = Color.White.copy(alpha = 0.86f),
@@ -73,8 +73,7 @@ fun VibraAlertDialog(
                 Modifier
                   .size(42.dp)
                   .clip(CircleShape)
-                  .background(VibraNoir.BadgeFill, CircleShape)
-                  .border(1.dp, VibraNoir.SurfaceStroke, CircleShape),
+                  .background(VibraNoir.BadgeFill, CircleShape),
               contentAlignment = Alignment.Center,
             ) {
               CompositionLocalProvider(LocalContentColor provides iconContentColor) {
@@ -108,11 +107,8 @@ fun VibraAlertDialog(
               .weight(1f, fill = false)
               .fillMaxWidth()
               .vibraDialogParallax(tier = 1)
-              .vibraGlassSurface(
-                shape = shape,
-                blurRadius = VibraBlurTokens.SurfaceBlur,
-                tint = containerColor,
-              )
+              .clip(shape)
+              .background(containerColor, shape)
               .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
           CompositionLocalProvider(LocalContentColor provides textContentColor) {

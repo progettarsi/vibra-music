@@ -27,6 +27,7 @@ val DarkModeKey = stringPreferencesKey("darkMode")
 // Vibra is designed dark-first (the Figma file ships the dark scheme only).
 val DarkModeDefault = DarkMode.ON
 val PureBlackKey = booleanPreferencesKey("pureBlack")
+val SurfaceStrokeEnabledKey = booleanPreferencesKey("surfaceStrokeEnabled")
 
 /** Vibra main colour chosen in the profile's edit mode ("#RRGGBB", or "default"). */
 val CustomThemeColorKey = stringPreferencesKey("customThemeColor")

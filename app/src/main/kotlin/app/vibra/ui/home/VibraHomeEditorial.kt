@@ -76,6 +76,7 @@ import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.compositeOverlayTint
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -84,10 +85,13 @@ import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraEditorialCompact
 import app.vibra.ui.theme.VibraEditorialWide
 import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
 
@@ -371,13 +375,14 @@ fun HomeHorizontalFadeCard(
     val shape = remember(cornerRadius) { VibraShapes.adaptive(cornerRadius) }
     val clampedStrength = tintStrength.coerceIn(0f, 1f)
     val extractedTint = rememberEditorialCardTint(artworkUrl)
-    val baseGlassSurface = if (pressed) colors.tappedSurface else colors.surface
+    val screenTint = LocalVibraContentSurfaceTint.current
+    val baseGlassSurface = if (pressed) colors.contentGlassTapped else colors.contentGlassTint
     val isFullTint = extractedTint != null && clampedStrength >= 0.99f
     val targetGlassTint =
-        remember(extractedTint, baseGlassSurface, clampedStrength, isFullTint) {
+        remember(extractedTint, baseGlassSurface, clampedStrength, isFullTint, pressed) {
             when {
                 extractedTint == null || clampedStrength <= 0.001f -> baseGlassSurface
-                isFullTint -> extractedTint.copy(alpha = 0.64f)
+                isFullTint -> extractedTint.copy(alpha = if (pressed) 0.62f else 0.54f)
                 else ->
                     lerp(
                         baseGlassSurface.copy(alpha = 1f),
@@ -392,11 +397,12 @@ fun HomeHorizontalFadeCard(
         label = "horizontalFadeGlassTint",
     )
     val targetFadeBridge =
-        remember(extractedTint, colors.back, targetGlassTint, isFullTint) {
+        remember(extractedTint, colors.back, targetGlassTint, isFullTint, screenTint) {
             if (isFullTint && extractedTint != null) {
                 extractedTint
             } else {
-                compositeOverlayTint(colors.back, targetGlassTint).copy(alpha = 1f)
+                val harmonizedTint = resolveContentGlassColor(targetGlassTint, screenTint)
+                compositeOverlayTint(colors.back, harmonizedTint).copy(alpha = 1f)
             }
         }
     val animatedFadeBridge by animateColorAsState(
@@ -427,6 +433,7 @@ fun HomeHorizontalFadeCard(
                     tint = animatedGlassTint,
                     // Stroke is drawn on top of artwork + fade so the 1 dp VIBRA rim stays crisp.
                     strokeColor = Color.Transparent,
+                    role = VibraGlassRole.Content,
                 ).combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -561,13 +568,16 @@ fun HomeHorizontalFadeCard(
             }
         }
 
-        // Crisp 1 dp 10% white VIBRA hairline border over artwork + glass (matches VibraAlbumCover).
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .border(1.dp, colors.surfaceStroke, shape),
-        )
+        // Crisp 1 dp harmonized VIBRA hairline border over artwork + glass (matches VibraAlbumCover).
+        val borderColor = resolveContentGlassStroke(colors.surfaceStroke, screenTint)
+        if (borderColor.alpha > 0f) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .border(1.dp, borderColor, shape),
+            )
+        }
     }
 }
 
@@ -775,7 +785,7 @@ fun HomeVerticalBecauseSection(
                                 animationSpec = VibraMotion.press(),
                                 label = "becauseArtistScale_${artist.id}",
                             )
-                            val fill = if (pressed) colors.tappedSurface else colors.surface
+                            val fill = if (pressed) colors.contentGlassTapped else Color.Unspecified
                             Row(
                                 modifier =
                                     Modifier
@@ -788,6 +798,7 @@ fun HomeVerticalBecauseSection(
                                             shape = artistGlassShape,
                                             blurRadius = VibraBlurTokens.SurfaceBlur,
                                             tint = fill,
+                                            role = VibraGlassRole.Content,
                                         ).combinedClickable(
                                             interactionSource = interactionSource,
                                             indication = null,

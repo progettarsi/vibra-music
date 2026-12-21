@@ -5,6 +5,7 @@
 
 package app.vibra.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,12 +18,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 
 enum class ConfirmSeverity {
     /** Full red #FF6B6B for irreversible data loss (Delete playlist, Remove all downloads). */
@@ -38,7 +41,7 @@ enum class ConfirmSeverity {
 /**
  * Unified Noir glass confirmation popup anchored at the bottom (Group 1 Stitch + DESIGN.md §7/§9).
  * Hosted inside [LocalVibraModalHost] with focus scrim blur (`14 dp`), outer shell blur (`34 dp`),
- * stacked inner section blur (`44 dp`), and calibrated severity button.
+ * flat Layer 2 body surface (`nestedSurface`), and calibrated severity button.
  */
 @Composable
 fun VibraConfirmDialog(
@@ -136,15 +139,14 @@ private fun ConfirmDialogSheet(
             )
 
             if (body.isNotBlank()) {
+                val bodyShape = VibraDialogTokens.SectionShape
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .vibraDialogParallax(tier = 1)
-                            .vibraGlassSurface(
-                                shape = VibraDialogTokens.SectionShape,
-                                blurRadius = VibraBlurTokens.SurfaceBlur,
-                            )
+                            .clip(bodyShape)
+                            .background(VibraTheme.colors.nestedSurface, bodyShape)
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                 ) {
                     Text(

@@ -5,16 +5,48 @@
 
 package moe.rukamori.archivetune.playback.stream
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
+/** One resolution tier of a music video's video-only stream. */
+@Immutable
+data class ArtworkVideoVariant(
+    val url: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int = 0,
+    val fps: Int = 0,
+) {
+    /** Width / height of the picture (16:9 when the stream did not say). */
+    val aspectRatio: Float
+        get() = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f
+
+    /** Conservative bitrate estimate (bps) used when a format does not report bitrate explicitly. */
+    val estimatedBitrateBps: Long
+        get() =
+            if (bitrate > 0) {
+                bitrate.toLong()
+            } else {
+                when {
+                    height <= 260 -> 260_000L
+                    height <= 380 -> 550_000L
+                    height <= 520 -> 1_100_000L
+                    else -> 2_200_000L
+                }
+            }
+}
+
 /**
  * A music video's light, video-only stream, resolved together with its audio. The player
- * shows it in place of the cover, muted and following the audio.
+ * shows it in place of the cover, muted and following the audio. [variants] lists ascending
+ * resolution tiers so playback can fast-start at low resolution and upgrade safely when smooth.
  */
+@Immutable
 data class ArtworkVideoStream(
     val mediaId: String,
     val url: String,
@@ -23,10 +55,27 @@ data class ArtworkVideoStream(
     val width: Int,
     val height: Int,
     val expiresAtMs: Long,
+    val variants: List<ArtworkVideoVariant> = emptyList(),
 ) {
     /** Width / height of the picture (16:9 when the stream did not say). */
     val aspectRatio: Float
         get() = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f
+
+    /** Resolution ladder ordered from lightest (fast-start) to sharpest. */
+    val orderedVariants: List<ArtworkVideoVariant>
+        get() =
+            if (variants.isNotEmpty()) {
+                variants.sortedWith(compareBy<ArtworkVideoVariant>({ it.height }, { it.estimatedBitrateBps }))
+            } else {
+                listOf(
+                    ArtworkVideoVariant(
+                        url = url,
+                        mimeType = mimeType,
+                        width = width,
+                        height = height,
+                    ),
+                )
+            }
 }
 
 /**

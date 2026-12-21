@@ -47,6 +47,8 @@ val vibraUpdateUrl =
 // Vibra (custom-algo, personal testing only): -PvibraBeta=true builds the optimized release as a separate
 // "vibra beta" app (own id, no self-update). Never published.
 val vibraBeta = providers.gradleProperty("vibraBeta").orNull == "true"
+val vibraBetaVersionCode =
+    providers.gradleProperty("vibraBetaVersionCode").orNull?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 val vibraReleaseUpdateUrl = "https://api.github.com/repos/progettarsi/vibra-music/releases/latest"
 
 // Vibra: signing material belongs to the user and never lives in versioned configuration.
@@ -72,8 +74,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = 30
-        versionName = if (vibraBeta) "2.0.2-beta" else "2.0.2"
+        versionCode = if (vibraBeta && vibraBetaVersionCode != null) vibraBetaVersionCode else 31
+        versionName = if (vibraBeta) "2.1.0-beta" else "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -389,11 +391,6 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     implementation(libs.shimmer)
-
-    // Glance Widget support
-    implementation("androidx.glance:glance:1.2.0")
-    implementation("androidx.glance:glance-appwidget:1.2.0")
-    implementation("androidx.glance:glance-material3:1.2.0")
 
     implementation(libs.media3)
     implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
