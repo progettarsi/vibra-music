@@ -6880,7 +6880,7 @@ class MusicService :
         ).setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
         // Vibra: route eligible items through enabled external audio modules before YouTube.
         return app.vibra.playback.ExternalAwareMediaSourceFactory(
-            context = this,
+            context = applicationContext,
             baseFactory = baseFactory,
             router = externalSourceRouter,
             database = database,

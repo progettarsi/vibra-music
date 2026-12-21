@@ -42,6 +42,19 @@ class PlaybackProgressTest {
         assertEquals(0L, state.progress.positionMs)
     }
 
+    @Test
+    fun resample_preservesLastProgressWhenPlayerReleased() {
+        var player: Player? = fakePlayer(positionMs = 42_000L, durationMs = 120_000L)
+        val state = PlaybackPositionState { player }
+        assertEquals(42_000L, state.progress.positionMs)
+        assertEquals(120_000L, state.progress.durationMs)
+
+        player = null
+        state.resample()
+        assertEquals(42_000L, state.progress.positionMs)
+        assertEquals(120_000L, state.progress.durationMs)
+    }
+
     private fun fakePlayer(
         positionMs: Long,
         durationMs: Long,
