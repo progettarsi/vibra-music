@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- RemoteViews inflates framework ImageView without AppCompat, so android:tint is required. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent">
+    android:background="@android:color/transparent"
+    tools:ignore="UseAppTint">
 
     <!-- Full-bleed cover composited with iOS 60% squircle + exponential scrim + hairline border -->
     <FrameLayout
