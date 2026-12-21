@@ -105,6 +105,46 @@ class PlaybackStabilityFixTest {
     }
 
     @Test
+    fun audioFocusTransientPauseCallbackDoesNotClearResumeIntent() {
+        val sm = AudioFocusStateMachine()
+        assertTrue(sm.onFocusRequestResult(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, currentlyPlayWhenReady = true))
+
+        // External app (e.g. WhatsApp voice recording) takes transient audio focus.
+        val loss = sm.onFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, currentlyPlayWhenReady = true)
+        assertEquals(AudioFocusCommand.PAUSE, loss.command)
+        assertTrue(sm.wasPlayingBeforeFocusLoss)
+
+        // MusicService pauses ExoPlayer programmatically, which triggers onPlayWhenReadyChanged(false, USER_REQUEST).
+        sm.onProgrammaticPauseForFocus()
+        assertFalse(sm.onUserRequestPauseCallback())
+        assertTrue(sm.wasPlayingBeforeFocusLoss)
+
+        // Focus returns after recording ends -> playback must resume automatically.
+        val gain = sm.onFocusChange(AudioManager.AUDIOFOCUS_GAIN, currentlyPlayWhenReady = false)
+        assertEquals(AudioFocusCommand.PLAY, gain.command)
+        assertFalse(sm.wasPlayingBeforeFocusLoss)
+
+        // A genuine user pause afterward is still recognized as a user pause.
+        sm.onPlaybackResumed()
+        assertTrue(sm.onUserRequestPauseCallback())
+    }
+
+    @Test
+    fun audioFocusDelayedRequestPauseCallbackPreservesResumeIntent() {
+        val sm = AudioFocusStateMachine()
+        assertFalse(sm.onFocusRequestResult(AudioManager.AUDIOFOCUS_REQUEST_DELAYED, currentlyPlayWhenReady = true))
+        assertTrue(sm.wasPlayingBeforeFocusLoss)
+
+        // ensureAudioFocusForActivePlayback() pauses the player while waiting for delayed focus.
+        sm.onProgrammaticPauseForFocus()
+        assertFalse(sm.onUserRequestPauseCallback())
+        assertTrue(sm.wasPlayingBeforeFocusLoss)
+
+        val gain = sm.onFocusChange(AudioManager.AUDIOFOCUS_GAIN, currentlyPlayWhenReady = false)
+        assertEquals(AudioFocusCommand.PLAY, gain.command)
+    }
+
+    @Test
     fun loadErrorPolicyRetriesTransientErrorsAndFailsFastOnStreamRejections() {
         assertEquals(250L, PlaybackLoadErrorPolicy.retryDelayMsFor(SocketTimeoutException("timeout"), 1))
         assertEquals(750L, PlaybackLoadErrorPolicy.retryDelayMsFor(EOFException("premature"), 2))

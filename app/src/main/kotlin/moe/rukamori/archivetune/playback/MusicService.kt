@@ -2192,9 +2192,12 @@ class MusicService :
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
-                ).setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }.setAcceptsDelayedFocusGain(true)
+                ).setOnAudioFocusChangeListener(
+                    { focusChange ->
+                        handleAudioFocusChange(focusChange)
+                    },
+                    android.os.Handler(mainLooper),
+                ).setAcceptsDelayedFocusGain(true)
                 .build()
     }
 
@@ -3939,16 +3942,22 @@ class MusicService :
         return player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
     }
 
+    // Vibra: mark audio-focus-driven pauses so onPlayWhenReadyChanged does not clear auto-resume intent.
+    private fun pausePlayerForAudioFocus() {
+        if (!player.playWhenReady) return
+        audioFocusState.onProgrammaticPauseForFocus()
+        player.pause()
+    }
+
     private fun ensureAudioFocusForActivePlayback(): Boolean {
         if (!player.playWhenReady) return true
         if (requestAudioFocus()) return true
-        if (player.playWhenReady) {
-            player.pause()
-        }
+        pausePlayerForAudioFocus()
         return false
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
+        if (!::player.isInitialized) return
         val transition = audioFocusState.onFocusChange(focusChange, player.playWhenReady)
         audioFocusVolumeFactor.value = transition.volumeFactor
         when (transition.command) {
@@ -3960,9 +3969,7 @@ class MusicService :
             }
             AudioFocusCommand.PAUSE -> {
                 microFadeController.cancel { applyEffectiveVolumeImmediately() }
-                if (player.playWhenReady) {
-                    player.pause()
-                }
+                pausePlayerForAudioFocus()
             }
             AudioFocusCommand.ABANDON_AND_PAUSE -> {
                 microFadeController.cancel { applyEffectiveVolumeImmediately() }
@@ -5831,13 +5838,20 @@ class MusicService :
         reason: Int,
     ) {
         super.onPlayWhenReadyChanged(playWhenReady, reason)
-        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-            audioFocusState.onUserPause()
+        if (playWhenReady) {
+            audioFocusState.onPlaybackResumed()
+        }
+        // Vibra: ignore programmatic pauses initiated for transient/delayed audio focus loss.
+        val isUserPause =
+            !playWhenReady &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+                audioFocusState.onUserRequestPauseCallback()
+        if (isUserPause) {
             waitingForNetworkConnection.value = false
             pendingNetworkRecoverySnapshot = null
         }
         // Vibra: a user pause cancels recovery; a terminal pause keeps the final error latched.
-        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+        if (isUserPause &&
             playbackAttempts.state.value.phase == PlaybackAttemptPhase.RECOVERING
         ) {
             playbackErrorRecoveryJob?.cancel()

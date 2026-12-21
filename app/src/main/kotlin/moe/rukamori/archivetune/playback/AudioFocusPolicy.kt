@@ -34,6 +34,8 @@ internal class AudioFocusStateMachine(
     var lastFocusState: Int = AudioManager.AUDIOFOCUS_NONE
         private set
 
+    private var pendingFocusPauseCallbacks: Int = 0
+
     fun onFocusRequestResult(
         result: Int,
         currentlyPlayWhenReady: Boolean,
@@ -113,6 +115,33 @@ internal class AudioFocusStateMachine(
         }
     }
 
+    /**
+     * Records a programmatic `player.pause()` caused by transient focus loss or delayed focus gain.
+     * Media3 reports programmatic pauses as `PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST` when
+     * ExoPlayer's internal audio focus handling is disabled, so the matching callback must not
+     * clear [wasPlayingBeforeFocusLoss].
+     */
+    fun onProgrammaticPauseForFocus() {
+        pendingFocusPauseCallbacks += 1
+    }
+
+    /**
+     * Handles a `PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST` pause callback.
+     * Returns `true` for a genuine user pause, or `false` if it matches a focus-driven pause.
+     */
+    fun onUserRequestPauseCallback(): Boolean {
+        if (pendingFocusPauseCallbacks > 0) {
+            pendingFocusPauseCallbacks -= 1
+            return false
+        }
+        onUserPause()
+        return true
+    }
+
+    fun onPlaybackResumed() {
+        pendingFocusPauseCallbacks = 0
+    }
+
     fun onUserPause() {
         wasPlayingBeforeFocusLoss = false
     }
@@ -121,5 +150,6 @@ internal class AudioFocusStateMachine(
         hasAudioFocus = false
         isDucked = false
         wasPlayingBeforeFocusLoss = false
+        pendingFocusPauseCallbacks = 0
     }
 }
