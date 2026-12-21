@@ -210,7 +210,7 @@ object ExternalBackupReader {
             val manifestText = readZipTextEntry(file, VibraBackupManifest.FILENAME, VibraBackupManifest.MAX_BYTES)
             val manifest = manifestText?.let(VibraBackupManifest::decodeOrNull)
             if (manifest != null && manifest.isVibraApp) {
-                val categories = nativeCategoriesFromEntries(entries)
+                val categories = nativeCategoriesFromEntries(entries, manifest)
                 if (categories.isEmpty()) return DetectedBackup.Invalid(InvalidBackupReason.MISSING_CONTENT)
                 return DetectedBackup.NativeVibra(availableCategories = categories, manifest = manifest)
             }
@@ -326,12 +326,38 @@ object ExternalBackupReader {
         return DetectedBackup.External(source = snapshot.source, preview = preview)
     }
 
-    private fun nativeCategoriesFromEntries(entries: Set<String>): Set<BackupArchiveCategory> {
+    internal fun nativeCategoriesFromEntries(
+        entries: Set<String>,
+        manifest: VibraBackupManifest? = null,
+    ): Set<BackupArchiveCategory> {
         val categories = linkedSetOf<BackupArchiveCategory>()
         val hasSettings =
             BackupArchiveRepository.SETTINGS_XML_FILENAME in entries ||
                 SETTINGS_PB_FILENAME in entries
         val hasDb = InternalDatabase.DB_NAME in entries
+        val manifestSections =
+            manifest
+                ?.sections
+                ?.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+                ?.toSet()
+                .orEmpty()
+
+        if (manifestSections.isNotEmpty()) {
+            if (hasSettings && "settings" in manifestSections) {
+                categories.add(BackupArchiveCategory.SETTINGS)
+            }
+            if (hasSettings && "account" in manifestSections) {
+                categories.add(BackupArchiveCategory.ACCOUNT)
+            }
+            if (hasDb && "library" in manifestSections) {
+                categories.add(BackupArchiveCategory.LIBRARY)
+            }
+            if (hasDb && ("downloads" in manifestSections || "library" in manifestSections)) {
+                categories.add(BackupArchiveCategory.DOWNLOADS)
+            }
+            return categories
+        }
+
         if (hasSettings) {
             categories.add(BackupArchiveCategory.SETTINGS)
             categories.add(BackupArchiveCategory.ACCOUNT)

@@ -542,6 +542,22 @@
     <string name="vibra_external_import_success_history">Imported from %1$s: %2$d songs, %3$d history entries</string>
     <string name="vibra_external_import_failed">Could not import backup</string>
     <string name="vibra_external_import_too_large">This backup file is too large to import safely.</string>
+    <string name="vibra_backup_platform_android">Android</string>
+    <string name="vibra_backup_platform_desktop">Desktop</string>
+    <string name="vibra_scheduled_backup_include_account">Include account credentials</string>
+    <string name="vibra_scheduled_backup_include_account_desc">Saves login cookies and tokens in automatic backup files</string>
+    <string name="vibra_scheduled_backup_retention">Backups to keep</string>
+    <string name="vibra_scheduled_backup_retention_desc">Older automatic backups are removed automatically</string>
+    <string name="vibra_scheduled_backup_retention_unlimited">Unlimited</string>
+    <plurals name="vibra_scheduled_backup_retention_count">
+        <item quantity="one">Keep %1$d backup</item>
+        <item quantity="other">Keep %1$d backups</item>
+    </plurals>
+    <string name="vibra_scheduled_backup_status_title">Last automatic backup</string>
+    <string name="vibra_scheduled_backup_status_success">Succeeded · %1$s</string>
+    <string name="vibra_scheduled_backup_status_permission_revoked">Folder access revoked — select the folder again</string>
+    <string name="vibra_scheduled_backup_status_failed">Failed · %1$s</string>
+    <string name="vibra_scheduled_backup_status_failed_detail">Failed (%1$s) · %2$s</string>
 
     <!-- Stats Wrapped export -->
     <string name="vibra_wrapped_card_title">Export your recap</string>

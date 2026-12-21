@@ -519,6 +519,22 @@
     <string name="vibra_external_import_success_history">Importato da %1$s: %2$d brani, %3$d voci cronologia</string>
     <string name="vibra_external_import_failed">Impossibile importare il backup</string>
     <string name="vibra_external_import_too_large">Questo file di backup è troppo grande per essere importato in sicurezza.</string>
+    <string name="vibra_backup_platform_android">Android</string>
+    <string name="vibra_backup_platform_desktop">Desktop</string>
+    <string name="vibra_scheduled_backup_include_account">Includi credenziali account</string>
+    <string name="vibra_scheduled_backup_include_account_desc">Salva cookie e token di accesso nei file di backup automatico</string>
+    <string name="vibra_scheduled_backup_retention">Backup da mantenere</string>
+    <string name="vibra_scheduled_backup_retention_desc">I backup automatici più vecchi vengono eliminati automaticamente</string>
+    <string name="vibra_scheduled_backup_retention_unlimited">Illimitati</string>
+    <plurals name="vibra_scheduled_backup_retention_count">
+        <item quantity="one">Mantieni %1$d backup</item>
+        <item quantity="other">Mantieni %1$d backup</item>
+    </plurals>
+    <string name="vibra_scheduled_backup_status_title">Ultimo backup automatico</string>
+    <string name="vibra_scheduled_backup_status_success">Riuscito · %1$s</string>
+    <string name="vibra_scheduled_backup_status_permission_revoked">Permesso cartella revocato — seleziona di nuovo la cartella</string>
+    <string name="vibra_scheduled_backup_status_failed">Non riuscito · %1$s</string>
+    <string name="vibra_scheduled_backup_status_failed_detail">Non riuscito (%1$s) · %2$s</string>
 
     <!-- Esportazione riepilogo statistiche -->
     <string name="vibra_wrapped_card_title">Esporta il tuo riepilogo</string>

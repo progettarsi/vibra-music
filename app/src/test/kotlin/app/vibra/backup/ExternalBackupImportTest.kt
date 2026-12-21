@@ -18,6 +18,8 @@ import java.io.File
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.DriverManager
+import java.time.ZoneOffset
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -548,6 +550,142 @@ class ExternalBackupImportTest {
             "MainActivity backup intents must route through VibraAutoBackupImportHost for automatic external vs native detection.",
             mainSource.contains("modalIdPrefix = \"intent_backup\""),
         )
+
+        val restoreActivityFile =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/RestoreBackupFileActivity.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/RestoreBackupFileActivity.kt"),
+            ).firstOrNull { it.isFile }
+                ?: error("Could not locate RestoreBackupFileActivity.kt")
+        val restoreActivitySource = restoreActivityFile.readText()
+        assertTrue(
+            "RestoreBackupFileActivity must route through VibraAutoBackupImportHost.",
+            restoreActivitySource.contains("VibraAutoBackupImportHost("),
+        )
+        assertFalse(
+            "RestoreBackupFileActivity must not use legacy DefaultDialog.",
+            restoreActivitySource.contains("DefaultDialog"),
+        )
+    }
+
+    @Test
+    fun manifestSectionsControlNativeAvailableCategories() {
+        val work = temp.newFolder("work-manifest-sections")
+        val xmlContent = """<?xml version="1.0" encoding="utf-8"?><ArchiveTuneBackup><Settings/></ArchiveTuneBackup>"""
+
+        val settingsOnlyZip =
+            createZip("settings-only.backup") { zip ->
+                zip.putText(
+                    VibraBackupManifest.FILENAME,
+                    VibraBackupManifest(appVersion = "2.0.0", sections = listOf("settings")).encodeToJson(),
+                )
+                zip.putText(BackupArchiveRepository.SETTINGS_XML_FILENAME, xmlContent)
+            }
+        val settingsOnly = ExternalBackupReader.inspect(settingsOnlyZip, work, jdbcOpener)
+        assertTrue(settingsOnly is DetectedBackup.NativeVibra)
+        assertEquals(
+            setOf(BackupArchiveCategory.SETTINGS),
+            (settingsOnly as DetectedBackup.NativeVibra).availableCategories,
+        )
+
+        val accountOnlyZip =
+            createZip("account-only.backup") { zip ->
+                zip.putText(
+                    VibraBackupManifest.FILENAME,
+                    VibraBackupManifest(appVersion = "2.0.0", sections = listOf("account")).encodeToJson(),
+                )
+                zip.putText(BackupArchiveRepository.SETTINGS_XML_FILENAME, xmlContent)
+            }
+        val accountOnly = ExternalBackupReader.inspect(accountOnlyZip, work, jdbcOpener)
+        assertTrue(accountOnly is DetectedBackup.NativeVibra)
+        assertEquals(
+            setOf(BackupArchiveCategory.ACCOUNT),
+            (accountOnly as DetectedBackup.NativeVibra).availableCategories,
+        )
+
+        val bothZip =
+            createZip("settings-and-account.backup") { zip ->
+                zip.putText(
+                    VibraBackupManifest.FILENAME,
+                    VibraBackupManifest(appVersion = "2.0.0", sections = listOf("settings", "account")).encodeToJson(),
+                )
+                zip.putText(BackupArchiveRepository.SETTINGS_XML_FILENAME, xmlContent)
+            }
+        val both = ExternalBackupReader.inspect(bothZip, work, jdbcOpener)
+        assertTrue(both is DetectedBackup.NativeVibra)
+        assertEquals(
+            setOf(BackupArchiveCategory.SETTINGS, BackupArchiveCategory.ACCOUNT),
+            (both as DetectedBackup.NativeVibra).availableCategories,
+        )
+
+        val missingEntryZip =
+            createZip("account-missing-xml.backup") { zip ->
+                zip.putText(
+                    VibraBackupManifest.FILENAME,
+                    VibraBackupManifest(appVersion = "2.0.0", sections = listOf("account")).encodeToJson(),
+                )
+            }
+        val missing = ExternalBackupReader.inspect(missingEntryZip, work, jdbcOpener)
+        assertTrue(missing is DetectedBackup.Invalid)
+        assertEquals(InvalidBackupReason.MISSING_CONTENT, (missing as DetectedBackup.Invalid).reason)
+
+        val db = createSqliteFile("manifest-library-only.db") { c ->
+            c.exec("CREATE TABLE song (id TEXT PRIMARY KEY, title TEXT, liked INTEGER)")
+        }
+        val libraryOnlyZip =
+            createZip("library-only-manifest.backup") { zip ->
+                zip.putText(
+                    VibraBackupManifest.FILENAME,
+                    VibraBackupManifest(appVersion = "2.0.0", sections = listOf("library")).encodeToJson(),
+                )
+                zip.putFile(InternalDatabase.DB_NAME, db)
+            }
+        val libraryOnly = ExternalBackupReader.inspect(libraryOnlyZip, work, jdbcOpener)
+        assertTrue(libraryOnly is DetectedBackup.NativeVibra)
+        assertEquals(
+            setOf(BackupArchiveCategory.LIBRARY, BackupArchiveCategory.DOWNLOADS),
+            (libraryOnly as DetectedBackup.NativeVibra).availableCategories,
+        )
+    }
+
+    @Test
+    fun manifestFormatPreviewSubtitleHandlesFullPartialAndInvalidValues() {
+        val full =
+            VibraBackupManifest(
+                appVersion = "2.1.0",
+                platform = VibraBackupManifest.PLATFORM_ANDROID,
+                exportedAt = "2026-12-21T15:30:00Z",
+            )
+        val fullFormatted =
+            full.formatPreviewSubtitle(
+                androidLabel = "Android",
+                desktopLabel = "Desktop",
+                zoneId = ZoneOffset.UTC,
+                locale = Locale.US,
+            )
+        assertNotNull(fullFormatted)
+        assertTrue(fullFormatted!!.contains("v2.1.0"))
+        assertTrue(fullFormatted.contains("Android"))
+        assertTrue(fullFormatted.contains("2026"))
+
+        val prefixedVersionDesktop =
+            VibraBackupManifest(
+                appVersion = "v3.0.0",
+                platform = VibraBackupManifest.PLATFORM_DESKTOP,
+                exportedAt = "not-a-date",
+            )
+        assertEquals(
+            "v3.0.0 · Desktop",
+            prefixedVersionDesktop.formatPreviewSubtitle(
+                androidLabel = "Android",
+                desktopLabel = "Desktop",
+                zoneId = ZoneOffset.UTC,
+                locale = Locale.US,
+            ),
+        )
+
+        val empty = VibraBackupManifest(appVersion = "", platform = "", exportedAt = "")
+        assertNull(empty.formatPreviewSubtitle())
     }
 
     // =========================================================================

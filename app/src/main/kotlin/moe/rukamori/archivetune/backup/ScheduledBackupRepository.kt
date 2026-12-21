@@ -14,6 +14,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.rukamori.archivetune.constants.RedownloadOnRestoreKey
 import moe.rukamori.archivetune.utils.dataStore
 import java.time.LocalDate
 import javax.inject.Inject
@@ -37,23 +39,13 @@ class ScheduledBackupRepository
 
         fun observeSettings(): Flow<ScheduledBackupSettings?> =
             context.dataStore.data.map { preferences ->
-                val hasConfiguration =
-                    preferences.contains(ENABLED_KEY) ||
-                        preferences.contains(FREQUENCY_KEY) ||
-                        preferences.contains(DIRECTORY_URI_KEY) ||
-                        preferences.contains(OVERWRITE_KEY)
-                if (!hasConfiguration) return@map null
+                if (!preferences.hasScheduledBackupConfiguration()) return@map null
                 preferences.toScheduledBackupSettings()
             }
 
         suspend fun getSettings(): ScheduledBackupSettings? =
             context.dataStore.data.first().let { preferences ->
-                val hasConfiguration =
-                    preferences.contains(ENABLED_KEY) ||
-                        preferences.contains(FREQUENCY_KEY) ||
-                        preferences.contains(DIRECTORY_URI_KEY) ||
-                        preferences.contains(OVERWRITE_KEY)
-                if (hasConfiguration) preferences.toScheduledBackupSettings() else null
+                if (preferences.hasScheduledBackupConfiguration()) preferences.toScheduledBackupSettings() else null
             }
 
         suspend fun updateEnabled(enabled: Boolean): ScheduledBackupSettings =
@@ -90,6 +82,52 @@ class ScheduledBackupRepository
                     }.toScheduledBackupSettings()
             }
 
+        suspend fun updateIncludeAccount(includeAccount: Boolean): ScheduledBackupSettings =
+            updateMutex.withLock {
+                context.dataStore
+                    .edit { preferences ->
+                        preferences[INCLUDE_ACCOUNT_KEY] = includeAccount
+                    }.toScheduledBackupSettings()
+            }
+
+        suspend fun updateMaxBackupsToKeep(maxBackupsToKeep: Int): ScheduledBackupSettings =
+            updateMutex.withLock {
+                val sanitized = maxBackupsToKeep.coerceAtLeast(ScheduledBackupSettings.UNLIMITED_BACKUPS)
+                context.dataStore
+                    .edit { preferences ->
+                        preferences[MAX_BACKUPS_TO_KEEP_KEY] = sanitized
+                    }.toScheduledBackupSettings()
+            }
+
+        suspend fun recordRunSuccess(epochMs: Long) {
+            updateMutex.withLock {
+                context.dataStore.edit { preferences ->
+                    preferences[LAST_RUN_EPOCH_MS_KEY] = epochMs
+                    preferences[LAST_RUN_STATUS_KEY] = ScheduledBackupRunStatus.SUCCESS.name
+                    preferences.remove(LAST_ERROR_KEY)
+                }
+            }
+        }
+
+        suspend fun recordRunFailure(
+            status: ScheduledBackupRunStatus,
+            errorMessage: String?,
+            epochMs: Long,
+        ) {
+            updateMutex.withLock {
+                context.dataStore.edit { preferences ->
+                    preferences[LAST_RUN_EPOCH_MS_KEY] = epochMs
+                    preferences[LAST_RUN_STATUS_KEY] = status.name
+                    val trimmed = errorMessage?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_ERROR_MESSAGE_LENGTH)
+                    if (trimmed != null) {
+                        preferences[LAST_ERROR_KEY] = trimmed
+                    } else {
+                        preferences.remove(LAST_ERROR_KEY)
+                    }
+                }
+            }
+        }
+
         suspend fun updateDirectory(uri: Uri): ScheduledBackupSettings =
             updateMutex.withLock {
                 context.contentResolver.takePersistableUriPermission(
@@ -101,6 +139,10 @@ class ScheduledBackupRepository
                     .edit { preferences ->
                         preferences[DIRECTORY_URI_KEY] = uri.toString()
                         preferences[DIRECTORY_NAME_KEY] = directoryName
+                        if (preferences[LAST_RUN_STATUS_KEY] == ScheduledBackupRunStatus.PERMISSION_REVOKED.name) {
+                            preferences.remove(LAST_RUN_STATUS_KEY)
+                            preferences.remove(LAST_ERROR_KEY)
+                        }
                     }.toScheduledBackupSettings()
             }
 
@@ -127,19 +169,39 @@ class ScheduledBackupRepository
             }
 
         companion object {
+            private const val MAX_ERROR_MESSAGE_LENGTH = 200
+
             private val ENABLED_KEY = booleanPreferencesKey("scheduledBackupEnabled")
             private val FREQUENCY_KEY = stringPreferencesKey("scheduledBackupFrequency")
             private val CUSTOM_DATE_KEY = longPreferencesKey("scheduledBackupCustomDateEpochDay")
             private val DIRECTORY_URI_KEY = stringPreferencesKey("scheduledBackupDirectoryUri")
             private val DIRECTORY_NAME_KEY = stringPreferencesKey("scheduledBackupDirectoryName")
             private val OVERWRITE_KEY = booleanPreferencesKey("scheduledBackupOverwriteExisting")
+            private val INCLUDE_ACCOUNT_KEY = booleanPreferencesKey("scheduledBackupIncludeAccount")
+            private val MAX_BACKUPS_TO_KEEP_KEY = intPreferencesKey("scheduledBackupMaxBackupsToKeep")
+            private val LAST_RUN_EPOCH_MS_KEY = longPreferencesKey("scheduledBackupLastRunEpochMs")
+            private val LAST_RUN_STATUS_KEY = stringPreferencesKey("scheduledBackupLastRunStatus")
+            private val LAST_ERROR_KEY = stringPreferencesKey("scheduledBackupLastError")
 
             val NON_PORTABLE_PREFERENCE_KEYS: Set<String> =
                 setOf(
                     ENABLED_KEY.name,
                     DIRECTORY_URI_KEY.name,
                     DIRECTORY_NAME_KEY.name,
+                    LAST_RUN_EPOCH_MS_KEY.name,
+                    LAST_RUN_STATUS_KEY.name,
+                    LAST_ERROR_KEY.name,
+                    RedownloadOnRestoreKey.name,
                 )
+
+            private fun androidx.datastore.preferences.core.Preferences.hasScheduledBackupConfiguration(): Boolean =
+                contains(ENABLED_KEY) ||
+                    contains(FREQUENCY_KEY) ||
+                    contains(DIRECTORY_URI_KEY) ||
+                    contains(OVERWRITE_KEY) ||
+                    contains(INCLUDE_ACCOUNT_KEY) ||
+                    contains(MAX_BACKUPS_TO_KEEP_KEY) ||
+                    contains(LAST_RUN_STATUS_KEY)
 
             private fun androidx.datastore.preferences.core.Preferences.toScheduledBackupSettings(): ScheduledBackupSettings =
                 ScheduledBackupSettings(
@@ -152,6 +214,16 @@ class ScheduledBackupRepository
                     directoryUri = this[DIRECTORY_URI_KEY]?.let(Uri::parse),
                     directoryName = this[DIRECTORY_NAME_KEY],
                     overwriteExisting = this[OVERWRITE_KEY] ?: false,
+                    includeAccount = this[INCLUDE_ACCOUNT_KEY] ?: false,
+                    maxBackupsToKeep =
+                        this[MAX_BACKUPS_TO_KEEP_KEY]
+                            ?.coerceAtLeast(ScheduledBackupSettings.UNLIMITED_BACKUPS)
+                            ?: ScheduledBackupSettings.DEFAULT_MAX_BACKUPS_TO_KEEP,
+                    lastRunEpochMs = this[LAST_RUN_EPOCH_MS_KEY],
+                    lastRunStatus =
+                        this[LAST_RUN_STATUS_KEY]
+                            ?.let { stored -> ScheduledBackupRunStatus.entries.firstOrNull { it.name == stored } },
+                    lastErrorMessage = this[LAST_ERROR_KEY],
                 )
         }
     }
