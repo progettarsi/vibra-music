@@ -153,6 +153,10 @@ class PlayerConnection(
     val player: Player
         get() = checkNotNull(playerRef) { "MusicService has been destroyed" }
 
+    // Vibra: null-safe accessor so Compose state/effects never retain Player across release().
+    val activePlayerOrNull: Player?
+        get() = if (isDisposed) null else playerRef
+
     val localPlayer get() = service.localPlayer
 
     private val session = ConnectionSession(player, this)

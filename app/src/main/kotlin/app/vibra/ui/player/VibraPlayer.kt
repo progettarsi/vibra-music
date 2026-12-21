@@ -1259,7 +1259,8 @@ fun VibraPlayerSheet(
                         videoLayer = { video, current, pictureAspect ->
                             ArtworkVideoSurface(
                                 stream = video,
-                                master = connection.player,
+                                masterKey = connection,
+                                masterProvider = { connection.activePlayerOrNull },
                                 active = {
                                     current &&
                                         videoActive() &&
@@ -2925,7 +2926,7 @@ private fun PlayerProgressSection(
     fillBrushProvider: (() -> Brush?)? = null,
     shown: () -> Boolean,
 ) {
-    val position = rememberPlaybackPosition(connection.player, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
+    val position = rememberPlaybackPosition(connection, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
 
     VibraSeekBar(

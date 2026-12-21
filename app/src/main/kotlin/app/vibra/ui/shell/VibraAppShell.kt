@@ -734,7 +734,7 @@ private fun VibraDockHost(
     val dockPosition =
         connection?.let { conn ->
             app.vibra.ui.player.rememberPlaybackPosition(
-                player = conn.player,
+                connection = conn,
                 isPlaying = nowPlaying.isPlaying,
                 mediaId = nowPlaying.metadata?.id,
                 active = { nowPlaying.hasMedia && dock.mode != DockMode.Search && !playerSheet.isOpenOrOpening },
