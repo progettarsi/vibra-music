@@ -58,27 +58,58 @@ internal object VibraReleases {
         )
     }
 
-    /** "v1.0.8" → "1.0.8"; null when the text holds no version. */
     /** The patch notes of a release (`GET .../releases/tags/{tag}`): its body, or null when empty. */
     fun notesOf(json: String): String? {
         val root = runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull() ?: return null
         return root.text("body")?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Finds the patch notes for [version] in a `GET .../releases` JSON array by numeric version
+     * equivalence (e.g. "2.1.0" matches "v2.1", "2.0.1" matches "2.0.1" without a `v` prefix).
+     */
+    fun notesForVersion(
+        releasesJson: String,
+        version: String,
+    ): String? {
+        val releases = runCatching { Json.parseToJsonElement(releasesJson).jsonArray }.getOrNull() ?: return null
+        for (element in releases) {
+            val release = runCatching { element.jsonObject }.getOrNull() ?: continue
+            if (release.flag("draft")) continue
+            val tag = release.text("tag_name") ?: continue
+            if (isSameVersion(tag, version)) {
+                return release.text("body")?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    /** "v1.0.8" → "1.0.8"; null when the text holds no version. */
     fun versionOf(tag: String): String? = VersionPattern.find(tag)?.value
+
+    /** True when [a] and [b] represent the same numeric version ("v2.1" == "2.1.0"). */
+    fun isSameVersion(
+        a: String,
+        b: String,
+    ): Boolean = compareVersions(a, b) == 0
 
     /** True when [latest] is a higher version than [current] ("1.1" > "1.0.8", "1.1" == "1.1.0"). */
     fun isNewer(
         latest: String,
         current: String,
-    ): Boolean {
-        val a = parts(latest) ?: return false
-        val b = parts(current) ?: return false
+    ): Boolean = (compareVersions(latest, current) ?: return false) > 0
+
+    private fun compareVersions(
+        first: String,
+        second: String,
+    ): Int? {
+        val a = parts(first) ?: return null
+        val b = parts(second) ?: return null
         for (i in 0 until maxOf(a.size, b.size)) {
             val diff = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
-            if (diff != 0) return diff > 0
+            if (diff != 0) return diff
         }
-        return false
+        return 0
     }
 
     private fun parts(version: String): List<Int>? =

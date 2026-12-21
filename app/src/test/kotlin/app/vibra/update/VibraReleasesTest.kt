@@ -72,4 +72,34 @@ class VibraReleasesTest {
         assertNull(VibraReleases.notesOf(release()))
         assertNull(VibraReleases.notesOf("not json"))
     }
+
+    @Test
+    fun matchesVersionsNumericallyForEquality() {
+        assertTrue(VibraReleases.isSameVersion("v2.1", "2.1.0"))
+        assertTrue(VibraReleases.isSameVersion("2.0.1", "v2.0.1"))
+        assertTrue(VibraReleases.isSameVersion("v2.1", "2.1.0-beta"))
+        assertFalse(VibraReleases.isSameVersion("v2.1", "2.0.1"))
+        assertFalse(VibraReleases.isSameVersion("nightly", "2.1.0"))
+    }
+
+    @Test
+    fun findsPatchNotesAcrossTagFormatsInReleasesList() {
+        val list =
+            "[" +
+                release(tag = "v2.1", extra = "\"body\":\"  Notes 2.1\\n\",").replace("\"draft\":false", "\"draft\":true") +
+                "," +
+                release(tag = "v2.1", extra = "\"body\":\"  Published 2.1\\n\",") +
+                "," +
+                release(tag = "2.0.1", extra = "\"body\":\"Hotfix 2.0.1\",") +
+                "," +
+                release(tag = "v2.0.0", extra = "\"body\":\"   \",") +
+                "]"
+
+        assertEquals("Published 2.1", VibraReleases.notesForVersion(list, "2.1.0"))
+        assertEquals("Published 2.1", VibraReleases.notesForVersion(list, "2.1.0-beta"))
+        assertEquals("Hotfix 2.0.1", VibraReleases.notesForVersion(list, "2.0.1"))
+        assertNull(VibraReleases.notesForVersion(list, "2.0.0"))
+        assertNull(VibraReleases.notesForVersion(list, "1.9.0"))
+        assertNull(VibraReleases.notesForVersion("not json", "2.1.0"))
+    }
 }

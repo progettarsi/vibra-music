@@ -151,18 +151,36 @@ object VibraUpdates {
         refreshPrompt()
     }
 
-    /** The patch notes published with [version], read from its GitHub release; null when it has none. */
+    /**
+     * The patch notes published with [version], read from its GitHub release; null when it has none.
+     * Tries the canonical `v<version>` tag first and falls back to matching recent releases by
+     * numeric version so tags like `v2.1` or `2.0.1` resolve for `2.1.0` / `2.0.1`.
+     */
     suspend fun releaseNotes(version: String): String? =
         withContext(Dispatchers.IO) {
-            val json =
-                open("$ReleasesApiUrl/tags/v$version", accept = "application/vnd.github+json").run {
-                    try {
-                        inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        disconnect()
+            val normalized = VibraReleases.versionOf(version) ?: version
+            try {
+                val json =
+                    open("$ReleasesApiUrl/tags/v$normalized", accept = "application/vnd.github+json").run {
+                        try {
+                            inputStream.bufferedReader().use { it.readText() }
+                        } finally {
+                            disconnect()
+                        }
                     }
-                }
-            VibraReleases.notesOf(json)
+                VibraReleases.notesOf(json)
+            } catch (error: IOException) {
+                if (error.message != "HTTP ${HttpURLConnection.HTTP_NOT_FOUND}") throw error
+                val json =
+                    open("$ReleasesApiUrl?per_page=30", accept = "application/vnd.github+json").run {
+                        try {
+                            inputStream.bufferedReader().use { it.readText() }
+                        } finally {
+                            disconnect()
+                        }
+                    }
+                VibraReleases.notesForVersion(json, version)
+            }
         }
 
     /** Explicitly retries the latest release, bypassing the automatic interval and skipped version. */

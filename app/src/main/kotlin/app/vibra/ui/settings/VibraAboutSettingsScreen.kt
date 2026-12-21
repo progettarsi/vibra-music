@@ -407,7 +407,7 @@ private fun VibraAboutPatchNotesSheet(
                         Text(stringResource(android.R.string.cancel))
                     }
                     VibraDialogButton(
-                        onClick = { uriHandler.openUri("$VibraRepoUrl/releases/tag/v$version") },
+                        onClick = { uriHandler.openUri("$VibraRepoUrl/releases") },
                         primary = true,
                         modifier = Modifier.weight(1f),
                     ) {
