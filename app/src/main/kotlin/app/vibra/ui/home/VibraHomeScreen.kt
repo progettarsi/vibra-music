@@ -1452,11 +1452,11 @@ private fun MobileMorphingHomeHeader(
 
         // 2. "For You" bold title + muted artists subtitle (bottom-anchored to heroContentHeight
         //    with PlatformTextStyle(includeFontPadding = false) + Trim.Both for tight optical
-        //    title<->subtitle cadence and ~27 dp clearance above the 3 Quick Access tiles,
-        //    remaining collision-free even at fontScale = 1.2f..1.3f).
+        //    title<->subtitle cadence and half-section (12 dp) clearance above the 3 Quick Access
+        //    tiles, remaining collision-free even at fontScale = 1.2f..1.3f).
         val titleStartX = gutterPx
         val titleToSubGapPx = with(density) { (-5).dp.toPx() }
-        val subToCardsGapPx = with(density) { 27.dp.toPx() }
+        val subToCardsGapPx = with(density) { (HomeBlockSpacing.SECTION.toBottomPaddingDp() / 2f).toPx() }
         val resolvedTitleH = if (titleHeightPx > 0) titleHeightPx.toFloat() else with(density) { 46.dp.toPx() }
         val resolvedSubH = if (subtitleHeightPx > 0) subtitleHeightPx.toFloat() else with(density) { 16.dp.toPx() }
         val heroBottomY = statusTopPx + with(density) { heroContentHeight.toPx() }
