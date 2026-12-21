@@ -88,12 +88,19 @@ class VibraColorsTest {
     }
 
     @Test
-    fun `resolveContentGlassColor passes through unspecified or transparent and clamps HSL while preserving alpha`() {
+    fun `resolveContentGlassColor aligns neutral screens to Dock charcoal and preserves tinted frosted glass`() {
         val base = VibraDarkColors.contentGlassTint
 
-        assertEquals(base, resolveContentGlassColor(base, Color.Unspecified))
-        assertEquals(base, resolveContentGlassColor(base, Color.Transparent))
-        assertEquals(base, resolveContentGlassColor(base, Color(0x02FF00AA)))
+        // Neutral screens (no ambient screenTint) align default contentGlass tokens to Dock charcoal (#121215 / #1C1C20)
+        assertEquals(VibraDarkColors.surface, resolveContentGlassColor(VibraDarkColors.contentGlassTint, Color.Unspecified))
+        assertEquals(VibraDarkColors.surface, resolveContentGlassColor(VibraDarkColors.contentGlassTint, Color.Transparent))
+        assertEquals(VibraDarkColors.surface, resolveContentGlassColor(VibraDarkColors.contentGlassTint, Color(0x02FF00AA)))
+        assertEquals(VibraDarkColors.surfaceFallback, resolveContentGlassColor(VibraDarkColors.contentGlassFallback, Color.Unspecified))
+        assertEquals(VibraDarkColors.tappedSurface, resolveContentGlassColor(VibraDarkColors.contentGlassTapped, Color.Unspecified))
+
+        // Custom explicit base colors still pass through unchanged on neutral screens
+        val customBase = Color(0x99332211)
+        assertEquals(customBase, resolveContentGlassColor(customBase, Color.Unspecified))
 
         // Near-black tint clamps L >= 0.16 when fully mixed (within 8-bit sRGB quantization +/- 0.004)
         val nearBlack = Color(0xFF040101)

@@ -214,13 +214,25 @@ private fun hslToColor(
 /**
  * Harmonizes a content-page frosted glass fill [base] toward [screenTint] while clamping the tint
  * into a dark-UI-safe HSL band (`L in [0.16, 0.28]`, `S in [0.0, 0.62]`) and preserving [base]'s alpha.
+ *
+ * On neutral screens without an ambient tint ([Color.Unspecified] / transparent, e.g. Settings,
+ * Library, Profile, neutral chips), maps the frosted slate tokens onto the neutral OLED charcoal
+ * Dock palette (`#121215` / `#1C1C20`) so neutral surfaces match the Dock while tinted screens
+ * (Player, Album, Artist, Mood, Stats) preserve the frosted slate glass unchanged.
  */
 fun resolveContentGlassColor(
     base: Color,
     screenTint: Color,
     tintMix: Float = 0.30f,
 ): Color {
-    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) return base
+    if (screenTint == Color.Unspecified || screenTint.alpha <= 0.01f) {
+        return when (base) {
+            VibraDarkColors.contentGlassTint -> VibraDarkColors.surface
+            VibraDarkColors.contentGlassFallback -> VibraDarkColors.surfaceFallback
+            VibraDarkColors.contentGlassTapped -> VibraDarkColors.tappedSurface
+            else -> base
+        }
+    }
     val hsl = colorToHsl(screenTint)
     val normalized =
         hslToColor(
