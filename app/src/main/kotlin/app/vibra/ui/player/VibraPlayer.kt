@@ -217,6 +217,7 @@ import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -224,10 +225,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.resolvePodcastArtists
+import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.SleepTimer
 import moe.rukamori.archivetune.playback.stream.ArtworkVideoStream
 import moe.rukamori.archivetune.ui.component.LocalBottomSheetPageState
@@ -241,6 +245,7 @@ import moe.rukamori.archivetune.ui.player.toPlaybackErrorInfo
 import moe.rukamori.archivetune.ui.screens.buildLoginRoute
 import moe.rukamori.archivetune.ui.utils.ShowMediaInfo
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.utils.makeTimeString
 import android.graphics.RenderEffect as FrameworkRenderEffect
 import android.graphics.Shader as FrameworkShader
@@ -2151,15 +2156,11 @@ private fun PlayerContent(
             if (sameTitle && sameArtists) {
                 PlayerTitleBlock(
                     title = metadata.title,
-                    artists =
-                        resolvePodcastArtists(
-                            isPodcast = metadata.isPodcast,
-                            artists = metadata.artists,
-                            fallbackShowName = metadata.album?.title ?: metadata.albumArtist,
-                            fallbackShowId = metadata.album?.id,
-                        ),
+                    artists = metadata.artists,
                     navController = navController,
                     sheet = sheet,
+                    metadata = metadata,
+                    connection = connection,
                     titleScroll = titleScroll,
                     isPodcast = metadata.isPodcast,
                     modifier = baseTitleModifier,
@@ -2174,6 +2175,8 @@ private fun PlayerContent(
                         artists = outArtists,
                         navController = navController,
                         sheet = sheet,
+                        metadata = metadata.takeIf { !incomingInteractive },
+                        connection = connection.takeIf { !incomingInteractive },
                         titleScroll = if (!incomingInteractive) titleScroll else null,
                         interactive = !incomingInteractive,
                         modifier = Modifier.zIndex(if (incomingInteractive) 0f else 1f),
@@ -2221,6 +2224,8 @@ private fun PlayerContent(
                         artists = inArtists,
                         navController = navController,
                         sheet = sheet,
+                        metadata = metadata.takeIf { incomingInteractive },
+                        connection = connection.takeIf { incomingInteractive },
                         titleScroll = if (incomingInteractive) titleScroll else null,
                         interactive = incomingInteractive,
                         modifier = Modifier.zIndex(if (incomingInteractive) 1f else 0f),
@@ -2268,15 +2273,11 @@ private fun PlayerContent(
         } else {
             PlayerTitleBlock(
                 title = metadata.title,
-                artists =
-                    resolvePodcastArtists(
-                        isPodcast = metadata.isPodcast,
-                        artists = metadata.artists,
-                        fallbackShowName = metadata.album?.title ?: metadata.albumArtist,
-                        fallbackShowId = metadata.album?.id,
-                    ),
+                artists = metadata.artists,
                 navController = navController,
                 sheet = sheet,
+                metadata = metadata,
+                connection = connection,
                 titleScroll = titleScroll,
                 isPodcast = metadata.isPodcast,
                 modifier = baseTitleModifier,
@@ -2662,6 +2663,8 @@ private fun PlayerTitleBlock(
     navController: NavController,
     sheet: LiquidSheetState,
     modifier: Modifier = Modifier,
+    metadata: MediaMetadata? = null,
+    connection: PlaybackFacade? = null,
     titleScroll: MarqueeScroll? = null,
     isPodcast: Boolean = false,
     interactive: Boolean = true,
@@ -2681,8 +2684,11 @@ private fun PlayerTitleBlock(
             paused = { !sheet.isExpanded },
             home = { ((1f - sheet.progress) / (1f - TitleCrossfadeEnd)).coerceIn(0f, 1f) },
         )
-        PlayerArtists(
+        ResolvedPlayerArtists(
             artists = artists,
+            metadata = metadata,
+            connection = connection,
+            sheet = sheet,
             interactive = interactive,
             modifier = artistModifier,
             onArtist = { id ->
@@ -2697,6 +2703,167 @@ private fun PlayerTitleBlock(
     }
 }
 
+/**
+ * Isolated leaf composable so DB/remote artist ID enrichment recomposes only the artist line
+ * (zero recompositions on [PlayerTitleBlock], [VibraMarquee], or [PlayerContent]).
+ */
+@Composable
+private fun ResolvedPlayerArtists(
+    artists: List<MediaMetadata.Artist>,
+    metadata: MediaMetadata?,
+    connection: PlaybackFacade?,
+    sheet: LiquidSheetState,
+    onArtist: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+) {
+    val resolvedArtists =
+        if (metadata != null && connection != null) {
+            val libraryFallback by
+                remember(connection, metadata.id) {
+                    connection.currentSong
+                        .map { song ->
+                            if (song?.song?.id != metadata.id) {
+                                null
+                            } else {
+                                val mapped =
+                                    song.artists.map { artist ->
+                                        MediaMetadata.Artist(
+                                            id = artist.id.takeIf { it.isNotBlank() },
+                                            name = artist.name,
+                                            thumbnailUrl = artist.thumbnailUrl,
+                                        )
+                                    }
+                                val albumId =
+                                    song.album?.id?.takeIf { it.isNotBlank() }
+                                        ?: song.song.albumId?.takeIf { it.isNotBlank() }
+                                Triple(mapped, albumId, song.song.isLocal)
+                            }
+                        }.distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = null)
+
+            val libraryArtists = libraryFallback?.first.orEmpty()
+            val libraryAlbumId = libraryFallback?.second
+            val isLocalMedia = libraryFallback?.third == true || metadata.id.isLocalMediaId()
+
+            var fetchedArtists by remember(metadata.id) { mutableStateOf<List<MediaMetadata.Artist>?>(null) }
+            val localResolved =
+                remember(metadata, artists, libraryArtists, libraryAlbumId) {
+                    resolvePlayerArtists(
+                        metadata = metadata,
+                        artists = artists,
+                        libraryArtists = libraryArtists,
+                        fetchedArtists = emptyList(),
+                        libraryAlbumId = libraryAlbumId,
+                    )
+                }
+            val needsRemote =
+                remember(metadata, localResolved, isLocalMedia) {
+                    needsRemoteArtistResolution(
+                        metadata = metadata,
+                        resolvedArtists = localResolved,
+                        isLocalMedia = isLocalMedia,
+                    )
+                }
+            LaunchedEffect(metadata.id, needsRemote, sheet.isOpenOrOpening) {
+                if (!sheet.isOpenOrOpening || !needsRemote || fetchedArtists != null) return@LaunchedEffect
+                val resolved =
+                    withContext(Dispatchers.IO) {
+                        YouTube
+                            .queue(listOf(metadata.id))
+                            .getOrNull()
+                            ?.firstOrNull()
+                            ?.toMediaMetadata()
+                            ?.artists
+                    }
+                if (!resolved.isNullOrEmpty()) {
+                    fetchedArtists = resolved
+                }
+            }
+            remember(metadata, artists, libraryArtists, fetchedArtists, libraryAlbumId) {
+                resolvePlayerArtists(
+                    metadata = metadata,
+                    artists = artists,
+                    libraryArtists = libraryArtists,
+                    fetchedArtists = fetchedArtists.orEmpty(),
+                    libraryAlbumId = libraryAlbumId,
+                )
+            }
+        } else {
+            artists
+        }
+
+    PlayerArtists(
+        artists = resolvedArtists,
+        onArtist = onArtist,
+        modifier = modifier,
+        interactive = interactive,
+    )
+}
+
+internal fun resolvePlayerArtists(
+    metadata: MediaMetadata,
+    artists: List<MediaMetadata.Artist> = metadata.artists,
+    libraryArtists: List<MediaMetadata.Artist>,
+    fetchedArtists: List<MediaMetadata.Artist>,
+    libraryAlbumId: String? = null,
+): List<MediaMetadata.Artist> {
+    val base =
+        resolvePodcastArtists(
+            isPodcast = metadata.isPodcast,
+            artists = artists,
+            fallbackShowName = metadata.album?.title ?: metadata.albumArtist,
+            fallbackShowId =
+                metadata.album?.id?.takeIf { it.isNotBlank() }
+                    ?: libraryAlbumId?.takeIf { it.isNotBlank() },
+        )
+    if (metadata.isPodcast) return base
+
+    val validLibrary = libraryArtists.filter { !it.id.isNullOrBlank() && it.name.isNotBlank() }
+    val validFetched = fetchedArtists.filter { !it.id.isNullOrBlank() && it.name.isNotBlank() }
+
+    if (base.isEmpty()) {
+        return validLibrary.ifEmpty { validFetched }
+    }
+    if (base.all { !it.id.isNullOrBlank() }) {
+        return base
+    }
+    if (base.none { !it.id.isNullOrBlank() }) {
+        return when {
+            validLibrary.isNotEmpty() -> validLibrary
+            validFetched.isNotEmpty() -> validFetched
+            else -> base
+        }
+    }
+
+    val fallbackIdByName = HashMap<String, String>(validLibrary.size + validFetched.size)
+    validFetched.forEach { artist ->
+        val id = artist.id ?: return@forEach
+        fallbackIdByName.putIfAbsent(artist.name.trim().lowercase(), id)
+    }
+    validLibrary.forEach { artist ->
+        val id = artist.id ?: return@forEach
+        fallbackIdByName[artist.name.trim().lowercase()] = id
+    }
+    return base.map { artist ->
+        if (!artist.id.isNullOrBlank()) {
+            artist
+        } else {
+            val resolvedId = fallbackIdByName[artist.name.trim().lowercase()]
+            if (resolvedId != null) artist.copy(id = resolvedId) else artist
+        }
+    }
+}
+
+internal fun needsRemoteArtistResolution(
+    metadata: MediaMetadata,
+    resolvedArtists: List<MediaMetadata.Artist>,
+    isLocalMedia: Boolean,
+): Boolean {
+    if (isLocalMedia || metadata.isPodcast || metadata.id.isBlank()) return false
+    return resolvedArtists.isEmpty() || resolvedArtists.any { it.id.isNullOrBlank() }
+}
+
 /** Artists as separate links: each name opens its own page, not always the first one. */
 @Composable
 private fun PlayerArtists(
@@ -2706,6 +2873,7 @@ private fun PlayerArtists(
     interactive: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
+    val currentHaptics by rememberUpdatedState(haptics)
     val currentOnArtist by rememberUpdatedState(onArtist)
     // A file without artist tags still gets its line, so the title never stands alone.
     val unknownArtist = stringResource(R.string.unknown_artist)
@@ -2723,13 +2891,13 @@ private fun PlayerArtists(
                 if (artists.none { it.name.isNotBlank() }) append(unknownArtist)
                 artists.forEachIndexed { index, artist ->
                     if (index > 0) append(", ")
-                    val id = artist.id
+                    val id = artist.id?.takeIf { it.isNotBlank() }
                     if (id == null || !interactive) {
                         append(artist.name)
                     } else {
                         withLink(
                             LinkAnnotation.Clickable(tag = id, styles = linkStyles) {
-                                haptics.press()
+                                currentHaptics.press()
                                 currentOnArtist(id)
                             },
                         ) { append(artist.name) }

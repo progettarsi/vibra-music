@@ -37,6 +37,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,14 +72,19 @@ import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.PlayerDesignStyle
 import moe.rukamori.archivetune.constants.PlayerDesignStyleKey
+import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.ExoDownloadService
 import moe.rukamori.archivetune.playback.songShareUrl
 import moe.rukamori.archivetune.playback.startSongDownload
@@ -147,19 +153,53 @@ fun PlayerMenu(
     remember(downloadUtil, mediaMetadata.id) { downloadUtil.getDownload(mediaMetadata.id) }
       .collectAsStateWithLifecycle(initialValue = null)
 
-  val artists = remember(mediaMetadata.artists) { mediaMetadata.artists.filter { it.id != null } }
+  val isLocalMedia =
+    remember(librarySong?.song?.isLocal, mediaMetadata.id) {
+      librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId()
+    }
+  val castPlayerMenuAction = rememberCastPlayerMenuAction()
+
+  // Vibra: resolve missing artist/album IDs from librarySong or YouTube queue metadata
+  // so Go to Artist / Go to Album stay available for partial or fallback queue items.
+  var fetchedMetadata by remember(mediaMetadata.id) { mutableStateOf<MediaMetadata?>(null) }
+  val initialNavTargets =
+    remember(mediaMetadata, librarySong) {
+      resolvePlayerMenuNavigationTargets(mediaMetadata, librarySong, fetchedMetadata = null)
+    }
+  LaunchedEffect(
+    mediaMetadata.id,
+    isLocalMedia,
+    mediaMetadata.isPodcast,
+    initialNavTargets.artists.isEmpty(),
+    initialNavTargets.albumId == null,
+  ) {
+    if (
+      !isLocalMedia &&
+        !mediaMetadata.isPodcast &&
+        (initialNavTargets.artists.isEmpty() || initialNavTargets.albumId == null) &&
+        fetchedMetadata == null
+    ) {
+      val resolved =
+        withContext(Dispatchers.IO) {
+          YouTube.queue(listOf(mediaMetadata.id)).getOrNull()?.firstOrNull()?.toMediaMetadata()
+        }
+      if (resolved != null) {
+        fetchedMetadata = resolved
+      }
+    }
+  }
+  val navTargets =
+    remember(mediaMetadata, librarySong, fetchedMetadata) {
+      resolvePlayerMenuNavigationTargets(mediaMetadata, librarySong, fetchedMetadata)
+    }
+  val artists = navTargets.artists
+  val resolvedAlbumId = navTargets.albumId
 
   // Artist separators for splitting artist names
   val artistSeparators = ",;/&"
   val playerDesignStyle by
     rememberEnumPreference(PlayerDesignStyleKey, defaultValue = PlayerDesignStyle.V4)
   val lowDataModeActive = rememberLowDataModeActive()
-
-  val isLocalMedia =
-    remember(librarySong?.song?.isLocal, mediaMetadata.id) {
-      librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId()
-    }
-  val castPlayerMenuAction = rememberCastPlayerMenuAction()
 
   // Split artists by configured separators
   data class SplitArtist(val name: String, val originalArtist: MediaMetadata.Artist?)
@@ -350,38 +390,30 @@ fun PlayerMenu(
               colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
           }
-        } else if (splitArtists.isNotEmpty() || mediaMetadata.album != null) {
-
-          Column {
-            if (splitArtists.isNotEmpty()) {
-              MediaMenuNavigationRow(
-                onArtist =
-                  if (splitArtists.isNotEmpty()) {
-                    {
-                      if (splitArtists.size == 1 && splitArtists[0].originalArtist != null) {
-                        onDismiss()
-                        onCollapsePlayer()
-                        navController.navigateToArtist(splitArtists[0].originalArtist!!.id)
-                      } else {
-                        showSelectArtistDialog = true
-                      }
-                    }
-                  } else null,
-                onAlbum =
-                  if (mediaMetadata.album != null) {
-                    {
-                      onDismiss()
-                      onCollapsePlayer()
-                      navController.navigateToAlbum(mediaMetadata.album.id)
-                    }
-                  } else null,
-              )
-            }
-
-            if (splitArtists.isNotEmpty() && mediaMetadata.album != null) {}
-
-            if (mediaMetadata.album != null) {}
-          }
+        } else if (splitArtists.isNotEmpty() || resolvedAlbumId != null) {
+          // Vibra: render Go to row whenever either artist or album is available (not only when artists is non-empty).
+          MediaMenuNavigationRow(
+            onArtist =
+              if (splitArtists.isNotEmpty()) {
+                {
+                  if (splitArtists.size == 1 && splitArtists[0].originalArtist != null) {
+                    onDismiss()
+                    onCollapsePlayer()
+                    navController.navigateToArtist(splitArtists[0].originalArtist!!.id)
+                  } else {
+                    showSelectArtistDialog = true
+                  }
+                }
+              } else null,
+            onAlbum =
+              if (resolvedAlbumId != null) {
+                {
+                  onDismiss()
+                  onCollapsePlayer()
+                  navController.navigateToAlbum(resolvedAlbumId)
+                }
+              } else null,
+          )
         }
         if (!isLocalMedia) {
 
@@ -774,4 +806,45 @@ private fun multiplierToSlider(multiplier: Float): Float {
       else -> 0f
     }
   return (0.5f + y / 2f).coerceIn(0f, 1f)
+}
+
+// Vibra: resolves navigable artist and album targets for PlayerMenu, falling back to DB and fetched metadata.
+internal data class PlayerMenuNavigationTargets(
+  val artists: List<MediaMetadata.Artist>,
+  val albumId: String?,
+)
+
+internal fun resolvePlayerMenuNavigationTargets(
+  mediaMetadata: MediaMetadata,
+  librarySong: Song?,
+  fetchedMetadata: MediaMetadata?,
+): PlayerMenuNavigationTargets {
+  val metadataArtists = mediaMetadata.artists.filter { !it.id.isNullOrBlank() }
+  val libraryArtists =
+    librarySong?.artists
+      ?.filter { it.id.isNotBlank() }
+      ?.map { MediaMetadata.Artist(id = it.id, name = it.name, thumbnailUrl = it.thumbnailUrl) }
+      .orEmpty()
+  val fetchedArtists = fetchedMetadata?.artists?.filter { !it.id.isNullOrBlank() }.orEmpty()
+
+  val artists =
+    when {
+      metadataArtists.isNotEmpty() -> metadataArtists
+      libraryArtists.isNotEmpty() -> libraryArtists
+      else -> fetchedArtists
+    }
+
+  val mediaAlbumId =
+    mediaMetadata.album?.let { album ->
+      album.id.takeIf { it.isNotBlank() && it != album.title }
+    }
+  val libraryAlbumId =
+    librarySong?.album?.id?.takeIf { it.isNotBlank() }
+      ?: librarySong?.song?.albumId?.takeIf { it.isNotBlank() }
+  val fetchedAlbumId = fetchedMetadata?.album?.id?.takeIf { it.isNotBlank() }
+  val fallbackMediaAlbumId = mediaMetadata.album?.id?.takeIf { it.isNotBlank() }
+
+  val albumId = mediaAlbumId ?: libraryAlbumId ?: fetchedAlbumId ?: fallbackMediaAlbumId
+
+  return PlayerMenuNavigationTargets(artists = artists, albumId = albumId)
 }
