@@ -105,24 +105,92 @@ class VibraWidget2x2Provider : AppWidgetProvider() {
     }
 }
 
+/** Official VIBRA adaptive Quick Picks speed-dial home screen widget provider. */
+class VibraQuickPicksWidgetProvider : AppWidgetProvider() {
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+    ) {
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetReceiverScope.launch {
+            try {
+                VibraQuickPicksWidgetUpdater.refreshWidgets(
+                    context = appContext,
+                    specificIds = appWidgetIds,
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetReceiverScope.launch {
+            try {
+                VibraQuickPicksWidgetUpdater.refreshWidgets(
+                    context = appContext,
+                    specificIds = intArrayOf(appWidgetId),
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
 /**
- * Handles direct Play/Pause/Prev/Next taps from widgets without opening the app UI.
- * Uses `ContextCompat.startForegroundService` so playback controls remain reliable on Android 12+.
+ * Handles direct Play/Pause/Prev/Next and Quick Picks speed-dial taps from widgets without
+ * opening the app UI. Uses `ContextCompat.startForegroundService` so playback controls remain
+ * reliable on Android 12+, with a clean fallback to [MainActivity] when restricted.
  */
 class VibraWidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(
         context: Context,
         intent: Intent?,
     ) {
+        val action = intent?.action ?: return
+        if (action == ACTION_QUICK_PICKS_REFRESH) {
+            val pendingResult = goAsync()
+            val appContext = context.applicationContext
+            widgetReceiverScope.launch {
+                try {
+                    VibraQuickPicksWidgetUpdater.refreshWidgets(
+                        context = appContext,
+                        forceReloadPool = true,
+                        rotate = true,
+                    )
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         val serviceAction =
-            when (intent?.action) {
+            when (action) {
                 ACTION_PLAY_PAUSE -> SERVICE_ACTION_PLAY_PAUSE
                 ACTION_SKIP_NEXT -> SERVICE_ACTION_SKIP_NEXT
                 ACTION_SKIP_PREV -> SERVICE_ACTION_SKIP_PREV
+                ACTION_QUICK_PICKS_PLAY -> SERVICE_ACTION_PLAY_QUICK_PICK
+                ACTION_QUICK_PICKS_SHUFFLE -> SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE
                 else -> return
             }
 
-        val serviceIntent = Intent(serviceAction).setClass(context, MusicService::class.java)
+        val serviceIntent =
+            Intent(serviceAction).setClass(context, MusicService::class.java).apply {
+                if (action == ACTION_QUICK_PICKS_PLAY) {
+                    intent.extras?.let(::putExtras)
+                }
+            }
         val started =
             runCatching {
                 ContextCompat.startForegroundService(context, serviceIntent)
@@ -135,8 +203,12 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
             runCatching {
                 context.startActivity(
                     Intent(context, MainActivity::class.java).apply {
-                        action = Intent.ACTION_MAIN
+                        this.action = Intent.ACTION_MAIN
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        if (action == ACTION_QUICK_PICKS_PLAY || action == ACTION_QUICK_PICKS_SHUFFLE) {
+                            putExtra(MainActivity.EXTRA_WIDGET_SERVICE_ACTION, serviceAction)
+                            intent.extras?.let(::putExtras)
+                        }
                     },
                 )
             }
@@ -147,6 +219,21 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_PLAY_PAUSE = "app.vibra.widget.ACTION_PLAY_PAUSE"
         const val ACTION_SKIP_NEXT = "app.vibra.widget.ACTION_SKIP_NEXT"
         const val ACTION_SKIP_PREV = "app.vibra.widget.ACTION_SKIP_PREV"
+        const val ACTION_QUICK_PICKS_PLAY = "app.vibra.widget.ACTION_QUICK_PICKS_PLAY"
+        const val ACTION_QUICK_PICKS_SHUFFLE = "app.vibra.widget.ACTION_QUICK_PICKS_SHUFFLE"
+        const val ACTION_QUICK_PICKS_REFRESH = "app.vibra.widget.ACTION_QUICK_PICKS_REFRESH"
+
+        const val EXTRA_SONG_ID = "app.vibra.widget.extra.SONG_ID"
+        const val EXTRA_SONG_TITLE = "app.vibra.widget.extra.SONG_TITLE"
+        const val EXTRA_SONG_ARTIST = "app.vibra.widget.extra.SONG_ARTIST"
+        const val EXTRA_SONG_ARTWORK_URL = "app.vibra.widget.extra.SONG_ARTWORK_URL"
+        const val EXTRA_SONG_ALBUM_ID = "app.vibra.widget.extra.SONG_ALBUM_ID"
+        const val EXTRA_SONG_ALBUM_TITLE = "app.vibra.widget.extra.SONG_ALBUM_TITLE"
+        const val EXTRA_SONG_DURATION_SEC = "app.vibra.widget.extra.SONG_DURATION_SEC"
+        const val EXTRA_SONG_EXPLICIT = "app.vibra.widget.extra.SONG_EXPLICIT"
+
+        const val SERVICE_ACTION_PLAY_QUICK_PICK = "moe.rukamori.archivetune.WIDGET_PLAY_QUICK_PICK"
+        const val SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE = "moe.rukamori.archivetune.WIDGET_PLAY_QUICK_PICKS_SHUFFLE"
 
         private const val SERVICE_ACTION_PLAY_PAUSE = "moe.rukamori.archivetune.WIDGET_PLAY_PAUSE"
         private const val SERVICE_ACTION_SKIP_NEXT = "moe.rukamori.archivetune.WIDGET_SKIP_NEXT"

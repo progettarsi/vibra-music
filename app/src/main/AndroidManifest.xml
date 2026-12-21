@@ -331,6 +331,21 @@
         </receiver>
 
         <receiver
+            android:name="app.vibra.widget.VibraQuickPicksWidgetProvider"
+            android:exported="true"
+            android:label="@string/vibra_widget_quick_picks_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibra_widget_quick_picks_info" />
+            <meta-data
+                android:name="com.sec.android.appwidget.widgetinfo"
+                android:resource="@xml/vibra_widget_quick_picks_supported_cell_sizes" />
+        </receiver>
+
+        <receiver
             android:name="app.vibra.widget.VibraWidgetActionReceiver"
             android:exported="false" />
 

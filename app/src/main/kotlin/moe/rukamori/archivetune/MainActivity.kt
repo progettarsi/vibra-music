@@ -1085,6 +1085,21 @@ class MainActivity : ComponentActivity() {
         navController: NavHostController,
     ) {
         if (intent == null) return
+        // Vibra: fallback dispatch for Quick Picks widget actions if Android 12+ blocked background FGS start.
+        val widgetServiceAction = intent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION)
+        if (!widgetServiceAction.isNullOrBlank()) {
+            val forwardExtras = intent.extras?.let { android.os.Bundle(it).apply { remove(EXTRA_WIDGET_SERVICE_ACTION) } }
+            intent.removeExtra(EXTRA_WIDGET_SERVICE_ACTION)
+            runCatching {
+                val serviceIntent =
+                    Intent(widgetServiceAction).setClass(this, MusicService::class.java).apply {
+                        forwardExtras?.let(::putExtras)
+                    }
+                startService(serviceIntent)
+            }.onFailure { reportException(it) }
+            shellControllerRef?.openPlayer()
+            return
+        }
         // Vibra: tapping cover/metadata on a home screen widget opens directly onto the active player.
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
             intent.removeExtra(EXTRA_OPEN_PLAYER)
@@ -1422,6 +1437,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
         const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"
+        const val EXTRA_WIDGET_SERVICE_ACTION = "app.vibra.extra.WIDGET_SERVICE_ACTION"
         private val WhitespaceRegex = Regex("\\s+")
     }
 }

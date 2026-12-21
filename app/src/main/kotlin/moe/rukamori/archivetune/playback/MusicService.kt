@@ -7500,9 +7500,133 @@ class MusicService :
                     player.play()
                 }
             }
+
+            // Vibra: instant Quick Picks speed-dial widget playback (single track radio or shuffled mix).
+            app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK -> {
+                cancelIdleStop()
+                handleWidgetPlayQuickPick(intent)
+            }
+
+            app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE -> {
+                cancelIdleStop()
+                handleWidgetPlayQuickPicksShuffle()
+            }
         }
         super.onStartCommand(intent, flags, startId)
         return START_NOT_STICKY
+    }
+
+    // Vibra: resolves a tapped Quick Picks widget track from Room (or Intent metadata fallback) and starts playback.
+    private fun handleWidgetPlayQuickPick(intent: Intent) {
+        val songId =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ID)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return
+        val fallbackTitle =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_TITLE).orEmpty()
+        val fallbackArtist =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ARTIST).orEmpty()
+        val fallbackArt =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL)
+        val fallbackAlbumId =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID)
+        val fallbackAlbumTitle =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE)
+        val fallbackDuration =
+            intent.getIntExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC, -1)
+        val fallbackExplicit =
+            intent.getBooleanExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT, false)
+
+        ensureScopesActive()
+        scope.launch(Dispatchers.IO) {
+            val dbSong = runCatching { database.song(songId).first() }.getOrNull()
+            val queue: Queue =
+                if (dbSong != null && dbSong.song.isLocal) {
+                    ListQueue(
+                        title = getString(R.string.quick_picks),
+                        items = listOf(dbSong.toMediaItem()),
+                    )
+                } else {
+                    val metadata =
+                        dbSong?.toMediaMetadata()
+                            ?: MediaMetadata(
+                                id = songId,
+                                title = fallbackTitle.ifBlank { songId },
+                                artists =
+                                    fallbackArtist
+                                        .split(",")
+                                        .map(String::trim)
+                                        .filter(String::isNotEmpty)
+                                        .map { MediaMetadata.Artist(id = null, name = it) },
+                                duration = fallbackDuration,
+                                thumbnailUrl = fallbackArt,
+                                album =
+                                    fallbackAlbumId?.takeIf { it.isNotBlank() }?.let { albId ->
+                                        MediaMetadata.Album(albId, fallbackAlbumTitle.orEmpty())
+                                    },
+                                explicit = fallbackExplicit,
+                            )
+                    YouTubeQueue.radio(metadata)
+                }
+            withContext(Dispatchers.Main) {
+                playQueue(queue, playWhenReady = true)
+            }
+        }
+    }
+
+    // Vibra: starts a shuffled queue from the persisted Quick Picks widget pool (works offline too).
+    private fun handleWidgetPlayQuickPicksShuffle() {
+        ensureScopesActive()
+        scope.launch(Dispatchers.IO) {
+            val snapshot = app.vibra.widget.VibraQuickPicksStore.getSnapshot(applicationContext)
+            val shuffledItems = snapshot.items.shuffled()
+            if (shuffledItems.isEmpty()) {
+                val fallbackSongs = runCatching { database.quickPicks().first().shuffled().take(12) }.getOrDefault(emptyList())
+                if (fallbackSongs.isEmpty()) return@launch
+                val queue =
+                    ListQueue(
+                        title = getString(R.string.quick_picks),
+                        items = fallbackSongs.map { it.toMediaItem() },
+                    )
+                withContext(Dispatchers.Main) {
+                    playQueue(queue, playWhenReady = true)
+                }
+                return@launch
+            }
+            val dbSongsById =
+                runCatching { database.getSongsByIds(shuffledItems.map { it.songId }).associateBy { it.id } }
+                    .getOrDefault(emptyMap())
+            val mediaItems =
+                shuffledItems.map { item ->
+                    dbSongsById[item.songId]?.toMediaItem()
+                        ?: MediaMetadata(
+                            id = item.songId,
+                            title = item.title,
+                            artists =
+                                item.artist
+                                    .split(",")
+                                    .map(String::trim)
+                                    .filter(String::isNotEmpty)
+                                    .map { MediaMetadata.Artist(id = null, name = it) },
+                            duration = item.durationSec,
+                            thumbnailUrl = item.artworkUrl ?: item.fallbackArtworkUrl,
+                            album =
+                                item.albumId?.takeIf { it.isNotBlank() }?.let { albId ->
+                                    MediaMetadata.Album(albId, item.albumTitle.orEmpty())
+                                },
+                            explicit = item.isExplicit,
+                        ).toMediaItem()
+                }
+            val queue =
+                ListQueue(
+                    title = getString(R.string.quick_picks),
+                    items = mediaItems,
+                )
+            withContext(Dispatchers.Main) {
+                playQueue(queue, playWhenReady = true)
+            }
+        }
     }
 
     // ── Widget Support ────────────────────────────────────────────────────────────
@@ -7543,6 +7667,11 @@ class MusicService :
             fallbackArtworkUri = fallbackUrl?.toUri(),
             isPlaying = player.isPlaying,
             hasTrack = mediaItem != null,
+        )
+        // Vibra: keep adaptive Quick Picks widget in sync with active track & recent listens.
+        app.vibra.widget.VibraQuickPicksWidgetUpdater.onPlaybackTrackChanged(
+            context = applicationContext,
+            activeMediaId = mediaItem?.mediaId,
         )
         observeBestCoverForWidget(richMeta)
     }

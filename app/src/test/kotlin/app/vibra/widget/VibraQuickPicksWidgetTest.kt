@@ -1,0 +1,304 @@
+/*
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
+ */
+
+package app.vibra.widget
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VibraQuickPicksWidgetTest {
+    // ── Adaptive Multi-Size Layout Resolution ────────────────────────────────
+
+    @Test
+    fun `2x2 bounds resolve to compact 2x2 speed dial without header or artist`() {
+        val square = QuickPicksWidgetSpec.resolve(widthDp = 164, heightDp = 164)
+        assertEquals(QuickPicksLayoutTier.COMPACT_2X2, square.tier)
+        assertEquals(2, square.columns)
+        assertEquals(2, square.rows)
+        assertEquals(4, square.slotCount)
+        assertFalse(square.showHeader)
+        assertFalse(square.showArtist)
+        assertEquals(24, square.outerRadiusDp)
+        assertEquals(10, square.paddingDp)
+
+        val smartLauncher2x2 = QuickPicksWidgetSpec.resolve(widthDp = 199, heightDp = 148)
+        assertEquals(QuickPicksLayoutTier.COMPACT_2X2, smartLauncher2x2.tier)
+    }
+
+    @Test
+    fun `tall narrow 2x3 bounds resolve to 2x3 six-tile grid with header`() {
+        val compactTall = QuickPicksWidgetSpec.resolve(widthDp = 164, heightDp = 230)
+        assertEquals(QuickPicksLayoutTier.GRID_2X3, compactTall.tier)
+        assertEquals(6, compactTall.slotCount)
+        assertTrue(compactTall.showHeader)
+        assertFalse(compactTall.showArtist)
+
+        val tallSpacious = QuickPicksWidgetSpec.resolve(widthDp = 180, heightDp = 290)
+        assertEquals(QuickPicksLayoutTier.GRID_2X3, tallSpacious.tier)
+        assertTrue(tallSpacious.showArtist)
+    }
+
+    @Test
+    fun `3x2 and compact 4x2 bounds resolve to 3x1 row with header`() {
+        val compact5x6 = QuickPicksWidgetSpec.resolve(widthDp = 270, heightDp = 130)
+        assertEquals(QuickPicksLayoutTier.ROW_3X1, compact5x6.tier)
+        assertEquals(3, compact5x6.slotCount)
+        assertTrue(compact5x6.showHeader)
+        assertFalse(compact5x6.showArtist)
+
+        val standard3x2 = QuickPicksWidgetSpec.resolve(widthDp = 280, heightDp = 156)
+        assertEquals(QuickPicksLayoutTier.ROW_3X1, standard3x2.tier)
+        assertTrue(standard3x2.showArtist)
+    }
+
+    @Test
+    fun `standard 4x2 and missing bounds resolve to 4x1 row with header and readable artist`() {
+        val standard4x2 = QuickPicksWidgetSpec.resolve(widthDp = 340, heightDp = 164)
+        assertEquals(QuickPicksLayoutTier.ROW_4X1, standard4x2.tier)
+        assertEquals(4, standard4x2.slotCount)
+        assertTrue(standard4x2.showHeader)
+        assertTrue(standard4x2.showArtist)
+        assertEquals(28, standard4x2.outerRadiusDp)
+
+        val shortWide = QuickPicksWidgetSpec.resolve(widthDp = 330, heightDp = 132)
+        assertEquals(QuickPicksLayoutTier.ROW_4X1, shortWide.tier)
+        assertFalse(shortWide.showArtist)
+
+        val fallback = QuickPicksWidgetSpec.resolve(widthDp = 0, heightDp = 0)
+        assertEquals(QuickPicksLayoutTier.ROW_4X1, fallback.tier)
+        assertEquals(340, fallback.widthDp)
+        assertEquals(164, fallback.heightDp)
+    }
+
+    @Test
+    fun `medium 4x3 bounds adapt between 3x2 and 4x2 grids based on width`() {
+        val narrow4x3 = QuickPicksWidgetSpec.resolve(widthDp = 295, heightDp = 235)
+        assertEquals(QuickPicksLayoutTier.GRID_3X2, narrow4x3.tier)
+        assertEquals(6, narrow4x3.slotCount)
+        assertTrue(narrow4x3.showHeader)
+        assertTrue(narrow4x3.showArtist)
+
+        val wide4x3 = QuickPicksWidgetSpec.resolve(widthDp = 340, heightDp = 240)
+        assertEquals(QuickPicksLayoutTier.GRID_4X2, wide4x3.tier)
+        assertEquals(8, wide4x3.slotCount)
+        assertTrue(wide4x3.showHeader)
+        assertTrue(wide4x3.showArtist)
+    }
+
+    @Test
+    fun `4x4 and large bounds resolve to 3x3 nine-tile speed dial`() {
+        val large4x4 = QuickPicksWidgetSpec.resolve(widthDp = 340, heightDp = 340)
+        assertEquals(QuickPicksLayoutTier.GRID_3X3, large4x4.tier)
+        assertEquals(9, large4x4.slotCount)
+        assertTrue(large4x4.showHeader)
+        assertTrue(large4x4.showArtist)
+        assertEquals(28, large4x4.outerRadiusDp)
+    }
+
+    @Test
+    fun `tile bitmap sizing stays strictly within Binder IPC byte budget across all tiers and variants`() {
+        for (tier in QuickPicksLayoutTier.entries) {
+            for (variants in listOf(1, 2)) {
+                val sidePx = QuickPicksWidgetSpec.computeTileBitmapSizePx(tier.slotCount, variants)
+                assertTrue("Tile side too small for $tier/$variants: $sidePx", sidePx >= 72)
+                assertTrue("Tile side too large for $tier/$variants: $sidePx", sidePx <= 148)
+                val totalBytes = sidePx * sidePx * 4 * tier.slotCount * variants
+                assertTrue(
+                    "ARGB_8888 payload exceeded safe IPC limit for $tier ($variants variants): $totalBytes bytes",
+                    totalBytes <= 420_000,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `every layout tier maps active and hidden slots cleanly without overlap`() {
+        for (tier in QuickPicksLayoutTier.entries) {
+            val (active, gone) = VibraQuickPicksWidgetRenderer.slotMappingForTier(tier)
+            assertEquals("Active count mismatch for $tier", tier.slotCount, active.size)
+            assertTrue("Overlap between active and gone slots for $tier", active.intersect(gone.toSet()).isEmpty())
+            assertTrue("Active slot out of bounds for $tier", active.all { it in 0..8 })
+            assertTrue("Gone slot out of bounds for $tier", gone.all { it in 0..8 })
+        }
+    }
+
+    // ── Quick Picks Selection, Deduplication & Diversity ─────────────────────
+
+    @Test
+    fun `pool filters podcasts, blocked artists, blanks, and deduplicates by id and normalized title-artist`() {
+        val candidates =
+            listOf(
+                QuickPickCandidate(songId = "", title = "Empty Id", artist = "A"),
+                QuickPickCandidate(songId = "s0", title = "   ", artist = "A"),
+                QuickPickCandidate(songId = "pod1", title = "Daily News", artist = "Host", isPodcast = true),
+                QuickPickCandidate(songId = "blk1", title = "Blocked Track", artist = "Bad", hasBlockedArtist = true),
+                QuickPickCandidate(
+                    songId = "s1",
+                    title = "Midnight City",
+                    artist = "M83",
+                    artworkUrl = "https://cdn.example/1.jpg",
+                ),
+                // Exact duplicate songId
+                QuickPickCandidate(
+                    songId = "s1",
+                    title = "Midnight City",
+                    artist = "M83",
+                    artworkUrl = "https://cdn.example/1_dup.jpg",
+                ),
+                // Different songId (e.g. YouTube video vs album track) with same normalized title & artist
+                QuickPickCandidate(
+                    songId = "s1_vid",
+                    title = "Midnight City (Official Video)",
+                    artist = "M83",
+                    artworkUrl = "https://cdn.example/1_vid.jpg",
+                ),
+                QuickPickCandidate(
+                    songId = "s2",
+                    title = "Nightcall",
+                    artist = "Kavinsky",
+                    artworkUrl = "https://cdn.example/2.jpg",
+                ),
+            )
+
+        val pool = VibraQuickPicksSelector.buildQuickPickPool(candidates)
+        assertEquals(listOf("s1", "s2"), pool.map { it.songId })
+    }
+
+    @Test
+    fun `pool caps repeated artists and spreads adjacent tracks from the same artist`() {
+        val candidates =
+            listOf(
+                QuickPickCandidate(songId = "a1", title = "Song A1", artist = "Artist A", primaryArtistKey = "art_a"),
+                QuickPickCandidate(songId = "a2", title = "Song A2", artist = "Artist A", primaryArtistKey = "art_a"),
+                QuickPickCandidate(songId = "a3", title = "Song A3", artist = "Artist A", primaryArtistKey = "art_a"),
+                QuickPickCandidate(songId = "b1", title = "Song B1", artist = "Artist B", primaryArtistKey = "art_b"),
+                QuickPickCandidate(songId = "c1", title = "Song C1", artist = "Artist C", primaryArtistKey = "art_c"),
+                QuickPickCandidate(songId = "d1", title = "Song D1", artist = "Artist D", primaryArtistKey = "art_d"),
+            )
+
+        val pool = VibraQuickPicksSelector.buildQuickPickPool(candidates, maxCount = 5, maxPerArtist = 2)
+        assertEquals(5, pool.size)
+        // Artist A should appear at most twice when enough other artists exist
+        assertEquals(2, pool.count { it.artist == "Artist A" })
+        // No two consecutive items should belong to Artist A
+        for (i in 0 until pool.lastIndex) {
+            assertFalse(
+                "Found adjacent tracks by same artist at index $i: ${pool.map { it.songId }}",
+                pool[i].artist == pool[i + 1].artist,
+            )
+        }
+    }
+
+    @Test
+    fun `small library tops up from overflow instead of leaving widget slots empty`() {
+        val candidates =
+            listOf(
+                QuickPickCandidate(songId = "a1", title = "One", artist = "Solo Artist"),
+                QuickPickCandidate(songId = "a2", title = "Two", artist = "Solo Artist"),
+                QuickPickCandidate(songId = "a3", title = "Three", artist = "Solo Artist"),
+                QuickPickCandidate(songId = "a4", title = "Four", artist = "Solo Artist"),
+            )
+
+        val pool = VibraQuickPicksSelector.buildQuickPickPool(candidates, maxCount = 4, maxPerArtist = 2)
+        assertEquals(4, pool.size)
+        assertEquals(setOf("a1", "a2", "a3", "a4"), pool.map { it.songId }.toSet())
+    }
+
+    @Test
+    fun `visible page rotation cycles cleanly across fresh slices without duplicates`() {
+        val pool =
+            (1..12).map { i ->
+                QuickPickWidgetItem(songId = "song_$i", title = "Track $i", artist = "Artist $i")
+            }
+
+        val page0 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 4, rotationOffset = 0)
+        val page1 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 4, rotationOffset = 1)
+        val page2 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 4, rotationOffset = 2)
+        val page3 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 4, rotationOffset = 3)
+
+        assertEquals(listOf("song_1", "song_2", "song_3", "song_4"), page0.map { it.songId })
+        assertEquals(listOf("song_5", "song_6", "song_7", "song_8"), page1.map { it.songId })
+        assertEquals(listOf("song_9", "song_10", "song_11", "song_12"), page2.map { it.songId })
+        assertEquals(page0.map { it.songId }, page3.map { it.songId })
+        assertNotEquals(page0.map { it.songId }, page1.map { it.songId })
+
+        // Handles pool smaller than requested slots gracefully
+        val small = pool.take(3)
+        val smallPage0 = VibraQuickPicksSelector.selectVisiblePage(small, slotCount = 6, rotationOffset = 0)
+        val smallPage1 = VibraQuickPicksSelector.selectVisiblePage(small, slotCount = 6, rotationOffset = 1)
+        assertEquals(3, smallPage0.size)
+        assertEquals(listOf("song_2", "song_3", "song_1"), smallPage1.map { it.songId })
+    }
+
+    // ── Caching & Snapshot Serialization ─────────────────────────────────────
+
+    @Test
+    fun `pool preserves cached art path only when primary artwork url is unchanged`() {
+        val previousCache =
+            mapOf(
+                "s1" to ("https://cdn.example/s1.jpg" to "/cache/art_v2_s1.jpg"),
+                "s2" to ("https://cdn.example/s2_old.jpg" to "/cache/art_v2_s2_old.jpg"),
+            )
+        val candidates =
+            listOf(
+                QuickPickCandidate(songId = "s1", title = "Same Art", artist = "A", artworkUrl = "https://cdn.example/s1.jpg"),
+                QuickPickCandidate(songId = "s2", title = "Upgraded Art", artist = "B", artworkUrl = "https://cdn.example/s2_hd.jpg"),
+            )
+
+        val pool =
+            VibraQuickPicksSelector.buildQuickPickPool(
+                candidates = candidates,
+                previousCacheBySongId = previousCache,
+            )
+
+        assertEquals("/cache/art_v2_s1.jpg", pool.first { it.songId == "s1" }.artCachePath)
+        assertNull(pool.first { it.songId == "s2" }.artCachePath)
+    }
+
+    @Test
+    fun `tile art cache reuse helper requires matching key and valid decoded bitmap`() {
+        assertTrue(VibraQuickPicksSelector.shouldReuseCachedTileArt("s1|urlA", "s1|urlA", hasValidCachedBitmap = true))
+        assertFalse(VibraQuickPicksSelector.shouldReuseCachedTileArt("s1|urlA", "s1|urlA", hasValidCachedBitmap = false))
+        assertFalse(VibraQuickPicksSelector.shouldReuseCachedTileArt("s1|urlA", "s1|urlB", hasValidCachedBitmap = true))
+        assertFalse(VibraQuickPicksSelector.shouldReuseCachedTileArt(null, "s1|urlA", hasValidCachedBitmap = true))
+    }
+
+    @Test
+    fun `snapshot serialization round-trips cleanly and falls back to Empty on corrupt payload`() {
+        val original =
+            QuickPicksWidgetSnapshot(
+                items =
+                    listOf(
+                        QuickPickWidgetItem(
+                            songId = "trk_1",
+                            title = "Starboy",
+                            artist = "The Weeknd",
+                            artworkUrl = "https://cdn.example/starboy.jpg",
+                            albumId = "alb_1",
+                            albumTitle = "Starboy",
+                            durationSec = 230,
+                            isExplicit = true,
+                            artCachePath = "/cache/art_v2_starboy.jpg",
+                        ),
+                    ),
+                activeMediaId = "trk_1",
+                rotationOffset = 2,
+                updatedAtMs = 1_700_000_000_000L,
+                accentColor = 0xFFE11D48.toInt(),
+            )
+
+        val encoded = VibraQuickPicksStore.encodeSnapshot(original)
+        assertTrue(!encoded.isNullOrBlank())
+        val decoded = VibraQuickPicksStore.decodeSnapshot(encoded)
+        assertEquals(original, decoded)
+
+        assertEquals(QuickPicksWidgetSnapshot.Empty, VibraQuickPicksStore.decodeSnapshot("{invalid_json"))
+        assertEquals(QuickPicksWidgetSnapshot.Empty, VibraQuickPicksStore.decodeSnapshot(null))
+    }
+}

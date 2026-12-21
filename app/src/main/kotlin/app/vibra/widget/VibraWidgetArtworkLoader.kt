@@ -43,7 +43,7 @@ object VibraWidgetArtworkLoader {
     const val MAX_ARTWORK_PX = 384
     internal const val FETCH_SIZE_PX = 544
     private const val MAX_ANALYSIS_SIDE_PX = 320
-    private const val MAX_DISK_CACHE_FILES = 6
+    private const val MAX_DISK_CACHE_FILES = 24
     private const val CACHE_DIR_NAME = "vibra_widget_art"
     private const val CACHE_FILE_PREFIX = "art_v2_"
 
@@ -61,9 +61,9 @@ object VibraWidgetArtworkLoader {
     private val USUAL_CONTENT_ASPECTS = floatArrayOf(1f, 4f / 3f, 16f / 10f, 16f / 9f, 1.85f, 2f, 2.35f, 2.39f)
     private val YTIMG_VIDEO_ID_REGEX = Regex("/vi/([a-zA-Z0-9_-]{11})(?:/([^/?#]+))?")
 
-    // Holds up to ~3 scaled 384x384 RGB_565 covers (~864 KB) so Play/Pause toggles avoid disk I/O.
+    // Holds scaled RGB_565 covers (~2 MB) so 4x2/2x2 toggles and 9-tile Quick Picks grids avoid disk I/O.
     private val memoryCache =
-        object : LruCache<String, Bitmap>(1024 * 1024) {
+        object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
             override fun sizeOf(
                 key: String,
                 value: Bitmap,
@@ -136,6 +136,33 @@ object VibraWidgetArtworkLoader {
         val file = File(path)
         if (!file.isFile || file.length() <= 0L) return null
         return decodeSafeRgb565(file)?.also { memoryCache.put(path, it) }
+    }
+
+    /**
+     * Scales an already-square artwork bitmap into an exact [targetSidePx]×[targetSidePx]
+     * [Bitmap.Config.RGB_565] bitmap for Quick Picks widget tiles within Binder IPC limits.
+     */
+    fun scaleSquareRgb565(
+        source: Bitmap,
+        targetSidePx: Int,
+    ): Bitmap {
+        val side = targetSidePx.coerceAtLeast(16)
+        if (source.width == side && source.height == side && source.config == Bitmap.Config.RGB_565) {
+            return source
+        }
+        val output = Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        val srcSide = minOf(source.width, source.height).coerceAtLeast(1)
+        val srcLeft = (source.width - srcSide) / 2
+        val srcTop = (source.height - srcSide) / 2
+        canvas.drawBitmap(
+            source,
+            Rect(srcLeft, srcTop, srcLeft + srcSide, srcTop + srcSide),
+            Rect(0, 0, side, side),
+            paint,
+        )
+        return output
     }
 
     fun trimMemory() {

@@ -715,6 +715,12 @@
     <string name="vibra_widget_4x2_description">Player rettangolare con copertina, dettagli traccia e controlli espressivi</string>
     <string name="vibra_widget_2x2_label">VIBRA · 2×2</string>
     <string name="vibra_widget_2x2_description">Copertina quadrata full-bleed con scrim esponenziale e pulsante Play/Pausa</string>
+    <string name="vibra_widget_quick_picks_label">VIBRA · Scelte rapide</string>
+    <string name="vibra_widget_quick_picks_description">Speed dial adattivo per avviare subito i tuoi Quick Picks dalla schermata Home</string>
+    <string name="vibra_widget_quick_picks_empty">Ascolta musica su VIBRA per riempire i tuoi Quick Picks</string>
+    <string name="vibra_widget_quick_picks_refresh_desc">Aggiorna Quick Picks</string>
+    <string name="vibra_widget_quick_picks_shuffle_desc">Riproduci Quick Picks in ordine casuale</string>
+    <string name="vibra_widget_quick_picks_play_tile_desc">Riproduci %1$s</string>
     <string name="vibra_widget_idle_title">Nessuna riproduzione</string>
     <string name="vibra_widget_idle_subtitle">Tocca per aprire VIBRA</string>
     <string name="vibra_widget_settings_section">Widget</string>

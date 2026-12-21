@@ -733,6 +733,12 @@
     <string name="vibra_widget_4x2_description">Rectangular player with cover, track details, and expressive controls</string>
     <string name="vibra_widget_2x2_label">VIBRA · 2×2</string>
     <string name="vibra_widget_2x2_description">Full-bleed square cover with exponential scrim and Play/Pause button</string>
+    <string name="vibra_widget_quick_picks_label">VIBRA · Quick Picks</string>
+    <string name="vibra_widget_quick_picks_description">Adaptive speed dial to launch your Quick Picks straight from the home screen</string>
+    <string name="vibra_widget_quick_picks_empty">Play music in VIBRA to fill your Quick Picks</string>
+    <string name="vibra_widget_quick_picks_refresh_desc">Refresh Quick Picks</string>
+    <string name="vibra_widget_quick_picks_shuffle_desc">Shuffle Quick Picks</string>
+    <string name="vibra_widget_quick_picks_play_tile_desc">Play %1$s</string>
     <string name="vibra_widget_idle_title">Nothing playing</string>
     <string name="vibra_widget_idle_subtitle">Tap to open VIBRA</string>
     <string name="vibra_widget_settings_section">Widgets</string>
