@@ -60,6 +60,8 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
+import app.vibra.hybrid.isHybridTrackId
+import app.vibra.playback.ExternalAwareMediaSourceFactory
 import app.vibra.ui.components.*
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.player.PlayerVisualMode
@@ -67,6 +69,7 @@ import app.vibra.ui.player.PlayerVisualPreference
 import app.vibra.ui.player.PlayerVisualState
 import app.vibra.ui.theme.VibraIcons
 import coil3.compose.AsyncImage
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.pow
@@ -162,35 +165,43 @@ fun PlayerMenu(
   // Vibra: resolve missing artist/album IDs from librarySong or YouTube queue metadata
   // so Go to Artist / Go to Album stay available for partial or fallback queue items.
   var fetchedMetadata by remember(mediaMetadata.id) { mutableStateOf<MediaMetadata?>(null) }
+  var attemptedRemoteId by remember(mediaMetadata.id) { mutableStateOf<String?>(null) }
   val initialNavTargets =
-    remember(mediaMetadata, librarySong) {
-      resolvePlayerMenuNavigationTargets(mediaMetadata, librarySong, fetchedMetadata = null)
+    remember(mediaMetadata, librarySong, isLocalMedia) {
+      resolvePlayerMenuNavigationTargets(
+        mediaMetadata = mediaMetadata,
+        librarySong = librarySong,
+        fetchedMetadata = null,
+        isLocalMedia = isLocalMedia,
+      )
     }
-  LaunchedEffect(
-    mediaMetadata.id,
-    isLocalMedia,
-    mediaMetadata.isPodcast,
-    initialNavTargets.artists.isEmpty(),
-    initialNavTargets.albumId == null,
-  ) {
-    if (
-      !isLocalMedia &&
-        !mediaMetadata.isPodcast &&
-        (initialNavTargets.artists.isEmpty() || initialNavTargets.albumId == null) &&
-        fetchedMetadata == null
-    ) {
-      val resolved =
-        withContext(Dispatchers.IO) {
-          YouTube.queue(listOf(mediaMetadata.id)).getOrNull()?.firstOrNull()?.toMediaMetadata()
-        }
-      if (resolved != null) {
-        fetchedMetadata = resolved
+  val needsRemoteMetadata =
+    remember(mediaMetadata, initialNavTargets, isLocalMedia) {
+      needsRemotePlayerMenuMetadata(
+        mediaMetadata = mediaMetadata,
+        targets = initialNavTargets,
+        isLocalMedia = isLocalMedia,
+      )
+    }
+  LaunchedEffect(mediaMetadata.id, needsRemoteMetadata) {
+    if (!needsRemoteMetadata || attemptedRemoteId == mediaMetadata.id) return@LaunchedEffect
+    val resolved =
+      withContext(Dispatchers.IO) {
+        YouTube.queue(listOf(mediaMetadata.id)).getOrNull()?.firstOrNull()?.toMediaMetadata()
       }
+    attemptedRemoteId = mediaMetadata.id
+    if (resolved != null) {
+      fetchedMetadata = resolved
     }
   }
   val navTargets =
-    remember(mediaMetadata, librarySong, fetchedMetadata) {
-      resolvePlayerMenuNavigationTargets(mediaMetadata, librarySong, fetchedMetadata)
+    remember(mediaMetadata, librarySong, fetchedMetadata, isLocalMedia) {
+      resolvePlayerMenuNavigationTargets(
+        mediaMetadata = mediaMetadata,
+        librarySong = librarySong,
+        fetchedMetadata = fetchedMetadata,
+        isLocalMedia = isLocalMedia,
+      )
     }
   val artists = navTargets.artists
   val resolvedAlbumId = navTargets.albumId
@@ -368,9 +379,8 @@ fun PlayerMenu(
         }
 
         if (mediaMetadata.isPodcast) {
-          val podcastBrowseId =
-            mediaMetadata.album?.id?.takeIf { it.startsWith("MPSP") }
-              ?: mediaMetadata.artists.firstOrNull()?.id?.takeIf { it.startsWith("MPSP") }
+          // Vibra: fall back to librarySong album/artist IDs when queue metadata lacks the MPSP show ID.
+          val podcastBrowseId = resolvePodcastBrowseId(mediaMetadata, librarySong)
           if (podcastBrowseId != null) {
             MediaMenuRow(
               headlineContent = { Text(text = stringResource(R.string.vibra_podcast_go_to_show)) },
@@ -814,24 +824,80 @@ internal data class PlayerMenuNavigationTargets(
   val albumId: String?,
 )
 
+internal fun resolvePodcastBrowseId(
+  mediaMetadata: MediaMetadata,
+  librarySong: Song?,
+): String? =
+  mediaMetadata.album?.id?.takeIf { it.startsWith("MPSP") }
+    ?: mediaMetadata.artists.firstOrNull()?.id?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.album?.id?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.song?.albumId?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.artists?.firstOrNull { it.id.startsWith("MPSP") }?.id
+
+internal fun needsRemotePlayerMenuMetadata(
+  mediaMetadata: MediaMetadata,
+  targets: PlayerMenuNavigationTargets,
+  isLocalMedia: Boolean,
+): Boolean {
+  if (
+    isLocalMedia ||
+      mediaMetadata.isPodcast ||
+      mediaMetadata.id.isBlank() ||
+      mediaMetadata.id.isHybridTrackId() ||
+      mediaMetadata.id.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)
+  ) {
+    return false
+  }
+  val expectedArtistCount = mediaMetadata.artists.count { it.name.isNotBlank() }
+  val hasUnresolvedArtists =
+    targets.artists.isEmpty() ||
+      (expectedArtistCount > 0 && targets.artists.size < expectedArtistCount)
+  return hasUnresolvedArtists || targets.albumId == null
+}
+
 internal fun resolvePlayerMenuNavigationTargets(
   mediaMetadata: MediaMetadata,
   librarySong: Song?,
   fetchedMetadata: MediaMetadata?,
+  isLocalMedia: Boolean =
+    librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId(),
 ): PlayerMenuNavigationTargets {
-  val metadataArtists = mediaMetadata.artists.filter { !it.id.isNullOrBlank() }
   val libraryArtists =
     librarySong?.artists
-      ?.filter { it.id.isNotBlank() }
+      ?.filter { it.id.isNotBlank() && it.name.isNotBlank() }
       ?.map { MediaMetadata.Artist(id = it.id, name = it.name, thumbnailUrl = it.thumbnailUrl) }
       .orEmpty()
-  val fetchedArtists = fetchedMetadata?.artists?.filter { !it.id.isNullOrBlank() }.orEmpty()
+  val fetchedArtists =
+    fetchedMetadata?.artists?.filter { !it.id.isNullOrBlank() && it.name.isNotBlank() }.orEmpty()
 
+  val baseArtists = mediaMetadata.artists
   val artists =
     when {
-      metadataArtists.isNotEmpty() -> metadataArtists
-      libraryArtists.isNotEmpty() -> libraryArtists
-      else -> fetchedArtists
+      baseArtists.isEmpty() || baseArtists.none { !it.id.isNullOrBlank() } ->
+        libraryArtists.ifEmpty { fetchedArtists }
+      baseArtists.all { !it.id.isNullOrBlank() } -> baseArtists
+      else -> {
+        val fallbackByName =
+          HashMap<String, MediaMetadata.Artist>(libraryArtists.size + fetchedArtists.size)
+        fetchedArtists.forEach { artist ->
+          fallbackByName.putIfAbsent(artist.name.trim().lowercase(Locale.ROOT), artist)
+        }
+        libraryArtists.forEach { artist ->
+          fallbackByName[artist.name.trim().lowercase(Locale.ROOT)] = artist
+        }
+        baseArtists.mapNotNull { artist ->
+          if (!artist.id.isNullOrBlank()) {
+            artist
+          } else {
+            fallbackByName[artist.name.trim().lowercase(Locale.ROOT)]?.let { resolved ->
+              artist.copy(
+                id = resolved.id,
+                thumbnailUrl = artist.thumbnailUrl ?: resolved.thumbnailUrl,
+              )
+            }
+          }
+        }
+      }
     }
 
   val mediaAlbumId =
@@ -841,8 +907,16 @@ internal fun resolvePlayerMenuNavigationTargets(
   val libraryAlbumId =
     librarySong?.album?.id?.takeIf { it.isNotBlank() }
       ?: librarySong?.song?.albumId?.takeIf { it.isNotBlank() }
-  val fetchedAlbumId = fetchedMetadata?.album?.id?.takeIf { it.isNotBlank() }
-  val fallbackMediaAlbumId = mediaMetadata.album?.id?.takeIf { it.isNotBlank() }
+  val fetchedAlbumId =
+    fetchedMetadata?.album?.let { album ->
+      album.id.takeIf { it.isNotBlank() && it != album.title }
+    }
+  val fallbackMediaAlbumId =
+    if (isLocalMedia) {
+      mediaMetadata.album?.id?.takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
 
   val albumId = mediaAlbumId ?: libraryAlbumId ?: fetchedAlbumId ?: fallbackMediaAlbumId
 

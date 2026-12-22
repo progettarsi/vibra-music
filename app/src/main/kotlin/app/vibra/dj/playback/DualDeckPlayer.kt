@@ -560,12 +560,15 @@ class DualDeckPlayer(
         } else {
             canonicalIndex = canonicalIndex.coerceIn(0, canonicalItems.lastIndex)
         }
-        if (currentReplaced && canonicalItems.isNotEmpty()) {
-            suppressEvents(activeDeckIndex) {
-                if (activeDeck.mediaItemCount > 0) {
-                    activeDeck.replaceMediaItem(0, canonicalItems[canonicalIndex])
-                } else {
-                    activeDeck.setMediaItems(buildPhysicalItemsFor(canonicalIndex), 0, 0L)
+        if (currentReplaced) {
+            cachedActiveDurationUs = C.TIME_UNSET
+            if (canonicalItems.isNotEmpty()) {
+                suppressEvents(activeDeckIndex) {
+                    if (activeDeck.mediaItemCount > 0) {
+                        activeDeck.replaceMediaItem(0, canonicalItems[canonicalIndex])
+                    } else {
+                        activeDeck.setMediaItems(buildPhysicalItemsFor(canonicalIndex), 0, 0L)
+                    }
                 }
             }
         }
@@ -688,6 +691,7 @@ class DualDeckPlayer(
             removedCurrent -> canonicalIndex = from.coerceIn(0, canonicalItems.lastIndex)
         }
         if (removedCurrent) {
+            cachedActiveDurationUs = C.TIME_UNSET
             val action = stateMachine.onQueueMutated(extractUid(canonicalItems.getOrNull(canonicalIndex)), null)
             if (action != DualDeckAction.None) {
                 onTransitionAction?.invoke(action, null, null)
@@ -815,16 +819,23 @@ class DualDeckPlayer(
         }
     }
 
-    override fun getAvailableCommands(): Player.Commands =
-        activeDeck.availableCommands
-            .buildUpon()
-            .add(COMMAND_CHANGE_MEDIA_ITEMS)
-            .add(COMMAND_SET_MEDIA_ITEM)
-            .add(COMMAND_GET_CURRENT_MEDIA_ITEM)
-            .add(COMMAND_GET_TIMELINE)
-            .addIf(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, hasNextMediaItem())
-            .addIf(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, hasPreviousMediaItem())
-            .build()
+    override fun getAvailableCommands(): Player.Commands {
+        val builder = activeDeck.availableCommands.buildUpon()
+        for (command in effectiveCanonicalCommands()) {
+            builder.add(command)
+        }
+        return builder.build()
+    }
+
+    internal fun effectiveCanonicalCommands(): Set<Int> =
+        buildSet {
+            add(COMMAND_CHANGE_MEDIA_ITEMS)
+            add(COMMAND_SET_MEDIA_ITEM)
+            add(COMMAND_GET_CURRENT_MEDIA_ITEM)
+            add(COMMAND_GET_TIMELINE)
+            if (hasNextMediaItem()) add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            if (hasPreviousMediaItem()) add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        }
 
     override fun prepare() {
         activeDeck.prepare()
@@ -1135,6 +1146,7 @@ class DualDeckPlayer(
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (released || deckIndex != activeDeckIndex || suppressingDeckEvents[deckIndex]) return
+                if (decks[deckIndex].currentMediaItemIndex != 0) return
                 syncActiveDurationAndNotifyIfChanged(decks[deckIndex])
             }
 

@@ -13,6 +13,7 @@ import app.vibra.modules.core.ExternalSourceRouter
 import app.vibra.spotify.db.SpotifyMatchCache
 import app.vibra.spotify.db.SpotifyRemoteState
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -36,20 +37,30 @@ class MediaInfoRepository @Inject constructor(
         val djProfile: app.vibra.dj.db.DjTrackProfileEntity?,
     )
 
+    // Vibra: cancellation-safe DB query helper so coroutine cancellation is never swallowed.
+    private suspend inline fun <T> queryOrNull(block: suspend () -> T): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
     private fun loadEnrichment(videoId: String): Flow<TrackEnrichmentSnapshot> = flow {
-        val spotifyMatch = runCatching {
+        val spotifyMatch = queryOrNull {
             database.spotifySync.matchByLocal(SpotifyMatchCache.KIND_TRACK, videoId)
-        }.getOrNull()
-        val spotifyImportId = spotifyMatch?.sourceId ?: runCatching {
+        }
+        val spotifyImportId = spotifyMatch?.sourceId ?: queryOrNull {
             database.spotifyImportSourceIdForLocal(videoId)
-        }.getOrNull()
-        val hasSpotifyRemote = spotifyImportId != null || runCatching {
+        }
+        val hasSpotifyRemote = spotifyImportId != null || (queryOrNull {
             database.spotifySync.hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_LIKED_TRACK, videoId) ||
                 database.spotifySync.hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_PLAYLIST_ITEM, videoId)
-        }.getOrDefault(false)
-        val algoFeature = runCatching { database.algo.features(listOf(videoId)).firstOrNull() }.getOrNull()
-        val algoTags = runCatching { database.algo.tags(listOf(videoId)) }.getOrDefault(emptyList())
-        val djProfile = runCatching { database.dj.get(videoId) }.getOrNull()
+        } ?: false)
+        val algoFeature = queryOrNull { database.algo.features(listOf(videoId)).firstOrNull() }
+        val algoTags = queryOrNull { database.algo.tags(listOf(videoId)) }.orEmpty()
+        val djProfile = queryOrNull { database.dj.get(videoId) }
         emit(
             TrackEnrichmentSnapshot(
                 spotifyTrackId = spotifyImportId,

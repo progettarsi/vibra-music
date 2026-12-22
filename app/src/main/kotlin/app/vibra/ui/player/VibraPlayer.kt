@@ -159,6 +159,8 @@ import app.vibra.canvas.CanvasArtwork
 import app.vibra.canvas.CanvasEnabledKey
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.hybrid.isHybridTrackId
+import app.vibra.playback.ExternalAwareMediaSourceFactory
 import app.vibra.player.resolvePreferredCoverUrl
 import app.vibra.ui.motion.LocalAmbientMotion
 import moe.rukamori.archivetune.constants.HideVideoKey
@@ -213,6 +215,7 @@ import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTextStyles
 import moe.rukamori.archivetune.extensions.metadata
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -2777,9 +2780,7 @@ private fun ResolvedPlayerArtists(
                             ?.toMediaMetadata()
                             ?.artists
                     }
-                if (!resolved.isNullOrEmpty()) {
-                    fetchedArtists = resolved
-                }
+                fetchedArtists = resolved.orEmpty()
             }
             remember(metadata, artists, libraryArtists, fetchedArtists, libraryAlbumId) {
                 resolvePlayerArtists(
@@ -2840,17 +2841,17 @@ internal fun resolvePlayerArtists(
     val fallbackIdByName = HashMap<String, String>(validLibrary.size + validFetched.size)
     validFetched.forEach { artist ->
         val id = artist.id ?: return@forEach
-        fallbackIdByName.putIfAbsent(artist.name.trim().lowercase(), id)
+        fallbackIdByName.putIfAbsent(artist.name.trim().lowercase(Locale.ROOT), id)
     }
     validLibrary.forEach { artist ->
         val id = artist.id ?: return@forEach
-        fallbackIdByName[artist.name.trim().lowercase()] = id
+        fallbackIdByName[artist.name.trim().lowercase(Locale.ROOT)] = id
     }
     return base.map { artist ->
         if (!artist.id.isNullOrBlank()) {
             artist
         } else {
-            val resolvedId = fallbackIdByName[artist.name.trim().lowercase()]
+            val resolvedId = fallbackIdByName[artist.name.trim().lowercase(Locale.ROOT)]
             if (resolvedId != null) artist.copy(id = resolvedId) else artist
         }
     }
@@ -2861,7 +2862,15 @@ internal fun needsRemoteArtistResolution(
     resolvedArtists: List<MediaMetadata.Artist>,
     isLocalMedia: Boolean,
 ): Boolean {
-    if (isLocalMedia || metadata.isPodcast || metadata.id.isBlank()) return false
+    if (
+        isLocalMedia ||
+        metadata.isPodcast ||
+        metadata.id.isBlank() ||
+        metadata.id.isHybridTrackId() ||
+        metadata.id.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)
+    ) {
+        return false
+    }
     return resolvedArtists.isEmpty() || resolvedArtists.any { it.id.isNullOrBlank() }
 }
 

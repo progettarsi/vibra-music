@@ -186,16 +186,65 @@ class TrackDetailsEnrichmentTest {
         assertEquals("1h 24m", TrackDetailsMapper.formatListeningDuration(5_040_000L))
         assertEquals("2h", TrackDetailsMapper.formatListeningDuration(7_200_000L))
 
-        val formattedIt = TrackDetailsMapper.formatLastPlayed(
+        val formattedItUtc = TrackDetailsMapper.formatLastPlayed(
             epochMillis = 1_766_331_000_000L,
             locale = Locale.ITALY,
             zoneId = ZoneId.of("UTC"),
         )
-        assertTrue("Expected formatted date to contain 2025: $formattedIt", formattedIt.contains("2025"))
-        assertTrue("Expected formatted date to contain 15:30: $formattedIt", formattedIt.contains("15:30"))
+        val formattedItRome = TrackDetailsMapper.formatLastPlayed(
+            epochMillis = 1_766_331_000_000L,
+            locale = Locale.ITALY,
+            zoneId = ZoneId.of("Europe/Rome"),
+        )
+        assertTrue("Expected formatted date to contain 2025: $formattedItUtc", formattedItUtc.contains("2025"))
+        assertTrue("Expected formatted date to contain 15:30: $formattedItUtc", formattedItUtc.contains("15:30"))
+        assertEquals(formattedItUtc, formattedItRome)
 
         assertEquals("-6.4 dB", TrackDetailsMapper.formatLoudnessDb(-6.42, Locale.US))
         assertEquals("-6,4 dB", TrackDetailsMapper.formatLoudnessDb(-6.42, Locale.ITALY))
+        assertEquals("0.0 dB", TrackDetailsMapper.formatLoudnessDb(-0.0, Locale.US))
+        assertEquals("0.0 dB", TrackDetailsMapper.formatLoudnessDb(-0.04, Locale.US))
+        assertEquals("0,0 dB", TrackDetailsMapper.formatLoudnessDb(-0.0, Locale.ITALY))
+    }
+
+    @Test
+    fun fallsBackFromInvalidLocalBpmAndHandlesNonFiniteEnergyAndLoudness() {
+        val corruptLocalFeature = AlgoSongFeature(
+            songId = "song-bad",
+            energy = Double.NaN,
+            bpm = 999.0,
+            loudness = Double.NEGATIVE_INFINITY,
+            mbid = null,
+            sources = FeatureSource.LOCAL_AUDIO,
+            status = 1,
+            fetchedAt = 1_000L,
+        )
+        val djProfile = sampleDjProfile(
+            bpm = 124.0,
+            camelotKey = 7,
+            keyConfidence = 0.6f,
+        )
+
+        val analysis = TrackDetailsMapper.resolveAudioAnalysis(
+            feature = corruptLocalFeature,
+            djProfile = djProfile,
+            tags = emptyList(),
+            formatLoudnessDb = Double.NaN,
+        )
+
+        assertNotNull(analysis)
+        assertEquals(124, analysis!!.bpm)
+        assertNotNull(analysis.energyPercent)
+        assertTrue(analysis.energyPercent!! in 0..100)
+
+        // NaN energy without any DJ fallback returns null instead of crashing on NaN.roundToInt().
+        val nanOnly = TrackDetailsMapper.resolveAudioAnalysis(
+            feature = corruptLocalFeature.copy(bpm = Double.NaN),
+            djProfile = null,
+            tags = emptyList(),
+            formatLoudnessDb = Double.NaN,
+        )
+        assertNull(nanOnly)
     }
 
     private fun sampleDjProfile(

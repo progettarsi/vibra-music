@@ -27,7 +27,6 @@ import moe.rukamori.archivetune.R
 
 private const val ExportCache = "lyrics-export"
 private const val PngMimeType = "image/png"
-private const val PlainTextMimeType = "text/plain"
 private const val CacheLifetimeMs = 24 * 60 * 60 * 1_000L
 private const val MaxFileNameSegmentLength = 24
 private val IllegalFileNameChars = Regex("[/\\\\:*?\"<>|\\p{Cntrl}]")
@@ -70,17 +69,6 @@ internal fun shareLyricsCard(context: Context, file: File) {
 internal fun copyLyricsTextToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText("VIBRA lyrics", text))
-}
-
-internal fun shareLyricsText(context: Context, text: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = PlainTextMimeType
-        putExtra(Intent.EXTRA_TEXT, text)
-    }
-    val chooser = Intent.createChooser(intent, context.getString(R.string.share_lyrics)).apply {
-        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(chooser)
 }
 
 @RequiresApi(Build.VERSION_CODES.Q)

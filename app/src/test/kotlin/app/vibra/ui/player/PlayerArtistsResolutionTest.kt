@@ -154,4 +154,31 @@ class PlayerArtistsResolutionTest {
 
         assertFalse(needsRemoteArtistResolution(metadata, metadata.artists, isLocalMedia = true))
     }
+
+    @Test
+    fun skipsRemoteResolutionForExternalHybridAndBlankIds() {
+        val unresolved = listOf(MediaMetadata.Artist(id = null, name = "Artist"))
+
+        assertFalse(
+            needsRemoteArtistResolution(
+                MediaMetadata(id = "extsrc:qobuz:987", title = "Hi-Res", artists = unresolved, duration = 200),
+                unresolved,
+                isLocalMedia = false,
+            ),
+        )
+        assertFalse(
+            needsRemoteArtistResolution(
+                MediaMetadata(id = "hybridtrk:spotify:xyz", title = "Hybrid", artists = unresolved, duration = 200),
+                unresolved,
+                isLocalMedia = false,
+            ),
+        )
+        assertFalse(
+            needsRemoteArtistResolution(
+                MediaMetadata(id = "  ", title = "Blank", artists = unresolved, duration = 200),
+                unresolved,
+                isLocalMedia = false,
+            ),
+        )
+    }
 }

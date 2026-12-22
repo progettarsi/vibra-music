@@ -11,6 +11,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -158,10 +159,16 @@ object VibraUpdates {
      */
     suspend fun releaseNotes(version: String): String? =
         withContext(Dispatchers.IO) {
-            val normalized = VibraReleases.versionOf(version) ?: version
+            val trimmed = version.trim().removePrefix("v").removePrefix("V")
+            val tag =
+                if (VibraReleases.isPrerelease(trimmed)) {
+                    "v$trimmed"
+                } else {
+                    "v${VibraReleases.versionOf(trimmed) ?: trimmed}"
+                }
             try {
                 val json =
-                    open("$ReleasesApiUrl/tags/v$normalized", accept = "application/vnd.github+json").run {
+                    open("$ReleasesApiUrl/tags/${Uri.encode(tag)}", accept = "application/vnd.github+json").run {
                         try {
                             inputStream.bufferedReader().use { it.readText() }
                         } finally {
@@ -169,8 +176,8 @@ object VibraUpdates {
                         }
                     }
                 VibraReleases.notesOf(json)
-            } catch (error: IOException) {
-                if (error.message != "HTTP ${HttpURLConnection.HTTP_NOT_FOUND}") throw error
+            } catch (error: HttpStatusException) {
+                if (error.code != HttpURLConnection.HTTP_NOT_FOUND) throw error
                 val json =
                     open("$ReleasesApiUrl?per_page=30", accept = "application/vnd.github+json").run {
                         try {
@@ -455,14 +462,19 @@ object VibraUpdates {
             setRequestProperty("User-Agent", "VIBRA/${BuildConfig.VERSION_NAME}")
             val notModified = etag != null && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED
             if (responseCode !in 200..299 && !notModified) {
+                val code = responseCode
                 disconnect()
-                throw IOException("HTTP $responseCode")
+                throw HttpStatusException(code)
             }
         }
 
     private fun updatesDir(context: Context) = File(context.noBackupFilesDir, "updates")
 
     private fun prefs(context: Context) = context.getSharedPreferences("vibra_updates", Context.MODE_PRIVATE)
+
+    private class HttpStatusException(
+        val code: Int,
+    ) : IOException("HTTP $code")
 
     private class Latest(
         val etag: String,

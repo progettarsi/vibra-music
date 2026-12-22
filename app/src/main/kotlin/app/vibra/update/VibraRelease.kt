@@ -67,21 +67,45 @@ internal object VibraReleases {
     /**
      * Finds the patch notes for [version] in a `GET .../releases` JSON array by numeric version
      * equivalence (e.g. "2.1.0" matches "v2.1", "2.0.1" matches "2.0.1" without a `v` prefix).
+     * For stable versions, non-prerelease releases are preferred; matches with an empty body are
+     * skipped so another matching release can supply notes.
      */
     fun notesForVersion(
         releasesJson: String,
         version: String,
     ): String? {
         val releases = runCatching { Json.parseToJsonElement(releasesJson).jsonArray }.getOrNull() ?: return null
+        val wantPrerelease = isPrerelease(version)
+        val normalizedTarget = version.trim().removePrefix("v").removePrefix("V")
+        var fallbackNotes: String? = null
         for (element in releases) {
             val release = runCatching { element.jsonObject }.getOrNull() ?: continue
             if (release.flag("draft")) continue
             val tag = release.text("tag_name") ?: continue
-            if (isSameVersion(tag, version)) {
-                return release.text("body")?.trim()?.takeIf { it.isNotEmpty() }
+            if (!isSameVersion(tag, version)) continue
+            val notes = release.text("body")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val releaseIsPrerelease = release.flag("prerelease") || isPrerelease(tag)
+            if (wantPrerelease) {
+                val normalizedTag = tag.trim().removePrefix("v").removePrefix("V")
+                if (normalizedTag.equals(normalizedTarget, ignoreCase = true)) {
+                    return notes
+                }
+                if (fallbackNotes == null) fallbackNotes = notes
+            } else {
+                if (!releaseIsPrerelease) {
+                    return notes
+                }
+                if (fallbackNotes == null) fallbackNotes = notes
             }
         }
-        return null
+        return fallbackNotes
+    }
+
+    /** True when [version] carries a prerelease suffix (e.g. "2.1.0-beta", "v2.1.0-rc.1"). */
+    fun isPrerelease(version: String): Boolean {
+        val match = VersionPattern.find(version) ?: return false
+        val suffix = version.substring(match.range.last + 1).trim()
+        return suffix.startsWith('-') && suffix.length > 1
     }
 
     /** "v1.0.8" → "1.0.8"; null when the text holds no version. */

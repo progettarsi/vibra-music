@@ -17,10 +17,13 @@ import app.vibra.dj.db.DjTrackProfileEntity
 import com.google.common.collect.ImmutableList
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Raw personal listening counters queried from Room for one track. */
@@ -130,23 +133,29 @@ object TrackDetailsMapper {
         val djEstimate = djProfile?.let { LocalAudioFeatures.fromDjProfile(it) }
         val hasLocalFeature = feature != null && (feature.sources and FeatureSource.LOCAL_AUDIO) != 0
 
+        val validBpmRange = LocalAudioFeatures.MIN_VALID_BPM..LocalAudioFeatures.MAX_VALID_BPM
         val rawBpm = when {
-            hasLocalFeature && feature.bpm != null && feature.bpm > 0.0 -> feature.bpm.toFloat()
+            hasLocalFeature && feature.bpm != null && feature.bpm.toFloat() in validBpmRange -> feature.bpm.toFloat()
             djEstimate?.bpm != null -> djEstimate.bpm
-            else -> feature?.bpm?.toFloat()?.takeIf { it in LocalAudioFeatures.MIN_VALID_BPM..LocalAudioFeatures.MAX_VALID_BPM }
+            else -> feature?.bpm?.toFloat()?.takeIf { it in validBpmRange }
         }
-        val bpm = rawBpm?.takeIf { it in LocalAudioFeatures.MIN_VALID_BPM..LocalAudioFeatures.MAX_VALID_BPM }?.roundToInt()
+        val bpm = rawBpm?.takeIf { it in validBpmRange }?.roundToInt()
+
+        val safeLoudnessDb =
+            djEstimate?.loudnessDb?.toDouble()?.takeIf { it.isFinite() }
+                ?: feature?.loudness?.takeIf { it.isFinite() }
+                ?: formatLoudnessDb?.takeIf { it.isFinite() }
 
         val rawEnergy = when {
-            hasLocalFeature && feature.energy != null -> feature.energy.toFloat()
-            djEstimate?.energy != null -> djEstimate.energy
-            feature?.energy != null -> feature.energy.toFloat()
+            hasLocalFeature && feature.energy?.isFinite() == true -> feature.energy.toFloat()
+            djEstimate?.energy?.isFinite() == true -> djEstimate.energy
+            feature?.energy?.isFinite() == true -> feature.energy.toFloat()
             else -> estimateEnergy(
                 fromTags = TagVocabulary.energy(mergedTags),
                 bpm = rawBpm,
-                loudnessDb = djEstimate?.loudnessDb?.toDouble() ?: feature?.loudness ?: formatLoudnessDb,
+                loudnessDb = safeLoudnessDb,
             )
-        }?.coerceIn(0f, 1f)
+        }?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
 
         val energyPercent = rawEnergy?.let { (it * 100f).roundToInt().coerceIn(0, 100) }
         val energyLevel = energyPercent?.let(::classifyEnergy)
@@ -255,16 +264,20 @@ object TrackDetailsMapper {
     fun formatLastPlayed(
         epochMillis: Long,
         locale: Locale,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        @Suppress("UNUSED_PARAMETER") zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
+        // Room stores LocalDateTime via ZoneOffset.UTC (Converters.dateToTimestamp), so decode
+        // back with ZoneOffset.UTC to preserve the recorded local wall-clock time.
         val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
             .withLocale(locale)
-        return Instant.ofEpochMilli(epochMillis).atZone(zoneId).format(formatter)
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC).format(formatter)
     }
 
     fun formatPlayCount(count: Int, locale: Locale): String =
         NumberFormat.getIntegerInstance(locale).format(count)
 
-    fun formatLoudnessDb(loudnessDb: Double, locale: Locale): String =
-        String.format(locale, "%.1f dB", loudnessDb)
+    fun formatLoudnessDb(loudnessDb: Double, locale: Locale): String {
+        val normalized = if (loudnessDb == 0.0 || abs(loudnessDb) < 0.05) 0.0 else loudnessDb
+        return String.format(locale, "%.1f dB", normalized)
+    }
 }

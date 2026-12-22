@@ -102,4 +102,38 @@ class VibraReleasesTest {
         assertNull(VibraReleases.notesForVersion(list, "1.9.0"))
         assertNull(VibraReleases.notesForVersion("not json", "2.1.0"))
     }
+
+    @Test
+    fun detectsPrereleaseSuffixes() {
+        assertTrue(VibraReleases.isPrerelease("2.1.0-beta"))
+        assertTrue(VibraReleases.isPrerelease("v2.1.0-rc.1"))
+        assertFalse(VibraReleases.isPrerelease("2.1.0"))
+        assertFalse(VibraReleases.isPrerelease("v2.1"))
+        assertFalse(VibraReleases.isPrerelease("nightly"))
+    }
+
+    @Test
+    fun prefersNonPrereleaseForStableAndSkipsEmptyBodies() {
+        val prereleaseFirst =
+            "[" +
+                release(tag = "v2.1.0-rc1", extra = "\"body\":\"RC1 notes\",")
+                    .replace("\"prerelease\":false", "\"prerelease\":true") +
+                "," +
+                release(tag = "v2.1.0", extra = "\"body\":\"   \",") +
+                "," +
+                release(tag = "v2.1", extra = "\"body\":\"Stable 2.1 notes\",") +
+                "]"
+
+        assertEquals("Stable 2.1 notes", VibraReleases.notesForVersion(prereleaseFirst, "2.1.0"))
+        assertEquals("RC1 notes", VibraReleases.notesForVersion(prereleaseFirst, "2.1.0-rc1"))
+
+        val onlyPrereleaseHasNotes =
+            "[" +
+                release(tag = "v2.2.0", extra = "\"body\":\"   \",") +
+                "," +
+                release(tag = "v2.2.0-beta", extra = "\"body\":\"Beta 2.2 notes\",")
+                    .replace("\"prerelease\":false", "\"prerelease\":true") +
+                "]"
+        assertEquals("Beta 2.2 notes", VibraReleases.notesForVersion(onlyPrereleaseHasNotes, "2.2.0"))
+    }
 }

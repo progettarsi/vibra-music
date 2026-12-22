@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -104,6 +105,7 @@ import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -145,7 +147,6 @@ fun LyricsScreen(
     onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val player = playerConnection.player
     val context = LocalContext.current
     val menuState = LocalMenuState.current
     val database = LocalDatabase.current
@@ -227,16 +228,22 @@ fun LyricsScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner, player, playbackState, mediaMetadata.id, embedded, isPlaying) {
+    // Vibra: key on playerConnection and read activePlayerOrNull so MusicService/Player is not retained across disposal.
+    LaunchedEffect(lifecycleOwner, playerConnection, playbackState, mediaMetadata.id, embedded, isPlaying) {
         if (playbackState != STATE_READY && playbackState != STATE_BUFFERING) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            positionState.longValue = player.currentPosition.coerceAtLeast(0L)
-            durationState.longValue = player.duration
-            if (embedded || !isPlaying) return@repeatOnLifecycle
-            while (isActive) {
-                delay(250)
-                positionState.longValue = player.currentPosition.coerceAtLeast(0L)
-                durationState.longValue = player.duration
+            snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+                if (!active) return@collectLatest
+                val initialPlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+                positionState.longValue = initialPlayer.currentPosition.coerceAtLeast(0L)
+                durationState.longValue = initialPlayer.duration
+                if (embedded || !isPlaying) return@collectLatest
+                while (isActive) {
+                    delay(250)
+                    val activePlayer = playerConnection.activePlayerOrNull ?: break
+                    positionState.longValue = activePlayer.currentPosition.coerceAtLeast(0L)
+                    durationState.longValue = activePlayer.duration
+                }
             }
         }
     }
@@ -272,7 +279,13 @@ fun LyricsScreen(
                 onDismiss = menuState::dismiss,
                 lyricsRenderViewModel = lyricsRenderViewModel,
                 onOpenLiveSyncOffset = { showLiveSyncOffset = true },
-                onStartShareSelection = { shareSelectionTrigger++ },
+                // Vibra: only expose verse share selection in Enhanced mode where LyricsEnhanced consumes the trigger.
+                onStartShareSelection =
+                    if (lyricsMode == LyricsMode.ENHANCED) {
+                        { shareSelectionTrigger++ }
+                    } else {
+                        null
+                    },
             )
         }
     }

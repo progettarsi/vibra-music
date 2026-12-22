@@ -8,6 +8,7 @@ package app.vibra.ui.lyrics
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -19,6 +20,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristic
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.TextUtils
@@ -32,6 +34,8 @@ import coil3.toBitmap
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
@@ -125,6 +129,7 @@ internal suspend fun renderLyricsCard(
         var high = if (story) MaxStoryVerseFontSize else MaxSquareVerseFontSize
         var bestSize: Int? = null
         while (low <= high) {
+            currentCoroutineContext().ensureActive()
             val size = (low + high) / 2
             val candidate =
                 layoutVerses(
@@ -147,158 +152,165 @@ internal suspend fun renderLyricsCard(
         val fittedSize = bestSize ?: return@withContext null
 
         val bitmap = Bitmap.createBitmap(LyricsCardWidth, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val contrastBackgrounds =
-            drawCardBackground(
-                bitmap = bitmap,
-                canvas = canvas,
-                style = style,
-                cover = cover,
-                coverPalette = coverPalette,
-                rawCoverOpaque = rawCoverOpaque,
-                darkBackground = darkBackground,
-                lightBackground = lightBackground,
-                width = LyricsCardWidth,
-                height = height,
-            )
+        try {
+            currentCoroutineContext().ensureActive()
+            val canvas = Canvas(bitmap)
+            val contrastBackgrounds =
+                drawCardBackground(
+                    canvas = canvas,
+                    style = style,
+                    cover = cover,
+                    coverPalette = coverPalette,
+                    rawCoverOpaque = rawCoverOpaque,
+                    darkBackground = darkBackground,
+                    lightBackground = lightBackground,
+                    width = LyricsCardWidth,
+                    height = height,
+                )
 
-        val subtitleAlpha = worstContrastAlpha(ink, contrastBackgrounds, preferredAlpha = 204)
-        val translationAlpha = worstContrastAlpha(ink, contrastBackgrounds, preferredAlpha = 184)
-        val translationColor = ColorUtils.setAlphaComponent(ink, translationAlpha)
-        val ellipsisColor = ColorUtils.setAlphaComponent(ink, 144)
+            currentCoroutineContext().ensureActive()
+            val subtitleAlpha = worstContrastAlpha(ink, contrastBackgrounds, preferredAlpha = 204)
+            val translationAlpha = worstContrastAlpha(ink, contrastBackgrounds, preferredAlpha = 184)
+            val translationColor = ColorUtils.setAlphaComponent(ink, translationAlpha)
+            val ellipsisColor = ColorUtils.setAlphaComponent(ink, 144)
 
-        val fitted =
-            layoutVerses(
-                verses = content.verses,
-                font = baseFont,
-                size = fittedSize,
-                story = story,
-                ink = ink,
-                translationColor = translationColor,
-                ellipsisColor = ellipsisColor,
-                includeTranslation = options.includeTranslation,
-            )
+            val fitted =
+                layoutVerses(
+                    verses = content.verses,
+                    font = baseFont,
+                    size = fittedSize,
+                    story = story,
+                    ink = ink,
+                    translationColor = translationColor,
+                    ellipsisColor = ellipsisColor,
+                    includeTranslation = options.includeTranslation,
+                )
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val coverBounds =
-            RectF(
-                Margin.toFloat(),
-                headerTop.toFloat(),
-                (Margin + coverSize).toFloat(),
-                (headerTop + coverSize).toFloat(),
-            )
-        canvas.save()
-        val radius = if (story) 30f else 24f
-        val clip = Path().apply { addRoundRect(coverBounds, radius, radius, Path.Direction.CW) }
-        canvas.clipPath(clip)
-        if (cover == null || cover.width <= 0 || cover.height <= 0) {
-            paint.color = ColorUtils.setAlphaComponent(ink, 46)
-            canvas.drawRect(coverBounds, paint)
-            val noteSize = coverSize / 2
-            val noteInset = (coverSize - noteSize) / 2
-            drawCardIcon(
-                context = context,
-                icon = VibraIcons.MusicNote,
-                canvas = canvas,
-                color = ink,
-                x = Margin + noteInset,
-                y = headerTop + noteInset,
-                width = noteSize,
-                height = noteSize,
-            )
-        } else {
-            paint.alpha = 255
-            val side = minOf(cover.width, cover.height)
-            val left = (cover.width - side) / 2
-            val top = (cover.height - side) / 2
-            canvas.drawBitmap(cover, Rect(left, top, left + side, top + side), coverBounds, paint)
-        }
-        canvas.restore()
-
-        val metaX = Margin + coverSize + 22
-        val metaWidth = LyricsCardWidth - Margin - metaX
-        val title =
-            cardText(
-                text = content.title,
-                font = baseFont,
-                size = if (story) 44f else 36f,
-                color = ink,
-                width = metaWidth,
-                maxLines = 1,
-                weight = 600,
-                trackingEm = -0.01f,
-            )
-        val subtitle =
-            cardText(
-                text = content.subtitle,
-                font = baseFont,
-                size = if (story) 34f else 28f,
-                color = ColorUtils.setAlphaComponent(ink, subtitleAlpha),
-                width = metaWidth,
-                maxLines = 1,
-                weight = 500,
-            )
-        val subtitleHeight = subtitle.height.takeIf { content.subtitle.isNotBlank() } ?: 0
-        val metaY = headerTop + (coverSize - title.height - subtitleHeight).coerceAtLeast(0) / 2
-        canvas.drawLayout(title, metaX, metaY)
-        if (subtitleHeight > 0) canvas.drawLayout(subtitle, metaX, metaY + title.height)
-
-        val remainingHeight = (versesBottom - versesTop - fitted.totalHeight).coerceAtLeast(0)
-        var verseY =
-            if (story) {
-                versesTop + (remainingHeight * 0.44f).roundToInt()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val coverBounds =
+                RectF(
+                    Margin.toFloat(),
+                    headerTop.toFloat(),
+                    (Margin + coverSize).toFloat(),
+                    (headerTop + coverSize).toFloat(),
+                )
+            canvas.save()
+            val radius = if (story) 30f else 24f
+            val clip = Path().apply { addRoundRect(coverBounds, radius, radius, Path.Direction.CW) }
+            canvas.clipPath(clip)
+            if (cover == null || cover.width <= 0 || cover.height <= 0) {
+                paint.color = ColorUtils.setAlphaComponent(ink, 46)
+                canvas.drawRect(coverBounds, paint)
+                val noteSize = coverSize / 2
+                val noteInset = (coverSize - noteSize) / 2
+                drawCardIcon(
+                    context = context,
+                    icon = VibraIcons.MusicNote,
+                    canvas = canvas,
+                    color = ink,
+                    x = Margin + noteInset,
+                    y = headerTop + noteInset,
+                    width = noteSize,
+                    height = noteSize,
+                )
             } else {
-                versesTop + remainingHeight / 2
+                paint.alpha = 255
+                val side = minOf(cover.width, cover.height)
+                val left = (cover.width - side) / 2
+                val top = (cover.height - side) / 2
+                canvas.drawBitmap(cover, Rect(left, top, left + side, top + side), coverBounds, paint)
             }
-        fitted.blocks.forEachIndexed { index, block ->
-            if (index > 0) {
-                if (block.gapEllipsis != null) {
-                    verseY += fitted.ellipsisTopGap
-                    canvas.drawLayout(block.gapEllipsis, Margin, verseY)
-                    verseY += block.gapEllipsis.height + fitted.ellipsisBottomGap
+            canvas.restore()
+
+            val metaX = Margin + coverSize + 22
+            val metaWidth = LyricsCardWidth - Margin - metaX
+            val title =
+                cardText(
+                    text = content.title,
+                    font = baseFont,
+                    size = if (story) 44f else 36f,
+                    color = ink,
+                    width = metaWidth,
+                    maxLines = 1,
+                    weight = 600,
+                    trackingEm = -0.01f,
+                )
+            val subtitle =
+                cardText(
+                    text = content.subtitle,
+                    font = baseFont,
+                    size = if (story) 34f else 28f,
+                    color = ColorUtils.setAlphaComponent(ink, subtitleAlpha),
+                    width = metaWidth,
+                    maxLines = 1,
+                    weight = 500,
+                )
+            val subtitleHeight = subtitle.height.takeIf { content.subtitle.isNotBlank() } ?: 0
+            val metaY = headerTop + (coverSize - title.height - subtitleHeight).coerceAtLeast(0) / 2
+            canvas.drawLayout(title, metaX, metaY)
+            if (subtitleHeight > 0) canvas.drawLayout(subtitle, metaX, metaY + title.height)
+
+            val remainingHeight = (versesBottom - versesTop - fitted.totalHeight).coerceAtLeast(0)
+            var verseY =
+                if (story) {
+                    versesTop + (remainingHeight * 0.44f).roundToInt()
                 } else {
-                    verseY += fitted.verseGap
+                    versesTop + remainingHeight / 2
+                }
+            fitted.blocks.forEachIndexed { index, block ->
+                currentCoroutineContext().ensureActive()
+                if (index > 0) {
+                    if (block.gapEllipsis != null) {
+                        verseY += fitted.ellipsisTopGap
+                        canvas.drawLayout(block.gapEllipsis, Margin, verseY)
+                        verseY += block.gapEllipsis.height + fitted.ellipsisBottomGap
+                    } else {
+                        verseY += fitted.verseGap
+                    }
+                }
+                canvas.drawLayout(block.primary, Margin, verseY)
+                verseY += block.primary.height
+                if (block.translation != null) {
+                    verseY += fitted.translationGap
+                    canvas.drawLayout(block.translation, Margin, verseY)
+                    verseY += block.translation.height
                 }
             }
-            canvas.drawLayout(block.primary, Margin, verseY)
-            verseY += block.primary.height
-            if (block.translation != null) {
-                verseY += fitted.translationGap
-                canvas.drawLayout(block.translation, Margin, verseY)
-                verseY += block.translation.height
-            }
-        }
 
-        drawCardIcon(
-            context = context,
-            icon = R.drawable.ic_vibra_logo,
-            canvas = canvas,
-            color = ink,
-            x = Margin,
-            y = logoY,
-            width = logoW,
-            height = logoH,
-        )
-        val signature =
-            cardText(
-                text = "vibra",
-                font = baseFont,
-                size = if (story) 56f else 40f,
+            drawCardIcon(
+                context = context,
+                icon = R.drawable.ic_vibra_logo,
+                canvas = canvas,
                 color = ink,
-                width = 280,
-                maxLines = 1,
-                weight = 950,
-                trackingEm = -0.015f,
+                x = Margin,
+                y = logoY,
+                width = logoW,
+                height = logoH,
             )
-        val signatureBounds = Rect()
-        signature.paint.getTextBounds("vibra", 0, 5, signatureBounds)
-        val signatureInkCenter =
-            signature.getLineBaseline(0) + (signatureBounds.top + signatureBounds.bottom) / 2f
-        val logoCenterY = logoY + logoH / 2f
-        val signatureY = (logoCenterY - signatureInkCenter).roundToInt()
-        canvas.drawLayout(signature, Margin + logoW + 18, signatureY)
+            val signature =
+                cardText(
+                    text = "vibra",
+                    font = baseFont,
+                    size = if (story) 56f else 40f,
+                    color = ink,
+                    width = 280,
+                    maxLines = 1,
+                    weight = 950,
+                    trackingEm = -0.015f,
+                )
+            val signatureBounds = Rect()
+            signature.paint.getTextBounds("vibra", 0, 5, signatureBounds)
+            val signatureInkCenter =
+                signature.getLineBaseline(0) + (signatureBounds.top + signatureBounds.bottom) / 2f
+            val logoCenterY = logoY + logoH / 2f
+            val signatureY = (logoCenterY - signatureInkCenter).roundToInt()
+            canvas.drawLayout(signature, Margin + logoW + 18, signatureY)
 
-        bitmap
+            bitmap
+        } catch (t: Throwable) {
+            bitmap.recycle()
+            throw t
+        }
     }
 }
 
@@ -325,6 +337,8 @@ private fun layoutVerses(
     var totalHeight = 0
     val blocks =
         verses.mapIndexed { index, verse ->
+            val verseText = verse.text.trim()
+            val rtl = TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(verseText, 0, verseText.length)
             val gapEllipsis =
                 if (verse.hasGapBefore && index > 0) {
                     cardText(
@@ -336,12 +350,11 @@ private fun layoutVerses(
                         maxLines = 1,
                         weight = 600,
                         includePad = false,
+                        textDirection = if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR,
                     )
                 } else {
                     null
                 }
-            val verseText = verse.text.trim()
-            val rtl = TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(verseText, 0, verseText.length)
             val primary =
                 cardText(
                     text = verseText,
@@ -415,6 +428,7 @@ private fun cardText(
     trackingEm: Float = 0f,
     fallbackBold: Boolean = false,
     includePad: Boolean = true,
+    textDirection: TextDirectionHeuristic = TextDirectionHeuristics.FIRSTSTRONG_LTR,
 ): StaticLayout {
     val paint =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -426,7 +440,7 @@ private fun cardText(
             setFontVariationSettings("'wght' $weight")
         }
     return StaticLayout.Builder.obtain(text, 0, text.length, paint, width.coerceAtLeast(1))
-        .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+        .setTextDirection(textDirection)
         .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
         .setIncludePad(includePad)
         .apply {
@@ -480,8 +494,7 @@ private fun worstContrastAlpha(
  * Draws the card backdrop and returns the reference background color(s) used to guarantee
  * WCAG >= 4.5:1 contrast for attenuated subtitle and translation typography.
  */
-private fun drawCardBackground(
-    bitmap: Bitmap,
+private suspend fun drawCardBackground(
     canvas: Canvas,
     style: LyricsCardStyle,
     cover: Bitmap?,
@@ -565,7 +578,7 @@ private fun drawCardBackground(
                     )
                 canvas.drawPaint(bgPaint)
                 bgPaint.shader = null
-                applyAtmosphereGrain(bitmap)
+                applyAtmosphereGrain(canvas, width, height)
                 intArrayOf(
                     scrimmedGreyColor(topLum, topScrimAlpha),
                     scrimmedGreyColor(bodyLum, bodyScrimAlpha),
@@ -585,7 +598,7 @@ private fun drawCardBackground(
                     )
                 canvas.drawPaint(bgPaint)
                 bgPaint.shader = null
-                applyAtmosphereGrain(bitmap)
+                applyAtmosphereGrain(canvas, width, height)
                 intArrayOf(darkPrimary, deeper)
             }
         }
@@ -602,7 +615,7 @@ private data class BlurredAtmosphere(
  * Center-crops [source] to the card aspect ratio first, scales proportionally to [blurW]x[blurH],
  * runs a 3-pass separable box blur, and samples top/body average luminance for adaptive scrimming.
  */
-private fun blurCoverForAtmosphere(
+private suspend fun blurCoverForAtmosphere(
     source: Bitmap,
     targetWidth: Int,
     targetHeight: Int,
@@ -623,26 +636,33 @@ private fun blurCoverForAtmosphere(
         }
 
     val working = Bitmap.createBitmap(blurW, blurH, Bitmap.Config.ARGB_8888)
-    val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    Canvas(working).drawBitmap(source, srcRect, Rect(0, 0, blurW, blurH), scalePaint)
+    try {
+        val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        Canvas(working).drawBitmap(source, srcRect, Rect(0, 0, blurW, blurH), scalePaint)
 
-    val pixels = IntArray(blurW * blurH)
-    val temp = IntArray(blurW * blurH)
-    working.getPixels(pixels, 0, blurW, 0, 0, blurW, blurH)
-    val radius = (minOf(blurW, blurH) / 12).coerceIn(7, 12)
-    repeat(3) {
-        boxBlurHorizontal(pixels, temp, blurW, blurH, radius)
-        boxBlurVertical(temp, pixels, blurW, blurH, radius)
+        val pixels = IntArray(blurW * blurH)
+        val temp = IntArray(blurW * blurH)
+        working.getPixels(pixels, 0, blurW, 0, 0, blurW, blurH)
+        val radius = (minOf(blurW, blurH) / 12).coerceIn(7, 12)
+        repeat(3) {
+            currentCoroutineContext().ensureActive()
+            boxBlurHorizontal(pixels, temp, blurW, blurH, radius)
+            currentCoroutineContext().ensureActive()
+            boxBlurVertical(temp, pixels, blurW, blurH, radius)
+        }
+        working.setPixels(pixels, 0, blurW, 0, 0, blurW, blurH)
+
+        val topEnd = (blurH * 0.35f).roundToInt().coerceIn(1, blurH)
+        val bodyStart = (blurH * 0.25f).roundToInt().coerceIn(0, blurH - 1)
+        val bodyEnd = (blurH * 0.85f).roundToInt().coerceIn(bodyStart + 1, blurH)
+        val topLum = averageRegionLuminance(pixels, blurW, 0, topEnd)
+        val bodyLum = averageRegionLuminance(pixels, blurW, bodyStart, bodyEnd)
+
+        return BlurredAtmosphere(working, topLum, bodyLum)
+    } catch (t: Throwable) {
+        working.recycle()
+        throw t
     }
-    working.setPixels(pixels, 0, blurW, 0, 0, blurW, blurH)
-
-    val topEnd = (blurH * 0.35f).roundToInt().coerceIn(1, blurH)
-    val bodyStart = (blurH * 0.25f).roundToInt().coerceIn(0, blurH - 1)
-    val bodyEnd = (blurH * 0.85f).roundToInt().coerceIn(bodyStart + 1, blurH)
-    val topLum = averageRegionLuminance(pixels, blurW, 0, topEnd)
-    val bodyLum = averageRegionLuminance(pixels, blurW, bodyStart, bodyEnd)
-
-    return BlurredAtmosphere(working, topLum, bodyLum)
 }
 
 private fun averageRegionLuminance(
@@ -688,33 +708,39 @@ private fun scrimmedGreyColor(
 }
 
 /**
- * Deterministic triangular-distribution analog micro-grain over the atmospheric backdrop
- * to eliminate 8-bit gradient banding without large temporary allocations.
+ * Deterministic triangular-distribution analog micro-grain stamped from a 128×128 repeating tile
+ * in a single canvas draw call to eliminate 8-bit gradient banding without per-row JNI churn.
  */
-private fun applyAtmosphereGrain(bitmap: Bitmap) {
-    val w = bitmap.width
-    val h = bitmap.height
-    val row = IntArray(w)
+private fun applyAtmosphereGrain(canvas: Canvas, width: Int, height: Int) {
+    val tileSize = 128
+    val pixels = IntArray(tileSize * tileSize)
     var seed = 0x517CC1B7
 
-    for (y in 0 until h) {
-        bitmap.getPixels(row, 0, w, 0, y, w, 1)
-        for (x in 0 until w) {
-            seed = seed xor (seed shl 13)
-            seed = seed xor (seed ushr 17)
-            seed = seed xor (seed shl 5)
-            val u1 = (seed and 0xFF) - 128
-            val u2 = ((seed ushr 8) and 0xFF) - 128
-            val delta = ((u1 + u2) * 5) / 256
-            if (delta != 0) {
-                val c = row[x]
-                val r = (((c ushr 16) and 0xFF) + delta).coerceIn(0, 255)
-                val g = (((c ushr 8) and 0xFF) + delta).coerceIn(0, 255)
-                val b = ((c and 0xFF) + delta).coerceIn(0, 255)
-                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    for (i in pixels.indices) {
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        val u1 = (seed and 0xFF) - 128
+        val u2 = ((seed ushr 8) and 0xFF) - 128
+        val delta = ((u1 + u2) * 5) / 256
+        pixels[i] =
+            when {
+                delta > 0 -> ((delta * 2).coerceIn(0, 255) shl 24) or 0x00FFFFFF
+                delta < 0 -> ((-delta * 4).coerceIn(0, 255) shl 24)
+                else -> 0
             }
-        }
-        bitmap.setPixels(row, 0, w, 0, y, w, 1)
+    }
+
+    val tile = Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
+    try {
+        tile.setPixels(pixels, 0, tileSize, 0, 0, tileSize, tileSize)
+        val grainPaint =
+            Paint().apply {
+                shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
+    } finally {
+        tile.recycle()
     }
 }
 

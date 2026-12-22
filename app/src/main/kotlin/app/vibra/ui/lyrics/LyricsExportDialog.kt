@@ -82,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.VibraBlurTokens
@@ -116,21 +117,21 @@ internal fun LyricsSelectionBar(
     val colors = VibraTheme.colors
     val shareInteraction = remember { MutableInteractionSource() }
     val sharePressed by shareInteraction.collectIsPressedAsState()
-    val shareScale by animateFloatAsState(
+    val shareScaleState = animateFloatAsState(
         targetValue = if (sharePressed) 0.94f else 1f,
         animationSpec = VibraMotion.press(),
         label = "lyricsShareScale",
     )
     val copyInteraction = remember { MutableInteractionSource() }
     val copyPressed by copyInteraction.collectIsPressedAsState()
-    val copyScale by animateFloatAsState(
+    val copyScaleState = animateFloatAsState(
         targetValue = if (copyPressed) 0.92f else 1f,
         animationSpec = VibraMotion.press(),
         label = "lyricsCopyScale",
     )
     val cancelInteraction = remember { MutableInteractionSource() }
     val cancelPressed by cancelInteraction.collectIsPressedAsState()
-    val cancelScale by animateFloatAsState(
+    val cancelScaleState = animateFloatAsState(
         targetValue = if (cancelPressed) 0.92f else 1f,
         animationSpec = VibraMotion.press(),
         label = "lyricsCancelScale",
@@ -152,8 +153,9 @@ internal fun LyricsSelectionBar(
                 Modifier
                     .heightIn(min = 54.dp)
                     .graphicsLayer {
-                        scaleX = shareScale
-                        scaleY = shareScale
+                        val s = shareScaleState.value
+                        scaleX = s
+                        scaleY = s
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -192,8 +194,9 @@ internal fun LyricsSelectionBar(
                 Modifier
                     .size(54.dp)
                     .graphicsLayer {
-                        scaleX = copyScale
-                        scaleY = copyScale
+                        val s = copyScaleState.value
+                        scaleX = s
+                        scaleY = s
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -223,8 +226,9 @@ internal fun LyricsSelectionBar(
                 Modifier
                     .size(54.dp)
                     .graphicsLayer {
-                        scaleX = cancelScale
-                        scaleY = cancelScale
+                        val s = cancelScaleState.value
+                        scaleX = s
+                        scaleY = s
                     }.vibraGlassSurface(
                         shape = CircleShape,
                         blurRadius = VibraBlurTokens.SurfaceBlur,
@@ -380,7 +384,6 @@ internal fun LyricsExportDialog(
                 LyricsFormatSelector(format, enabled = !busy, onSelect = { format = it })
                 LyricsStyleSelector(
                     style = style,
-                    primary = primary,
                     rawCoverArgb = rawCoverArgb,
                     enabled = !busy,
                     onSelect = { style = it },
@@ -411,14 +414,15 @@ internal fun LyricsExportDialog(
                     CardPreview.Loading -> lastReady?.takeIf { it.first == format }?.second
                     else -> null
                 }
-            val previewAlpha by animateFloatAsState(
+            val sameFormatImage = remember(sameFormatBitmap) { sameFormatBitmap?.asImageBitmap() }
+            val previewAlphaState = animateFloatAsState(
                 targetValue = if (card is CardPreview.Ready) 1f else 0.72f,
                 animationSpec = Liquid.effects(),
                 label = "lyrics card alpha",
             )
             when {
-                sameFormatBitmap != null -> Image(
-                    bitmap = sameFormatBitmap.asImageBitmap(),
+                sameFormatImage != null -> Image(
+                    bitmap = sameFormatImage,
                     contentDescription = stringResource(
                         R.string.vibra_lyrics_card_preview,
                         content.verses.joinToString("\n") { it.text },
@@ -429,7 +433,7 @@ internal fun LyricsExportDialog(
                             .size(width, height)
                             .shadow(14.dp, previewShape, clip = false)
                             .clip(previewShape)
-                            .graphicsLayer { alpha = previewAlpha },
+                            .graphicsLayer { alpha = previewAlphaState.value },
                 )
                 card == CardPreview.Loading -> Box(
                     modifier =
@@ -595,14 +599,14 @@ private fun LyricsFormatSelector(
             .padding(3.dp).selectableGroup(),
     ) {
         val segmentWidth = maxWidth / 2
-        val offset by animateDpAsState(
+        val offsetState = animateDpAsState(
             if (format == LyricsCardFormat.Square) 0.dp else segmentWidth,
             Liquid.spatial(),
             label = "lyrics format indicator",
         )
         Box(Modifier.matchParentSize()) {
             Box(
-                Modifier.offset(x = offset).width(segmentWidth).fillMaxHeight()
+                Modifier.offset { IntOffset(offsetState.value.roundToPx(), 0) }.width(segmentWidth).fillMaxHeight()
                     .background(colors.accent, CircleShape),
             )
         }
@@ -645,7 +649,6 @@ private fun LyricsFormatSelector(
 @Composable
 private fun LyricsStyleSelector(
     style: LyricsCardStyle,
-    primary: Color,
     rawCoverArgb: Int,
     enabled: Boolean,
     onSelect: (LyricsCardStyle) -> Unit,
@@ -653,6 +656,14 @@ private fun LyricsStyleSelector(
     val colors = VibraTheme.colors
     val haptics = rememberVibraHaptics()
     val coverPalette = remember(rawCoverArgb) { resolveCoverCardPalette(rawCoverArgb) }
+    val coverSwatchBrush = remember(coverPalette) {
+        Brush.verticalGradient(
+            listOf(Color(coverPalette.topArgb), Color(coverPalette.bottomArgb)),
+        )
+    }
+    val atmosphereSwatchBrush = remember(rawCoverArgb) {
+        Brush.linearGradient(listOf(Color(rawCoverArgb), Color(0xFF141418)))
+    }
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -698,20 +709,8 @@ private fun LyricsStyleSelector(
                         .clip(CircleShape)
                         .border(1.dp, ink.copy(alpha = 0.35f), CircleShape)
                 when (option) {
-                    LyricsCardStyle.Cover ->
-                        Box(
-                            swatchModifier.background(
-                                Brush.verticalGradient(
-                                    listOf(Color(coverPalette.topArgb), Color(coverPalette.bottomArgb)),
-                                ),
-                            ),
-                        )
-                    LyricsCardStyle.Atmosphere ->
-                        Box(
-                            swatchModifier.background(
-                                Brush.linearGradient(listOf(primary, Color(0xFF141418))),
-                            ),
-                        )
+                    LyricsCardStyle.Cover -> Box(swatchModifier.background(coverSwatchBrush))
+                    LyricsCardStyle.Atmosphere -> Box(swatchModifier.background(atmosphereSwatchBrush))
                     LyricsCardStyle.Dark -> Box(swatchModifier.background(Color(0xFF121215)))
                     LyricsCardStyle.Light -> Box(swatchModifier.background(Color(0xFFF5F3EF)))
                 }
@@ -842,7 +841,7 @@ internal fun rememberLegacyLyricsCardSaver(): suspend (Bitmap, String) -> Unit {
     }
     return saver@{ bitmap, suggestedName ->
         if (pendingFile != null || activeDeferred.value != null) {
-            return@saver
+            throw CancellationException("Export already pending")
         }
         val file = writeLyricsCardToCache(context, bitmap)
         val deferred = CompletableDeferred<Boolean>()

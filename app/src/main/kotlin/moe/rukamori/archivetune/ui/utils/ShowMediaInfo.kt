@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -328,8 +329,9 @@ private fun PersonalStatsCard(
     stats: TrackPersonalStats,
     onCopy: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val locale = remember(context) { context.resources.configuration.locales[0] }
+    // Vibra: read locale from LocalResources instead of LocalContext.
+    val resources = LocalResources.current
+    val locale = remember(resources) { resources.configuration.locales[0] }
     val playsText = if (stats.playCount > 0) TrackDetailsMapper.formatPlayCount(stats.playCount, locale) else null
     val durationText = TrackDetailsMapper.formatListeningDuration(stats.totalPlayTimeMs)
     val lastPlayedText = stats.lastPlayedEpochMillis?.let { TrackDetailsMapper.formatLastPlayed(it, locale) }

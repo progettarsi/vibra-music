@@ -61,6 +61,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -135,6 +136,8 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import kotlin.math.roundToInt
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import moe.rukamori.archivetune.LocalAnimationsDisabled
@@ -181,7 +184,6 @@ fun LyricsEnhanced(
     shareSelectionTrigger: Int = 0,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val player = playerConnection.player
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -279,50 +281,64 @@ fun LyricsEnhanced(
         }
     }
 
-    DisposableEffect(player, lyricsRenderViewModel) {
-        val listener =
-            object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (
-                        events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
-                        events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
-                        events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
-                        events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
-                    ) {
-                        lyricsRenderViewModel.onPlaybackPositionChanged(
-                            latestSliderPositionProvider.value() ?: player.currentPosition,
-                        )
+    // Vibra: observe !playerConnection.isDisposed and activePlayerOrNull so MusicService/Player is never retained across disposal.
+    LaunchedEffect(playerConnection, lyricsRenderViewModel) {
+        snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+            if (!active) return@collectLatest
+            val activePlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+            val listener =
+                object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (
+                            events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                            events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                            events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
+                            events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
+                        ) {
+                            lyricsRenderViewModel.onPlaybackPositionChanged(
+                                latestSliderPositionProvider.value() ?: player.currentPosition,
+                            )
+                        }
                     }
                 }
+            activePlayer.addListener(listener)
+            try {
+                awaitCancellation()
+            } finally {
+                activePlayer.removeListener(listener)
             }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+        }
     }
 
-    LaunchedEffect(player, lifecycleOwner, lyricsRenderViewModel, isSynced, paneActive, isPlaying) {
+    LaunchedEffect(playerConnection, lifecycleOwner, lyricsRenderViewModel, isSynced, paneActive, isPlaying) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            lyricsRenderViewModel.onPlaybackPositionChanged(
-                latestSliderPositionProvider.value() ?: player.currentPosition,
-            )
-            if (!isSynced || !paneActive) return@repeatOnLifecycle
-            if (!isPlaying) {
-                snapshotFlow { latestSliderPositionProvider.value() }.collect { sliderPosition ->
-                    if (sliderPosition != null) {
-                        lyricsRenderViewModel.onPlaybackPositionChanged(sliderPosition)
+            snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+                if (!active) return@collectLatest
+                val initialPlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+                lyricsRenderViewModel.onPlaybackPositionChanged(
+                    latestSliderPositionProvider.value() ?: initialPlayer.currentPosition,
+                )
+                if (!isSynced || !paneActive) return@collectLatest
+                if (!isPlaying) {
+                    snapshotFlow { latestSliderPositionProvider.value() }.collect { sliderPosition ->
+                        if (sliderPosition != null) {
+                            lyricsRenderViewModel.onPlaybackPositionChanged(sliderPosition)
+                        }
                     }
+                    return@collectLatest
                 }
-                return@repeatOnLifecycle
-            }
-            while (isActive) {
-                withFrameNanos {
-                    val sliderPosition = latestSliderPositionProvider.value()
-                    lyricsRenderViewModel.onPlaybackFrame(
-                        positionMs = sliderPosition ?: player.currentPosition,
-                        sampleTimeNanos = SystemClock.elapsedRealtimeNanos(),
-                        playbackSpeed = player.playbackParameters.speed,
-                        isAdvancing = player.isPlaying && sliderPosition == null,
-                        durationMs = player.duration,
-                    )
+                while (isActive) {
+                    withFrameNanos {
+                        val activePlayer = playerConnection.activePlayerOrNull ?: return@withFrameNanos
+                        val sliderPosition = latestSliderPositionProvider.value()
+                        lyricsRenderViewModel.onPlaybackFrame(
+                            positionMs = sliderPosition ?: activePlayer.currentPosition,
+                            sampleTimeNanos = SystemClock.elapsedRealtimeNanos(),
+                            playbackSpeed = activePlayer.playbackParameters.speed,
+                            isAdvancing = activePlayer.isPlaying && sliderPosition == null,
+                            durationMs = activePlayer.duration,
+                        )
+                    }
                 }
             }
         }
@@ -376,9 +392,13 @@ fun LyricsEnhanced(
                     },
             )
         }
-    // Vibra: menu-triggered share selection pre-selects the active synced line or first non-blank verse.
+    // Vibra: menu-triggered share selection pre-selects the active synced line or first non-blank verse,
+    // remembering the last handled trigger so composition recreation never re-opens selection.
+    var lastHandledShareTrigger by rememberSaveable(mediaMetadata?.id) { mutableIntStateOf(shareSelectionTrigger) }
     LaunchedEffect(shareSelectionTrigger) {
-        if (shareSelectionTrigger <= 0 || selectedIndices.isNotEmpty()) return@LaunchedEffect
+        if (shareSelectionTrigger <= lastHandledShareTrigger) return@LaunchedEffect
+        lastHandledShareTrigger = shareSelectionTrigger
+        if (selectedIndices.isNotEmpty()) return@LaunchedEffect
         val initialIndex =
             if (isSynced) {
                 val pos = playbackSyncPosition()
@@ -408,7 +428,13 @@ fun LyricsEnhanced(
                 sortedIndices.mapNotNull { index ->
                     val line = syncedLyrics.lines.getOrNull(index) ?: return@mapNotNull null
                     val text = line.lineText().trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
-                    val hasGapBefore = prevIndex?.let { index > it + 1 } == true
+                    // Vibra: mark a gap only when at least one non-empty lyric line lies between selected verses.
+                    val hasGapBefore =
+                        prevIndex?.let { prev ->
+                            ((prev + 1) until index).any { between ->
+                                syncedLyrics.lines.getOrNull(between)?.lineText()?.isNotBlank() == true
+                            }
+                        } == true
                     prevIndex = index
                     LyricsCardVerse(
                         text = text,
@@ -421,7 +447,10 @@ fun LyricsEnhanced(
                 sortedIndices.mapNotNull { index ->
                     val item = plainByIndex[index] ?: return@mapNotNull null
                     val text = item.text.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
-                    val hasGapBefore = prevIndex?.let { index > it + 1 } == true
+                    val hasGapBefore =
+                        prevIndex?.let { prev ->
+                            plainLyrics.items.any { it.index in (prev + 1) until index && it.text.isNotBlank() }
+                        } == true
                     prevIndex = index
                     LyricsCardVerse(
                         text = text,
@@ -712,17 +741,22 @@ fun LyricsEnhanced(
                                                 }
                                                 lyricsClick && line.start >= 0 -> {
                                                     // Vibra: map lyric timestamp back to player timeline across SponsorBlock skips.
-                                                    val maxDur =
-                                                        player.duration.takeIf {
-                                                            it > 0L && it != androidx.media3.common.C.TIME_UNSET
-                                                        } ?: Long.MAX_VALUE
-                                                    player.seekTo(
-                                                        lyricsRenderViewModel.toPlayerPositionMs(
-                                                            line.start.toLong(),
-                                                            maxDur,
-                                                        ),
-                                                    )
-                                                    true
+                                                    val activePlayer = playerConnection.activePlayerOrNull
+                                                    if (activePlayer != null) {
+                                                        val maxDur =
+                                                            activePlayer.duration.takeIf {
+                                                                it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                            } ?: Long.MAX_VALUE
+                                                        activePlayer.seekTo(
+                                                            lyricsRenderViewModel.toPlayerPositionMs(
+                                                                line.start.toLong(),
+                                                                maxDur,
+                                                            ),
+                                                        )
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
                                                 }
                                                 else -> false
                                             }

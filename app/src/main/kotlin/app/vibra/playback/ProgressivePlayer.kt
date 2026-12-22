@@ -52,16 +52,17 @@ class ProgressivePlayer(
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE) return
                 if (refilling || released || queue.size == 0) return
                 val expected = expectedBackendUid
                 if (expected != null && explicitUid(backend.currentMediaItem) != expected)
                     return
-                expectedBackendUid = null
                 val actual =
                     List(backend.mediaItemCount) { index ->
                         explicitUid(backend.getMediaItemAt(index))
                     }
+                if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE && actual == window)
+                    return
+                expectedBackendUid = null
                 if (
                     actual.isNotEmpty() && actual.all { it != null && queue.indexOf(it) >= 0 }
                 ) {

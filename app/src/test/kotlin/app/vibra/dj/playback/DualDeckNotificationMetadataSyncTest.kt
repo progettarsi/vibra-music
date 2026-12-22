@@ -172,6 +172,81 @@ class DualDeckNotificationMetadataSyncTest {
     }
 
     @Test
+    fun `effectiveCanonicalCommands tracks seek next and previous across canonical queue positions`() {
+        val deckA = FakeExoDeck()
+        val deckB = FakeExoDeck()
+        val player = DualDeckPlayer(deckA = deckA.asExoPlayer(), deckB = deckB.asExoPlayer(), onStatsReady = { _, _ -> })
+
+        val track1 = MediaItem.Builder().setMediaId("track-1").build()
+        val track2 = MediaItem.Builder().setMediaId("track-2").build()
+        player.setMediaItems(mutableListOf(track1, track2), 0, 0L)
+
+        val atFirst = player.effectiveCanonicalCommands()
+        assertTrue(Player.COMMAND_GET_TIMELINE in atFirst)
+        assertTrue(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM in atFirst)
+        assertTrue(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM !in atFirst)
+
+        // Advance to second track: previous becomes available, next is dropped without repeat.
+        deckA.currentMediaItemIndex = 1
+        deckA.emitMediaItemTransition(track2, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        val atLast = player.effectiveCanonicalCommands()
+        assertTrue(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM in atLast)
+        assertTrue(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM !in atLast)
+
+        player.release()
+    }
+
+    @Test
+    fun `active deck onTimelineChanged ignores non-zero physical index before transition`() {
+        val deckA = FakeExoDeck()
+        val deckB = FakeExoDeck()
+        val player = DualDeckPlayer(deckA = deckA.asExoPlayer(), deckB = deckB.asExoPlayer(), onStatsReady = { _, _ -> })
+
+        val track1 = MediaItem.Builder().setMediaId("track-1").build()
+        val track2 = MediaItem.Builder().setMediaId("track-2").build()
+        player.setMediaItems(mutableListOf(track1, track2), 0, 0L)
+        deckA.durationMs = 180_000L
+        deckA.emitTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+        assertEquals(180_000_000L, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+
+        // Deck physically points to index 1 before onMediaItemTransition arrives; must not overwrite track 1 duration.
+        deckA.currentMediaItemIndex = 1
+        deckA.durationMs = 420_000L
+        deckA.emitTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+
+        assertEquals(180_000_000L, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+        player.release()
+    }
+
+    @Test
+    fun `removeMediaItems and replaceMediaItems reset cachedActiveDurationUs when current item changes`() {
+        val deckA = FakeExoDeck()
+        val deckB = FakeExoDeck()
+        val player = DualDeckPlayer(deckA = deckA.asExoPlayer(), deckB = deckB.asExoPlayer(), onStatsReady = { _, _ -> })
+
+        val track1 = MediaItem.Builder().setMediaId("track-1").build()
+        val track2 = MediaItem.Builder().setMediaId("track-2").build()
+        val track3 = MediaItem.Builder().setMediaId("track-3").build()
+        player.setMediaItems(mutableListOf(track1, track2), 0, 0L)
+        deckA.durationMs = 200_000L
+        deckA.emitTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+        assertEquals(200_000_000L, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+
+        // Replacing current item resets duration until the new item resolves.
+        player.replaceMediaItems(0, 1, mutableListOf(track3))
+        assertEquals(C.TIME_UNSET, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+
+        deckA.durationMs = 250_000L
+        deckA.emitTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+        assertEquals(250_000_000L, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+
+        // Removing current item resets duration for the promoted item.
+        player.removeMediaItems(0, 1)
+        assertEquals(C.TIME_UNSET, player.currentTimeline.getWindow(0, Timeline.Window()).durationUs)
+        player.release()
+    }
+
+    @Test
     fun `notificationDurationMs converts positive seconds and keeps unknown unset`() {
         assertEquals(303_000L, notificationDurationMs(303))
         assertNull(notificationDurationMs(0))
@@ -202,9 +277,15 @@ class DualDeckNotificationMetadataSyncTest {
         var currentMediaItemIndex: Int = 0
         var playbackState: Int = Player.STATE_BUFFERING
         var playbackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
+        var availableCommands: Player.Commands? = null
 
         fun emitTimelineChanged(timeline: Timeline, reason: Int) {
             listeners.toList().forEach { it.onTimelineChanged(timeline, reason) }
+        }
+
+        fun emitAvailableCommandsChanged(commands: Player.Commands) {
+            availableCommands = commands
+            listeners.toList().forEach { it.onAvailableCommandsChanged(commands) }
         }
 
         fun emitPlaybackStateChanged(state: Int) {
@@ -238,6 +319,7 @@ class DualDeckNotificationMetadataSyncTest {
                     "getCurrentMediaItemIndex" -> currentMediaItemIndex
                     "getPlaybackState" -> playbackState
                     "getPlaybackParameters" -> playbackParameters
+                    "getAvailableCommands" -> availableCommands
                     "setPlaybackParameters" -> {
                         playbackParameters = args[0] as PlaybackParameters
                         Unit
