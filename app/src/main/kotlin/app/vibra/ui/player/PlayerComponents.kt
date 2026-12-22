@@ -1206,7 +1206,8 @@ internal fun LiveLyricsPreviewSlot(
                         if (line == null) {
                             LyricsLoadingDots(
                                 color = ink.copy(alpha = 0.82f),
-                                description = stringResource(R.string.vibra_lyrics_loading),
+                                description = stringResource(R.string.vibra_lyrics_instrumental),
+                                isProgressIndicator = false,
                             )
                         } else {
                             Text(
@@ -1237,6 +1238,7 @@ private fun LyricsLoadingDots(
     color: Color,
     description: String,
     modifier: Modifier = Modifier,
+    isProgressIndicator: Boolean = true,
 ) {
     val animationsDisabled = rememberReducedMotion()
     val systemScale = Liquid.systemMotionDurationScale()
@@ -1267,8 +1269,10 @@ private fun LyricsLoadingDots(
                     .vibraDamageBoundary()
                     .semantics {
                         contentDescription = description
-                        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
-                        liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                        if (isProgressIndicator) {
+                            progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                            liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                        }
                     },
         ) {
             val dotRadius = 2.2.dp.toPx()

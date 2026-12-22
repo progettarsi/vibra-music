@@ -225,6 +225,7 @@
     <string name="vibra_playlist_sync_confirm_add_text">YouTube Music may already have added this song. Retrying could add a second copy.</string>
     <string name="vibra_playlist_sync_add_unconfirmed">Song addition could not be confirmed</string>
     <string name="vibra_lyrics_loading">Loading lyrics</string>
+    <string name="vibra_lyrics_instrumental">Instrumental</string>
     <string name="vibra_rounding_title">Rounding</string>
     <string name="vibra_rounding_automatic">Automatic</string>
     <string name="vibra_rounding_classic">Classic</string>
@@ -718,6 +719,12 @@
     <string name="vibra_settings_accounts_connected">YouTube Music &amp; Spotify · Connected</string>
 
     <!-- Mood pages -->
+    <string name="vibra_mood_energy">Energy</string>
+    <string name="vibra_mood_gasing">Party</string>
+    <string name="vibra_mood_chill">Chill</string>
+    <string name="vibra_mood_focus">Focus</string>
+    <string name="vibra_mood_late_night">Late night</string>
+    <string name="vibra_mood_feel_good">Feel good</string>
     <string name="vibra_mood_section_playlists">Mood playlists</string>
     <string name="vibra_mood_section_more_playlists">More playlists</string>
     <string name="vibra_mood_section_albums">Albums</string>

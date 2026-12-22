@@ -1605,20 +1605,31 @@ private fun QuickStatisticsBento(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val isTopArtistPlaceholder = topArtistId == null && topArtistMinutes <= 0
                     Text(
                         text = topArtistName,
                         style =
-                            MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = VibraDisplay,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Normal,
-                                lineHeight = 24.sp,
-                                platformStyle = ProfileNoFontPadding,
-                            ),
-                        color = colors.accent,
-                        maxLines = 1,
-                        softWrap = false,
+                            if (isTopArtistPlaceholder) {
+                                MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    lineHeight = 18.sp,
+                                    platformStyle = ProfileNoFontPadding,
+                                )
+                            } else {
+                                MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = VibraDisplay,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontStyle = FontStyle.Normal,
+                                    lineHeight = 24.sp,
+                                    platformStyle = ProfileNoFontPadding,
+                                )
+                            },
+                        color = if (isTopArtistPlaceholder) colors.secondary else colors.accent,
+                        maxLines = if (isTopArtistPlaceholder) 3 else 1,
+                        softWrap = isTopArtistPlaceholder,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (topArtistMinutes > 0) {

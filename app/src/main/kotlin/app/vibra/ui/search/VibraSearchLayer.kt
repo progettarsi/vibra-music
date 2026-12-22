@@ -108,6 +108,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import app.vibra.domain.playback.LocalPlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.mood.localizedTitle
 import app.vibra.search.RecentSearchItemsStore
 import app.vibra.search.RecentSearchMediaItem
 import app.vibra.search.ResolvedSearchOverview
@@ -2263,7 +2264,7 @@ private fun MoodGlassCard(
             modifier =
                 Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = (-42).dp, y = 34.dp)
+                    .offset(x = (-46).dp, y = 34.dp)
                     .wrapContentSize(align = Alignment.BottomStart, unbounded = true)
                     .size(124.dp)
                     .onPlaced { coords ->
@@ -2276,15 +2277,15 @@ private fun MoodGlassCard(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .padding(start = 78.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 84.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = mood.title,
                 style =
                     MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
+                        fontSize = 17.sp,
+                        lineHeight = 20.sp,
                         fontWeight = FontWeight.Medium,
                         letterSpacing = (-0.2).sp,
                     ),
@@ -2322,15 +2323,17 @@ private fun kindLabelFor(kind: MediaCardKind): String =
 @Composable
 private fun rememberNoirMoods(): List<NoirMoodSpec> {
     val presets = VibraEmotionalShapes.SearchMoodPresets
-    return remember(presets) {
-        presets.map { preset ->
+    val descriptors = remember(presets) { presets.map { MoodDescriptor.fromPreset(it) } }
+    val localizedTitles = descriptors.map { it.localizedTitle() }
+    return remember(presets, localizedTitles) {
+        presets.mapIndexed { index, preset ->
             NoirMoodSpec(
                 id = preset.id,
-                title = preset.title,
+                title = localizedTitles[index],
                 baseColor = preset.base,
                 highlightColor = preset.highlight,
                 polygon = preset.polygon,
-                descriptor = MoodDescriptor.fromPreset(preset),
+                descriptor = descriptors[index],
             )
         }
     }

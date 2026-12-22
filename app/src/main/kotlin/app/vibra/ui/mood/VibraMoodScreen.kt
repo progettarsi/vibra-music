@@ -75,6 +75,7 @@ import androidx.navigation.NavController
 import app.vibra.domain.playback.LocalPlaybackFacade
 import app.vibra.mood.MoodContent
 import app.vibra.mood.MoodDescriptor
+import app.vibra.mood.localizedTitle
 import app.vibra.mood.MoodUiState
 import app.vibra.mood.MoodViewModel
 import app.vibra.ui.components.EdgePosition
@@ -848,7 +849,7 @@ private fun MorphingMoodHeader(
                     ).semantics { heading() },
         ) {
             VibraMarquee(
-                text = descriptor.title,
+                text = descriptor.localizedTitle(),
                 style =
                     MaterialTheme.typography.displaySmall.copy(
                         fontSize = 42.sp,

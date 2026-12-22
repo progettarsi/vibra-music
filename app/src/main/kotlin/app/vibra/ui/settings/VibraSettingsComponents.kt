@@ -771,6 +771,7 @@ fun VibraSettingsRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    subtitleMaxLines: Int = 3,
     value: String? = null,
     @DrawableRes iconRes: Int? = null,
     titleColor: Color = VibraTheme.colors.accent,
@@ -846,7 +847,7 @@ fun VibraSettingsRow(
                     text = subtitle,
                     style = VibraSettingsTokens.RowSubtitleStyle,
                     color = colors.accent.copy(alpha = 0.55f),
-                    maxLines = 3,
+                    maxLines = subtitleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

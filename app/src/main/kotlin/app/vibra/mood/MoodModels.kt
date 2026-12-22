@@ -9,14 +9,17 @@ package app.vibra.mood
 
 import androidx.annotation.StringRes
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.graphics.shapes.RoundedPolygon
 import app.vibra.ui.home.HomeCardModel
 import app.vibra.ui.home.ImmutableItems
 import app.vibra.ui.home.emptyImmutableItems
 import app.vibra.ui.theme.SearchMoodTone
 import app.vibra.ui.theme.VibraEmotionalShapes
+import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
@@ -173,3 +176,15 @@ sealed interface MoodUiState {
         @param:StringRes val messageResId: Int,
     ) : MoodUiState
 }
+
+@Composable
+fun MoodDescriptor.localizedTitle(): String =
+    when (id.lowercase()) {
+        "energy" -> stringResource(R.string.vibra_mood_energy)
+        "gasing" -> stringResource(R.string.vibra_mood_gasing)
+        "chill" -> stringResource(R.string.vibra_mood_chill)
+        "focus" -> stringResource(R.string.vibra_mood_focus)
+        "late_night" -> stringResource(R.string.vibra_mood_late_night)
+        "feel_good" -> stringResource(R.string.vibra_mood_feel_good)
+        else -> title
+    }

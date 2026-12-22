@@ -443,7 +443,7 @@ fun VibraAppShell(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.85f)),
+                    .background(Color.Black.copy(alpha = 0.94f)),
             ) {
                 app.vibra.ui.search.VibraSearchLayer(
                     dock = dock,

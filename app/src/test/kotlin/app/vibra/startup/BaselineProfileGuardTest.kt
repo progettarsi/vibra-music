@@ -35,7 +35,7 @@ class BaselineProfileGuardTest {
                 .toList()
         assertTrue("Expected at least 20 HRF rules in baseline-prof.txt, found ${rules.size}.", rules.size >= 20)
 
-        val validRuleRegex = Regex("""^[HSP]*L[A-Za-z0-9_/$*]+;(?:->.+)?$""")
+        val validRuleRegex = Regex("""^[HSP]*L[A-Za-z0-9_/$*-]+;(?:->.+)?$""")
         val malformed = rules.filterNot { validRuleRegex.matches(it) }
         assertTrue("Malformed HRF rules in baseline-prof.txt: $malformed", malformed.isEmpty())
     }

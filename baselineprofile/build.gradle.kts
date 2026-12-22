@@ -5,6 +5,10 @@ plugins { id("com.android.test") }
 
 val baselineDistribution = providers.gradleProperty("baselineDistribution").orElse("foss").get()
 val baselineAbi = providers.gradleProperty("baselineAbi").orElse("arm64").get()
+val baselineBuildDirProp = providers.gradleProperty("baselineBuildDir").orNull
+if (!baselineBuildDirProp.isNullOrBlank()) {
+    layout.buildDirectory.set(file(baselineBuildDirProp))
+}
 
 android {
     namespace = "app.vibra.benchmark"

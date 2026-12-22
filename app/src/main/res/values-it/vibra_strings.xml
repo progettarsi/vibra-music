@@ -226,6 +226,7 @@
     <string name="vibra_playlist_sync_confirm_add_text">YouTube Music potrebbe aver già aggiunto il brano. Un nuovo tentativo potrebbe aggiungerne una seconda copia.</string>
     <string name="vibra_playlist_sync_add_unconfirmed">Aggiunta del brano da verificare</string>
     <string name="vibra_lyrics_loading">Caricamento del testo</string>
+    <string name="vibra_lyrics_instrumental">Strumentale</string>
     <string name="vibra_rounding_title">Stondatura</string>
     <string name="vibra_rounding_automatic">Automatico</string>
     <string name="vibra_rounding_classic">Classico</string>
@@ -679,9 +680,24 @@
     <string name="vibra_profile_streak">Serie</string>
     <string name="vibra_profile_avatar_shape">Forma avatar</string>
     <string name="vibra_profile_name_label">Nome</string>
-    <string name="vibra_profile_pinned_title">Fissati</string>
+    <string name="vibra_profile_connect_title">Collega la tua musica</string>
+    <string name="vibra_profile_connect_subtitle">Scegli dove si trova la tua musica. Potrai aggiungere gli altri servizi più tardi.</string>
+    <string name="vibra_profile_ytm_title">YouTube Music</string>
+    <string name="vibra_profile_ytm_subtitle">Accedi con Google · sincronizzazione completa</string>
+    <string name="vibra_profile_spotify_title">Spotify</string>
+    <string name="vibra_profile_spotify_subtitle">Importa playlist e brani preferiti</string>
+    <string name="vibra_profile_backup_title">Backup</string>
+    <string name="vibra_profile_backup_subtitle">Ripristina da un file di backup di vibra</string>
+    <string name="vibra_profile_connected_ytm">Connesso a YouTube Music</string>
+    <string name="vibra_profile_switch_account">Cambia account</string>
+    <string name="vibra_profile_import_spotify">Importa da Spotify</string>
+    <string name="vibra_profile_import_spotify_sub">Playlist e brani preferiti</string>
     <string name="vibra_profile_restore_backup">Ripristina da backup</string>
     <string name="vibra_profile_restore_backup_sub">Da un file di backup di vibra</string>
+    <string name="vibra_profile_disconnect">Disconnetti</string>
+    <string name="vibra_shape_cookie6">Biscotto a 6 lati</string>
+    <string name="vibra_shape_square">Quadrato</string>
+    <string name="vibra_profile_pinned_title">Fissati</string>
     <string name="vibra_profile_pinned_empty_hint">Tieni premuta una playlist, un album o un artista qui sotto per fissarlo nello scaffale.</string>
     <string name="vibra_profile_saved_songs">Brani salvati</string>
     <string name="vibra_profile_tile_compact">Compatto</string>
@@ -702,6 +718,12 @@
     <string name="vibra_settings_accounts_connected">YouTube Music e Spotify · Connessi</string>
 
     <!-- Pagine Mood -->
+    <string name="vibra_mood_energy">Energia</string>
+    <string name="vibra_mood_gasing">Festa</string>
+    <string name="vibra_mood_chill">Relax</string>
+    <string name="vibra_mood_focus">Focus</string>
+    <string name="vibra_mood_late_night">Notte</string>
+    <string name="vibra_mood_feel_good">Buonumore</string>
     <string name="vibra_mood_section_playlists">Playlist del mood</string>
     <string name="vibra_mood_section_more_playlists">Altre playlist</string>
     <string name="vibra_mood_section_albums">Album</string>
@@ -731,7 +753,7 @@
     <!-- Modalità offline e feedback Dark Glass -->
     <string name="vibra_offline_pill_go_downloads">Offline · Vai ai download</string>
     <string name="vibra_offline_available_title">Disponibili offline</string>
-    <string name="vibra_offline_available_subtitle">%1$d brani scaricati pronti all\’ascolto</string>
+    <string name="vibra_offline_available_subtitle">%1$d brani scaricati pronti all\'ascolto</string>
     <string name="vibra_offline_empty_title">Sei offline</string>
     <string name="vibra_offline_empty_body">Connettiti a internet per caricare la Home oppure ascolta la tua musica scaricata.</string>
     <string name="vibra_offline_empty_no_downloads_body">Connettiti a internet e riprova per caricare la Home.</string>

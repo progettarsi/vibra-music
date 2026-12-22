@@ -265,6 +265,7 @@ fun VibraSettingsScreen(
                         VibraSettingsRow(
                             title = stringResource(R.string.permissions_title),
                             subtitle = stringResource(R.string.permissions_subtitle),
+                            subtitleMaxLines = 5,
                             iconRes = VibraIcons.ShieldOutline,
                             value = stringResource(R.string.allow),
                             onClick = {

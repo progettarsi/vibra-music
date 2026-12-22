@@ -979,20 +979,31 @@ private fun StatsHeroAndKpiSection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        val isTopArtistPlaceholder = state.topArtistId == null && state.topArtistMinutes <= 0
                         Text(
                             text = state.topArtistName,
                             style =
-                                MaterialTheme.typography.headlineSmall.copy(
-                                    fontFamily = VibraDisplay,
-                                    fontSize = 23.sp,
-                                    lineHeight = 26.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontStyle = FontStyle.Normal,
-                                    platformStyle = StatsNoFontPadding,
-                                ),
-                            color = colors.accent,
-                            maxLines = 1,
-                            softWrap = false,
+                                if (isTopArtistPlaceholder) {
+                                    MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 16.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontStyle = FontStyle.Normal,
+                                        platformStyle = StatsNoFontPadding,
+                                    )
+                                } else {
+                                    MaterialTheme.typography.headlineSmall.copy(
+                                        fontFamily = VibraDisplay,
+                                        fontSize = 23.sp,
+                                        lineHeight = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontStyle = FontStyle.Normal,
+                                        platformStyle = StatsNoFontPadding,
+                                    )
+                                },
+                            color = if (isTopArtistPlaceholder) colors.secondary else colors.accent,
+                            maxLines = if (isTopArtistPlaceholder) 2 else 1,
+                            softWrap = isTopArtistPlaceholder,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (state.topArtistMinutes > 0) {
