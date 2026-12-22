@@ -7502,13 +7502,12 @@ class MusicService :
             }
 
             // Vibra: instant Quick Picks speed-dial widget playback (single track radio or shuffled mix).
+            // Defer cancelIdleStop() until a non-empty queue is confirmed so invalid/empty taps never strand FGS.
             app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK -> {
-                cancelIdleStop()
                 handleWidgetPlayQuickPick(intent)
             }
 
             app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE -> {
-                cancelIdleStop()
                 handleWidgetPlayQuickPicksShuffle()
             }
         }
@@ -7522,7 +7521,11 @@ class MusicService :
             intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ID)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?: return
+                ?: run {
+                    // Vibra: schedule idle stop when Quick Pick intent lacks a valid songId.
+                    scheduleStopIfIdle()
+                    return
+                }
         val fallbackTitle =
             intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_TITLE).orEmpty()
         val fallbackArtist =
@@ -7570,6 +7573,8 @@ class MusicService :
                     YouTubeQueue.radio(metadata)
                 }
             withContext(Dispatchers.Main) {
+                // Vibra: cancel idle shutdown only once a valid Quick Pick queue is ready to start.
+                cancelIdleStop()
                 playQueue(queue, playWhenReady = true)
             }
         }
@@ -7583,13 +7588,21 @@ class MusicService :
             val shuffledItems = snapshot.items.shuffled()
             if (shuffledItems.isEmpty()) {
                 val fallbackSongs = runCatching { database.quickPicks().first().shuffled().take(12) }.getOrDefault(emptyList())
-                if (fallbackSongs.isEmpty()) return@launch
+                if (fallbackSongs.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        // Vibra: schedule idle stop when Quick Picks pool and DB fallback are both empty.
+                        scheduleStopIfIdle()
+                    }
+                    return@launch
+                }
                 val queue =
                     ListQueue(
                         title = getString(R.string.quick_picks),
                         items = fallbackSongs.map { it.toMediaItem() },
                     )
                 withContext(Dispatchers.Main) {
+                    // Vibra: cancel idle shutdown only once a non-empty fallback queue is ready to start.
+                    cancelIdleStop()
                     playQueue(queue, playWhenReady = true)
                 }
                 return@launch
@@ -7624,6 +7637,8 @@ class MusicService :
                     items = mediaItems,
                 )
             withContext(Dispatchers.Main) {
+                // Vibra: cancel idle shutdown only once a non-empty shuffled queue is ready to start.
+                cancelIdleStop()
                 playQueue(queue, playWhenReady = true)
             }
         }

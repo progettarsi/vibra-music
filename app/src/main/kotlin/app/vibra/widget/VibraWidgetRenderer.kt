@@ -337,6 +337,31 @@ internal object VibraWidgetRenderer {
         views.setInt(R.id.widget_icon_play_pause, "setImageAlpha", 255)
     }
 
+    internal data class BitmapRenderMetrics(
+        val widthPx: Int,
+        val heightPx: Int,
+        val scale: Float,
+        val strokePx: Float,
+    )
+
+    internal fun computeCardSurfaceBitmapMetrics(
+        widthDp: Int,
+        heightDp: Int,
+        maxSidePx: Float = CARD_SURFACE_MAX_PX,
+    ): BitmapRenderMetrics {
+        val longSide = maxOf(widthDp, heightDp).coerceAtLeast(1).toFloat()
+        val scale = (maxSidePx / longSide).coerceIn(0.25f, 2.5f)
+        val bmpW = (widthDp * scale).roundToInt().coerceAtLeast(16)
+        val bmpH = (heightDp * scale).roundToInt().coerceAtLeast(16)
+        val strokePx = (1f * scale).coerceAtLeast(0.75f)
+        return BitmapRenderMetrics(
+            widthPx = bmpW,
+            heightPx = bmpH,
+            scale = scale,
+            strokePx = strokePx,
+        )
+    }
+
     /**
      * Renders an aspect-exact iOS 60% corner-smoothing squircle card surface (fill + 1dp hairline border)
      * for non-One UI launchers and solid surface modes.
@@ -348,12 +373,11 @@ internal object VibraWidgetRenderer {
         surface: ResolvedWidgetSurface,
         maxSidePx: Float = CARD_SURFACE_MAX_PX,
     ): Bitmap {
-        val longSide = maxOf(widthDp, heightDp).coerceAtLeast(1).toFloat()
-        val scale = (maxSidePx / longSide).coerceIn(0.85f, 2.5f)
-        val bmpW = (widthDp * scale).roundToInt().coerceAtLeast(16)
-        val bmpH = (heightDp * scale).roundToInt().coerceAtLeast(16)
-        val radiusPx = outerRadiusDp * scale
-        val strokePx = (1f * scale).coerceAtLeast(1f)
+        val metrics = computeCardSurfaceBitmapMetrics(widthDp, heightDp, maxSidePx)
+        val bmpW = metrics.widthPx
+        val bmpH = metrics.heightPx
+        val radiusPx = outerRadiusDp * metrics.scale
+        val strokePx = metrics.strokePx
 
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

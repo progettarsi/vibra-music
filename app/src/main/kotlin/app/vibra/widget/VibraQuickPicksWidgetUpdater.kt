@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.innertube.models.SongItem
 import timber.log.Timber
@@ -60,8 +62,8 @@ object VibraQuickPicksWidgetUpdater {
     @Volatile
     private var lastHomeCandidates: List<QuickPickCandidate> = emptyList()
 
-    private var homeUpdateJob: Job? = null
-    private var playbackUpdateJob: Job? = null
+    private val homeUpdateJob = AtomicReference<Job?>(null)
+    private val playbackUpdateJob = AtomicReference<Job?>(null)
 
     fun hasInstalledWidgets(context: Context): Boolean {
         val manager = AppWidgetManager.getInstance(context) ?: return false
@@ -79,19 +81,24 @@ object VibraQuickPicksWidgetUpdater {
         remoteSongs: List<SongItem> = emptyList(),
         localSongs: List<Song> = emptyList(),
     ) {
+        if (remoteSongs.isEmpty() && localSongs.isEmpty()) return
         val appContext = context.applicationContext
-        val candidates =
-            buildList(remoteSongs.size + localSongs.size) {
-                if (remoteSongs.isNotEmpty()) addAll(VibraQuickPicksRepository.candidatesFromSongItems(remoteSongs))
-                if (localSongs.isNotEmpty()) addAll(VibraQuickPicksRepository.candidatesFromSongs(localSongs))
-            }
-        if (candidates.isEmpty()) return
-        lastHomeCandidates = candidates
-
-        if (!hasInstalledWidgets(appContext)) return
-        homeUpdateJob?.cancel()
-        homeUpdateJob =
-            scope.launch {
+        val remoteSnapshot = if (remoteSongs.isEmpty()) emptyList() else remoteSongs.toList()
+        val localSnapshot = if (localSongs.isEmpty()) emptyList() else localSongs.toList()
+        val nextJob =
+            scope.launch(Dispatchers.IO) {
+                if (!hasInstalledWidgets(appContext)) return@launch
+                val candidates =
+                    buildList(remoteSnapshot.size + localSnapshot.size) {
+                        if (remoteSnapshot.isNotEmpty()) {
+                            addAll(VibraQuickPicksRepository.candidatesFromSongItems(remoteSnapshot))
+                        }
+                        if (localSnapshot.isNotEmpty()) {
+                            addAll(VibraQuickPicksRepository.candidatesFromSongs(localSnapshot))
+                        }
+                    }
+                if (candidates.isEmpty()) return@launch
+                lastHomeCandidates = candidates
                 delay(HOME_SYNC_DEBOUNCE_MS)
                 refreshWidgets(
                     context = appContext,
@@ -99,6 +106,7 @@ object VibraQuickPicksWidgetUpdater {
                     rotate = false,
                 )
             }
+        homeUpdateJob.getAndSet(nextJob)?.cancel()
     }
 
     /**
@@ -110,10 +118,9 @@ object VibraQuickPicksWidgetUpdater {
         activeMediaId: String?,
     ) {
         val appContext = context.applicationContext
-        if (!hasInstalledWidgets(appContext)) return
-        playbackUpdateJob?.cancel()
-        playbackUpdateJob =
-            scope.launch {
+        val nextJob =
+            scope.launch(Dispatchers.IO) {
+                if (!hasInstalledWidgets(appContext)) return@launch
                 delay(PLAYBACK_SYNC_DEBOUNCE_MS)
                 val current = cachedSnapshot ?: VibraQuickPicksStore.getSnapshot(appContext)
                 val now = System.currentTimeMillis()
@@ -142,20 +149,7 @@ object VibraQuickPicksWidgetUpdater {
                     hasOverrideActiveMediaId = true,
                 )
             }
-    }
-
-    /**
-     * Triggered when the user taps the Refresh button directly on the Quick Picks widget.
-     */
-    fun requestUserRotateRefresh(context: Context) {
-        val appContext = context.applicationContext
-        scope.launch {
-            refreshWidgets(
-                context = appContext,
-                forceReloadPool = true,
-                rotate = true,
-            )
-        }
+        playbackUpdateJob.getAndSet(nextJob)?.cancel()
     }
 
     /**
@@ -169,7 +163,7 @@ object VibraQuickPicksWidgetUpdater {
         rotate: Boolean = false,
         overrideActiveMediaId: String? = null,
         hasOverrideActiveMediaId: Boolean = false,
-    ) {
+    ) = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         renderMutex.withLock {
             val manager = AppWidgetManager.getInstance(appContext) ?: return@withLock
@@ -212,18 +206,19 @@ object VibraQuickPicksWidgetUpdater {
                 snapshot = snapshot.copy(activeMediaId = overrideActiveMediaId)
             }
 
-            // Compute the union of visible items across all targeted widget instances so we only
-            // fetch/decode bitmaps for tiles actually shown on screen.
-            val maxVisibleSlots =
-                targetIds.maxOfOrNull { id ->
-                    val options = manager.getAppWidgetOptions(id)
-                    VibraQuickPicksWidgetRenderer.maxSlotCountForOptions(appContext, options)
-                } ?: QuickPicksLayoutTier.GRID_3X3.slotCount
+            val optionsById = targetIds.associateWith { id -> manager.getAppWidgetOptions(id) }
+
+            // Compute the union of visible items across every targeted widget and SizeF variant so
+            // multi-size widgets rotated with different page strides never render empty placeholders.
+            val visibleSlotCounts = LinkedHashSet<Int>()
+            for (options in optionsById.values) {
+                visibleSlotCounts.addAll(VibraQuickPicksWidgetRenderer.slotCountsForOptions(appContext, options))
+            }
 
             val visibleItems =
-                VibraQuickPicksSelector.selectVisiblePage(
+                collectVisibleItemsForSlotCounts(
                     pool = snapshot.items,
-                    slotCount = maxVisibleSlots,
+                    slotCounts = visibleSlotCounts,
                     rotationOffset = snapshot.rotationOffset,
                 )
 
@@ -264,7 +259,7 @@ object VibraQuickPicksWidgetUpdater {
             VibraQuickPicksStore.saveSnapshot(appContext, finalSnapshot)
 
             for (id in targetIds) {
-                val options = manager.getAppWidgetOptions(id)
+                val options = optionsById[id]
                 val views =
                     VibraQuickPicksWidgetRenderer.build(
                         context = appContext,
@@ -273,9 +268,59 @@ object VibraQuickPicksWidgetUpdater {
                         artworksBySongId = bitmapsBySongId,
                         options = options,
                     )
-                manager.updateAppWidget(id, views)
+                runCatching {
+                    manager.updateAppWidget(id, views)
+                }.onFailure { error ->
+                    Timber.tag("VibraWidget").w(
+                        error,
+                        "QuickPicks updateAppWidget failed for widgetId=%d; retrying compact fallback",
+                        id,
+                    )
+                    runCatching {
+                        val fallbackViews =
+                            VibraQuickPicksWidgetRenderer.buildSafeFallback(
+                                context = appContext,
+                                snapshot = finalSnapshot,
+                                config = config,
+                                artworksBySongId = bitmapsBySongId,
+                                options = options,
+                            )
+                        manager.updateAppWidget(id, fallbackViews)
+                    }.onFailure { fallbackError ->
+                        Timber.tag("VibraWidget").e(
+                            fallbackError,
+                            "QuickPicks fallback updateAppWidget failed for widgetId=%d",
+                            id,
+                        )
+                    }
+                }
             }
         }
+    }
+
+    internal fun collectVisibleItemsForSlotCounts(
+        pool: List<QuickPickWidgetItem>,
+        slotCounts: Collection<Int>,
+        rotationOffset: Int,
+    ): List<QuickPickWidgetItem> {
+        if (pool.isEmpty()) return emptyList()
+        val effectiveSlotCounts =
+            slotCounts.filter { it > 0 }.ifEmpty { listOf(QuickPicksLayoutTier.GRID_3X3.slotCount) }
+        val uniqueBySongId = LinkedHashMap<String, QuickPickWidgetItem>()
+        for (slotCount in effectiveSlotCounts) {
+            val page =
+                VibraQuickPicksSelector.selectVisiblePage(
+                    pool = pool,
+                    slotCount = slotCount,
+                    rotationOffset = rotationOffset,
+                )
+            for (item in page) {
+                if (item.songId !in uniqueBySongId) {
+                    uniqueBySongId[item.songId] = item
+                }
+            }
+        }
+        return uniqueBySongId.values.toList()
     }
 
     private suspend fun loadVisibleArtworks(

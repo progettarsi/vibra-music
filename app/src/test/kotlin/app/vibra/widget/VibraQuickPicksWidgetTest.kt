@@ -301,4 +301,97 @@ class VibraQuickPicksWidgetTest {
         assertEquals(QuickPicksWidgetSnapshot.Empty, VibraQuickPicksStore.decodeSnapshot("{invalid_json"))
         assertEquals(QuickPicksWidgetSnapshot.Empty, VibraQuickPicksStore.decodeSnapshot(null))
     }
+
+    // ── Multi-Variant IPC Budget & Multi-Size Visible Union ──────────────────
+
+    @Test
+    fun `4x4 and 5x4 multi-variant card surface and tile bitmaps respect maxSidePx and stay under 900KB IPC budget`() {
+        val variantPairs =
+            listOf(
+                // 4x4 portrait + landscape
+                listOf(340 to 340, 420 to 340),
+                // 5x4 portrait + wide landscape
+                listOf(420 to 420, 560 to 340),
+            )
+
+        for (variants in variantPairs) {
+            val specs = variants.map { (w, h) -> QuickPicksWidgetSpec.resolve(w, h) }
+            val maxSlots = specs.maxOf { it.slotCount }
+            val tileMaxPx = QuickPicksWidgetSpec.computeTileBitmapSizePx(maxSlots, sizeVariantCount = variants.size)
+            val cardMaxPx = QuickPicksWidgetSpec.computeCardSurfaceMaxPx(sizeVariantCount = variants.size)
+
+            var totalPayloadBytes = 0L
+            for (spec in specs) {
+                val cardMetrics =
+                    VibraWidgetRenderer.computeCardSurfaceBitmapMetrics(
+                        widthDp = spec.widthDp,
+                        heightDp = spec.heightDp,
+                        maxSidePx = cardMaxPx,
+                    )
+                assertTrue(
+                    "Card surface exceeded maxSidePx=$cardMaxPx for ${spec.widthDp}x${spec.heightDp}dp: " +
+                        "${cardMetrics.widthPx}x${cardMetrics.heightPx}",
+                    maxOf(cardMetrics.widthPx, cardMetrics.heightPx) <= cardMaxPx.toInt(),
+                )
+                assertTrue("Card strokePx too thin: ${cardMetrics.strokePx}", cardMetrics.strokePx >= 0.75f)
+                assertTrue("Card strokePx too thick on downscale: ${cardMetrics.strokePx}", cardMetrics.strokePx <= 1f)
+
+                val tileMetrics =
+                    VibraQuickPicksWidgetRenderer.computeQuickPickTileBitmapMetrics(
+                        tileWidthDp = spec.tileWidthDp,
+                        tileHeightDp = spec.tileHeightDp,
+                        maxSidePx = tileMaxPx,
+                    )
+                assertTrue(
+                    "Tile bitmap exceeded maxSidePx=$tileMaxPx for ${spec.tileWidthDp}x${spec.tileHeightDp}dp: " +
+                        "${tileMetrics.widthPx}x${tileMetrics.heightPx}",
+                    maxOf(tileMetrics.widthPx, tileMetrics.heightPx) <= tileMaxPx,
+                )
+                assertTrue("Tile strokePx too thin: ${tileMetrics.strokePx}", tileMetrics.strokePx >= 0.75f)
+
+                val cardBytes = cardMetrics.widthPx.toLong() * cardMetrics.heightPx.toLong() * 4L
+                val tilesBytes = tileMetrics.widthPx.toLong() * tileMetrics.heightPx.toLong() * 4L * spec.slotCount
+                totalPayloadBytes += cardBytes + tilesBytes
+            }
+
+            assertTrue(
+                "Total ARGB_8888 payload for $variants exceeded 900KB safety ceiling: $totalPayloadBytes bytes",
+                totalPayloadBytes < 900_000L,
+            )
+        }
+    }
+
+    @Test
+    fun `multi-size visible item union covers both slotCount 4 and slotCount 9 across positive rotation offsets`() {
+        val pool =
+            (1..18).map { i ->
+                QuickPickWidgetItem(songId = "song_$i", title = "Track $i", artist = "Artist $i")
+            }
+
+        for (rotationOffset in listOf(1, 2, 3)) {
+            val page4 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 4, rotationOffset = rotationOffset)
+            val page9 = VibraQuickPicksSelector.selectVisiblePage(pool, slotCount = 9, rotationOffset = rotationOffset)
+
+            val union =
+                VibraQuickPicksWidgetUpdater.collectVisibleItemsForSlotCounts(
+                    pool = pool,
+                    slotCounts = listOf(4, 9),
+                    rotationOffset = rotationOffset,
+                )
+
+            val unionIds = union.map { it.songId }
+            val expectedIds = (page4 + page9).map { it.songId }.toSet()
+
+            assertEquals(
+                "Union must have no duplicate songIds at rotationOffset=$rotationOffset",
+                unionIds.toSet().size,
+                unionIds.size,
+            )
+            assertEquals(
+                "Union must cover every visible item for both 4-slot and 9-slot widgets at rotationOffset=$rotationOffset",
+                expectedIds,
+                unionIds.toSet(),
+            )
+        }
+    }
 }

@@ -138,33 +138,6 @@ object VibraWidgetArtworkLoader {
         return decodeSafeRgb565(file)?.also { memoryCache.put(path, it) }
     }
 
-    /**
-     * Scales an already-square artwork bitmap into an exact [targetSidePx]×[targetSidePx]
-     * [Bitmap.Config.RGB_565] bitmap for Quick Picks widget tiles within Binder IPC limits.
-     */
-    fun scaleSquareRgb565(
-        source: Bitmap,
-        targetSidePx: Int,
-    ): Bitmap {
-        val side = targetSidePx.coerceAtLeast(16)
-        if (source.width == side && source.height == side && source.config == Bitmap.Config.RGB_565) {
-            return source
-        }
-        val output = Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565)
-        val canvas = Canvas(output)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        val srcSide = minOf(source.width, source.height).coerceAtLeast(1)
-        val srcLeft = (source.width - srcSide) / 2
-        val srcTop = (source.height - srcSide) / 2
-        canvas.drawBitmap(
-            source,
-            Rect(srcLeft, srcTop, srcLeft + srcSide, srcTop + srcSide),
-            Rect(0, 0, side, side),
-            paint,
-        )
-        return output
-    }
-
     fun trimMemory() {
         memoryCache.evictAll()
     }

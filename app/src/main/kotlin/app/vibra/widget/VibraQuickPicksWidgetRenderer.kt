@@ -140,14 +140,15 @@ internal object VibraQuickPicksWidgetRenderer {
             ),
         )
 
-    fun maxSlotCountForOptions(
+    fun slotCountsForOptions(
         context: Context,
         options: Bundle?,
-    ): Int {
+    ): Set<Int> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val sizes = extractOptionSizesApi31(options)
             if (sizes.isNotEmpty()) {
-                return sizes.maxOf { sz ->
+                val distinctSizes = if (sizes.size >= 2) selectDistinctSizeVariants(sizes) else sizes
+                return distinctSizes.mapTo(LinkedHashSet(distinctSizes.size)) { sz ->
                     QuickPicksWidgetSpec
                         .resolve(sz.width.roundToInt(), sz.height.roundToInt())
                         .slotCount
@@ -155,7 +156,7 @@ internal object VibraQuickPicksWidgetRenderer {
             }
         }
         val (widthDp, heightDp) = VibraWidgetRenderer.resolveWidgetBoundsDp(context, options)
-        return QuickPicksWidgetSpec.resolve(widthDp, heightDp).slotCount
+        return setOf(QuickPicksWidgetSpec.resolve(widthDp, heightDp).slotCount)
     }
 
     fun build(
@@ -238,6 +239,50 @@ internal object VibraQuickPicksWidgetRenderer {
         )
     }
 
+    /**
+     * Compact single-variant fallback used if `AppWidgetManager.updateAppWidget` rejects the
+     * primary multi-variant payload (e.g. Binder `TransactionTooLargeException`). Omits the
+     * card background bitmap and `RemoteViews(Map)` so the IPC payload stays minimal.
+     */
+    fun buildSafeFallback(
+        context: Context,
+        snapshot: QuickPicksWidgetSnapshot,
+        config: VibraWidgetConfig,
+        artworksBySongId: Map<String, Bitmap>,
+        options: Bundle?,
+    ): RemoteViews {
+        val oneUiHome = VibraWidgetRenderer.isHostedByOneUiHome(context, options)
+        val primarySize =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val sizes = extractOptionSizesApi31(options)
+                if (sizes.size >= 2) selectDistinctSizeVariants(sizes).firstOrNull() else sizes.firstOrNull()
+            } else {
+                null
+            }
+        val spec =
+            if (primarySize != null) {
+                QuickPicksWidgetSpec.resolve(
+                    widthDp = primarySize.width.roundToInt(),
+                    heightDp = primarySize.height.roundToInt(),
+                )
+            } else {
+                val (widthDp, heightDp) = VibraWidgetRenderer.resolveWidgetBoundsDp(context, options)
+                QuickPicksWidgetSpec.resolve(widthDp, heightDp)
+            }
+        val compactTilePx = QuickPicksWidgetSpec.computeTileBitmapSizePx(spec.slotCount, sizeVariantCount = 2)
+        return buildForSpec(
+            context = context,
+            spec = spec,
+            snapshot = snapshot,
+            config = config,
+            artworksBySongId = artworksBySongId,
+            tileMaxPx = compactTilePx,
+            oneUiHome = oneUiHome,
+            sizeVariantCount = 2,
+            skipCardBitmap = true,
+        )
+    }
+
     private fun buildForSpec(
         context: Context,
         spec: QuickPicksWidgetLayoutSpec,
@@ -247,6 +292,7 @@ internal object VibraQuickPicksWidgetRenderer {
         tileMaxPx: Int,
         oneUiHome: Boolean,
         sizeVariantCount: Int,
+        skipCardBitmap: Boolean = false,
     ): RemoteViews {
         val layoutRes = layoutResForTier(spec.tier)
         val views = RemoteViews(context.packageName, layoutRes)
@@ -257,7 +303,7 @@ internal object VibraQuickPicksWidgetRenderer {
             config.surfaceMode == VibraWidgetSurfaceMode.TRANSLUCENT_BLUR && oneUiHome
 
         Timber.tag("VibraWidget").d(
-            "buildQuickPicks %dx%ddp tier=%s slots=%d items=%d oneUi=%b blur=%b variants=%d",
+            "buildQuickPicks %dx%ddp tier=%s slots=%d items=%d oneUi=%b blur=%b variants=%d fallback=%b",
             spec.widthDp,
             spec.heightDp,
             spec.tier.name,
@@ -266,17 +312,24 @@ internal object VibraQuickPicksWidgetRenderer {
             oneUiHome,
             useOneUiLiveBlur,
             sizeVariantCount,
+            skipCardBitmap,
         )
 
-        if (useOneUiLiveBlur) {
-            val blurTintArgb =
+        if (useOneUiLiveBlur || skipCardBitmap) {
+            val alphaByte =
+                if (useOneUiLiveBlur) {
+                    surface.fillAlphaByte.coerceIn(1, 254)
+                } else {
+                    surface.fillAlphaByte.coerceIn(0, 255)
+                }
+            val bgTintArgb =
                 Color.argb(
-                    surface.fillAlphaByte.coerceIn(1, 254),
+                    alphaByte,
                     Color.red(surface.fillRgbOpaque),
                     Color.green(surface.fillRgbOpaque),
                     Color.blue(surface.fillRgbOpaque),
                 )
-            views.setInt(android.R.id.background, "setBackgroundColor", blurTintArgb)
+            views.setInt(android.R.id.background, "setBackgroundColor", bgTintArgb)
             views.setViewVisibility(R.id.widget_bg_fill, View.GONE)
         } else {
             views.setInt(android.R.id.background, "setBackgroundColor", Color.TRANSPARENT)
@@ -431,6 +484,26 @@ internal object VibraQuickPicksWidgetRenderer {
         return unique
     }
 
+    internal fun computeQuickPickTileBitmapMetrics(
+        tileWidthDp: Int,
+        tileHeightDp: Int,
+        maxSidePx: Int,
+    ): VibraWidgetRenderer.BitmapRenderMetrics {
+        val safeW = tileWidthDp.coerceAtLeast(32).toFloat()
+        val safeH = tileHeightDp.coerceAtLeast(32).toFloat()
+        val longSide = maxOf(safeW, safeH)
+        val scale = (maxSidePx.toFloat() / longSide).coerceIn(0.25f, 2.5f)
+        val bmpW = (safeW * scale).roundToInt().coerceAtLeast(24)
+        val bmpH = (safeH * scale).roundToInt().coerceAtLeast(24)
+        val strokePx = (1f * scale).coerceAtLeast(0.75f)
+        return VibraWidgetRenderer.BitmapRenderMetrics(
+            widthPx = bmpW,
+            heightPx = bmpH,
+            scale = scale,
+            strokePx = strokePx,
+        )
+    }
+
     /**
      * Composites a single Quick Picks tile (center-cropped artwork or Noir idle surface,
      * exponential lower dark scrim, and 1dp hairline border) strictly inside an aspect-exact
@@ -443,14 +516,11 @@ internal object VibraQuickPicksWidgetRenderer {
         cornerRadiusDp: Int,
         maxSidePx: Int,
     ): Bitmap {
-        val safeW = tileWidthDp.coerceAtLeast(32).toFloat()
-        val safeH = tileHeightDp.coerceAtLeast(32).toFloat()
-        val longSide = maxOf(safeW, safeH)
-        val scale = (maxSidePx.toFloat() / longSide).coerceIn(0.8f, 2.5f)
-        val bmpW = (safeW * scale).roundToInt().coerceAtLeast(24)
-        val bmpH = (safeH * scale).roundToInt().coerceAtLeast(24)
-        val radiusPx = cornerRadiusDp * scale
-        val strokePx = (1f * scale).coerceAtLeast(1f)
+        val metrics = computeQuickPickTileBitmapMetrics(tileWidthDp, tileHeightDp, maxSidePx)
+        val bmpW = metrics.widthPx
+        val bmpH = metrics.heightPx
+        val radiusPx = cornerRadiusDp * metrics.scale
+        val strokePx = metrics.strokePx
 
         val output = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)

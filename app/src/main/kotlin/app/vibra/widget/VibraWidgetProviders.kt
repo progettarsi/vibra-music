@@ -15,10 +15,13 @@ import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.MainActivity
 import moe.rukamori.archivetune.playback.MusicService
 import timber.log.Timber
@@ -34,8 +37,19 @@ class VibraWidget4x2Provider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraWidgetUpdater.refreshAllWidgets(appContext, specific4x2Ids = appWidgetIds, specific2x2Ids = intArrayOf())
-                requestLiveSyncIfServiceRunning(appContext)
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraWidgetUpdater.refreshAllWidgets(
+                            appContext,
+                            specific4x2Ids = appWidgetIds,
+                            specific2x2Ids = intArrayOf(),
+                        )
+                        requestLiveSyncIfServiceRunning(appContext)
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w("4x2 onUpdate timed out after %dms", RECEIVER_ASYNC_TIMEOUT_MS)
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -52,11 +66,18 @@ class VibraWidget4x2Provider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraWidgetUpdater.refreshAllWidgets(
-                    appContext,
-                    specific4x2Ids = intArrayOf(appWidgetId),
-                    specific2x2Ids = intArrayOf(),
-                )
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraWidgetUpdater.refreshAllWidgets(
+                            appContext,
+                            specific4x2Ids = intArrayOf(appWidgetId),
+                            specific2x2Ids = intArrayOf(),
+                        )
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w("4x2 onAppWidgetOptionsChanged timed out after %dms", RECEIVER_ASYNC_TIMEOUT_MS)
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -75,8 +96,19 @@ class VibraWidget2x2Provider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraWidgetUpdater.refreshAllWidgets(appContext, specific4x2Ids = intArrayOf(), specific2x2Ids = appWidgetIds)
-                requestLiveSyncIfServiceRunning(appContext)
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraWidgetUpdater.refreshAllWidgets(
+                            appContext,
+                            specific4x2Ids = intArrayOf(),
+                            specific2x2Ids = appWidgetIds,
+                        )
+                        requestLiveSyncIfServiceRunning(appContext)
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w("2x2 onUpdate timed out after %dms", RECEIVER_ASYNC_TIMEOUT_MS)
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -93,11 +125,18 @@ class VibraWidget2x2Provider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraWidgetUpdater.refreshAllWidgets(
-                    appContext,
-                    specific4x2Ids = intArrayOf(),
-                    specific2x2Ids = intArrayOf(appWidgetId),
-                )
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraWidgetUpdater.refreshAllWidgets(
+                            appContext,
+                            specific4x2Ids = intArrayOf(),
+                            specific2x2Ids = intArrayOf(appWidgetId),
+                        )
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w("2x2 onAppWidgetOptionsChanged timed out after %dms", RECEIVER_ASYNC_TIMEOUT_MS)
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -116,10 +155,17 @@ class VibraQuickPicksWidgetProvider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraQuickPicksWidgetUpdater.refreshWidgets(
-                    context = appContext,
-                    specificIds = appWidgetIds,
-                )
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraQuickPicksWidgetUpdater.refreshWidgets(
+                            context = appContext,
+                            specificIds = appWidgetIds,
+                        )
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w("QuickPicks onUpdate timed out after %dms", RECEIVER_ASYNC_TIMEOUT_MS)
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -136,10 +182,20 @@ class VibraQuickPicksWidgetProvider : AppWidgetProvider() {
         val appContext = context.applicationContext
         widgetReceiverScope.launch {
             try {
-                VibraQuickPicksWidgetUpdater.refreshWidgets(
-                    context = appContext,
-                    specificIds = intArrayOf(appWidgetId),
-                )
+                val completed =
+                    withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                        VibraQuickPicksWidgetUpdater.refreshWidgets(
+                            context = appContext,
+                            specificIds = intArrayOf(appWidgetId),
+                        )
+                        true
+                    }
+                if (completed == null) {
+                    Timber.tag("VibraWidget").w(
+                        "QuickPicks onAppWidgetOptionsChanged timed out after %dms",
+                        RECEIVER_ASYNC_TIMEOUT_MS,
+                    )
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -163,11 +219,21 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
             val appContext = context.applicationContext
             widgetReceiverScope.launch {
                 try {
-                    VibraQuickPicksWidgetUpdater.refreshWidgets(
-                        context = appContext,
-                        forceReloadPool = true,
-                        rotate = true,
-                    )
+                    val completed =
+                        withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                            VibraQuickPicksWidgetUpdater.refreshWidgets(
+                                context = appContext,
+                                forceReloadPool = true,
+                                rotate = true,
+                            )
+                            true
+                        }
+                    if (completed == null) {
+                        Timber.tag("VibraWidget").w(
+                            "QuickPicks ACTION_QUICK_PICKS_REFRESH timed out after %dms",
+                            RECEIVER_ASYNC_TIMEOUT_MS,
+                        )
+                    }
                 } finally {
                     pendingResult.finish()
                 }
@@ -188,7 +254,7 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
         val serviceIntent =
             Intent(serviceAction).setClass(context, MusicService::class.java).apply {
                 if (action == ACTION_QUICK_PICKS_PLAY) {
-                    intent.extras?.let(::putExtras)
+                    copyWhitelistedQuickPickExtrasFrom(intent)
                 }
             }
         val started =
@@ -207,11 +273,28 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                         if (action == ACTION_QUICK_PICKS_PLAY || action == ACTION_QUICK_PICKS_SHUFFLE) {
                             putExtra(MainActivity.EXTRA_WIDGET_SERVICE_ACTION, serviceAction)
-                            intent.extras?.let(::putExtras)
+                            if (action == ACTION_QUICK_PICKS_PLAY) {
+                                copyWhitelistedQuickPickExtrasFrom(intent)
+                            }
                         }
                     },
                 )
             }
+        }
+    }
+
+    private fun Intent.copyWhitelistedQuickPickExtrasFrom(source: Intent) {
+        source.getStringExtra(EXTRA_SONG_ID)?.let { putExtra(EXTRA_SONG_ID, it) }
+        source.getStringExtra(EXTRA_SONG_TITLE)?.let { putExtra(EXTRA_SONG_TITLE, it) }
+        source.getStringExtra(EXTRA_SONG_ARTIST)?.let { putExtra(EXTRA_SONG_ARTIST, it) }
+        source.getStringExtra(EXTRA_SONG_ARTWORK_URL)?.let { putExtra(EXTRA_SONG_ARTWORK_URL, it) }
+        source.getStringExtra(EXTRA_SONG_ALBUM_ID)?.let { putExtra(EXTRA_SONG_ALBUM_ID, it) }
+        source.getStringExtra(EXTRA_SONG_ALBUM_TITLE)?.let { putExtra(EXTRA_SONG_ALBUM_TITLE, it) }
+        if (source.hasExtra(EXTRA_SONG_DURATION_SEC)) {
+            putExtra(EXTRA_SONG_DURATION_SEC, source.getIntExtra(EXTRA_SONG_DURATION_SEC, -1))
+        }
+        if (source.hasExtra(EXTRA_SONG_EXPLICIT)) {
+            putExtra(EXTRA_SONG_EXPLICIT, source.getBooleanExtra(EXTRA_SONG_EXPLICIT, false))
         }
     }
 
@@ -241,7 +324,17 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
     }
 }
 
-private val widgetReceiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private const val RECEIVER_ASYNC_TIMEOUT_MS = 5_000L
+
+private val widgetReceiverExceptionHandler =
+    CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            Timber.tag("VibraWidget").w(throwable, "Widget broadcast receiver task failed")
+        }
+    }
+
+private val widgetReceiverScope =
+    CoroutineScope(SupervisorJob() + Dispatchers.IO + widgetReceiverExceptionHandler)
 
 /**
  * Peeks at an already-running [MusicService] (bind flags = 0, never cold-starts the service)

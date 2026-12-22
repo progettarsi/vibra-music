@@ -78,7 +78,11 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
@@ -87,6 +91,18 @@ import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
 import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.utils.PreferenceStore
 import moe.rukamori.archivetune.utils.rememberPreference
+import timber.log.Timber
+
+private val widgetConfigRefreshScope =
+    CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.IO +
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    Timber.tag("VibraWidget").w(throwable, "Async widget refresh after config apply failed")
+                }
+            },
+    )
 
 /**
  * Noir configuration screen for VIBRA home screen widgets.
@@ -131,14 +147,19 @@ class VibraWidgetConfigActivity : ComponentActivity() {
                     context = applicationContext,
                     onClose = { finish() },
                     onApply = { config ->
+                        val appContext = applicationContext
                         lifecycleScope.launch {
-                            VibraWidgetStore.saveConfig(applicationContext, config)
-                            VibraWidgetUpdater.refreshAllWidgets(applicationContext)
+                            withContext(Dispatchers.IO) {
+                                VibraWidgetStore.saveConfig(appContext, config)
+                            }
                             if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                                 setResult(
                                     RESULT_OK,
                                     Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId),
                                 )
+                            }
+                            widgetConfigRefreshScope.launch {
+                                VibraWidgetUpdater.refreshAllWidgets(appContext)
                             }
                             finish()
                         }
