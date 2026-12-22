@@ -91,11 +91,11 @@ import moe.rukamori.archivetune.playlistexport.ObserveExportablePlaylistsUseCase
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.reportException
 import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.io.PushbackReader
 import java.io.Reader
-import java.io.StringReader
 import java.time.LocalDate
 import java.time.format.FormatStyle
 import java.util.Locale
@@ -942,16 +942,24 @@ class BackupRestoreViewModel
             }
         }
 
+        // Vibra: stream XML with a hard byte bound instead of loading the entire file into heap.
+        private fun openBoundedXmlStream(inputStream: InputStream): BufferedInputStream? {
+            val bounded = BufferedInputStream(BoundedInputStream(inputStream, RestoreTransaction.MAX_METADATA_ENTRY_BYTES))
+            bounded.mark(1)
+            if (bounded.read() == -1) return null
+            bounded.reset()
+            return bounded
+        }
+
         private fun readSettingsFromXml(
             inputStream: java.io.InputStream,
             includeSettings: Boolean,
             includeAccount: Boolean,
         ): Preferences? {
-            val content = inputStream.readBytes().toString(Charsets.UTF_8)
-            if (content.isBlank()) return null
+            val bounded = openBoundedXmlStream(inputStream) ?: return null
 
             val parser = android.util.Xml.newPullParser()
-            parser.setInput(StringReader(content))
+            parser.setInput(bounded, "UTF-8")
 
             var eventType = parser.eventType
             val booleans = LinkedHashMap<String, Boolean>()
@@ -1388,6 +1396,39 @@ class BackupRestoreViewModel
                 }
             }
 
+        private class BoundedInputStream(
+            private val delegate: InputStream,
+            private val maxBytes: Long,
+        ) : InputStream() {
+            private var totalRead = 0L
+
+            override fun read(): Int {
+                val value = delegate.read()
+                if (value != -1) {
+                    totalRead++
+                    if (totalRead > maxBytes) {
+                        throw IOException("Backup entry exceeds size limit")
+                    }
+                }
+                return value
+            }
+
+            override fun read(
+                b: ByteArray,
+                off: Int,
+                len: Int,
+            ): Int {
+                val count = delegate.read(b, off, len)
+                if (count > 0) {
+                    totalRead += count
+                    if (totalRead > maxBytes) {
+                        throw IOException("Backup entry exceeds size limit")
+                    }
+                }
+                return count
+            }
+        }
+
         companion object {
             const val SETTINGS_FILENAME = "settings.preferences_pb"
             const val SETTINGS_XML_FILENAME = BackupArchiveRepository.SETTINGS_XML_FILENAME
@@ -1398,19 +1439,38 @@ class BackupRestoreViewModel
 
             val ACCOUNT_PREF_KEYS: Set<String> = BackupArchiveRepository.ACCOUNT_PREFERENCE_KEYS
 
+            // Vibra: normalize leading '/' while rejecting zip-slip, backslashes, or nested paths.
+            internal fun normalizeRestoreEntryName(rawName: String): String? {
+                if (rawName.contains('\\')) return null
+                val normalized = ExternalBackupReader.normalizeZipEntryName(rawName) ?: return null
+                if (normalized.contains('/')) return null
+                return normalized
+            }
+
+            internal fun maxBytesForRestoreEntry(normalizedName: String): Long =
+                when (normalizedName) {
+                    SETTINGS_XML_FILENAME,
+                    SETTINGS_FILENAME,
+                    VibraBackupManifest.FILENAME,
+                    -> RestoreTransaction.MAX_METADATA_ENTRY_BYTES
+                    else -> RestoreTransaction.DEFAULT_MAX_ENTRY_BYTES
+                }
+
             internal fun isWantedRestoreEntry(
                 name: String,
                 includePreferences: Boolean,
                 includeLibrary: Boolean,
-            ): Boolean =
-                (includePreferences && (name == SETTINGS_XML_FILENAME || name == SETTINGS_FILENAME)) ||
+            ): Boolean {
+                val normalized = normalizeRestoreEntryName(name) ?: return false
+                return (includePreferences && (normalized == SETTINGS_XML_FILENAME || normalized == SETTINGS_FILENAME)) ||
                     (
                         includeLibrary && (
-                            name == InternalDatabase.DB_NAME ||
-                                name == "${InternalDatabase.DB_NAME}-wal" ||
-                                name == "${InternalDatabase.DB_NAME}-journal"
+                            normalized == InternalDatabase.DB_NAME ||
+                                normalized == "${InternalDatabase.DB_NAME}-wal" ||
+                                normalized == "${InternalDatabase.DB_NAME}-journal"
                         )
                     )
+            }
 
             internal suspend fun stageRestoreEntriesFromZipFile(
                 file: File,
@@ -1425,23 +1485,33 @@ class BackupRestoreViewModel
                         zipFile
                             .entries()
                             .asSequence()
-                            .filter { entry ->
-                                !entry.isDirectory &&
-                                    isWantedRestoreEntry(
-                                        name = entry.name,
+                            .mapNotNull { entry ->
+                                if (entry.isDirectory) return@mapNotNull null
+                                val normalizedName = normalizeRestoreEntryName(entry.name) ?: return@mapNotNull null
+                                if (
+                                    !isWantedRestoreEntry(
+                                        name = normalizedName,
                                         includePreferences = includePreferences,
                                         includeLibrary = includeLibrary,
                                     )
+                                ) {
+                                    return@mapNotNull null
+                                }
+                                entry to normalizedName
                             }.toList()
                     val total = matchingEntries.size.coerceAtLeast(1)
-                    matchingEntries.forEachIndexed { index, entry ->
+                    matchingEntries.forEachIndexed { index, (entry, normalizedName) ->
                         currentCoroutineContext().ensureActive()
                         val percent = (((index + 1).toFloat() / total.toFloat()) * 70f).roundToInt().coerceIn(5, 70)
-                        onEntry(entry.name, percent)
+                        onEntry(normalizedName, percent)
                         zipFile.getInputStream(entry).use { entryStream ->
-                            transaction.stage(entry.name, entryStream)
+                            transaction.stage(
+                                name = normalizedName,
+                                input = entryStream,
+                                maxBytes = maxBytesForRestoreEntry(normalizedName),
+                            )
                         }
-                        staged.add(entry.name)
+                        staged.add(normalizedName)
                     }
                 }
                 return staged
@@ -1458,19 +1528,23 @@ class BackupRestoreViewModel
                 input.zipInputStream().use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
-                        val name = entry.name
+                        val normalizedName = if (entry.isDirectory) null else normalizeRestoreEntryName(entry.name)
                         if (
-                            !entry.isDirectory &&
+                            normalizedName != null &&
                             isWantedRestoreEntry(
-                                name = name,
+                                name = normalizedName,
                                 includePreferences = includePreferences,
                                 includeLibrary = includeLibrary,
                             )
                         ) {
                             currentCoroutineContext().ensureActive()
-                            onEntry(name)
-                            transaction.stage(name, zip)
-                            staged.add(name)
+                            onEntry(normalizedName)
+                            transaction.stage(
+                                name = normalizedName,
+                                input = zip,
+                                maxBytes = maxBytesForRestoreEntry(normalizedName),
+                            )
+                            staged.add(normalizedName)
                         }
                         entry = zip.nextEntry
                     }

@@ -40,11 +40,31 @@ class RestoreTransaction(
     fun stage(
         name: String,
         input: InputStream,
+        maxBytes: Long = DEFAULT_MAX_ENTRY_BYTES,
     ) {
         require(name.isNotBlank() && !name.contains("..") && !name.contains('/') && !name.contains('\\')) {
             "Invalid backup entry name: $name"
         }
-        File(stagingDir, name).outputStream().use { input.copyTo(it) }
+        require(maxBytes > 0L) { "Invalid maxBytes: $maxBytes" }
+        val target = File(stagingDir, name)
+        try {
+            target.outputStream().use { output ->
+                val buffer = ByteArray(STAGE_BUFFER_SIZE)
+                var copied = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    copied += read
+                    if (copied > maxBytes) {
+                        throw IOException("Backup entry exceeds size limit")
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
+        }
     }
 
     /** True when [stagedDatabase] starts with the SQLite header; anything else is not a database. */
@@ -137,6 +157,10 @@ class RestoreTransaction(
     companion object {
         /** Each is a database file only under its own suffix; "-shm" is rebuilt by SQLite and never restored. */
         val DATABASE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
+
+        const val DEFAULT_MAX_ENTRY_BYTES = 512L * 1024L * 1024L
+        const val MAX_METADATA_ENTRY_BYTES = 16L * 1024L * 1024L
+        private const val STAGE_BUFFER_SIZE = 8 * 1024
 
         private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray()
 

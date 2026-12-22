@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.backup
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -25,6 +26,7 @@ import moe.rukamori.archivetune.extensions.zipOutputStream
 import moe.rukamori.archivetune.utils.dataStore
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.time.Instant
 import java.util.UUID
@@ -99,9 +101,15 @@ class BackupArchiveRepository
 
                 val snapshotWorkDir = File(context.cacheDir, "vibra-backup-snapshot-${UUID.randomUUID()}")
                 try {
+                    // Vibra: allow file:// URIs directly so ScheduledBackupWorker can safely stage to cacheDir before overwriting SAF targets.
                     val output =
-                        context.contentResolver.openOutputStream(uri, "wt")
-                            ?: throw IllegalStateException("Failed to open backup destination")
+                        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+                            val filePath = uri.path ?: throw IllegalStateException("Invalid file backup destination")
+                            FileOutputStream(File(filePath))
+                        } else {
+                            context.contentResolver.openOutputStream(uri, "wt")
+                                ?: throw IllegalStateException("Failed to open backup destination")
+                        }
                     output.buffered().zipOutputStream().use { zipStream ->
                         val manifest =
                             VibraBackupManifest(
@@ -290,13 +298,18 @@ class BackupArchiveRepository
             private const val BUFFER_SIZE = 64 * 1024
             private const val SQLITE_HEADER_BYTES = 16L
 
-            /** Vibra: per-account and runtime Spotify keys carry dynamic suffixes and must never leak into non-account backups. */
+            /** Vibra: per-account and runtime Spotify/Last.fm keys carry dynamic suffixes and must never leak into non-account backups. */
             private val ACCOUNT_PREFERENCE_PREFIXES: Set<String> =
                 setOf(
                     "spotify_sync_",
                     "spotify_cooldown_",
                     "spotify_hash_",
                     "spotify_session_",
+                    // Vibra: exclude per-account Last.fm history and Spotify stats/recent sync keys from non-account backups.
+                    "lastfm_history_",
+                    "spotify_top_stats_",
+                    "spotify_recent_",
+                    "spotify_stats_",
                 )
 
             fun isAccountPreference(name: String): Boolean =
@@ -364,6 +377,8 @@ class BackupArchiveRepository
                     "spotify_session_expired",
                     "spotify_hash_cache",
                     "spotify_sync_restore_epoch",
+                    // Vibra: exclude cached Spotify folders from non-account backups.
+                    "spotify_folders_cache_v1",
                 )
         }
     }

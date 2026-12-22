@@ -8,11 +8,14 @@ import moe.rukamori.archivetune.db.InternalDatabase
 import moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -171,5 +174,127 @@ class BackupRestoreImprovementsTest {
             assertEquals(setOf(InternalDatabase.DB_NAME, "${InternalDatabase.DB_NAME}-wal"), stagedStream)
             assertTrue(tx2.stagedDatabaseHasSqliteHeader())
             assertFalse(File(tx2.staging, BackupArchiveRepository.SETTINGS_XML_FILENAME).exists())
+        }
+
+    @Test
+    fun restoreTransactionStageRejectsOversizedStreamAndDeletesPartialFile() {
+        val root = temp.newFolder("tx-limit")
+        val live = temp.newFolder("live-limit")
+        val tx = RestoreTransaction(root, live, InternalDatabase.DB_NAME)
+        tx.begin()
+
+        val oversized = ByteArray(20 * 1024) { 0x5A }
+        val limit = 10L * 1024L
+        assertThrows(IOException::class.java) {
+            tx.stage(InternalDatabase.DB_NAME, ByteArrayInputStream(oversized), maxBytes = limit)
+        }
+        assertFalse("Partial staged file must be deleted when entry exceeds maxBytes", tx.stagedDatabase.exists())
+
+        val exact = ByteArray(10 * 1024) { 0x42 }
+        tx.stage(InternalDatabase.DB_NAME, ByteArrayInputStream(exact), maxBytes = limit)
+        assertTrue(tx.stagedDatabase.isFile)
+        assertEquals(limit, tx.stagedDatabase.length())
+    }
+
+    @Test
+    fun shouldIncludePreferenceExcludesLastFmHistoryAndSpotifyPiiWhenAccountExcluded() {
+        val accountPiiKeys =
+            listOf(
+                "lastfm_history_alice",
+                "spotify_top_stats_last_sync_123",
+                "spotify_recent_last_sync_123",
+                "spotify_stats_cooldown_until_ms",
+                "spotify_folders_cache_v1",
+            )
+        for (key in accountPiiKeys) {
+            assertTrue("Expected $key to be classified as account preference", BackupArchiveRepository.isAccountPreference(key))
+            assertFalse(
+                "Key $key must be excluded when includeAccount=false",
+                BackupArchiveRepository.shouldIncludePreference(key, includeSettings = true, includeAccount = false),
+            )
+            assertTrue(
+                "Key $key must be included when includeAccount=true",
+                BackupArchiveRepository.shouldIncludePreference(key, includeSettings = false, includeAccount = true),
+            )
+        }
+    }
+
+    @Test
+    fun restoreStagingNormalizesLeadingSlashEntriesAndRejectsTraversal() =
+        runTest {
+            assertTrue(
+                BackupRestoreViewModel.isWantedRestoreEntry(
+                    name = "/${InternalDatabase.DB_NAME}",
+                    includePreferences = false,
+                    includeLibrary = true,
+                ),
+            )
+            assertTrue(
+                BackupRestoreViewModel.isWantedRestoreEntry(
+                    name = "/${BackupArchiveRepository.SETTINGS_XML_FILENAME}",
+                    includePreferences = true,
+                    includeLibrary = false,
+                ),
+            )
+            assertFalse(
+                BackupRestoreViewModel.isWantedRestoreEntry(
+                    name = "../${InternalDatabase.DB_NAME}",
+                    includePreferences = true,
+                    includeLibrary = true,
+                ),
+            )
+            assertFalse(
+                BackupRestoreViewModel.isWantedRestoreEntry(
+                    name = "\\${InternalDatabase.DB_NAME}",
+                    includePreferences = true,
+                    includeLibrary = true,
+                ),
+            )
+            assertFalse(
+                BackupRestoreViewModel.isWantedRestoreEntry(
+                    name = "nested/${InternalDatabase.DB_NAME}",
+                    includePreferences = true,
+                    includeLibrary = true,
+                ),
+            )
+
+            val zipFile = temp.newFile("leading-slash.backup")
+            ZipOutputStream(zipFile.outputStream().buffered()).use { zos ->
+                zos.putNextEntry(ZipEntry("/${BackupArchiveRepository.SETTINGS_XML_FILENAME}"))
+                zos.write("<ArchiveTuneBackup><Settings/></ArchiveTuneBackup>".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("/${InternalDatabase.DB_NAME}"))
+                zos.write("SQLite format 3\u0000payload".toByteArray())
+                zos.closeEntry()
+            }
+
+            val txZip = RestoreTransaction(temp.newFolder("tx-slash-zip"), temp.newFolder("live-slash-zip"), InternalDatabase.DB_NAME)
+            txZip.begin()
+            val stagedZip =
+                BackupRestoreViewModel.stageRestoreEntriesFromZipFile(
+                    file = zipFile,
+                    transaction = txZip,
+                    includePreferences = true,
+                    includeLibrary = true,
+                )
+            assertEquals(setOf(BackupArchiveRepository.SETTINGS_XML_FILENAME, InternalDatabase.DB_NAME), stagedZip)
+            assertTrue(txZip.stagedDatabaseHasSqliteHeader())
+            assertTrue(File(txZip.staging, BackupArchiveRepository.SETTINGS_XML_FILENAME).isFile)
+
+            val txStream =
+                RestoreTransaction(temp.newFolder("tx-slash-stream"), temp.newFolder("live-slash-stream"), InternalDatabase.DB_NAME)
+            txStream.begin()
+            val stagedStream =
+                zipFile.inputStream().buffered().use { input ->
+                    BackupRestoreViewModel.stageRestoreEntriesSinglePass(
+                        input = input,
+                        transaction = txStream,
+                        includePreferences = true,
+                        includeLibrary = true,
+                    )
+                }
+            assertEquals(setOf(BackupArchiveRepository.SETTINGS_XML_FILENAME, InternalDatabase.DB_NAME), stagedStream)
+            assertTrue(txStream.stagedDatabaseHasSqliteHeader())
+            assertTrue(File(txStream.staging, BackupArchiveRepository.SETTINGS_XML_FILENAME).isFile)
         }
 }

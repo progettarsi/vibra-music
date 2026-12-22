@@ -181,6 +181,7 @@ import app.vibra.ui.motion.VibraNavTransitions
 import moe.rukamori.archivetune.spotify.SpotifyOnboardingLogin
 import app.vibra.ui.onboarding.VibraOnboarding
 import app.vibra.ui.onboarding.VibraOnboardingViewModel
+import app.vibra.widget.VibraWidgetActionReceiver
 import moe.rukamori.archivetune.ui.screens.settings.DarkMode
 import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.ui.theme.DefaultThemeColor
@@ -813,6 +814,7 @@ class MainActivity : ComponentActivity() {
                                     pendingBackupRestoreUri = null
                                 },
                                 onNativeRestoreStarted = { vibraOnboarding.onBackupRestoreStarted() },
+                                onNativeRestoreFailed = { vibraOnboarding.onBackupRestoreFailed() },
                                 onExternalImportFinished = { success ->
                                     if (success) {
                                         vibraOnboarding.onBackupRestoreStarted()
@@ -853,6 +855,18 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
+                    // Vibra: inspect one-shot overlay/deep-link extras before handleIntent() removes them.
+                    val launchedIntoOverlayOrDeepLink =
+                        initialIntent != null &&
+                            (
+                                initialIntent.action == ACTION_SEARCH ||
+                                    initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
+                                    initialIntent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION) in ALLOWED_WIDGET_SERVICE_ACTIONS ||
+                                    !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
+                                    isBackupUri(initialIntent.data) ||
+                                    initialIntent.data != null ||
+                                    initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
+                            )
                     handleIntent(initialIntent, navController)
                     if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
 
@@ -862,16 +876,6 @@ class MainActivity : ComponentActivity() {
                         val onHomeRoute =
                             startDestination == Screens.Home.route &&
                                 (currentRoute == null || currentRoute == Screens.Home.route)
-                        val launchedIntoOverlayOrDeepLink =
-                            initialIntent != null &&
-                                (
-                                    initialIntent.action == ACTION_SEARCH ||
-                                        initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
-                                        !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
-                                        isBackupUri(initialIntent.data) ||
-                                        initialIntent.data != null ||
-                                        initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
-                                )
                         if (onHomeRoute && !launchedIntoOverlayOrDeepLink) {
                             brandLoaderController.updateEnvironment(
                                 reducedMotion = rootReducedMotion,
@@ -1088,16 +1092,48 @@ class MainActivity : ComponentActivity() {
         // Vibra: fallback dispatch for Quick Picks widget actions if Android 12+ blocked background FGS start.
         val widgetServiceAction = intent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION)
         if (!widgetServiceAction.isNullOrBlank()) {
-            val forwardExtras = intent.extras?.let { android.os.Bundle(it).apply { remove(EXTRA_WIDGET_SERVICE_ACTION) } }
             intent.removeExtra(EXTRA_WIDGET_SERVICE_ACTION)
-            runCatching {
-                val serviceIntent =
-                    Intent(widgetServiceAction).setClass(this, MusicService::class.java).apply {
-                        forwardExtras?.let(::putExtras)
-                    }
-                startService(serviceIntent)
-            }.onFailure { reportException(it) }
-            shellControllerRef?.openPlayer()
+            if (widgetServiceAction in ALLOWED_WIDGET_SERVICE_ACTIONS) {
+                runCatching {
+                    val serviceIntent =
+                        Intent(widgetServiceAction).setClass(this, MusicService::class.java).apply {
+                            if (widgetServiceAction == VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK) {
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ID)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ID, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_TITLE)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_TITLE, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTIST)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTIST, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE, it)
+                                }
+                                if (intent.hasExtra(VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC)) {
+                                    putExtra(
+                                        VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC,
+                                        intent.getIntExtra(VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC, -1),
+                                    )
+                                }
+                                if (intent.hasExtra(VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT)) {
+                                    putExtra(
+                                        VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT,
+                                        intent.getBooleanExtra(VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT, false),
+                                    )
+                                }
+                            }
+                        }
+                    startService(serviceIntent)
+                }.onFailure { reportException(it) }
+                shellControllerRef?.openPlayer()
+            }
             return
         }
         // Vibra: tapping cover/metadata on a home screen widget opens directly onto the active player.
@@ -1445,6 +1481,12 @@ class MainActivity : ComponentActivity() {
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
         const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"
         const val EXTRA_WIDGET_SERVICE_ACTION = "app.vibra.extra.WIDGET_SERVICE_ACTION"
+        // Vibra: allowlist of MusicService actions permitted via EXTRA_WIDGET_SERVICE_ACTION.
+        private val ALLOWED_WIDGET_SERVICE_ACTIONS =
+            setOf(
+                VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK,
+                VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE,
+            )
         private val WhitespaceRegex = Regex("\\s+")
     }
 }

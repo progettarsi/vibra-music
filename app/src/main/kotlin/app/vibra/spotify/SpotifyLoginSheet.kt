@@ -253,6 +253,8 @@ private fun WebView.configureSpotifyLoginWebView() {
     settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
         setSupportZoom(true)
@@ -274,8 +276,10 @@ private class SpotifyLoginWebChromeClient(
         view: WebView,
         isDialog: Boolean,
         isUserGesture: Boolean,
-        resultMsg: Message,
+        resultMsg: Message?,
     ): Boolean {
+        if (!isUserGesture) return false
+        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         closePopupWebViews()
 
         val popupWebView =
@@ -339,7 +343,6 @@ private class SpotifyLoginWebChromeClient(
                     }
             }
 
-        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
         container.addView(
             popupWebView,
             FrameLayout.LayoutParams(
@@ -386,12 +389,8 @@ private fun shouldOverrideSpotifyLoginUrl(
 }
 
 private fun String.isWebViewLoadableUrl(): Boolean {
-    val scheme = runCatching { Uri.parse(this).scheme?.lowercase() }.getOrNull()
-    return scheme == "http" ||
-        scheme == "https" ||
-        scheme == "javascript" ||
-        scheme == "data" ||
-        scheme == "blob"
+    val uri = runCatching { Uri.parse(this) }.getOrNull() ?: return false
+    return uri.scheme?.equals("https", ignoreCase = true) == true && !uri.host.isNullOrBlank()
 }
 
 private fun String.intentBrowserFallbackUrl(): String? =
@@ -412,7 +411,6 @@ private fun readSpotifyCookies(
         )
     currentUrl?.toSpotifyCookieOrigin()?.let(urls::add)
     val cookies = linkedMapOf<String, String>()
-    cookieManager.flush()
     urls.forEach { url ->
         cookieManager
             .getCookie(url)
@@ -434,11 +432,8 @@ private fun readSpotifyCookies(
 
 private fun String.toSpotifyCookieOrigin(): String? {
     val uri = runCatching { Uri.parse(this) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
     val host = uri.host?.lowercase() ?: return null
     if (host != "spotify.com" && !host.endsWith(".spotify.com")) return null
-    val scheme =
-        uri.scheme
-            ?.takeIf { it.equals("https", ignoreCase = true) || it.equals("http", ignoreCase = true) }
-            ?: "https"
-    return "$scheme://$host"
+    return "https://$host"
 }

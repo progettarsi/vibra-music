@@ -247,6 +247,12 @@ class VibraOnboardingViewModel
             }
         }
 
+        fun onBackupRestoreFailed() {
+            mutableState.update {
+                if (!it.backupRestored) it else it.copy(backupRestored = false)
+            }
+        }
+
         fun markIntroCompleted() {
             mutableState.update { if (it.introCompleted) it else it.copy(introCompleted = true) }
         }

@@ -17,10 +17,14 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.utils.reportException
+import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -90,15 +94,31 @@ class ScheduledBackupWorker(
         }
 
         var createdNewDestination: Uri? = null
+        var stagedTempFile: File? = null
         return try {
             val destination = createDestination(settings)
             if (destination.newlyCreated) {
                 createdNewDestination = destination.uri
             }
-            dependencies.createBackupUseCase()(
-                uri = destination.uri,
-                categories = scheduledBackupCategories(settings.includeAccount),
-            )
+            if (settings.overwriteExisting || !destination.newlyCreated) {
+                // Vibra: stage archive in cacheDir before truncating an existing SAF destination so failures preserve the previous backup.
+                val tempFile =
+                    withContext(Dispatchers.IO) {
+                        File.createTempFile(STAGED_TEMP_PREFIX, STAGED_TEMP_SUFFIX, applicationContext.cacheDir)
+                    }
+                stagedTempFile = tempFile
+                dependencies.createBackupUseCase()(
+                    uri = Uri.fromFile(tempFile),
+                    categories = scheduledBackupCategories(settings.includeAccount),
+                )
+                currentCoroutineContext().ensureActive()
+                copyTempFileToDestination(tempFile, destination.uri)
+            } else {
+                dependencies.createBackupUseCase()(
+                    uri = destination.uri,
+                    categories = scheduledBackupCategories(settings.includeAccount),
+                )
+            }
             createdNewDestination = null
             if (!settings.overwriteExisting && settings.maxBackupsToKeep > ScheduledBackupSettings.UNLIMITED_BACKUPS) {
                 runCatching {
@@ -140,6 +160,24 @@ class ScheduledBackupWorker(
                 dependencies.scheduler().appendNext(settings)
                 Result.success()
             }
+        } finally {
+            // Vibra: always clean up temporary archive file, including on CancellationException.
+            runCatching { stagedTempFile?.delete() }
+        }
+    }
+
+    private suspend fun copyTempFileToDestination(
+        tempFile: File,
+        destinationUri: Uri,
+    ) = withContext(Dispatchers.IO) {
+        val output =
+            applicationContext.contentResolver.openOutputStream(destinationUri, "wt")
+                ?: throw IllegalStateException("Failed to open scheduled backup destination")
+        output.buffered().use { out ->
+            tempFile.inputStream().buffered().use { input ->
+                input.copyTo(out, COPY_BUFFER_SIZE)
+            }
+            out.flush()
         }
     }
 
@@ -282,6 +320,9 @@ class ScheduledBackupWorker(
     companion object {
         private const val BACKUP_MIME_TYPE = "application/octet-stream"
         private const val MAX_RETRY_ATTEMPTS = 3
+        private const val STAGED_TEMP_PREFIX = "vibra_sched_backup_"
+        private const val STAGED_TEMP_SUFFIX = ".tmp"
+        private const val COPY_BUFFER_SIZE = 64 * 1024
         private val FILE_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
     }
 }
