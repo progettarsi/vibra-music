@@ -200,20 +200,26 @@ class SyncUtils
             withContext(Dispatchers.IO) {
                 try {
                     val allPlaylists = database.playlistsByNameAsc().first()
+                    // Vibra: normalize optional VL prefix so PL... and VLPL... duplicates merge cleanly.
                     val browseIdGroups =
                         allPlaylists
-                            .filter { it.playlist.browseId != null }
-                            .groupBy { it.playlist.browseId }
+                            .filter { !it.playlist.browseId.isNullOrBlank() }
+                            .groupBy {
+                                val raw = it.playlist.browseId!!
+                                app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                            }
 
                     val refresh = libraryActions.refreshSnapshot()
                     for ((browseId, playlists) in browseIdGroups) {
                         if (playlists.size < 2) continue
                         database.withTransaction {
                             if (playlists.any { libraryActions.protectsPlaylist(refresh, it.id, browseId) }) return@withTransaction
-                            val toKeep = playlists.maxByOrNull { it.songCount } ?: return@withTransaction
+                            val toKeep = playlists.reduce(::preferredPlaylistCopy)
                             playlists.filter { it.id != toKeep.id }.forEach { duplicate ->
                                 getPlaylistById(duplicate.id)?.playlist
-                                    ?.takeIf { it.browseId == browseId }
+                                    ?.takeIf {
+                                        app.vibra.library.matchesNormalizedPlaylistBrowseId(it.browseId, browseId)
+                                    }
                                     ?.let { delete(it) }
                             }
                         }
@@ -262,7 +268,12 @@ class SyncUtils
 
         private fun canonicalPlaylistCopies(playlists: List<Playlist>): List<Playlist> =
             playlists
-                .groupBy { it.playlist.browseId ?: it.id }
+                .groupBy { playlist ->
+                    // Vibra: canonicalize optional VL prefix so auto-sync doesn't double-sync legacy rows.
+                    playlist.playlist.browseId?.let { raw ->
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                    } ?: playlist.id
+                }
                 .values
                 .map { copies ->
                     copies.reduce(::preferredPlaylistCopy)
@@ -809,6 +820,11 @@ class SyncUtils
                         val remotePlaylists =
                             page.items
                                 .filterIsInstance<PlaylistItem>()
+                                .map { item ->
+                                    // Vibra: normalize optional VL prefix so remote IDs align with canonical local rows.
+                                    val normalizedId = app.vibra.library.normalizeRemotePlaylistBrowseId(item.id).ifBlank { item.id }
+                                    if (normalizedId == item.id) item else item.copy(id = normalizedId)
+                                }
                                 .filterNot { it.id == "LM" || it.id == "SE" || isPlaylistCreationMarker(it.title) }
                                 .reversed()
 
@@ -821,7 +837,7 @@ class SyncUtils
                         val selectedIds =
                             selectedCsv
                                 .split(',')
-                                .map { it.trim() }
+                                .map { app.vibra.library.normalizeRemotePlaylistBrowseId(it) }
                                 .filter { it.isNotEmpty() }
                                 .toSet()
 
@@ -838,7 +854,13 @@ class SyncUtils
                                 .asSequence()
                                 .map { it.playlist }
                                 .filter { it.browseId != null }
-                                .filter { it.browseId !in remoteLikedIds }
+                                .filter { local ->
+                                    val normalizedLocal =
+                                        local.browseId?.let { raw ->
+                                            app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                                        }
+                                    normalizedLocal !in remoteLikedIds
+                                }
                                 .toList()
                         if (stalePlaylists.isNotEmpty()) {
                             val allowRemoval =
@@ -880,7 +902,10 @@ class SyncUtils
                             if (!isSyncStillEnabled(gen)) return@onSuccess
                             try {
                                 database.withTransaction {
-                                    val existingPlaylist = playlistEntityByBrowseId(playlist.id)
+                                    // Vibra: match canonical and legacy VL-prefixed browseId rows.
+                                    val existingPlaylist =
+                                        playlistEntityByBrowseId(playlist.id)
+                                            ?: playlistEntityByBrowseId("VL${playlist.id}")
                                     val localId = existingPlaylist?.id ?: playlist.id
                                     if (!libraryActions.isCurrent(refresh) ||
                                         libraryActions.protects(refresh, localId, PLAYLIST, playlist.id) ||
@@ -929,6 +954,10 @@ class SyncUtils
                             )
                         }
 
+                        // Vibra: never abort the whole playlist track-sync loop on a single failing playlist
+                        // (e.g. a private/unavailable/special playlist), otherwise all remaining playlists stay empty.
+                        var syncedPlaylists = 0
+                        var firstPlaylistFailure: Exception? = null
                         for (playlist in playlistsToSync) {
                             if (!isSyncStillEnabled(gen)) return@onSuccess
                             try {
@@ -944,12 +973,22 @@ class SyncUtils
                                     browseId = playlist.id,
                                     playlistId = playlistId,
                                     authoritative = authoritative,
-                                    propagateFailures = propagateFailures,
+                                    propagateFailures = true,
                                 )
+                                syncedPlaylists += 1
                             } catch (e: Exception) {
-                                if (e is CancellationException || propagateFailures) throw e
+                                if (e is CancellationException) throw e
+                                if (firstPlaylistFailure == null) firstPlaylistFailure = e
+                                // Vibra: log once at batch level (syncPlaylist skips duplicate warn when propagateFailures=true).
+                                VibraHealthLogger.warn(
+                                    "LIBRARY_SYNC",
+                                    "syncSavedPlaylists: playlist ${playlist.id} failed (${e.javaClass.simpleName}: ${e.message})",
+                                )
                                 Timber.e(e, "Failed to sync playlist ${playlist.title}")
                             }
+                        }
+                        if (propagateFailures && syncedPlaylists == 0 && firstPlaylistFailure != null) {
+                            throw firstPlaylistFailure
                         }
                     }.onFailure { e ->
                         if (e is CancellationException || propagateFailures) throw e
@@ -1130,29 +1169,46 @@ class SyncUtils
             }
             val refresh = libraryActions.refreshSnapshot()
             val gen = syncGeneration.get()
+            val normalizedBrowseId =
+                app.vibra.library.normalizeRemotePlaylistBrowseId(browseId).ifBlank { browseId }
             // Vibra: gate background sync on active signed-in session, while permitting explicit
-            // on-demand fetches of public playlists when signed out or with YTM sync disabled.
+            // on-demand fetches of public playlists when signed out or with YTM sync disabled,
+            // checking real account identity to prevent session drift when YtmSyncKey == false.
             suspend fun sessionAllowed(): Boolean =
                 app.vibra.library.shouldAllowPlaylistSyncSession(
                     allowAnonymous = allowAnonymous,
                     syncStillEnabled = isSyncStillEnabled(gen),
                     refreshAccount = refresh.account,
                     sessionIsCurrent = libraryActions.isCurrent(refresh),
+                    identityIsCurrent = libraryActions.isIdentityCurrent(refresh),
                 )
             suspend fun canApply(): Boolean =
                 sessionAllowed() &&
-                    !libraryActions.protectsPlaylist(refresh, playlistId, browseId) &&
-                    database.getPlaylistById(playlistId)?.playlist?.browseId == browseId
+                    !libraryActions.protectsPlaylist(refresh, playlistId, normalizedBrowseId) &&
+                    app.vibra.library.matchesNormalizedPlaylistBrowseId(
+                        database.getPlaylistById(playlistId)?.playlist?.browseId,
+                        normalizedBrowseId,
+                    )
             if (!canApply()) return@coroutineScope
-            val normalizedBrowseId =
-                app.vibra.library.normalizeRemotePlaylistBrowseId(browseId).ifBlank { browseId }
             Timber.d("syncPlaylist: Starting sync for browseId=$normalizedBrowseId, playlistId=$playlistId")
 
             val page =
                 (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
-                    libraryActions.withRefreshAuth(refresh) { YouTube.playlist(normalizedBrowseId).completed() }
+                    // Vibra: avoid withRefreshAuth (which disables network retries in InnerTube) when anonymous / sync disabled.
+                    if (refresh.account != null) {
+                        libraryActions.withRefreshAuth(refresh) { YouTube.playlist(normalizedBrowseId).completed() }
+                    } else {
+                        YouTube.playlist(normalizedBrowseId).completed()
+                    }
                 } ?: Result.failure(java.net.SocketTimeoutException("syncPlaylist timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .getOrElse { e ->
+                        if (!propagateFailures) {
+                            // Vibra: log non-propagated fetch failures once here; callers with propagateFailures=true log at batch level.
+                            VibraHealthLogger.warn(
+                                "LIBRARY_SYNC",
+                                "syncPlaylist failed for browseId=$normalizedBrowseId (${e.javaClass.simpleName}: ${e.message})",
+                            )
+                        }
                         Timber.e(e, "syncPlaylist: Failed to fetch playlist from YouTube")
                         if (propagateFailures) {
                             throw e

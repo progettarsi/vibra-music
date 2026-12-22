@@ -204,7 +204,7 @@ class VibraLibraryViewModel
                     scope,
                     if (scope == null) ProfileQuickStatsCache.weekMinutes else 0,
                 )
-        private val listeningPresence =
+        val listeningPresence: StateFlow<ProfileListeningPresence> =
             library.distinctMusicListeningEpochDays()
                 .map { days ->
                     ProfileListeningPresence(
@@ -231,28 +231,18 @@ class VibraLibraryViewModel
                         ProfileListeningPresence()
                     },
                 )
-        val hasListeningStats: StateFlow<Boolean> =
+        val hasListeningStats: Flow<Boolean> =
             listeningPresence
                 .map { it.hasListeningHistory }
                 .distinctUntilChanged()
-                .retainEagerIn(
-                    this,
-                    scope,
-                    if (scope == null) ProfileQuickStatsCache.hasListeningStats else false,
-                )
-        val streakDays: StateFlow<Int> =
+        val streakDays: Flow<Int> =
             listeningPresence
                 .map { it.streakDays }
                 .distinctUntilChanged()
-                .retainEagerIn(
-                    this,
-                    scope,
-                    if (scope == null) ProfileQuickStatsCache.streakDays else 0,
-                )
     }
 
 @Immutable
-private data class ProfileListeningPresence(
+data class ProfileListeningPresence(
     val hasListeningHistory: Boolean = false,
     val streakDays: Int = 0,
 )
@@ -922,8 +912,16 @@ fun rememberFullLibraryData(viewModel: VibraLibraryViewModel = hiltViewModel()):
     val albums by viewModel.allAlbums.collectAsStateWithLifecycle()
     val artists by viewModel.allArtists.collectAsStateWithLifecycle()
     val isLoaded by viewModel.loaded.collectAsStateWithLifecycle()
-    val pinnedRaw by rememberVibraSetting(app.vibra.library.PinnedPlaylistsKey, "")
-    val pinned = remember(pinnedRaw) { app.vibra.library.decodePinnedPlaylists(pinnedRaw) }
+    val shelfRaw by rememberVibraSetting(app.vibra.library.ProfilePinnedShelfKey, "")
+    val pinned =
+        remember(shelfRaw) {
+            app.vibra.library
+                .decodePinnedShelf(shelfRaw)
+                .asSequence()
+                .filter { it.kind == app.vibra.library.PinnedItemKind.Playlist }
+                .map { it.id }
+                .toList()
+        }
     return LibraryData(
         playlists = remember(playlists, pinned) { playlists.asReversed().pinnedFirst(pinned) { it.id } },
         likedSongs = liked,

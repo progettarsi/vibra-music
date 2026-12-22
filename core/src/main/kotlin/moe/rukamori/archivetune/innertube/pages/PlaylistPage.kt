@@ -65,8 +65,8 @@ private fun MusicResponsiveListItemRenderer.belongsToPlaylist(playlistId: String
     if (playlistItemData?.playlistSetVideoId?.isNotBlank() == true) {
         return endpointPlaylistId == null || endpointPlaylistId == expectedPlaylistId
     }
-    if (endpointPlaylistId != expectedPlaylistId) return false
-    return endpoint.playlistSetVideoId?.isNotBlank() == true || endpoint.index != null
+    // Vibra: items whose watchEndpoint already targets this playlist belong to it even if YTM omits setVideoId/index.
+    return endpointPlaylistId == expectedPlaylistId
 }
 
 internal fun MusicResponsiveListItemRenderer.toSongItem(albumColumnIndex: Int? = 2): SongItem? {

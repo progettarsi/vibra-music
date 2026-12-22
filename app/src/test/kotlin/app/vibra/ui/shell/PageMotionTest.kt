@@ -267,6 +267,51 @@ class PageMotionTest {
         host.clear(VibraRoutes.Profile, profileFlight)
         assertEquals(1, host.entries.size)
         assertEquals("downloads-entry", host.entries.single().key)
+
+        // Popping back updates roles and flips isTopOverlay() reactively.
+        motion.pop(fromId = "downloads-entry", toId = "profile-entry", predictive = false)
+        assertTrue(downloadsFlight.isTopOverlay())
+        assertFalse(profileFlight.isTopOverlay())
+        motion.forward(fromId = "profile-entry", toId = "other-entry")
+        assertFalse(profileFlight.isTopOverlay())
+    }
+
+    @Test
+    fun bottomOverlayEntryActive_matchesUniqueEntryIdForParameterizedAutoPlaylistRoutes() {
+        val motion = PageMotion()
+        val likedFlight =
+            PageFlight(
+                entryId = "auto-playlist-liked-uuid",
+                motion = motion,
+                shown = { 1f },
+                frame = FrameGeometry(),
+            )
+        val downloadsFlight =
+            PageFlight(
+                entryId = "auto-playlist-downloads-uuid",
+                motion = motion,
+                shown = { 1f },
+                frame = FrameGeometry(),
+            )
+        val sharedRoute = "auto_playlist/{playlist}?tab={tab}"
+        val downloadsEntry =
+            BottomScrimOverlayEntry(
+                key = downloadsFlight.entryId,
+                route = sharedRoute,
+                pageFlight = downloadsFlight,
+                content = { _ -> },
+            )
+        val routeOnlyEntry =
+            BottomScrimOverlayEntry(
+                key = sharedRoute,
+                route = sharedRoute,
+                pageFlight = null,
+                content = { _ -> },
+            )
+
+        assertTrue(isBottomOverlayEntryActive(downloadsEntry, sharedRoute, downloadsFlight.entryId))
+        assertFalse(isBottomOverlayEntryActive(downloadsEntry, sharedRoute, likedFlight.entryId))
+        assertTrue(isBottomOverlayEntryActive(routeOnlyEntry, sharedRoute, likedFlight.entryId))
     }
 
     private class FakeLayoutCoordinates(

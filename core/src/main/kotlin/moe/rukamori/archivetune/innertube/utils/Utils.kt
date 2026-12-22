@@ -31,26 +31,50 @@ internal suspend fun completePlaylistPage(
     fetchContinuationPage: suspend (String) -> PlaylistContinuationPage?,
 ): PlaylistPage {
     val songs = page.songs.toMutableList()
-    var continuation =
-        page.songsContinuation.normalizedContinuation()
-            ?: page.continuation.normalizedContinuation()
+    val songsContinuation = page.songsContinuation.normalizedContinuation()
+    // Vibra: secondarySection.continuations on YTM playlists often points to recommendations/related sections.
+    // Treat page.continuation as a best-effort section fallback only until a continuation yields tracks; once
+    // real multi-page pagination is confirmed, surface subsequent errors/limits instead of silently truncating.
+    var usingSectionFallback = songsContinuation == null
+    var continuation = songsContinuation ?: page.continuation.normalizedContinuation()
     val seenContinuations = mutableSetOf<String>()
     var requestCount = 0
     val maxRequests = 500
 
     while (continuation != null && requestCount < maxRequests) {
-        check(seenContinuations.add(continuation)) { "Repeated playlist continuation" }
+        if (!seenContinuations.add(continuation)) {
+            if (usingSectionFallback && songs.isNotEmpty()) break
+            error("Repeated playlist continuation")
+        }
         requestCount++
 
-        val continuationPage = checkNotNull(fetchContinuationPage(continuation)) {
-            "Playlist continuation could not be loaded"
+        val continuationPage =
+            try {
+                fetchContinuationPage(continuation)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (usingSectionFallback && songs.isNotEmpty()) break
+                throw e
+            }
+        if (continuationPage == null) {
+            if (usingSectionFallback && songs.isNotEmpty()) break
+            error("Playlist continuation could not be loaded")
+        }
+        if (usingSectionFallback && continuationPage.songs.isEmpty() && songs.isNotEmpty()) {
+            break
+        }
+        if (continuationPage.songs.isNotEmpty()) {
+            usingSectionFallback = false
         }
         songs += continuationPage.songs
 
         continuation = continuationPage.continuation.normalizedContinuation()
     }
 
-    check(continuation == null) { "Playlist continuation limit exceeded" }
+    if (!usingSectionFallback || songs.isEmpty()) {
+        check(continuation == null) { "Playlist continuation limit exceeded" }
+    }
     return page.copy(
         songs = songs.distinctByPlaylistEntry(),
         songsContinuation = null,

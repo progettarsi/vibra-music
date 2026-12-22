@@ -584,13 +584,26 @@ class FollowPlaylistSeedingTest {
 
     @Test
     fun onDemandPlaylistSyncSessionPolicy_allowsAnonymousAndSyncOffWhileProtectingAccountSwitches() {
-        // Explicit/on-demand sync (allowAnonymous = true): works logged out or with YTM sync off.
+        // Explicit/on-demand sync (allowAnonymous = true): works logged out or with YTM sync off
+        // as long as the real account identity didn't drift mid-fetch.
         assertTrue(
             shouldAllowPlaylistSyncSession(
                 allowAnonymous = true,
                 syncStillEnabled = false,
                 refreshAccount = null,
                 sessionIsCurrent = false,
+                identityIsCurrent = true,
+            ),
+        )
+        // Explicit/on-demand sync when YTM sync is off (refreshAccount == null) MUST abort if real
+        // account identity changed mid-fetch (e.g. account switch or login while YtmSyncKey == false).
+        assertFalse(
+            shouldAllowPlaylistSyncSession(
+                allowAnonymous = true,
+                syncStillEnabled = false,
+                refreshAccount = null,
+                sessionIsCurrent = false,
+                identityIsCurrent = false,
             ),
         )
         // Explicit/on-demand sync when logged in: succeeds if account hasn't changed.
@@ -600,6 +613,7 @@ class FollowPlaylistSeedingTest {
                 syncStillEnabled = true,
                 refreshAccount = "acct-hash",
                 sessionIsCurrent = true,
+                identityIsCurrent = true,
             ),
         )
         // Explicit/on-demand sync when logged in: aborts if user switched accounts mid-fetch.
@@ -609,6 +623,7 @@ class FollowPlaylistSeedingTest {
                 syncStillEnabled = true,
                 refreshAccount = "acct-hash",
                 sessionIsCurrent = false,
+                identityIsCurrent = false,
             ),
         )
         // Background sync (allowAnonymous = false): remains strictly gated on signed-in + sync enabled.
@@ -637,6 +652,160 @@ class FollowPlaylistSeedingTest {
             ),
         )
     }
+
+    @Test
+    fun streamRemotePlaylistContents_sectionFallbackPropagatesErrorsAfterRealPagination_andRethrowsRetryableInitialError() =
+        runTest {
+            val store = FakePlaylistFollowStore()
+            store.putPlaylist(
+                PlaylistEntity(
+                    id = "LP_FALLBACK",
+                    name = "Fallback",
+                    browseId = "PL_FALLBACK",
+                    isEditable = false,
+                    bookmarkedAt = LocalDateTime.of(2026, 12, 22, 12, 0),
+                ),
+            )
+            val p1 = listOf(sampleSongItem("v1", "S1", "s1"))
+            val p2 = listOf(sampleSongItem("v2", "S2", "s2"))
+
+            // 1. Section fallback with zero tracks on page 2 stops cleanly without throwing.
+            streamRemotePlaylistContents(
+                hasSeededEntries = { false },
+                initialContinuation = null,
+                fetchFirstPage = {
+                    PlaylistPage(samplePlaylistItem("PL_FALLBACK", "Fallback", "1 song"), p1, null, "sec-suggestions")
+                },
+                fetchNextPage = { PlaylistContinuationPage(emptyList(), "sec-next") },
+                commitPage = { songs, _ ->
+                    seedPlaylistTracks(store.dao, "LP_FALLBACK", songs, appendMissing = true)
+                    true
+                },
+            )
+            assertEquals(listOf("v1"), store.songIdsFor("LP_FALLBACK"))
+
+            // 2. Once section fallback yields tracks on page 2, a failure on page 3 MUST throw (no silent truncation).
+            val failure =
+                runCatching {
+                    streamRemotePlaylistContents(
+                        hasSeededEntries = { false },
+                        initialContinuation = null,
+                        fetchFirstPage = {
+                            PlaylistPage(samplePlaylistItem("PL_FALLBACK", "Fallback", "3 songs"), p1, null, "sec-p2")
+                        },
+                        fetchNextPage = { token ->
+                            when (token) {
+                                "sec-p2" -> PlaylistContinuationPage(p2, "sec-p3")
+                                "sec-p3" -> throw IOException("network drop on page 3")
+                                else -> error("Unexpected $token")
+                            }
+                        },
+                        commitPage = { songs, _ ->
+                            seedPlaylistTracks(store.dao, "LP_FALLBACK", songs, appendMissing = true)
+                            true
+                        },
+                    )
+                }.exceptionOrNull()
+            assertTrue("Expected IOException after real multi-page pagination confirmed", failure is IOException)
+            assertEquals(listOf("v1", "v2"), store.songIdsFor("LP_FALLBACK"))
+
+            // 3. Retryable error on initialContinuation rethrows without wasting a redundant fetchFirstPage call.
+            var firstPageCalls = 0
+            val initialFailure =
+                runCatching {
+                    streamRemotePlaylistContents(
+                        hasSeededEntries = { true },
+                        initialContinuation = "cont-2",
+                        fetchFirstPage = {
+                            firstPageCalls++
+                            PlaylistPage(samplePlaylistItem("PL_FALLBACK", "Fallback", "3 songs"), p1, "cont-2", null)
+                        },
+                        fetchNextPage = { throw IOException("transient offline") },
+                        commitPage = { _, _ -> true },
+                    )
+                }.exceptionOrNull()
+            assertTrue(initialFailure is IOException)
+            assertEquals(0, firstPageCalls)
+
+            // 4. Hitting 500 pages with a non-null continuation throws instead of silently truncating.
+            val limitFailure =
+                runCatching {
+                    var idx = 0
+                    streamRemotePlaylistContents(
+                        hasSeededEntries = { false },
+                        initialContinuation = null,
+                        fetchFirstPage = {
+                            PlaylistPage(samplePlaylistItem("PL_FALLBACK", "Fallback", "99999 songs"), p1, "page-1", null)
+                        },
+                        fetchNextPage = {
+                            idx++
+                            PlaylistContinuationPage(
+                                songs = listOf(sampleSongItem("t$idx", "T$idx", "set$idx")),
+                                continuation = "page-${idx + 1}",
+                            )
+                        },
+                        commitPage = { _, _ -> true },
+                    )
+                }.exceptionOrNull()
+            assertNotNull("Exceeding 500 pages must fail explicitly instead of silently truncating", limitFailure)
+        }
+
+    @Test
+    fun matchesNormalizedPlaylistBrowseId_handlesVlPrefixesForCanApply() {
+        assertTrue(matchesNormalizedPlaylistBrowseId("PLabc123", "PLabc123"))
+        assertTrue(matchesNormalizedPlaylistBrowseId("VLPLabc123", "PLabc123"))
+        assertTrue(matchesNormalizedPlaylistBrowseId("PLabc123", "VLPLabc123"))
+        assertTrue(matchesNormalizedPlaylistBrowseId("  VLPLabc123 ", "  PLabc123 "))
+        assertFalse(matchesNormalizedPlaylistBrowseId("PLother", "PLabc123"))
+        assertFalse(matchesNormalizedPlaylistBrowseId(null, "PLabc123"))
+        assertFalse(matchesNormalizedPlaylistBrowseId("", "PLabc123"))
+    }
+
+    @Test
+    fun clearPendingPlaylistContentsInTx_clearsPendingLocalContentsAndContinuationsOnRemove() =
+        runTest {
+            val store = FakePlaylistFollowStore()
+            val pendingContinuations = mutableMapOf("rev-1" to "cont-page-2", "rev-other" to "cont-keep")
+            store.pendingMutations["PL_DEL"] =
+                LibraryMutation(
+                    account = "",
+                    target = "contents",
+                    targetId = "PL_DEL",
+                    localId = "LP_DEL",
+                    desired = true,
+                    revision = "rev-1",
+                    createdAt = 1_000L,
+                    completedAt = null,
+                )
+            store.pendingMutations["PL_KEEP"] =
+                LibraryMutation(
+                    account = "",
+                    target = "contents",
+                    targetId = "PL_KEEP",
+                    localId = "LP_KEEP",
+                    desired = true,
+                    revision = "rev-other",
+                    createdAt = 1_000L,
+                    completedAt = null,
+                )
+
+            val cleared =
+                clearPendingPlaylistContentsInTx(
+                    dao = store.dao,
+                    playlistId = "LP_DEL",
+                    browseId = "VLPL_DEL",
+                    pendingContinuations = pendingContinuations,
+                    completedAt = 5_000L,
+                )
+
+            assertEquals(1, cleared)
+            assertFalse("rev-1" in pendingContinuations)
+            assertEquals("cont-keep", pendingContinuations["rev-other"])
+            assertEquals(false, store.pendingMutations["PL_DEL"]?.desired)
+            assertEquals(5_000L, store.pendingMutations["PL_DEL"]?.completedAt)
+            assertEquals(true, store.pendingMutations["PL_KEEP"]?.desired)
+            assertNull(store.pendingMutations["PL_KEEP"]?.completedAt)
+        }
 
     @Test
     fun guard_libraryActionsAndOnlinePlaylistFlowPreventEmptyFollowRegression() {
@@ -764,6 +933,19 @@ class FollowPlaylistSeedingTest {
                     "libraryMutation" -> {
                         val targetId = args[2] as String
                         pendingMutations[targetId]
+                    }
+
+                    "pendingLibraryMutations" -> {
+                        val account = args[0] as String
+                        pendingMutations.values.filter {
+                            it.account == account && it.completedAt == null && !it.rejected
+                        }
+                    }
+
+                    "saveLibraryMutation" -> {
+                        val mutation = args[0] as LibraryMutation
+                        pendingMutations[mutation.targetId] = mutation
+                        Unit
                     }
 
                     "insert" -> {

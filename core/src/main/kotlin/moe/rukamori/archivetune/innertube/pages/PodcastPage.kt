@@ -54,7 +54,8 @@ data class PodcastPage(
                             .firstNotNullOfOrNull { it.musicPlayButtonRenderer?.playNavigationEndpoint?.anyWatchEndpoint?.playlistId }
                             ?: browseId.removePrefix(PODCAST_SHOW_BROWSE_PREFIX).takeIf(String::isNotBlank),
                     title = header.title.textOrNull() ?: error("YouTube Music podcast response is missing its title"),
-                    author = (header.straplineTextOne?.runs ?: header.subtitle.runs).orEmpty().toPodcastArtist(),
+                    // Vibra: subtitle is optional on minimal responsive headers.
+                    author = (header.straplineTextOne?.runs ?: header.subtitle?.runs).orEmpty().toPodcastArtist(),
                     thumbnail = thumbnail?.normalizedUrl,
                     thumbnailWidth = thumbnail?.width,
                     thumbnailHeight = thumbnail?.height,

@@ -96,8 +96,14 @@ internal const val PLAYLIST = "playlist"
 internal const val CHANNEL = "channel"
 private const val PROPAGATION_MILLIS = 5 * 60 * 1_000L
 private const val COMPLETED_RETENTION_MILLIS = 24 * 60 * 60 * 1_000L
+private const val IMMEDIATE_CONTENTS_RETRY_BACKOFF_MILLIS = 15_000L
 
-internal class LibraryRefresh(val account: String?, val startedAt: Long, val auth: PlaybackAuthState)
+internal class LibraryRefresh(
+    val account: String?,
+    val startedAt: Long,
+    val auth: PlaybackAuthState,
+    val identity: String? = account,
+)
 
 @Singleton
 class LibraryActions internal constructor(
@@ -264,6 +270,13 @@ class LibraryActions internal constructor(
                         }
                     }
                 }
+                clearPendingPlaylistContentsInTx(
+                    dao = this,
+                    playlistId = current.id,
+                    browseId = current.browseId,
+                    pendingContinuations = pendingContinuations,
+                    completedAt = now(),
+                )
                 spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistRemovedInTx(database, current.id) == true)
                 delete(current)
             }
@@ -703,7 +716,12 @@ class LibraryActions internal constructor(
 
     internal suspend fun refreshSnapshot(): LibraryRefresh {
         val prefs = preferences.first()
-        return LibraryRefresh(prefs.syncAccount(), now(), prefs.toPlaybackAuthState())
+        return LibraryRefresh(
+            account = prefs.syncAccount(),
+            startedAt = now(),
+            auth = prefs.toPlaybackAuthState(),
+            identity = prefs.accountIdentity(),
+        )
     }
 
     internal suspend fun <T> withRefreshAuth(refresh: LibraryRefresh, fetch: suspend () -> T): T =
@@ -711,6 +729,9 @@ class LibraryActions internal constructor(
 
     internal suspend fun isCurrent(refresh: LibraryRefresh): Boolean =
         refresh.account != null && refresh.account == preferences.first().syncAccount()
+
+    internal suspend fun isIdentityCurrent(refresh: LibraryRefresh): Boolean =
+        refresh.identity == preferences.first().accountIdentity()
 
     internal suspend fun protects(refresh: LibraryRefresh, localId: String, target: String, targetId: String? = null): Boolean {
         val account = refresh.account ?: return false
@@ -820,8 +841,9 @@ class LibraryActions internal constructor(
     /**
      * Drains only pending `LOCAL_CONTENTS` playlist-streaming mutations in-process when online so
      * multi-page playlists start streaming page 2 immediately without waiting for JobScheduler or
-     * touching account mutations. If an immediate attempt fails with a retryable error, it leaves
-     * `nextAttemptAt = null` so WorkManager (`NetworkType.CONNECTED`) can run as soon as network recovers.
+     * touching account mutations. If an immediate attempt fails with a retryable error, it sets a
+     * short retry backoff (`nextAttemptAt`) and schedules a wakeup so WorkManager does not execute
+     * a redundant immediate retry at 0 ms.
      */
     internal suspend fun drainLocalContentsOnly(
         sendMutation: suspend (LibraryMutation, PlaybackAuthState) -> Unit = ::send,
@@ -835,6 +857,7 @@ class LibraryActions internal constructor(
             if (current?.revision != mutation.revision) continue
             val auth = preferences.first().toPlaybackAuthState()
             val failure = localResult { sendMutation(mutation, auth) }.exceptionOrNull()
+            var scheduledWakeupAt: Long? = null
             database.withTransaction {
                 val latest = libraryMutation(mutation.account, mutation.target, mutation.targetId)
                 if (latest?.revision == mutation.revision && latest.completedAt == null) {
@@ -842,13 +865,16 @@ class LibraryActions internal constructor(
                         failure == null ->
                             saveLibraryMutation(latest.copy(completedAt = now(), nextAttemptAt = null))
                         failure.isRetryable() -> {
-                            // Keep nextAttemptAt = null so WorkManager runs immediately once connected.
+                            val retryAt = now() + IMMEDIATE_CONTENTS_RETRY_BACKOFF_MILLIS
+                            saveLibraryMutation(latest.copy(nextAttemptAt = retryAt))
+                            scheduledWakeupAt = retryAt
                         }
                         else ->
                             saveLibraryMutation(latest.copy(rejected = true))
                     }
                 }
             }
+            scheduledWakeupAt?.let(scheduleRetry)
             if (failure != null) Timber.w("Immediate playlist contents sync failed (%s)", failure.javaClass.simpleName)
         }
     }
@@ -1005,17 +1031,21 @@ internal suspend fun streamRemotePlaylistContents(
 ) {
     val seenContinuations = HashSet<String>()
     var pageCount = 0
+    var usingSectionFallback = false
+    var committedSongs = hasSeededEntries()
 
     suspend fun startFromFirstPage(): String? {
         val firstPage = fetchFirstPage()
         val remoteCount = parseRemoteSongCount(firstPage.playlist.songCountText)
         if (!commitPage(firstPage.songs, remoteCount)) return null
-        return firstPage.songsContinuation?.takeUnless(String::isBlank)
-            ?: firstPage.continuation?.takeUnless(String::isBlank)
+        if (firstPage.songs.isNotEmpty()) committedSongs = true
+        val songsCont = firstPage.songsContinuation?.takeUnless(String::isBlank)
+        usingSectionFallback = songsCont == null
+        return songsCont ?: firstPage.continuation?.takeUnless(String::isBlank)
     }
 
     var continuation: String? =
-        if (hasSeededEntries() && !initialContinuation.isNullOrBlank()) {
+        if (committedSongs && !initialContinuation.isNullOrBlank()) {
             try {
                 seenContinuations.add(initialContinuation)
                 pageCount++
@@ -1024,7 +1054,9 @@ internal suspend fun streamRemotePlaylistContents(
                 page2.continuation?.takeUnless(String::isBlank)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                // Retryable network/server errors should be retried later instead of issuing a second page-1 fetch immediately.
+                if (error.isRetryable()) throw error
                 // Cached continuation may have expired (e.g. HTTP 400); fall back cleanly to page 1.
                 seenContinuations.clear()
                 pageCount = 0
@@ -1035,16 +1067,81 @@ internal suspend fun streamRemotePlaylistContents(
         }
 
     while (continuation != null && pageCount < 500) {
-        if (!seenContinuations.add(continuation)) break
+        if (!seenContinuations.add(continuation)) {
+            if (usingSectionFallback && committedSongs) break
+            error("Repeated playlist continuation")
+        }
         pageCount++
-        val nextPage = fetchNextPage(continuation)
+        val nextPage =
+            try {
+                fetchNextPage(continuation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (usingSectionFallback && committedSongs) break
+                throw error
+            }
+        if (usingSectionFallback && nextPage.songs.isEmpty() && committedSongs) {
+            break
+        }
+        if (nextPage.songs.isNotEmpty()) {
+            usingSectionFallback = false
+            committedSongs = true
+        }
         if (!commitPage(nextPage.songs, null)) return
         continuation = nextPage.continuation?.takeUnless(String::isBlank)
     }
+
+    if (continuation != null && (!usingSectionFallback || !committedSongs)) {
+        error("Playlist continuation limit exceeded")
+    }
+}
+
+internal suspend fun clearPendingPlaylistContentsInTx(
+    dao: moe.rukamori.archivetune.db.DatabaseDao,
+    playlistId: String,
+    browseId: String?,
+    pendingContinuations: MutableMap<String, String>,
+    completedAt: Long,
+): Int {
+    val normalizedId = browseId?.let(::normalizeRemotePlaylistBrowseId)?.takeIf { it.isNotBlank() }
+    val candidateTargetIds =
+        listOfNotNull(
+            browseId?.takeIf { it.isNotBlank() },
+            normalizedId,
+            normalizedId?.let { "VL$it" },
+        ).distinct()
+    val matches = linkedMapOf<String, LibraryMutation>()
+    dao.pendingLibraryMutations(LOCAL_CONTENTS)
+        .filter { it.target == CONTENTS && (it.localId == playlistId || it.targetId in candidateTargetIds) }
+        .forEach { matches[it.targetId] = it }
+    candidateTargetIds.forEach { targetId ->
+        val existing = dao.libraryMutation(LOCAL_CONTENTS, CONTENTS, targetId)
+        if (existing != null && existing.completedAt == null && existing.localId == playlistId) {
+            matches[existing.targetId] = existing
+        }
+    }
+    var cleared = 0
+    matches.values.forEach { pending ->
+        pendingContinuations.remove(pending.revision)
+        dao.saveLibraryMutation(pending.copy(desired = false, completedAt = completedAt, nextAttemptAt = null))
+        cleared++
+    }
+    return cleared
 }
 
 internal fun normalizeRemotePlaylistBrowseId(rawId: String): String =
     rawId.trim().removePrefix("VL")
+
+internal fun matchesNormalizedPlaylistBrowseId(
+    storedBrowseId: String?,
+    targetBrowseId: String,
+): Boolean {
+    if (storedBrowseId.isNullOrBlank()) return false
+    val normalizedStored = normalizeRemotePlaylistBrowseId(storedBrowseId).ifBlank { storedBrowseId.trim() }
+    val normalizedTarget = normalizeRemotePlaylistBrowseId(targetBrowseId).ifBlank { targetBrowseId.trim() }
+    return normalizedStored == normalizedTarget
+}
 
 internal fun parseRemoteSongCount(text: String?): Int? {
     if (text.isNullOrBlank()) return null
@@ -1204,9 +1301,10 @@ internal fun shouldAllowPlaylistSyncSession(
     syncStillEnabled: Boolean,
     refreshAccount: String?,
     sessionIsCurrent: Boolean,
+    identityIsCurrent: Boolean = sessionIsCurrent || refreshAccount == null,
 ): Boolean =
     if (allowAnonymous) {
-        refreshAccount == null || sessionIsCurrent
+        identityIsCurrent && (refreshAccount == null || sessionIsCurrent)
     } else {
         syncStillEnabled && sessionIsCurrent
     }

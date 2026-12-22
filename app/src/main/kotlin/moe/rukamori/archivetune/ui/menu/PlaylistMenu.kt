@@ -45,7 +45,6 @@ import androidx.media3.exoplayer.offline.DownloadService
 import app.vibra.library.PinnedItemKind
 import app.vibra.library.PinnedPlaylistsKey
 import app.vibra.library.ProfilePinnedShelfKey
-import app.vibra.library.decodePinnedPlaylists
 import app.vibra.library.decodePinnedShelf
 import app.vibra.library.encodePinnedPlaylists
 import app.vibra.library.encodePinnedShelf
@@ -557,12 +556,10 @@ public fun PlaylistMenu(
     },
     actions = mediaQuickActions,
   ) {
-    // Vibra: pin/unpin playlist on the Profile pinned shelf (and keep library pinned order in sync).
+    // Vibra: pin/unpin playlist on the Profile pinned shelf and derive PinnedPlaylistsKey from it.
     if (autoPlaylist != true) {
       val (shelfRaw) = rememberPreference(ProfilePinnedShelfKey, "")
-      val (pinnedRaw) = rememberPreference(PinnedPlaylistsKey, "")
       val decodedShelf = remember(shelfRaw) { decodePinnedShelf(shelfRaw) }
-      val legacyPinned = remember(pinnedRaw) { decodePinnedPlaylists(pinnedRaw) }
       val isPinnedInProfile =
         remember(decodedShelf, playlist.id) {
           decodedShelf.any { it.kind == PinnedItemKind.Playlist && it.id == playlist.id }
@@ -587,17 +584,15 @@ public fun PlaylistMenu(
               } else {
                 pinShelfItem(decodedShelf, PinnedItemKind.Playlist, playlist.id)
               }
-            val nextLegacyPinned =
-              if (isPinnedInProfile) {
-                legacyPinned - playlist.id
-              } else if (playlist.id in legacyPinned) {
-                legacyPinned
-              } else {
-                listOf(playlist.id) + legacyPinned
-              }
+            val nextPinnedPlaylists =
+              nextShelf
+                .asSequence()
+                .filter { it.kind == PinnedItemKind.Playlist }
+                .map { it.id }
+                .toList()
             PreferenceStore.launchEdit(context.dataStore) {
               this[ProfilePinnedShelfKey] = encodePinnedShelf(nextShelf)
-              this[PinnedPlaylistsKey] = encodePinnedPlaylists(nextLegacyPinned)
+              this[PinnedPlaylistsKey] = encodePinnedPlaylists(nextPinnedPlaylists)
             }
             onDismiss()
           },

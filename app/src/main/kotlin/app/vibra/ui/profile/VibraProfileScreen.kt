@@ -201,10 +201,11 @@ fun VibraProfileScreen(
     val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val accountImage by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
     val pageData: VibraLibraryViewModel = hiltViewModel()
-    val hasListeningStats by pageData.hasListeningStats.collectAsStateWithLifecycle()
+    val listeningPresence by pageData.listeningPresence.collectAsStateWithLifecycle()
+    val hasListeningStats = listeningPresence.hasListeningHistory
     val topArtists by pageData.weekTopArtist.collectAsStateWithLifecycle()
     val weekMinutes by pageData.weekMinutes.collectAsStateWithLifecycle()
-    val streakDays by pageData.streakDays.collectAsStateWithLifecycle()
+    val streakDays = listeningPresence.streakDays
     val showQuickStats =
         ProfileScrollLogic.shouldShowQuickStats(
             hasListeningHistory = hasListeningStats,
@@ -574,9 +575,9 @@ fun VibraProfileScreen(
                                         modifier =
                                             Modifier
                                                 .animateItem(
-                                                    fadeInSpec = itemFadeSpec,
+                                                    fadeInSpec = null,
                                                     placementSpec = itemPlacementSpec,
-                                                    fadeOutSpec = itemFadeSpec,
+                                                    fadeOutSpec = null,
                                                 )
                                                 .graphicsLayer {
                                                     val reveal = quickStatsRevealState.value.coerceIn(0f, 1f)

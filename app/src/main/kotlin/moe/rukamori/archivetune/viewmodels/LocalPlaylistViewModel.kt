@@ -223,8 +223,9 @@ class LocalPlaylistViewModel
                 syncUtils.libraryActions.observePlaylistContentsPending(playlistId),
             ) { manualOrOnDemand, streamingContents ->
                 manualOrOnDemand || streamingContents
-            }.distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
         private val _coverState = MutableStateFlow<PlaylistCoverState>(PlaylistCoverState.Empty)
         val coverState = _coverState.asStateFlow()

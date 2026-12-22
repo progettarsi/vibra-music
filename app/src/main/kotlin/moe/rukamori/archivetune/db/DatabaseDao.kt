@@ -211,7 +211,10 @@ interface DatabaseDao {
     @Query("SELECT localId FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId LIMIT 1")
     suspend fun spotifyImportValue(kind: String, sourceId: String): String?
 
-    @Query("SELECT sourceId FROM spotify_import WHERE localId = :localId LIMIT 1")
+    // Vibra: restrict reverse lookup to song/top-song mappings where sourceId differs from localId.
+    @Query(
+        "SELECT sourceId FROM spotify_import WHERE kind IN ('song', 'spotify_top_song') AND localId = :localId AND sourceId != :localId ORDER BY updatedAt DESC LIMIT 1",
+    )
     suspend fun spotifyImportSourceIdForLocal(localId: String): String?
 
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId")
@@ -1720,9 +1723,15 @@ interface DatabaseDao {
     fun playlistPlayCounts(): Flow<List<PlaylistPlayCount>>
 
     @Transaction
-    // Vibra: match both canonical browseId and legacy VL-prefixed rows so Save/Saved state never desyncs.
+    // Vibra: match both canonical browseId and legacy VL-prefixed rows deterministically so Save/Saved state never desyncs.
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE browseId = :browseId OR browseId = 'VL' || :browseId LIMIT 1",
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId = :browseId OR browseId = 'VL' || :browseId
+        ORDER BY CASE WHEN browseId = :browseId THEN 0 ELSE 1 END, bookmarkedAt DESC
+        LIMIT 1
+        """,
     )
     fun playlistByBrowseId(browseId: String): Flow<Playlist?>
 

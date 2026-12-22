@@ -71,6 +71,7 @@ import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.painterResource
@@ -89,15 +90,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import app.vibra.domain.settings.rememberMutableVibraSetting
+import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.library.LikedShelfItemId
 import app.vibra.library.PinnedItemKind
+import app.vibra.library.PinnedPlaylistsKey
 import app.vibra.library.PinnedShelfEntry
 import app.vibra.library.PinnedTileGeometry
 import app.vibra.library.PinnedTileSize
 import app.vibra.library.PlacedPinnedTile
 import app.vibra.library.ProfilePinnedShelfKey
 import app.vibra.library.decodePinnedShelf
+import app.vibra.library.encodePinnedPlaylists
 import app.vibra.library.encodePinnedShelf
 import app.vibra.library.layoutPinnedShelf
 import app.vibra.library.moveShelfItem
@@ -140,6 +143,8 @@ import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.utils.PreferenceStore
+import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.makeTimeString
 
 internal enum class ProfileLibraryFilter {
@@ -199,7 +204,8 @@ internal class PinnedShelfController(
 
 @Composable
 internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfController {
-    var rawShelf by rememberMutableVibraSetting(ProfilePinnedShelfKey, defaultValue = "")
+    val context = LocalContext.current
+    val rawShelf by rememberVibraSetting(ProfilePinnedShelfKey, defaultValue = "")
 
     val likedTitle = stringResource(R.string.liked)
     val likedSubtitle = pluralStringResource(R.plurals.n_song, library.likedCount, library.likedCount)
@@ -292,12 +298,24 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
     val liveEntries = remember(resolved) { resolved.map { it.entry } }
     val placedTiles = remember(resolved) { layoutPinnedShelf(resolved) { it.entry } }
 
-    return remember(liveEntries, placedTiles) {
+    return remember(liveEntries, placedTiles, context) {
         PinnedShelfController(
             entries = liveEntries,
             placedTiles = placedTiles,
             commit = { updated ->
-                rawShelf = encodePinnedShelf(updated)
+                val encodedShelf = encodePinnedShelf(updated)
+                val encodedPlaylists =
+                    encodePinnedPlaylists(
+                        updated
+                            .asSequence()
+                            .filter { it.kind == PinnedItemKind.Playlist }
+                            .map { it.id }
+                            .toList(),
+                    )
+                PreferenceStore.launchEdit(context.dataStore) {
+                    this[ProfilePinnedShelfKey] = encodedShelf
+                    this[PinnedPlaylistsKey] = encodedPlaylists
+                }
             },
         )
     }

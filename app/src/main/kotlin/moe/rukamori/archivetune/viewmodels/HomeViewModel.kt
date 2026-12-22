@@ -22,6 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -466,6 +467,8 @@ class HomeViewModel
 
         private var previousLoginState: Boolean? = null
         private var chipLoadJob: Job? = null
+        // Vibra: track login-triggered full sync so same-account DataStore updates never cancel it mid-flight.
+        private var loginSyncJob: Job? = null
 
         private fun HomePage.extractQuickPicks(): Pair<HomePage, HomePage.Section?> {
             val quickPicksIndex =
@@ -1827,10 +1830,10 @@ class HomeViewModel
                     .distinctUntilChanged { old, new -> old.first == new.first }
                     .collectLatest { (key, cookie, auth) ->
                         try {
+                            val previousCookie = activeHomeCookie
+                            val sameAccount = previousCookie == cookie
                             if (app.vibra.startup.StartupOptions.progressive) {
                                 val previous = activeHomeContext
-                                val previousCookie = activeHomeCookie
-                                val sameAccount = previousCookie == cookie
                                 val preserveOfflineHome =
                                     previous != null &&
                                         previous != key &&
@@ -1868,6 +1871,8 @@ class HomeViewModel
                                         _showingCachedHome.value = false
                                     }) { restoreHome(key) }
                                 }
+                            } else {
+                                activeHomeCookie = cookie
                             }
                             val isLoggedIn = hasYouTubeLoginCookie(cookie)
                             val shouldSynchronize =
@@ -1879,6 +1884,8 @@ class HomeViewModel
 
                             if (isLoggedIn && cookie != null && cookie.isNotEmpty()) {
                                 if (!prepareYouTubeAccount(cookie)) {
+                                    loginSyncJob?.cancel()
+                                    loginSyncJob = null
                                     clearAccountData()
                                     // This observer owns the first load: returning without one leaves the skeleton forever.
                                     if (app.vibra.startup.StartupOptions.progressive) load()
@@ -1893,18 +1900,31 @@ class HomeViewModel
                                 }
 
                                 if (shouldSynchronize) {
-                                    launch {
-                                        try {
-                                            if (context.dataStore.get(YtmSyncKey, true)) {
-                                                syncUtils.performFullSync()
+                                    // Vibra: run login-triggered sync on a tracked viewModelScope job so same-account
+                                    // DataStore updates (e.g. visitorData/dataSyncId) don't cancel performFullSync() halfway,
+                                    // while logout or account switches still cancel and join any previous job cleanly.
+                                    val previousJob = loginSyncJob
+                                    loginSyncJob =
+                                        viewModelScope.launch(Dispatchers.IO) {
+                                            try {
+                                                previousJob?.cancelAndJoin()
+                                                if (context.dataStore.get(YtmSyncKey, true)) {
+                                                    syncUtils.performFullSync()
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                Timber.e(e, "Error during login-triggered sync")
+                                                reportException(e)
                                             }
-                                        } catch (e: Exception) {
-                                            Timber.e(e, "Error during login-triggered sync")
-                                            reportException(e)
                                         }
-                                    }
+                                } else if (!sameAccount) {
+                                    loginSyncJob?.cancel()
+                                    loginSyncJob = null
                                 }
                             } else {
+                                loginSyncJob?.cancel()
+                                loginSyncJob = null
                                 clearAccountData()
                                 if (app.vibra.startup.StartupOptions.progressive) load()
                             }

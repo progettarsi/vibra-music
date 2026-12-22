@@ -146,9 +146,9 @@ internal val LocalShellOffset = staticCompositionLocalOf<(() -> Offset)?> { null
  * The shell's record of where pages came from, shared by the NavHost transitions (which
  * decide each page's [PageRole]) and every [PageFrame] (which draws it).
  *
- * Roles are decided while the NavHost composes a transition and read when the pages draw,
- * so they are plain fields, not snapshot state: the animated progress already redraws
- * each frame.
+ * Roles are stored in a snapshot state map (mutated only on discrete navigation transitions,
+ * never per frame) so shell-hoisted overlays reactively update their z-ordering via
+ * [PageFlight.isTopOverlay], while per-frame animation stays strictly in the draw/layer phase.
  */
 @Stable
 class PageMotion {
@@ -332,7 +332,7 @@ class PageMotion {
     internal var maxOriginCornerPx: Float = 0f
 
     private val origins = HashMap<String, PageOrigin>()
-    private val roles = HashMap<String, PageRole>()
+    private val roles = mutableStateMapOf<String, PageRole>()
     private val watched = HashSet<String>()
     internal var lastTransition: String? = null
         private set

@@ -60,6 +60,7 @@ import moe.rukamori.archivetune.innertube.models.distinctByPlaylistEntry
 import moe.rukamori.archivetune.innertube.models.getContinuation
 import moe.rukamori.archivetune.innertube.models.getItems
 import moe.rukamori.archivetune.innertube.models.oddElements
+import moe.rukamori.archivetune.innertube.models.splitBySeparator
 import moe.rukamori.archivetune.innertube.models.response.AccountMenuResponse
 import moe.rukamori.archivetune.innertube.models.response.AddItemYouTubePlaylistResponse
 import moe.rukamori.archivetune.innertube.models.response.BrowseResponse
@@ -954,41 +955,62 @@ object YouTube {
                     ?.tabRenderer
                     ?.content
                     ?.sectionListRenderer
+                    // Vibra: support single-column playlist browse responses as well.
+                    ?: response.contents
+                        ?.singleColumnBrowseResultsRenderer
+                        ?.tabs
+                        ?.firstOrNull()
+                        ?.tabRenderer
+                        ?.content
+                        ?.sectionListRenderer
             val allFirstColumnContents = primarySection?.contents.orEmpty()
             val base =
                 allFirstColumnContents.firstOrNull {
                     it.musicResponsiveHeaderRenderer != null || it.musicEditablePlaylistDetailHeaderRenderer != null
                 }
+            val editableHeader =
+                base?.musicEditablePlaylistDetailHeaderRenderer
+                    ?: response.header?.musicEditablePlaylistDetailHeaderRenderer
             val header =
                 base?.musicResponsiveHeaderRenderer
-                    ?: base?.musicEditablePlaylistDetailHeaderRenderer?.header?.musicResponsiveHeaderRenderer
-            if (header == null) throw IllegalStateException("PLAYLIST_PRIVATE")
+                    ?: editableHeader?.header?.musicResponsiveHeaderRenderer
+            // Vibra: support legacy/editable detail headers so user-owned YTM playlists don't fail as PLAYLIST_PRIVATE.
+            val detailHeader =
+                editableHeader?.header?.musicDetailHeaderRenderer
+                    ?: response.header?.musicDetailHeaderRenderer
+            if (header == null && detailHeader == null) throw IllegalStateException("PLAYLIST_PRIVATE")
 
             val title =
-                header.title.runs
-                    ?.firstOrNull()
-                    ?.text ?: throw IllegalStateException("PLAYLIST_PRIVATE")
+                header?.title?.runs
+                    ?.joinToString("") { it.text }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: detailHeader?.title?.runs
+                        ?.joinToString("") { it.text }
+                        ?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("PLAYLIST_PRIVATE")
             val thumbnail =
-                header.thumbnail
+                header?.thumbnail
                     ?.musicThumbnailRenderer
                     ?.getBestThumbnail()
-            val editable = base?.musicEditablePlaylistDetailHeaderRenderer != null
+                    ?: detailHeader?.thumbnail
+                        ?.musicThumbnailRenderer
+                        ?.getBestThumbnail()
+            val editable = editableHeader != null
 
             val headerMenuItems =
-                header.buttons
-                    .firstOrNull { it.menuRenderer != null }
+                header?.buttons
+                    ?.firstOrNull { it.menuRenderer != null }
                     ?.menuRenderer
                     ?.items
-                    .orEmpty()
+                    ?: detailHeader?.menu?.menuRenderer?.items
+                    ?: emptyList()
 
             val description =
-                base
-                    ?.musicEditablePlaylistDetailHeaderRenderer
-                    ?.header
-                    ?.musicDetailHeaderRenderer
+                detailHeader
                     ?.description
                     ?.runs
                     ?.joinToString("") { it.text }
+                    ?: header?.description?.musicDescriptionShelfRenderer?.description?.runs?.joinToString("") { it.text }
                     ?: allFirstColumnContents.firstNotNullOfOrNull {
                         it.musicDescriptionShelfRenderer
                             ?.description
@@ -1023,27 +1045,62 @@ object YouTube {
                         id = normalizedPlaylistId,
                         title = title,
                         author =
-                            header.straplineTextOne?.runs?.firstOrNull()?.let {
+                            header?.straplineTextOne?.runs?.firstOrNull()?.let {
                                 Artist(
                                     name = it.text,
                                     id = it.navigationEndpoint?.browseEndpoint?.browseId,
                                 )
+                            } ?: detailHeader?.subtitle?.runs?.firstOrNull { it.navigationEndpoint?.browseEndpoint != null }?.let {
+                                Artist(
+                                    name = it.text,
+                                    id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                                )
+                            } ?: detailHeader?.subtitle?.runs?.let { runs ->
+                                // Vibra: fallback to unlinked author run from legacy detailHeader subtitle.
+                                val groups = runs.splitBySeparator()
+                                groups
+                                    .drop(if (groups.size > 1) 1 else 0)
+                                    .firstNotNullOfOrNull { group ->
+                                        group
+                                            .joinToString("") { it.text }
+                                            .trim()
+                                            .takeIf { text ->
+                                                text.isNotBlank() &&
+                                                    text.toIntOrNull() == null &&
+                                                    !text.equals("Playlist", ignoreCase = true)
+                                            }
+                                    }?.let { name -> Artist(name = name, id = null) }
                             },
                         songCountText =
-                            header.secondSubtitle
+                            header?.secondSubtitle
                                 ?.runs
                                 ?.firstOrNull()
-                                ?.text,
+                                ?.text
+                                ?: detailHeader?.secondSubtitle
+                                    ?.runs
+                                    ?.firstOrNull()
+                                    ?.text,
                         thumbnail = thumbnail?.normalizedUrl,
                         thumbnailWidth = thumbnail?.width,
                         thumbnailHeight = thumbnail?.height,
                         description = description,
                         playEndpoint =
-                            header.buttons
-                                .firstOrNull()
-                                ?.musicPlayButtonRenderer
-                                ?.playNavigationEndpoint
-                                ?.anyWatchEndpoint,
+                            header?.buttons
+                                ?.firstNotNullOfOrNull {
+                                    it.musicPlayButtonRenderer
+                                        ?.playNavigationEndpoint
+                                        ?.anyWatchEndpoint
+                                }
+                                // Vibra: fallback to legacy detailHeader menu play action or canonical WatchEndpoint.
+                                ?: detailHeader?.menu?.menuRenderer?.topLevelButtons
+                                    ?.firstNotNullOfOrNull {
+                                        it.buttonRenderer?.navigationEndpoint?.anyWatchEndpoint
+                                    }
+                                ?: headerMenuItems
+                                    .firstNotNullOfOrNull {
+                                        it.menuNavigationItemRenderer?.navigationEndpoint?.anyWatchEndpoint
+                                    }
+                                ?: WatchEndpoint(playlistId = normalizedPlaylistId),
                         shuffleEndpoint =
                             headerMenuItems
                                 .firstOrNull()
@@ -1080,7 +1137,8 @@ object YouTube {
                     .browse(
                         client = WEB_REMIX,
                         continuation = continuation,
-                        browseId = "",
+                        // Vibra: omit browseId on continuation requests instead of sending empty string.
+                        browseId = null,
                         setLogin = true,
                     ).body<BrowseResponse>()
 
