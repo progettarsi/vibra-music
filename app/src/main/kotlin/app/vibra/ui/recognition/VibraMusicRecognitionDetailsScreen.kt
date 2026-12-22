@@ -31,9 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -44,9 +44,7 @@ import app.vibra.ui.components.VibraBlurRegion
 import app.vibra.ui.components.VibraFloatingTopBar
 import app.vibra.ui.components.rememberPreBakedBlurredArtwork
 import app.vibra.ui.components.rememberScreenHazeSource
-import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
-import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.detail.rememberMediaDetailPalette
 import app.vibra.ui.theme.LocalVibraContentSurfaceTint
@@ -127,12 +125,17 @@ fun VibraMusicRecognitionDetailsScreen(
         )
 
     val listState = rememberLazyListState()
-    val headerState =
-        rememberVibraCollapsibleHeaderState(
-            listState = listState,
-            morphDistance = 72.dp,
-            enabled = true,
-        )
+    val morphDistancePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val scrollProgress =
+        remember(listState, morphDistancePx) {
+            {
+                if (listState.firstVisibleItemIndex > 0) {
+                    1f
+                } else {
+                    (listState.firstVisibleItemScrollOffset / morphDistancePx).coerceIn(0f, 1f)
+                }
+            }
+        }
     val hazeState = rememberScreenHazeSource()
     val topBlur =
         rememberVibraSharedBlurLayer(
@@ -151,8 +154,7 @@ fun VibraMusicRecognitionDetailsScreen(
             modifier =
                 modifier
                     .fillMaxSize()
-                    .background(baseBack)
-                    .vibraCollapsibleHeaderPointerWatcher(headerState),
+                    .background(baseBack),
         ) {
             val useWideLayout = maxWidth >= 600.dp
 
@@ -193,10 +195,7 @@ fun VibraMusicRecognitionDetailsScreen(
 
                 LazyColumn(
                     state = listState,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .nestedScroll(headerState.nestedScrollConnection),
+                    modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     contentPadding =
                         PaddingValues(
@@ -228,7 +227,7 @@ fun VibraMusicRecognitionDetailsScreen(
                     onBack = onNavigateBack,
                     title = uiModel.title.ifBlank { stringResource(R.string.music_recognition) },
                     artworkUrl = uiModel.artworkUrl,
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    scrollProgress = scrollProgress,
                     modifier =
                         Modifier
                             .align(Alignment.TopCenter)

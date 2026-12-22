@@ -21,6 +21,16 @@ class BaselineProfileGuardTest {
             ?: error("Could not locate app/src/main/baseline-prof.txt from ${File(".").absolutePath}")
     }
 
+    private fun startupProfileFile(): File {
+        val candidates =
+            listOf(
+                File("src/main/startup-prof.txt"),
+                File("app/src/main/startup-prof.txt"),
+            )
+        return candidates.firstOrNull { it.isFile }
+            ?: error("Could not locate app/src/main/startup-prof.txt from ${File(".").absolutePath}")
+    }
+
     @Test
     fun `release baseline profile exists, uses LF endings, and has valid HRF rules`() {
         val file = baselineProfileFile()
@@ -61,5 +71,31 @@ class BaselineProfileGuardTest {
             )
         val missing = requiredAnchors.filterNot { it in rules }
         assertTrue("Missing mandatory Baseline Profile anchor rules: $missing", missing.isEmpty())
+    }
+
+    @Test
+    fun `release startup profile exists, uses LF endings, has valid HRF rules, and excludes benchmark setup activity`() {
+        val file = startupProfileFile()
+        val raw = file.readText(Charsets.UTF_8)
+        assertFalse("app/src/main/startup-prof.txt must use LF line endings (no CRLF).", raw.contains("\r\n"))
+
+        val rules =
+            raw
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .toList()
+        assertTrue("Expected at least 20 HRF rules in startup-prof.txt, found ${rules.size}.", rules.size >= 20)
+
+        val validRuleRegex = Regex("""^[HSP]*L[A-Za-z0-9_/$*-]+;(?:->.+)?$""")
+        val malformed = rules.filterNot { validRuleRegex.matches(it) }
+        assertTrue("Malformed HRF rules in startup-prof.txt: $malformed", malformed.isEmpty())
+
+        val benchmarkLeaks =
+            rules.filter { it.contains("StartupBenchmarkSetupActivity") || it.contains("app/vibra/benchmark/") }
+        assertTrue(
+            "app/src/main/startup-prof.txt must not contain benchmark harness entries: $benchmarkLeaks",
+            benchmarkLeaks.isEmpty(),
+        )
     }
 }

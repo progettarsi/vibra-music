@@ -12,10 +12,15 @@
 package app.vibra.ui.local
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -113,8 +119,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.playback.lazyMediaItems
@@ -205,6 +215,7 @@ fun VibraLocalSongsScreen(
     viewModel: LocalSongsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val resources = LocalResources.current
     val focusManager = LocalFocusManager.current
     val haptic = rememberVibraHaptics()
@@ -257,6 +268,22 @@ fun VibraLocalSongsScreen(
             ContextCompat.checkSelfPermission(context, storagePermission) == PackageManager.PERMISSION_GRANTED,
         )
     }
+    var hasRequestedStoragePermission by rememberSaveable { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, context, storagePermission) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val granted =
+                        ContextCompat.checkSelfPermission(context, storagePermission) ==
+                            PackageManager.PERMISSION_GRANTED
+                    hasStoragePermission = granted
+                    if (granted) hasRequestedStoragePermission = false
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(viewModel, hasStoragePermission) {
         if (hasStoragePermission) {
@@ -271,6 +298,7 @@ fun VibraLocalSongsScreen(
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             hasStoragePermission = granted
+            hasRequestedStoragePermission = !granted
         }
 
     val includedFolderPickerLauncher =
@@ -358,7 +386,16 @@ fun VibraLocalSongsScreen(
                 if (hasStoragePermission) {
                     viewModel.scanDevice(scanConfig)
                 } else {
-                    permissionLauncher.launch(storagePermission)
+                    val activity = context.findActivity()
+                    val permanentlyDenied =
+                        hasRequestedStoragePermission &&
+                            activity != null &&
+                            !ActivityCompat.shouldShowRequestPermissionRationale(activity, storagePermission)
+                    if (permanentlyDenied) {
+                        openAppSettings(context)
+                    } else {
+                        permissionLauncher.launch(storagePermission)
+                    }
                 }
             },
         )
@@ -373,7 +410,7 @@ fun VibraLocalSongsScreen(
                 VibraSettingsOption(LocalSongSortType.ALBUM, stringResource(R.string.sort_by_album)),
             )
         VibraSettingsSingleChoiceDialog(
-            title = stringResource(R.string.sort_by_name),
+            title = stringResource(R.string.vibra_detail_sort),
             options = sortOptions,
             selected = sortType,
             onSelect = { onSortTypeNameChange(it.name) },
@@ -398,6 +435,10 @@ fun VibraLocalSongsScreen(
             morphDistance = LocalHeroMorphDistance,
             enabled = !showSearchBar,
         )
+    val scrollProgress =
+        remember(headerState, showSearchBar) {
+            { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f }
+        }
 
     val queueTitle =
         if (query.isBlank()) {
@@ -425,7 +466,7 @@ fun VibraLocalSongsScreen(
             ) {
                 LocalTopAmbientGlow(
                     statusTop = statusTop,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -622,7 +663,7 @@ fun VibraLocalSongsScreen(
                     onCloseSearch = closeSearch,
                     onSearchSubmit = { focusManager.clearFocus() },
                     focusRequester = focusRequester,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     onBack = { navController.navigateUp() },
                     onOpenSearch = { isSearchActive = true },
                     onExpandToHero = { headerState.expandToHero() },
@@ -1365,7 +1406,7 @@ private fun LocalTopBarOverlay(
             val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
             val rightBoundX = viewportWidthPx - gutterPx - compactBtnPx - minSlotGapPx
             val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
-            val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
+            val topBarInteractive by remember(scrollProgress) { derivedStateOf { scrollProgress() > 0.5f } }
 
             Box(
                 modifier =
@@ -1448,6 +1489,24 @@ private fun LocalTopBarOverlay(
                 )
             }
         }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+private fun openAppSettings(context: Context) {
+    runCatching {
+        val intent =
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 }
 

@@ -99,12 +99,16 @@ tasks.register("syncBaselineProfile") {
                 "Lmoe/rukamori/archivetune/playback/PlayerConnection;",
             )
 
+        val isExcludedBenchmarkRule: (String) -> Boolean = { line ->
+            line.contains("StartupBenchmarkSetupActivity") || line.contains("app/vibra/benchmark/")
+        }
+
         val collectedRules = LinkedHashSet<String>()
         anchorRules.forEach { collectedRules.add(it) }
         generatedBaselineFiles.forEach { file ->
             file.readLines(Charsets.UTF_8).forEach { rawLine ->
                 val line = rawLine.trim()
-                if (line.isNotEmpty() && !line.startsWith("#")) {
+                if (line.isNotEmpty() && !line.startsWith("#") && !isExcludedBenchmarkRule(line)) {
                     collectedRules.add(line)
                 }
             }
@@ -135,7 +139,7 @@ tasks.register("syncBaselineProfile") {
             generatedStartupFiles.forEach { file ->
                 file.readLines(Charsets.UTF_8).forEach { rawLine ->
                     val line = rawLine.trim()
-                    if (line.isNotEmpty() && !line.startsWith("#")) {
+                    if (line.isNotEmpty() && !line.startsWith("#") && !isExcludedBenchmarkRule(line)) {
                         startupRules.add(line)
                     }
                 }

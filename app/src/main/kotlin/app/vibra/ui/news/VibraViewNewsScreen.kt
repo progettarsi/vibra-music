@@ -36,7 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -53,9 +53,7 @@ import app.vibra.ui.components.VibraBlurRegion
 import app.vibra.ui.components.VibraFloatingTopBar
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.rememberScreenHazeSource
-import app.vibra.ui.components.rememberVibraCollapsibleHeaderState
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
-import app.vibra.ui.components.vibraCollapsibleHeaderPointerWatcher
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.settings.VibraSettingsTokens
 import app.vibra.ui.theme.VibraDimens
@@ -82,12 +80,17 @@ fun VibraViewNewsScreen(
     val newsItem = viewModel.newsItem
     val colors = VibraTheme.colors
     val listState = rememberLazyListState()
-    val headerState =
-        rememberVibraCollapsibleHeaderState(
-            listState = listState,
-            morphDistance = 72.dp,
-            enabled = true,
-        )
+    val morphDistancePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val scrollProgress =
+        remember(listState, morphDistancePx) {
+            {
+                if (listState.firstVisibleItemIndex > 0) {
+                    1f
+                } else {
+                    (listState.firstVisibleItemScrollOffset / morphDistancePx).coerceIn(0f, 1f)
+                }
+            }
+        }
     val hazeState = rememberScreenHazeSource()
     val topBlur = rememberVibraSharedBlurLayer("ViewNewsTop", region = VibraBlurRegion.TopStrip(200.dp), minCaptureIntervalMs = 32L)
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -104,8 +107,7 @@ fun VibraViewNewsScreen(
             modifier =
                 modifier
                     .fillMaxSize()
-                    .background(colors.back)
-                    .vibraCollapsibleHeaderPointerWatcher(headerState),
+                    .background(colors.back),
         ) {
             val horizontalPadding =
                 if (maxWidth > 840.dp) (maxWidth - 760.dp) / 2 else VibraDimens.Gutter
@@ -119,16 +121,13 @@ fun VibraViewNewsScreen(
             ) {
                 NewsTopAmbientGlow(
                     statusTop = statusTop,
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    scrollProgress = scrollProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
                 LazyColumn(
                     state = listState,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .nestedScroll(headerState.nestedScrollConnection),
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                     contentPadding =
                         PaddingValues(
@@ -243,7 +242,7 @@ fun VibraViewNewsScreen(
                 VibraFloatingTopBar(
                     onBack = { navController.navigateUp() },
                     title = newsItem?.title.orEmpty().ifBlank { stringResource(R.string.news) },
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    scrollProgress = scrollProgress,
                     modifier =
                         Modifier
                             .align(Alignment.TopCenter)

@@ -7,6 +7,7 @@
 
 package app.vibra.ui.browse
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -137,8 +138,15 @@ import moe.rukamori.archivetune.viewmodels.YouTubeBrowseViewModel
 private const val YouTubeBrowseSongsPreviewCount = 6
 
 /** Navigation route for a YouTube Music mood/genre category carrying its stripe colour. */
-fun youtubeBrowseRoute(item: MoodAndGenres.Item): String =
-    "youtube_browse/${item.endpoint.browseId}?params=${item.endpoint.params}&color=${item.stripeColor}"
+fun youtubeBrowseRoute(item: MoodAndGenres.Item): String {
+    val encodedBrowseId = Uri.encode(item.endpoint.browseId)
+    val params = item.endpoint.params
+    return if (params.isNullOrBlank()) {
+        "youtube_browse/$encodedBrowseId?color=${item.stripeColor}"
+    } else {
+        "youtube_browse/$encodedBrowseId?params=${Uri.encode(params)}&color=${item.stripeColor}"
+    }
+}
 
 /**
  * 120 Hz Noir Moderno mood/genre browse screen aligned 1:1 with `VibraMoodScreen`:
@@ -262,7 +270,7 @@ fun VibraYouTubeBrowseScreen(
                     listState = listState,
                     morphDistance = morphDistance,
                 )
-            val scrollProgress: () -> Float = { headerState.progress.coerceIn(0f, 1f) }
+            val scrollProgress = remember(headerState) { { headerState.progress.coerceIn(0f, 1f) } }
             val zeroPull: () -> Float = remember { { 0f } }
 
             Box(

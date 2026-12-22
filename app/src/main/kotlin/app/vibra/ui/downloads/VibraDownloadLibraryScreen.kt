@@ -247,6 +247,10 @@ fun VibraDownloadLibraryScreen(
             morphDistance = DownloadsHeroMorphDistance,
             enabled = !showSearchBar,
         )
+    val scrollProgress =
+        remember(headerState, showSearchBar) {
+            { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f }
+        }
 
     val inProgress = selectedTab == DownloadLibraryTab.PROGRESS
     val activeSections =
@@ -264,7 +268,7 @@ fun VibraDownloadLibraryScreen(
                 VibraSettingsOption(DownloadLibrarySortField.NAME, stringResource(R.string.sort_by_name)),
             )
         VibraSettingsSingleChoiceDialog(
-            title = stringResource(R.string.sort_by_name),
+            title = stringResource(R.string.vibra_detail_sort),
             options = options,
             selected = sort.field,
             onSelect = viewModel::selectSortField,
@@ -326,7 +330,7 @@ fun VibraDownloadLibraryScreen(
             ) {
                 DownloadsTopAmbientGlow(
                     statusTop = statusTop,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -479,7 +483,7 @@ fun VibraDownloadLibraryScreen(
                         focusManager.clearFocus()
                     },
                     focusRequester = focusRequester,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     onBack = { navController.navigateUp() },
                     onBackLongClick = { navController.backToMain() },
                     onOpenSearch = viewModel::activateSearch,
@@ -1195,7 +1199,7 @@ private fun DownloadsTopBarOverlay(
             val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
             val rightBoundX = viewportWidthPx - gutterPx - compactBtnPx - minSlotGapPx
             val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
-            val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
+            val topBarInteractive by remember(scrollProgress) { derivedStateOf { scrollProgress() > 0.5f } }
 
             Box(
                 modifier =

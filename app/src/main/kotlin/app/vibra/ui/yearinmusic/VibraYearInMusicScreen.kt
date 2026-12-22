@@ -8,8 +8,10 @@
 package app.vibra.ui.yearinmusic
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewTreeObserver
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,6 +91,7 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.settings.VibraSettingsOption
 import app.vibra.ui.settings.VibraSettingsSingleChoiceDialog
 import app.vibra.ui.settings.VibraSettingsTokens
+import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraDisplay
 import app.vibra.ui.theme.VibraIcons
@@ -101,8 +105,11 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import java.text.NumberFormat
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
@@ -353,52 +360,74 @@ private fun YearInMusicStoryHost(
                         if (isGeneratingImage) return@NoirSharePillButton
                         isGeneratingImage = true
                         coroutineScope.launch {
+                            var raw: Bitmap? = null
+                            var cardBitmap: Bitmap? = null
+                            var fitted: Bitmap? = null
                             try {
-                                isShareCaptureMode = true
-                                awaitNextPreDraw(view)
-                                awaitNextPreDraw(view)
+                                runCatching {
+                                    isShareCaptureMode = true
+                                    awaitNextPreDraw(view)
+                                    awaitNextPreDraw(view)
 
-                                val bgArgb = baseBack.toArgb()
-                                val raw = ComposeToImage.captureViewBitmap(view = view, backgroundColor = bgArgb)
-                                val bounds = boundsHolder.rect
-                                val cardBitmap =
-                                    if (bounds != null && bounds.width > 0f && bounds.height > 0f) {
-                                        ComposeToImage.cropBitmap(
-                                            source = raw,
-                                            left = bounds.left.toInt().coerceAtLeast(0),
-                                            top = bounds.top.toInt().coerceAtLeast(0),
-                                            width = bounds.width.toInt().coerceAtLeast(1),
-                                            height = bounds.height.toInt().coerceAtLeast(1),
-                                        )
-                                    } else {
-                                        raw
-                                    }
-                                val fitted =
-                                    ComposeToImage.fitBitmap(
-                                        source = cardBitmap,
-                                        targetWidth = 1080,
-                                        targetHeight = 1920,
-                                        backgroundColor = bgArgb,
+                                    val bgArgb = baseBack.toArgb()
+                                    val bounds = boundsHolder.rect
+                                    val rawBitmap = ComposeToImage.captureViewBitmap(view = view, backgroundColor = bgArgb)
+                                    raw = rawBitmap
+                                    val fittedBitmap =
+                                        withContext(Dispatchers.Default) {
+                                            val cropped =
+                                                if (bounds != null && bounds.width > 0f && bounds.height > 0f) {
+                                                    ComposeToImage.cropBitmap(
+                                                        source = rawBitmap,
+                                                        left = bounds.left.toInt().coerceAtLeast(0),
+                                                        top = bounds.top.toInt().coerceAtLeast(0),
+                                                        width = bounds.width.toInt().coerceAtLeast(1),
+                                                        height = bounds.height.toInt().coerceAtLeast(1),
+                                                    )
+                                                } else {
+                                                    rawBitmap
+                                                }
+                                            cardBitmap = cropped
+                                            ComposeToImage
+                                                .fitBitmap(
+                                                    source = cropped,
+                                                    targetWidth = 1080,
+                                                    targetHeight = 1920,
+                                                    backgroundColor = bgArgb,
+                                                ).also { fitted = it }
+                                        }
+                                    val uri =
+                                        withContext(Dispatchers.IO) {
+                                            ComposeToImage.saveBitmapAsFile(
+                                                context = context,
+                                                bitmap = fittedBitmap,
+                                                fileName = "Vibra_YearInMusic_${content.selectedYear}_${currentPage + 1}",
+                                            )
+                                        }
+                                    val shareIntent =
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = "image/png"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            shareIntent,
+                                            resources.getString(R.string.share_summary),
+                                        ),
                                     )
-                                val uri =
-                                    ComposeToImage.saveBitmapAsFile(
-                                        context = context,
-                                        bitmap = fitted,
-                                        fileName = "Vibra_YearInMusic_${content.selectedYear}_${currentPage + 1}",
-                                    )
-                                val shareIntent =
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/png"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        shareIntent,
-                                        resources.getString(R.string.share_summary),
-                                    ),
-                                )
+                                }.onFailure { throwable ->
+                                    if (throwable is CancellationException) throw throwable
+                                    Toast.makeText(
+                                        context,
+                                        resources.getString(R.string.vibra_lyrics_share_failed),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             } finally {
+                                fitted?.let { if (!it.isRecycled) it.recycle() }
+                                cardBitmap?.let { if (it !== fitted && !it.isRecycled) it.recycle() }
+                                raw?.let { if (it !== cardBitmap && it !== fitted && !it.isRecycled) it.recycle() }
                                 isShareCaptureMode = false
                                 isGeneratingImage = false
                             }
@@ -510,7 +539,7 @@ private fun NoirRecapSlide(
                     onLongClick = { card.originalSong?.let(onTopSongLongClick) },
                 )
             is YearInMusicRecapCard.RankedArtists ->
-                RankedArtistsSlide(card, applySafeInsets, onTopArtistLongClick)
+                RankedArtistsSlide(card, applySafeInsets, onAdvance, onTopArtistLongClick)
             is YearInMusicRecapCard.RankedAlbums -> RankedAlbumsSlide(card, applySafeInsets)
             is YearInMusicRecapCard.Summary -> SummarySlide(card, applySafeInsets)
         }
@@ -678,6 +707,8 @@ private fun TopSongSlide(
     onLongClick: () -> Unit,
 ) {
     val colors = VibraTheme.colors
+    val albumCoverRadius = LocalVibraRadii.current.albumCover
+    val coverShape = remember(albumCoverRadius) { RoundedCornerShape(albumCoverRadius) }
     val imageModel = rememberShareSafeImageRequest(card.song.thumbnailUrl)
     val blurredBackdrop =
         rememberPreBakedBlurredArtwork(
@@ -724,7 +755,7 @@ private fun TopSongSlide(
                     modifier =
                         Modifier
                             .size(220.dp)
-                            .clip(VibraShapes.AlbumCover)
+                            .clip(coverShape)
                             .background(colors.nestedSurface),
                 )
                 Text(
@@ -760,6 +791,7 @@ private fun TopSongSlide(
 private fun RankedArtistsSlide(
     card: YearInMusicRecapCard.RankedArtists,
     applySafeInsets: Boolean,
+    onAdvance: () -> Unit,
     onArtistLongClick: (Artist) -> Unit,
 ) {
     val colors = VibraTheme.colors
@@ -798,7 +830,7 @@ private fun RankedArtistsSlide(
                     circular = true,
                     modifier =
                         Modifier.combinedClickable(
-                            onClick = {},
+                            onClick = onAdvance,
                             onLongClick = { onArtistLongClick(artist) },
                         ),
                 )
@@ -1246,14 +1278,16 @@ private suspend fun awaitNextPreDraw(view: View) {
         val listener =
             object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
-                    if (vto.isAlive) vto.removeOnPreDrawListener(this)
-                    cont.resume(Unit)
+                    val activeVto = if (vto.isAlive) vto else view.viewTreeObserver
+                    if (activeVto.isAlive) activeVto.removeOnPreDrawListener(this)
+                    if (cont.isActive) cont.resume(Unit)
                     return true
                 }
             }
         vto.addOnPreDrawListener(listener)
         cont.invokeOnCancellation {
-            if (vto.isAlive) vto.removeOnPreDrawListener(listener)
+            val activeVto = if (vto.isAlive) vto else view.viewTreeObserver
+            if (activeVto.isAlive) activeVto.removeOnPreDrawListener(listener)
         }
         view.invalidate()
     }

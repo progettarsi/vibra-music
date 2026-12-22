@@ -282,7 +282,7 @@ fun VibraHistoryScreen(
     // Prefetch remote history silently once screen opens while logged in.
     LaunchedEffect("prefetch", isLoggedIn) {
         if (!isLoggedIn) return@LaunchedEffect
-        if (remoteHistoryState is RemoteHistoryUiState.Success) return@LaunchedEffect
+        if (viewModel.remoteHistoryState.value is RemoteHistoryUiState.Success) return@LaunchedEffect
         delay(1_000)
         viewModel.fetchRemoteHistorySilent()
     }
@@ -294,7 +294,7 @@ fun VibraHistoryScreen(
             repeat(3) { attempt ->
                 delay(3_000L * (attempt + 1))
                 viewModel.fetchRemoteHistorySilent()
-                if (remoteHistoryState is RemoteHistoryUiState.Success) return@collect
+                if (viewModel.remoteHistoryState.value is RemoteHistoryUiState.Success) return@collect
             }
         }
     }
@@ -332,6 +332,10 @@ fun VibraHistoryScreen(
             morphDistance = HistoryHeroMorphDistance,
             enabled = isNormalMode,
         )
+    val scrollProgress =
+        remember(headerState, isNormalMode) {
+            { if (isNormalMode) headerState.progress.coerceIn(0f, 1f) else 1f }
+        }
 
     val dockBottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val onPlayAll: () -> Unit = {
@@ -441,7 +445,7 @@ fun VibraHistoryScreen(
             ) {
                 HistoryTopAmbientGlow(
                     statusTop = statusTop,
-                    scrollProgress = { if (isNormalMode) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -619,7 +623,7 @@ fun VibraHistoryScreen(
                             )
                         }
                     },
-                    scrollProgress = { if (isNormalMode) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     onBack = { navController.navigateUp() },
                     onBackLongClick = { navController.backToMain() },
                     onOpenSearch = { isSearching = true },
@@ -1332,7 +1336,7 @@ private fun HistoryTopBarOverlay(
                 val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
                 val rightBoundX = viewportWidthPx - gutterPx - compactBtnPx - minSlotGapPx
                 val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
-                val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
+                val topBarInteractive by remember(scrollProgress) { derivedStateOf { scrollProgress() > 0.5f } }
 
                 Box(
                     modifier =

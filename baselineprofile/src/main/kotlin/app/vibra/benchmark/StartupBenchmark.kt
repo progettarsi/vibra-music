@@ -14,9 +14,11 @@ import androidx.benchmark.macro.StartupTimingMetric
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
 import org.junit.Assume.assumeFalse
@@ -33,6 +35,18 @@ private val SearchPattern = Pattern.compile("Search|Cerca")
 private val OpenPlayerPattern = Pattern.compile("Open player|Apri il player")
 private val NextTrackPattern = Pattern.compile("Next track|Brano successivo")
 private val BackPattern = Pattern.compile("Back|Indietro|Close search|Chiudi ricerca")
+
+/** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
+private fun bootstrapBenchmarkState(device: UiDevice) {
+    device.executeShellCommand(
+        "am start -W -n $TargetPackage/app.vibra.startup.StartupBenchmarkSetupActivity " +
+            "--es experiment combined --ez bootstrap true",
+    )
+    device.wait(Until.gone(By.text("Preparing benchmark")), 5_000L)
+    device.waitForIdle()
+    device.executeShellCommand("am force-stop $TargetPackage")
+    device.pressHome()
+}
 
 /** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
 private fun MacrobenchmarkScope.bootstrapBenchmarkState() {
@@ -140,8 +154,8 @@ class BaselineProfileGenerator {
     @Test
     fun startupHome() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
+        bootstrapBenchmarkState(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
         rule.collect(packageName = TargetPackage, includeInStartupProfile = true, maxIterations = 5) {
-            bootstrapBenchmarkState()
             pressHome()
             startActivityAndWait()
             waitForHomeReady()
@@ -151,6 +165,7 @@ class BaselineProfileGenerator {
     @Test
     fun startupHomePlayerSearch() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
+        bootstrapBenchmarkState(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
         rule.collect(packageName = TargetPackage, includeInStartupProfile = false, maxIterations = 5) {
             vibraCriticalUserJourney()
         }

@@ -220,7 +220,7 @@ fun VibraOnlineSearchResultScreen(
             source.take(4).mapNotNull { it.thumbnail }
         }
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, searchFilter, itemsPage?.continuation, itemsPage?.items?.size) {
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
         }.collect { shouldLoadMore ->

@@ -157,6 +157,7 @@ fun VibraBrowseListScaffold(
             morphDistance = morphDistance,
             enabled = true,
         )
+    val scrollProgress = remember(headerState) { { headerState.progress.coerceIn(0f, 1f) } }
 
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("BrowseListBackdrop")
@@ -198,7 +199,7 @@ fun VibraBrowseListScaffold(
                         artworkUrls = cleanUrls,
                         tintedBackColor = tintedBackColor,
                         fallbackHeight = heroHeight + topPadding + 280.dp,
-                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        scrollProgress = scrollProgress,
                     )
                 }
 
@@ -206,7 +207,7 @@ fun VibraBrowseListScaffold(
                     BrowseHeroSubtitle(
                         topPadding = topPadding,
                         subtitle = subtitle,
-                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        scrollProgress = scrollProgress,
                         modifier = Modifier.align(Alignment.TopCenter).zIndex(0f),
                     )
                 }
@@ -259,7 +260,7 @@ fun VibraBrowseListScaffold(
                     topPadding = topPadding,
                     tintedBackColor = tintedBackColor,
                     title = title,
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    scrollProgress = scrollProgress,
                     isLoading = isLoading,
                     onBack = onBack,
                     onBackLongClick = onBackLongClick,
@@ -320,6 +321,7 @@ fun VibraBrowseGridScaffold(
             morphDistance = morphDistance,
             enabled = true,
         )
+    val scrollProgress = remember(headerState) { { headerState.progress.coerceIn(0f, 1f) } }
 
     val scrollFeedHaze = rememberScreenHazeSource()
     val backdropBlur = rememberVibraSharedBlurLayer("BrowseGridBackdrop")
@@ -362,7 +364,7 @@ fun VibraBrowseGridScaffold(
                         artworkUrls = cleanUrls,
                         tintedBackColor = tintedBackColor,
                         fallbackHeight = heroHeight + topPadding + 280.dp,
-                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        scrollProgress = scrollProgress,
                     )
                 }
 
@@ -370,7 +372,7 @@ fun VibraBrowseGridScaffold(
                     BrowseHeroSubtitle(
                         topPadding = topPadding,
                         subtitle = subtitle,
-                        scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                        scrollProgress = scrollProgress,
                         modifier = Modifier.align(Alignment.TopCenter).zIndex(0f),
                     )
                 }
@@ -429,7 +431,7 @@ fun VibraBrowseGridScaffold(
                     topPadding = topPadding,
                     tintedBackColor = tintedBackColor,
                     title = title,
-                    scrollProgress = { headerState.progress.coerceIn(0f, 1f) },
+                    scrollProgress = scrollProgress,
                     isLoading = isLoading,
                     onBack = onBack,
                     onBackLongClick = onBackLongClick,
@@ -572,7 +574,7 @@ private fun MorphingBrowseHeader(
     val titleEndX = ((viewportWidthPx - scaledTitleW) * 0.5f).coerceIn(leftBoundX, maxTitleX)
     val titleEndY = railCenterY - titleHeightPx * 0.5f
 
-    val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
+    val topBarInteractive by remember(scrollProgress) { derivedStateOf { scrollProgress() > 0.5f } }
     val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
 
     Box(modifier = modifier.fillMaxWidth()) {

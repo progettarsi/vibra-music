@@ -8,9 +8,13 @@
 package app.vibra.ui.recognition
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -55,9 +59,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,9 +83,13 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.graphics.shapes.Morph
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import app.vibra.ui.components.VibraFloatingTopBar
@@ -117,15 +130,39 @@ fun VibraMusicRecognitionScreen(
     viewModel: MusicRecognitionViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = rememberVibraHaptics()
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
+    val latestScreenState by rememberUpdatedState(screenState)
     val historySheetState by viewModel.historySheetState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val historyModalSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val settingsModalSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    var hasRequestedMicPermission by rememberSaveable { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, context, viewModel) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val granted =
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        hasRequestedMicPermission = false
+                        val currentError = (latestScreenState as? MusicRecognitionScreenState.Error)?.error
+                        if (currentError == MusicRecognitionErrorUi.PermissionRequired) {
+                            viewModel.onMicrophonePermissionResult(true)
+                        }
+                    }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            hasRequestedMicPermission = !granted
             viewModel.onMicrophonePermissionResult(granted)
         }
 
@@ -137,9 +174,22 @@ fun VibraMusicRecognitionScreen(
                         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED
                     if (granted) {
+                        hasRequestedMicPermission = false
                         viewModel.onMicrophonePermissionResult(true)
                     } else {
-                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        val activity = context.findActivity()
+                        val permanentlyDenied =
+                            hasRequestedMicPermission &&
+                                activity != null &&
+                                !ActivityCompat.shouldShowRequestPermissionRationale(
+                                    activity,
+                                    Manifest.permission.RECORD_AUDIO,
+                                )
+                        if (permanentlyDenied) {
+                            openAppSettings(context)
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     }
                 }
 
@@ -453,7 +503,7 @@ private fun RecognitionCenterHero(
                             when {
                                 p <= 0.001f -> startShape
                                 p >= 0.999f -> endShape
-                                else -> LiquidMorphShape(morph, p)
+                                else -> loaderShape
                             }
                         clip = true
                     }.background(if (isLoading) colors.accent else colors.badgeFill)
@@ -612,6 +662,24 @@ private fun RecognitionErrorCard(
             onClick = if (isPermissionError) onAllowPermission else onListen,
             height = 50.dp,
         )
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+private fun openAppSettings(context: Context) {
+    runCatching {
+        val intent =
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 }
 

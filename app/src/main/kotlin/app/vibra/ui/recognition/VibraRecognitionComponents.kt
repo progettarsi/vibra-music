@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +65,7 @@ import app.vibra.ui.settings.VibraSettingsCard
 import app.vibra.ui.settings.VibraSettingsSwitchRow
 import app.vibra.ui.settings.VibraSettingsTokens
 import app.vibra.ui.theme.LocalVibraContentSurfaceTint
+import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -170,6 +172,8 @@ private fun RecognitionIdentityBlock(
     modifier: Modifier = Modifier,
 ) {
     val colors = VibraTheme.colors
+    val albumCoverRadius = LocalVibraRadii.current.albumCover
+    val coverShape = remember(albumCoverRadius) { RoundedCornerShape(albumCoverRadius) }
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -177,7 +181,7 @@ private fun RecognitionIdentityBlock(
     ) {
         VibraArtwork(
             url = track.artworkUrl,
-            shape = VibraShapes.AlbumCover,
+            shape = coverShape,
             sizePx = 512,
             fallbackIcon = VibraIcons.MusicNote,
             participateInExpansionFlight = false,

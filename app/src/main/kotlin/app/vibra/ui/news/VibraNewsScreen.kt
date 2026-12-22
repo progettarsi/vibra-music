@@ -198,6 +198,10 @@ fun VibraNewsScreen(
             morphDistance = NewsHeroMorphDistance,
             enabled = !showSearchBar,
         )
+    val scrollProgress =
+        remember(headerState, showSearchBar) {
+            { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f }
+        }
 
     CompositionLocalProvider(LocalVibraHazeState provides hazeState) {
         BoxWithConstraints(
@@ -220,7 +224,7 @@ fun VibraNewsScreen(
             ) {
                 NewsTopAmbientGlow(
                     statusTop = statusTop,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -357,7 +361,7 @@ fun VibraNewsScreen(
                         focusManager.clearFocus()
                     },
                     focusRequester = focusRequester,
-                    scrollProgress = { if (!showSearchBar) headerState.progress.coerceIn(0f, 1f) else 1f },
+                    scrollProgress = scrollProgress,
                     onBack = { navController.navigateUp() },
                     onBackLongClick = { navController.backToMain() },
                     onExpandToHero = { headerState.expandToHero() },
@@ -409,7 +413,7 @@ private fun NewsHeroControls(
                 role = VibraGlassRole.Content,
             )
             VibraGlassPillButton(
-                text = stringResource(R.string.news_retry),
+                text = stringResource(R.string.refresh),
                 icon = VibraIcons.Refresh,
                 onClick = onRefresh,
                 height = 44.dp,
@@ -948,7 +952,7 @@ private fun NewsTopBarOverlay(
             val leftBoundX = gutterPx + compactBtnPx + minSlotGapPx
             val rightBoundX = viewportWidthPx - gutterPx
             val availableCenterW = (rightBoundX - leftBoundX).coerceAtLeast(64f)
-            val topBarInteractive by remember { derivedStateOf { scrollProgress() > 0.5f } }
+            val topBarInteractive by remember(scrollProgress) { derivedStateOf { scrollProgress() > 0.5f } }
 
             Box(
                 modifier =
