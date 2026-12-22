@@ -319,21 +319,28 @@ class DualDeckPlayer(
         rebuildCanonicalTimeline()
 
         // Emit ONE atomic transition to CastPlayer -> ProgressivePlayer -> MediaSession -> MusicService.
-        val oldInfo = positionInfo(oldIndex, oldItem, oldPosMs)
-        val newInfo = positionInfo(targetIndex, newItem, newPosMs)
-        notifyListeners { listener ->
-            listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_AUTO_TRANSITION)
-            listener.onMediaItemTransition(newItem, transitionReason)
-            listener.onEvents(
-                this,
-                Player.Events(
-                    FlagSet.Builder()
-                        .add(EVENT_POSITION_DISCONTINUITY)
-                        .add(EVENT_MEDIA_ITEM_TRANSITION)
-                        .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
-                        .build(),
-                ),
-            )
+        if (listeners.isNotEmpty()) {
+            val tl = cachedTimeline
+            val effectiveCommands = availableCommands
+            val oldInfo = positionInfo(oldIndex, oldItem, oldPosMs)
+            val newInfo = positionInfo(targetIndex, newItem, newPosMs)
+            notifyListeners { listener ->
+                listener.onTimelineChanged(tl, TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+                listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_AUTO_TRANSITION)
+                listener.onMediaItemTransition(newItem, transitionReason)
+                listener.onAvailableCommandsChanged(effectiveCommands)
+                listener.onEvents(
+                    this,
+                    Player.Events(
+                        FlagSet.Builder()
+                            .add(EVENT_TIMELINE_CHANGED)
+                            .add(EVENT_POSITION_DISCONTINUITY)
+                            .add(EVENT_MEDIA_ITEM_TRANSITION)
+                            .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
+                            .build(),
+                    ),
+                )
+            }
         }
         onActiveDeckChangedCallback?.invoke(newActiveIdx, newActive)
         return true
@@ -493,6 +500,12 @@ class DualDeckPlayer(
                     decks[activeIdx].replaceMediaItem(0, canonicalItems[canonicalIndex])
                 }
                 syncActiveDeckNextItemLocked(activeIdx)
+                if (cachedActiveDurationUs == C.TIME_UNSET) {
+                    val d = decks[activeIdx].duration
+                    if (d != C.TIME_UNSET && d > 0L) {
+                        cachedActiveDurationUs = d * 1_000L
+                    }
+                }
             } else {
                 val physicalItems = buildPhysicalItemsFor(canonicalIndex)
                 val pos = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs.coerceAtLeast(0L)
@@ -646,11 +659,7 @@ class DualDeckPlayer(
         applyPhysicalPlaybackParameters(newActiveIdx)
         applyPhysicalVolumes()
         resetDeckToIdleStandby(oldActiveIdx)
-        val dur = newActive.duration
-        if (dur != C.TIME_UNSET && dur > 0L && dur * 1_000L != cachedActiveDurationUs) {
-            cachedActiveDurationUs = dur * 1_000L
-            rebuildCanonicalTimeline()
-        }
+        syncActiveDurationAndNotifyIfChanged(newActive)
         onActiveDeckChangedCallback?.invoke(newActiveIdx, newActive)
         return true
     }
@@ -775,27 +784,34 @@ class DualDeckPlayer(
         }
         rebuildCanonicalTimeline()
 
-        val oldInfo = positionInfo(oldIndex, oldItem, oldPosMs)
-        val newInfo = positionInfo(safeIndex, newItem, safePos)
-        val transitionReason =
-            if (isRepeatingCurrentItem) {
-                MEDIA_ITEM_TRANSITION_REASON_REPEAT
-            } else {
-                MEDIA_ITEM_TRANSITION_REASON_SEEK
+        if (listeners.isNotEmpty()) {
+            val tl = cachedTimeline
+            val effectiveCommands = availableCommands
+            val oldInfo = positionInfo(oldIndex, oldItem, oldPosMs)
+            val newInfo = positionInfo(safeIndex, newItem, safePos)
+            val transitionReason =
+                if (isRepeatingCurrentItem) {
+                    MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                } else {
+                    MEDIA_ITEM_TRANSITION_REASON_SEEK
+                }
+            notifyListeners { listener ->
+                listener.onTimelineChanged(tl, TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+                listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_SEEK)
+                listener.onMediaItemTransition(newItem, transitionReason)
+                listener.onAvailableCommandsChanged(effectiveCommands)
+                listener.onEvents(
+                    this,
+                    Player.Events(
+                        FlagSet.Builder()
+                            .add(EVENT_TIMELINE_CHANGED)
+                            .add(EVENT_POSITION_DISCONTINUITY)
+                            .add(EVENT_MEDIA_ITEM_TRANSITION)
+                            .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
+                            .build(),
+                    ),
+                )
             }
-        notifyListeners { listener ->
-            listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_SEEK)
-            listener.onMediaItemTransition(newItem, transitionReason)
-            listener.onEvents(
-                this,
-                Player.Events(
-                    FlagSet.Builder()
-                        .add(EVENT_POSITION_DISCONTINUITY)
-                        .add(EVENT_MEDIA_ITEM_TRANSITION)
-                        .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
-                        .build(),
-                ),
-            )
         }
     }
 
@@ -879,17 +895,21 @@ class DualDeckPlayer(
                 syncActiveDeckNextItemLocked(activeDeckIndex)
             }
         }
-        notifyListeners { listener ->
-            listener.onRepeatModeChanged(repeatMode)
-            listener.onEvents(
-                this,
-                Player.Events(
-                    FlagSet.Builder()
-                        .add(EVENT_REPEAT_MODE_CHANGED)
-                        .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
-                        .build(),
-                ),
-            )
+        if (listeners.isNotEmpty()) {
+            val effectiveCommands = availableCommands
+            notifyListeners { listener ->
+                listener.onRepeatModeChanged(repeatMode)
+                listener.onAvailableCommandsChanged(effectiveCommands)
+                listener.onEvents(
+                    this,
+                    Player.Events(
+                        FlagSet.Builder()
+                            .add(EVENT_REPEAT_MODE_CHANGED)
+                            .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
+                            .build(),
+                    ),
+                )
+            }
         }
     }
 
@@ -1113,16 +1133,24 @@ class DualDeckPlayer(
                 notifyListeners { it.onPlayerError(error) }
             }
 
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (released || deckIndex != activeDeckIndex || suppressingDeckEvents[deckIndex]) return
+                syncActiveDurationAndNotifyIfChanged(decks[deckIndex])
+            }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                if (released || deckIndex != activeDeckIndex || suppressingDeckEvents[deckIndex]) return
+                if (listeners.isEmpty()) return
+                val effectiveCommands = this@DualDeckPlayer.availableCommands
+                notifyListeners { it.onAvailableCommandsChanged(effectiveCommands) }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (released || deckIndex != activeDeckIndex || suppressingDeckEvents[deckIndex]) return
                 // Mask early stream EOF on outgoing deck while standby is already mixing in.
                 if (phase == DualDeckPhase.PRE_COMMIT_MIX && playbackState == STATE_ENDED) return
                 if (playbackState == STATE_READY) {
-                    val d = decks[deckIndex].duration
-                    if (d != C.TIME_UNSET && d > 0L && d * 1_000L != cachedActiveDurationUs) {
-                        cachedActiveDurationUs = d * 1_000L
-                        rebuildCanonicalTimeline()
-                    }
+                    syncActiveDurationAndNotifyIfChanged(decks[deckIndex])
                 }
                 notifyListeners { it.onPlaybackStateChanged(playbackState) }
             }
@@ -1227,21 +1255,28 @@ class DualDeckPlayer(
                     cachedActiveDurationUs =
                         decks[deckIndex].duration.takeIf { it != C.TIME_UNSET && it > 0L }?.times(1_000L) ?: C.TIME_UNSET
                     rebuildCanonicalTimeline()
-                    val oldInfo = positionInfo(oldIdx, oldItem, 0L)
-                    val newInfo = positionInfo(nextIdx, newItem, decks[deckIndex].currentPosition.coerceAtLeast(0L))
-                    notifyListeners { listener ->
-                        listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_AUTO_TRANSITION)
-                        listener.onMediaItemTransition(newItem, MEDIA_ITEM_TRANSITION_REASON_AUTO)
-                        listener.onEvents(
-                            this@DualDeckPlayer,
-                            Player.Events(
-                                FlagSet.Builder()
-                                    .add(EVENT_POSITION_DISCONTINUITY)
-                                    .add(EVENT_MEDIA_ITEM_TRANSITION)
-                                    .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
-                                    .build(),
-                            ),
-                        )
+                    if (listeners.isNotEmpty()) {
+                        val tl = cachedTimeline
+                        val effectiveCommands = availableCommands
+                        val oldInfo = positionInfo(oldIdx, oldItem, 0L)
+                        val newInfo = positionInfo(nextIdx, newItem, decks[deckIndex].currentPosition.coerceAtLeast(0L))
+                        notifyListeners { listener ->
+                            listener.onTimelineChanged(tl, TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+                            listener.onPositionDiscontinuity(oldInfo, newInfo, DISCONTINUITY_REASON_AUTO_TRANSITION)
+                            listener.onMediaItemTransition(newItem, MEDIA_ITEM_TRANSITION_REASON_AUTO)
+                            listener.onAvailableCommandsChanged(effectiveCommands)
+                            listener.onEvents(
+                                this@DualDeckPlayer,
+                                Player.Events(
+                                    FlagSet.Builder()
+                                        .add(EVENT_TIMELINE_CHANGED)
+                                        .add(EVENT_POSITION_DISCONTINUITY)
+                                        .add(EVENT_MEDIA_ITEM_TRANSITION)
+                                        .add(EVENT_AVAILABLE_COMMANDS_CHANGED)
+                                        .build(),
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1386,10 +1421,23 @@ class DualDeckPlayer(
             }
     }
 
+    private fun syncActiveDurationAndNotifyIfChanged(deck: Player): Boolean {
+        val d = deck.duration
+        val nextDurUs = if (d != C.TIME_UNSET && d > 0L) d * 1_000L else C.TIME_UNSET
+        if (nextDurUs == C.TIME_UNSET || nextDurUs == cachedActiveDurationUs) return false
+        cachedActiveDurationUs = nextDurUs
+        rebuildCanonicalTimeline()
+        notifyTimelineChanged(TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+        return true
+    }
+
     private fun notifyTimelineChanged(reason: Int) {
+        if (listeners.isEmpty()) return
         val tl = cachedTimeline
+        val effectiveCommands = availableCommands
         notifyListeners { listener ->
             listener.onTimelineChanged(tl, reason)
+            listener.onAvailableCommandsChanged(effectiveCommands)
             listener.onEvents(
                 this,
                 Player.Events(
