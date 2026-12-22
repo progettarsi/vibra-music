@@ -230,7 +230,13 @@ fun VibraAppShell(
     val library = currentLibraryFacade()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val isSettingsRoute = route == SettingsRoute || route?.startsWith("$SettingsRoute/") == true
-    val isCompactDockRoute = isSettingsRoute || isLibrarySubScreenRoute(route)
+    val playlistArg =
+        if (route?.startsWith("auto_playlist/") == true) {
+            navController.currentBackStackEntry?.arguments?.getString("playlist")
+        } else {
+            null
+        }
+    val isCompactDockRoute = isSettingsRoute || isLibrarySubScreenRoute(route, playlistArg)
     @Suppress("StateFlowValueCalledInComposition")
     val hasActiveMedia by
         remember(connection) {
@@ -952,18 +958,14 @@ private val LibrarySubScreenRoutes =
         VibraRoutes.Stats,
     )
 
-private val LibrarySubScreenPrefixes =
-    listOf(
-        "auto_playlist/",
-        "local_playlist/",
-        "cache_playlist/",
-        "top_playlist/",
-        "spotify_playlist/",
-    )
-
-private fun isLibrarySubScreenRoute(route: String?): Boolean =
-    route != null &&
-        (route in LibrarySubScreenRoutes || LibrarySubScreenPrefixes.any { route.startsWith(it) })
+internal fun isLibrarySubScreenRoute(
+    route: String?,
+    playlistArg: String? = null,
+): Boolean {
+    if (route == null) return false
+    if (route in LibrarySubScreenRoutes) return true
+    return route.startsWith("auto_playlist/") && playlistArg == "downloaded"
+}
 
 /** Routes where the dock would get in the way of a full-display experience. */
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
