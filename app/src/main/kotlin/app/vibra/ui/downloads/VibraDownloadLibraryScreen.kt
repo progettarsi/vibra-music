@@ -285,16 +285,17 @@ fun VibraDownloadLibraryScreen(
 
     // Floating Downloaded / In progress filter chips above the Dock.
     val bottomScrimOverlayHost = app.vibra.ui.shell.LocalBottomScrimOverlayHost.current
+    val pageFlight = app.vibra.ui.shell.LocalPageFlight.current
     val latestDockBottomPadding by rememberUpdatedState(dockBottomPadding)
     val latestSelectedTab by rememberUpdatedState(selectedTab)
     val latestOnSelectTab by rememberUpdatedState(viewModel::selectTab)
 
     if (bottomScrimOverlayHost != null) {
-        DisposableEffect(bottomScrimOverlayHost) {
-            bottomScrimOverlayHost.set("auto_playlist/{playlist}?tab={tab}") {
+        DisposableEffect(bottomScrimOverlayHost, pageFlight) {
+            bottomScrimOverlayHost.set("auto_playlist/{playlist}?tab={tab}", pageFlight) { interactive ->
                 DownloadsFloatingTabBar(
                     selectedTab = latestSelectedTab,
-                    onSelectTab = latestOnSelectTab,
+                    onSelectTab = { tab -> if (interactive) latestOnSelectTab(tab) },
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -302,7 +303,7 @@ fun VibraDownloadLibraryScreen(
                             .padding(bottom = (latestDockBottomPadding + 6.dp).coerceAtLeast(18.dp)),
                 )
             }
-            onDispose { bottomScrimOverlayHost.clear("auto_playlist/{playlist}?tab={tab}") }
+            onDispose { bottomScrimOverlayHost.clear("auto_playlist/{playlist}?tab={tab}", pageFlight) }
         }
     }
 

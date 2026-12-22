@@ -729,8 +729,8 @@ fun VibraProfileScreen(
             val latestStatsExitProgress by androidx.compose.runtime.rememberUpdatedState(statsExitProgress)
 
             if (bottomScrimOverlayHost != null) {
-                androidx.compose.runtime.DisposableEffect(bottomScrimOverlayHost, chipsTransition) {
-                    bottomScrimOverlayHost.set(VibraRoutes.Profile) {
+                androidx.compose.runtime.DisposableEffect(bottomScrimOverlayHost, pageFlight, chipsTransition) {
+                    bottomScrimOverlayHost.set(VibraRoutes.Profile, pageFlight) { interactive ->
                         AnimatedVisibility(
                             visibleState = chipsTransition,
                             enter =
@@ -759,11 +759,11 @@ fun VibraProfileScreen(
                             ProfileFloatingLibraryFilterBar(
                                 selectedFilter = latestSelectedFilter,
                                 onSelectFilter = latestOnSelectFilter,
-                                enabled = latestChipsEnabled,
+                                enabled = latestChipsEnabled && interactive,
                             )
                         }
                     }
-                    onDispose { bottomScrimOverlayHost.clear(VibraRoutes.Profile) }
+                    onDispose { bottomScrimOverlayHost.clear(VibraRoutes.Profile, pageFlight) }
                 }
             } else {
                 AnimatedVisibility(

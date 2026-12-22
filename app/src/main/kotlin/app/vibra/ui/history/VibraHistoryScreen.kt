@@ -395,6 +395,7 @@ fun VibraHistoryScreen(
 
     // Floating Local / Remote filter chips above the Dock (matches Profile/Library above-dock chips).
     val bottomScrimOverlayHost = app.vibra.ui.shell.LocalBottomScrimOverlayHost.current
+    val pageFlight = app.vibra.ui.shell.LocalPageFlight.current
     val latestDockBottomPadding by rememberUpdatedState(dockBottomPadding)
     val latestAvailableSources by rememberUpdatedState(availableSources)
     val latestHistorySource by rememberUpdatedState(historySource)
@@ -402,13 +403,13 @@ fun VibraHistoryScreen(
     val latestShowSourceChips by rememberUpdatedState(availableSources.size > 1 && selectionCount == 0)
 
     if (bottomScrimOverlayHost != null) {
-        DisposableEffect(bottomScrimOverlayHost) {
-            bottomScrimOverlayHost.set("history") {
+        DisposableEffect(bottomScrimOverlayHost, pageFlight) {
+            bottomScrimOverlayHost.set("history", pageFlight) { interactive ->
                 if (latestShowSourceChips) {
                     HistoryFloatingSourceBar(
                         availableSources = latestAvailableSources,
                         currentSource = latestHistorySource,
-                        onSourceChange = latestOnSourceChange,
+                        onSourceChange = { source -> if (interactive) latestOnSourceChange(source) },
                         modifier =
                             Modifier
                                 .align(Alignment.BottomCenter)
@@ -417,7 +418,7 @@ fun VibraHistoryScreen(
                     )
                 }
             }
-            onDispose { bottomScrimOverlayHost.clear("history") }
+            onDispose { bottomScrimOverlayHost.clear("history", pageFlight) }
         }
     }
 

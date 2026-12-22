@@ -320,13 +320,15 @@ fun VibraAppShell(
     val shellHaptics = app.vibra.ui.haptics.rememberVibraHaptics()
     val bottomScrimOverlayHost = remember { BottomScrimOverlayHost() }
 
-    val activeBottomOverlay =
-        if (!isFullScreenRoute && dock.mode != DockMode.Search && bottomScrimOverlayHost.ownerRoute == route) {
-            bottomScrimOverlayHost.content
+    val activeBottomOverlays =
+        if (!isFullScreenRoute && dock.mode != DockMode.Search) {
+            bottomScrimOverlayHost.entries.filter { entry ->
+                entry.pageFlight != null || entry.route == route
+            }
         } else {
-            null
+            emptyList()
         }
-    val hasBottomOverlay = activeBottomOverlay != null
+    val hasBottomOverlay = activeBottomOverlays.isNotEmpty()
 
     ProvideReactiveShellLocals(
         homeViewModel = homeViewModel,
@@ -493,9 +495,10 @@ fun VibraAppShell(
         }
 
         // ── Floating screen overlay rendered ABOVE the bottom scrim and BELOW the Dock ──
-        // Used by Profile/Library category filter chips so they stay bright in front of the
-        // bottom scrim while sharing the shell's single-pass BottomStrip blur.
-        if (activeBottomOverlay != null) {
+        // Used by Profile/Library, Downloads, and History filter chips so they stay bright
+        // in front of the bottom scrim while sharing the shell's single-pass BottomStrip blur
+        // and mirroring their owning PageFrame's clip/scale/alpha poses pixel-for-pixel.
+        if (hasBottomOverlay) {
             val overlayBackColor = VibraTheme.colors.back
             val overlayBlurStack =
                 remember(overlayBackColor) {
@@ -515,11 +518,64 @@ fun VibraAppShell(
                     modifier =
                         Modifier
                             .fillMaxSize()
+                            .then(if (!chromeBlurEnabled) Modifier.clearAndSetSemantics {} else Modifier)
                             .graphicsLayer {
-                                alpha = (1f - playerSheet.progress * 2f).coerceIn(0f, 1f)
+                                val p = playerSheet.progress
+                                if (p >= 0.999f) {
+                                    alpha = 0f
+                                    return@graphicsLayer
+                                }
+                                alpha = (1f - p * 2f).coerceIn(0f, 1f)
+                                val scale = VibraNavTransitions.overlayUnderScale(p, reducedMotion)
+                                if (scale < 0.9999f) {
+                                    transformOrigin = TransformOrigin.Center
+                                    scaleX = scale
+                                    scaleY = scale
+                                    shape = RoundedRectClip(Rect(Offset.Zero, size), screenCorners)
+                                    clip = true
+                                }
                             },
-                    content = activeBottomOverlay,
-                )
+                ) {
+                    activeBottomOverlays.forEach { entry ->
+                        androidx.compose.runtime.key(entry.key) {
+                            val flight = entry.pageFlight
+                            val interactive = entry.route == route && !playerSheet.isOpenOrOpening
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (flight?.isTopOverlay() != false) 1f else 0f)
+                                        .then(if (!interactive) Modifier.clearAndSetSemantics {} else Modifier)
+                                        .graphicsLayer {
+                                            if (flight != null && !disableAnimations) {
+                                                with(flight) {
+                                                    applyContainerPose(
+                                                        screenCorners = screenCorners,
+                                                        reducedMotion = reducedMotion,
+                                                        fadeUnderneath = true,
+                                                    )
+                                                }
+                                            }
+                                        },
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                if (flight != null && !disableAnimations) {
+                                                    with(flight) {
+                                                        applyOriginContentPose(reducedMotion = reducedMotion)
+                                                    }
+                                                }
+                                            },
+                                ) {
+                                    entry.content(this, interactive)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -971,31 +1027,45 @@ internal fun isLibrarySubScreenRoute(
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
 private const val LoginRoutePrefix = LOGIN_ROUTE
 
+@androidx.compose.runtime.Stable
+internal class BottomScrimOverlayEntry(
+    val key: String,
+    val route: String,
+    val pageFlight: PageFlight?,
+    val content: @Composable androidx.compose.foundation.layout.BoxScope.(interactive: Boolean) -> Unit,
+)
+
 /**
  * Shell-level overlay host rendered above the bottom scrim (`VibraEdgeFade(EdgePosition.Bottom)`)
  * and below the floating Dock, so screen-owned floating controls (like Library category filter
- * chips) sit cleanly in front of the scrim while sharing the shell's single-pass blur.
+ * chips) sit cleanly in front of the scrim while sharing the shell's single-pass blur and
+ * following their owning [PageFrame]'s clip/scale transition poses.
  */
 @androidx.compose.runtime.Stable
 class BottomScrimOverlayHost {
-    var ownerRoute by mutableStateOf<String?>(null)
-        private set
-    var content by mutableStateOf<(@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)?>(null)
-        private set
+    internal val entries = androidx.compose.runtime.mutableStateListOf<BottomScrimOverlayEntry>()
 
     fun set(
         route: String,
-        overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+        pageFlight: PageFlight? = null,
+        overlay: @Composable androidx.compose.foundation.layout.BoxScope.(interactive: Boolean) -> Unit,
     ) {
-        ownerRoute = route
-        content = overlay
+        val key = pageFlight?.entryId ?: route
+        val entry = BottomScrimOverlayEntry(key = key, route = route, pageFlight = pageFlight, content = overlay)
+        val existingIndex = entries.indexOfFirst { it.key == key }
+        if (existingIndex >= 0) {
+            entries[existingIndex] = entry
+        } else {
+            entries.add(entry)
+        }
     }
 
-    fun clear(route: String) {
-        if (ownerRoute == route) {
-            ownerRoute = null
-            content = null
-        }
+    fun clear(
+        route: String,
+        pageFlight: PageFlight? = null,
+    ) {
+        val key = pageFlight?.entryId ?: route
+        entries.removeAll { it.key == key }
     }
 }
 
