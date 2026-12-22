@@ -937,11 +937,13 @@ object YouTube {
 
     suspend fun playlist(playlistId: String): Result<PlaylistPage> =
         runCatchingCancellable {
+            // Vibra: strip optional VL prefix so browseId never becomes "VLVL..." and PlaylistItem.id stays canonical.
+            val normalizedPlaylistId = playlistId.trim().removePrefix("VL").ifBlank { playlistId.trim() }
             val response =
                 innerTube
                     .browse(
                         client = WEB_REMIX,
-                        browseId = "VL$playlistId",
+                        browseId = "VL$normalizedPlaylistId",
                         setLogin = true,
                     ).body<BrowseResponse>()
             val primarySection =
@@ -1018,7 +1020,7 @@ object YouTube {
             PlaylistPage(
                 playlist =
                     PlaylistItem(
-                        id = playlistId,
+                        id = normalizedPlaylistId,
                         title = title,
                         author =
                             header.straplineTextOne?.runs?.firstOrNull()?.let {
@@ -1059,7 +1061,7 @@ object YouTube {
                     ),
                 songs =
                     songContents
-                        .mapNotNull { content -> content.toPlaylistSongItem(playlistId) }
+                        .mapNotNull { content -> content.toPlaylistSongItem(normalizedPlaylistId) }
                         .distinctByPlaylistEntry(),
                 songsContinuation = songsContinuation,
                 continuation =

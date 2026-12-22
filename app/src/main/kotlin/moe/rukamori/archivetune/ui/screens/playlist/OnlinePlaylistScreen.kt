@@ -253,7 +253,16 @@ fun OnlinePlaylistScreen(
                 MediaDetailHeroAction(
                     label = saveLabel,
                     icon = VibraIcons.Heart,
-                    onClick = { libraryActions.togglePlaylist(loaded, songs) },
+                    // Vibra: use atomic unfiltered snapshot so multi-page saves never drop filtered page-1 tracks or race continuation.
+                    onClick = {
+                        val snapshot = viewModel.saveSnapshot()
+                        libraryActions.togglePlaylist(
+                            playlist = loaded,
+                            songs = snapshot.songs,
+                            hasMoreSongs = snapshot.continuation != null,
+                            initialContinuation = snapshot.continuation,
+                        )
+                    },
                 )
             } else if (songs.isNotEmpty()) {
                 mediaDetailDownloadHeroAction(
@@ -407,10 +416,12 @@ fun OnlinePlaylistScreen(
             headerPlaylist?.let { loaded ->
                 {
                     menuState.show {
+                        // Vibra: pass atomic unfiltered snapshot to menu so saving via menu preserves all tracks + continuation.
+                        val snapshot = viewModel.saveSnapshot()
                         YouTubePlaylistMenu(
                             playlist = loaded,
-                            songs = songs,
-                            continuation = viewModel.continuation,
+                            songs = snapshot.songs,
+                            continuation = snapshot.continuation,
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss,
                             selectAction = { selection = true },

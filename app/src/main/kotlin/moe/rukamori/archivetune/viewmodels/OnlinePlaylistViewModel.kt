@@ -49,7 +49,11 @@ class OnlinePlaylistViewModel
         private val database: MusicDatabase,
         private val detailPageCache: app.vibra.cache.DetailPageCache,
     ) : ViewModel() {
-        private val playlistId = savedStateHandle.get<String>("playlistId")!!
+        // Vibra: normalize optional VL prefix so DB browseId lookups and InnerTube requests stay aligned.
+        private val playlistId =
+            savedStateHandle.get<String>("playlistId")!!.let { raw ->
+                app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+            }
 
         // Synchronous frame-0 cache peek (0ms reopen, zero skeleton flash)
         private val initialCacheLookup = detailPageCache.peekOnlinePlaylist(playlistId)
@@ -85,8 +89,25 @@ class OnlinePlaylistViewModel
         private val viewCountsInFlight = mutableSetOf<String>()
         private val viewCountsSemaphore = Semaphore(permits = 4)
 
-        var continuation: String? = initialCached?.continuation
-            private set
+        // Vibra: atomic snapshot of unfiltered tracks + continuation so saving a playlist never pairs
+        // mismatched pages or drops HideVideoKey-filtered tracks from page 1.
+        data class SaveSnapshot(
+            val songs: List<SongItem>,
+            val continuation: String?,
+        )
+
+        private val _rawSnapshot =
+            MutableStateFlow(
+                SaveSnapshot(
+                    songs = initialCached?.rawSongs.orEmpty(),
+                    continuation = initialCached?.continuation,
+                ),
+            )
+
+        val continuation: String?
+            get() = _rawSnapshot.value.continuation
+
+        fun saveSnapshot(): SaveSnapshot = _rawSnapshot.value
 
         init {
             when (initialCacheLookup) {
@@ -121,14 +142,21 @@ class OnlinePlaylistViewModel
                                 playlistContinuationPage.songs
                                     .filterVideo(context.dataStore.get(HideVideoKey, false))
                                     .filterBlockedArtists(database.getBlockedArtistIds().toSet())
+                            val rawNext =
+                                (_rawSnapshot.value.songs + playlistContinuationPage.songs).distinctByPlaylistEntry()
+                            _rawSnapshot.value =
+                                SaveSnapshot(
+                                    songs = rawNext,
+                                    continuation = playlistContinuationPage.continuation,
+                                )
                             _playlistSongs.update { currentSongs ->
                                 (currentSongs + visibleSongs).distinctByPlaylistEntry()
                             }
-                            continuation = playlistContinuationPage.continuation
                             detailPageCache.updateOnlinePlaylistIfPresent(playlistId) { cached ->
                                 cached.copy(
                                     songs = _playlistSongs.value,
-                                    continuation = continuation,
+                                    rawSongs = rawNext,
+                                    continuation = playlistContinuationPage.continuation,
                                 )
                             }
                             prefetchViewCounts(visibleSongs.map { song -> song.id })
@@ -165,20 +193,21 @@ class OnlinePlaylistViewModel
                     .playlist(playlistId)
                     .onSuccess { playlistPage ->
                         val hideVideo = context.dataStore.get(HideVideoKey, false)
+                        val rawSongs = playlistPage.songs.distinctByPlaylistEntry()
                         val visibleSongs =
-                            playlistPage.songs
+                            rawSongs
                                 .filterVideo(hideVideo)
                                 .filterBlockedArtists(database.getBlockedArtistIds().toSet())
-                                .distinctByPlaylistEntry()
                         val nextCont = playlistPage.songsContinuation ?: playlistPage.continuation
                         _playlist.value = playlistPage.playlist
+                        _rawSnapshot.value = SaveSnapshot(songs = rawSongs, continuation = nextCont)
                         _playlistSongs.value = visibleSongs
-                        continuation = nextCont
                         detailPageCache.putOnlinePlaylist(
                             app.vibra.cache.CachedOnlinePlaylistDetail(
                                 playlistId = playlistId,
                                 playlist = playlistPage.playlist,
                                 songs = visibleSongs,
+                                rawSongs = rawSongs,
                                 continuation = nextCont,
                                 viewCounts = _viewCounts.value,
                                 hideVideoSnapshot = hideVideo,

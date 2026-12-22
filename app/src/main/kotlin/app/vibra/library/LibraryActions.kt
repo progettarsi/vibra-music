@@ -5,6 +5,8 @@
 package app.vibra.library
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.datastore.preferences.core.Preferences
 import androidx.room.Entity
@@ -57,7 +59,6 @@ import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
-import moe.rukamori.archivetune.innertube.utils.completed
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.utils.dataStore
@@ -65,6 +66,7 @@ import moe.rukamori.archivetune.utils.toPlaybackAuthState
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import java.time.LocalDateTime
@@ -104,6 +106,7 @@ class LibraryActions internal constructor(
     private val now: () -> Long = System::currentTimeMillis,
     private val coverDirectory: File? = null,
     private val scheduleRetry: (Long) -> Unit = {},
+    private val isNetworkAvailable: () -> Boolean = { false },
     private val enqueueWork: () -> Unit,
 ) {
     @Inject
@@ -112,6 +115,7 @@ class LibraryActions internal constructor(
         context.dataStore.data,
         coverDirectory = File(context.filesDir, "playlist-sync-covers"),
         scheduleRetry = { scheduleLibraryWakeup(context, it) },
+        isNetworkAvailable = { hasActiveInternet(context) },
         enqueueWork = { scheduleLibraryWork(context) },
     )
 
@@ -128,6 +132,7 @@ class LibraryActions internal constructor(
             SupervisorJob() + Dispatchers.IO + app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("LibraryActions"),
         )
     private val drainMutex = Mutex()
+    private val pendingContinuations = ConcurrentHashMap<String, String>()
     private val playlistOutbox = PlaylistOutbox(
         database, now, { coverFile(it).takeIf(File::isFile)?.readBytes() ?: throw PlaylistEditConflict() }, { coverFile(it).delete() },
     )
@@ -515,6 +520,25 @@ class LibraryActions internal constructor(
         return File(checkNotNull(coverDirectory), name)
     }
 
+    fun observePlaylistContentsPending(playlistId: String): Flow<Boolean> =
+        database.observePlaylistContentsPending(playlistId).distinctUntilChanged()
+
+    internal suspend fun markPlaylistContentsCompleted(
+        playlistId: String,
+        browseId: String,
+    ) {
+        val normalizedId = normalizeRemotePlaylistBrowseId(browseId).ifBlank { browseId }
+        database.withTransaction {
+            listOf(normalizedId, browseId, "VL$normalizedId").distinct().forEach { targetId ->
+                val pending = libraryMutation(LOCAL_CONTENTS, CONTENTS, targetId)
+                if (pending != null && pending.localId == playlistId && pending.completedAt == null) {
+                    pendingContinuations.remove(pending.revision)
+                    saveLibraryMutation(pending.copy(completedAt = now(), nextAttemptAt = null))
+                }
+            }
+        }
+    }
+
     fun togglePlaylist(playlist: PlaylistEntity): Job = submit {
         mutate {
             val current = getPlaylistById(playlist.id)?.playlist ?: return@mutate
@@ -522,54 +546,74 @@ class LibraryActions internal constructor(
         }
     }
 
-    fun togglePlaylist(playlist: PlaylistItem, songs: List<SongItem>): Job = submit {
-        val created = mutate {
-            val stored = playlistEntityByBrowseId(playlist.id)
-            if (stored != null) {
-                if (!protectsPlaylistEdit(stored.id, playlist.id.removePrefix("VL"), now() - PROPAGATION_MILLIS)) {
-                    update(stored, playlist)
-                }
-                val current = playlistEntityByBrowseId(playlist.id) ?: stored
-                savePlaylistToggle(current)
-                null
-            } else {
-                val created = PlaylistEntity(
-                    name = playlist.title,
-                    browseId = playlist.id,
-                    thumbnailUrl = playlist.thumbnail,
-                    isEditable = playlist.isEditable,
-                    remoteSongCount = playlist.songCountText?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() },
-                    playEndpointParams = playlist.playEndpoint?.params,
-                    shuffleEndpointParams = playlist.shuffleEndpoint?.params,
-                    radioEndpointParams = playlist.radioEndpoint?.params,
-                ).localToggleLike()
-                insert(created)
-                enqueue(PLAYLIST, playlist.id, created.id, true)
-                if (songs.isEmpty()) enqueue(CONTENTS, playlist.id, created.id, true, account = LOCAL_CONTENTS)
-                created
-            }
-        }
-        if (created != null && songs.isNotEmpty()) {
-            database.withTransaction {
-                val current = playlistEntityByBrowseId(playlist.id)
-                if (current?.id == created.id && current.bookmarkedAt == created.bookmarkedAt) {
-                    Mutation(null).seedPlaylist(created.id, songs)
-                }
-            }
+    fun togglePlaylist(
+        playlist: PlaylistItem,
+        songs: List<SongItem>,
+        hasMoreSongs: Boolean = false,
+        initialContinuation: String? = null,
+    ): Job = submit {
+        val trimmedContinuation = initialContinuation?.takeIf { it.isNotBlank() }
+        mutate {
+            toggleRemotePlaylistInTx(
+                dao = this,
+                playlist = playlist,
+                songs = songs,
+                hasMoreSongs = hasMoreSongs,
+                protectsEdit = { localId, remoteId ->
+                    protectsPlaylistEdit(localId, remoteId, now() - PROPAGATION_MILLIS)
+                },
+                enqueuePlaylistLike = { remoteId, localId, desired ->
+                    enqueue(PLAYLIST, remoteId, localId, desired)
+                },
+                enqueueContents = { remoteId, localId, desired ->
+                    val previous =
+                        libraryMutation(LOCAL_CONTENTS, CONTENTS, remoteId)
+                            ?: libraryMutation(LOCAL_CONTENTS, CONTENTS, "VL$remoteId")
+                    previous?.revision?.let(pendingContinuations::remove)
+                    val revision = enqueue(CONTENTS, remoteId, localId, desired, account = LOCAL_CONTENTS)
+                    if (desired && hasMoreSongs && trimmedContinuation != null && songs.isNotEmpty() && revision != null) {
+                        pendingContinuations[revision] = trimmedContinuation
+                    }
+                },
+                onSpotifyBookmarkToggled = { localId, bookmarked ->
+                    spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistBookmarkToggledInTx(database, localId, bookmarked) == true)
+                },
+            )
         }
     }
 
-    private suspend fun Mutation.savePlaylistToggle(current: PlaylistEntity) {
-        val next = current.localToggleLike()
+    private suspend fun Mutation.savePlaylistToggle(current: PlaylistEntity): PlaylistEntity {
+        val remoteId = current.browseId?.let(::normalizeRemotePlaylistBrowseId)?.takeIf { it.isNotBlank() }
+        val toggled = current.localToggleLike()
+        val next =
+            if (!current.isLocal && remoteId != null && current.browseId != remoteId) {
+                toggled.copy(browseId = remoteId)
+            } else {
+                toggled
+            }
         database.update(next)
         if (!current.isLocal) {
-            enqueue(PLAYLIST, current.browseId, current.id, next.bookmarkedAt != null)
-            val pending = current.browseId?.let { database.libraryMutation(LOCAL_CONTENTS, CONTENTS, it) }
-            if (pending != null && pending.completedAt == null) {
-                enqueue(CONTENTS, current.browseId, current.id, next.bookmarkedAt != null, account = LOCAL_CONTENTS)
+            enqueue(PLAYLIST, remoteId, current.id, next.bookmarkedAt != null)
+            val pending =
+                remoteId?.let {
+                    database.libraryMutation(LOCAL_CONTENTS, CONTENTS, it)
+                        ?: database.libraryMutation(LOCAL_CONTENTS, CONTENTS, "VL$it")
+                }
+            val entriesCount = playlistEntries(current.id).size
+            val isIncomplete =
+                entriesCount == 0 ||
+                    (!next.isEditable && next.remoteSongCount != null && entriesCount < next.remoteSongCount)
+            val needsContents =
+                (pending != null && pending.completedAt == null) ||
+                    (next.bookmarkedAt != null && isIncomplete)
+            if (needsContents) {
+                pending?.revision?.let(pendingContinuations::remove)
+                val targetId = if (next.bookmarkedAt == null && pending != null) pending.targetId else remoteId
+                enqueue(CONTENTS, targetId, current.id, next.bookmarkedAt != null, account = LOCAL_CONTENTS)
             }
             spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistBookmarkToggledInTx(database, current.id, next.bookmarkedAt != null) == true)
         }
+        return next
     }
 
     suspend fun changeSong(
@@ -685,6 +729,7 @@ class LibraryActions internal constructor(
         val syncEnabled: Boolean = true,
     ) : moe.rukamori.archivetune.db.DatabaseDao by database {
         var queued = false
+        var localContentsQueued = false
         var spotifyQueued = false
 
         suspend fun playlistEditFor(playlist: PlaylistEntity, kind: String): PlaylistEdit? {
@@ -714,13 +759,20 @@ class LibraryActions internal constructor(
             }
         }
 
-        suspend fun enqueue(target: String, targetId: String?, localId: String, desired: Boolean, account: String? = this.account) {
-            if (account == null || targetId.isNullOrBlank()) return
+        suspend fun enqueue(
+            target: String,
+            targetId: String?,
+            localId: String,
+            desired: Boolean,
+            account: String? = this.account,
+        ): String? {
+            if (account == null || targetId.isNullOrBlank()) return null
             val localOnly = account != LOCAL_CONTENTS && !syncEnabled
             if (localOnly) {
                 val previous = libraryMutation(account, target, targetId)
-                if (previous == null || previous.completedAt != null) return
+                if (previous == null || previous.completedAt != null) return null
             }
+            val revision = UUID.randomUUID().toString()
             saveLibraryMutation(
                 LibraryMutation(
                     account = account,
@@ -728,20 +780,24 @@ class LibraryActions internal constructor(
                     targetId = targetId,
                     localId = localId,
                     desired = desired,
-                    revision = UUID.randomUUID().toString(),
+                    revision = revision,
                     createdAt = now(),
                     rejected = localOnly,
                 ),
             )
             queued = queued || !localOnly
+            if (account == LOCAL_CONTENTS && target == CONTENTS && desired) {
+                localContentsQueued = true
+            }
+            return revision
         }
 
-        fun seedPlaylist(id: String, songs: List<SongItem>) {
-            if (playlistSongIdsForAutoDownload(id).isNotEmpty()) return
-            songs.forEachIndexed { index, song ->
-                insert(song.toMediaMetadata())
-                insert(PlaylistSongMap(playlistId = id, songId = song.id, position = index, setVideoId = song.setVideoId))
-            }
+        suspend fun seedPlaylist(
+            id: String,
+            songs: List<SongItem>,
+            appendMissing: Boolean = false,
+        ) {
+            seedPlaylistTracks(dao = this, playlistId = id, songs = songs, appendMissing = appendMissing)
         }
     }
 
@@ -750,7 +806,50 @@ class LibraryActions internal constructor(
         val mutation = Mutation(prefs.accountIdentity(), syncEnabled = prefs[YtmSyncKey] != false)
         return database.withTransaction { mutation.action() }.also {
             if (mutation.queued) schedule()
+            if (mutation.localContentsQueued && isNetworkAvailable()) {
+                scope.launch {
+                    localResult { drainLocalContentsOnly() }.onFailure {
+                        Timber.w("Immediate local playlist contents drain failed (%s)", it.javaClass.simpleName)
+                    }
+                }
+            }
             if (mutation.spotifyQueued) spotifyHook?.notifyOutboundQueued()
+        }
+    }
+
+    /**
+     * Drains only pending `LOCAL_CONTENTS` playlist-streaming mutations in-process when online so
+     * multi-page playlists start streaming page 2 immediately without waiting for JobScheduler or
+     * touching account mutations. If an immediate attempt fails with a retryable error, it leaves
+     * `nextAttemptAt = null` so WorkManager (`NetworkType.CONNECTED`) can run as soon as network recovers.
+     */
+    internal suspend fun drainLocalContentsOnly(
+        sendMutation: suspend (LibraryMutation, PlaybackAuthState) -> Unit = ::send,
+    ) = drainMutex.withLock {
+        val pending =
+            database
+                .pendingLibraryMutations(LOCAL_CONTENTS)
+                .filter { it.target == CONTENTS && (it.nextAttemptAt ?: 0) <= now() }
+        for (mutation in pending) {
+            val current = database.libraryMutation(mutation.account, mutation.target, mutation.targetId)
+            if (current?.revision != mutation.revision) continue
+            val auth = preferences.first().toPlaybackAuthState()
+            val failure = localResult { sendMutation(mutation, auth) }.exceptionOrNull()
+            database.withTransaction {
+                val latest = libraryMutation(mutation.account, mutation.target, mutation.targetId)
+                if (latest?.revision == mutation.revision && latest.completedAt == null) {
+                    when {
+                        failure == null ->
+                            saveLibraryMutation(latest.copy(completedAt = now(), nextAttemptAt = null))
+                        failure.isRetryable() -> {
+                            // Keep nextAttemptAt = null so WorkManager runs immediately once connected.
+                        }
+                        else ->
+                            saveLibraryMutation(latest.copy(rejected = true))
+                    }
+                }
+            }
+            if (failure != null) Timber.w("Immediate playlist contents sync failed (%s)", failure.javaClass.simpleName)
         }
     }
 
@@ -799,7 +898,7 @@ class LibraryActions internal constructor(
                 }.exceptionOrNull()
                 database.withTransaction {
                     val latest = libraryMutation(mutation.account, mutation.target, mutation.targetId)
-                    if (latest?.revision == mutation.revision) {
+                    if (latest?.revision == mutation.revision && latest.completedAt == null) {
                         saveLibraryMutation(when {
                             failure == null -> latest.copy(completedAt = now(), nextAttemptAt = null)
                             failure.isRetryable() -> latest.copy(nextAttemptAt = now() + RETRY_MILLIS)
@@ -835,7 +934,7 @@ class LibraryActions internal constructor(
         val id = mutation.targetId
         when (mutation.target) {
             VIDEO -> YouTube.likeVideo(id, mutation.desired, auth).getOrThrow()
-            PLAYLIST -> YouTube.likePlaylist(id, mutation.desired, auth).getOrThrow()
+            PLAYLIST -> YouTube.likePlaylist(normalizeRemotePlaylistBrowseId(id).ifBlank { id }, mutation.desired, auth).getOrThrow()
             CHANNEL -> {
                 val channel = id.takeIf { it.startsWith("UC") } ?: YouTube.artist(id, auth).getOrThrow().artist.channelId.orEmpty()
                 check(channel.isNotBlank())
@@ -855,20 +954,262 @@ class LibraryActions internal constructor(
                 }
             }
             CONTENTS -> if (mutation.desired) {
-                val songs = YouTube.playlist(id).completed().getOrThrow().songs
-                database.withTransaction {
-                    val current = libraryMutation(mutation.account, mutation.target, id)
-                    val playlist = playlistEntityByBrowseId(id)
-                    if (current?.revision == mutation.revision && playlist?.id == mutation.localId && playlist.bookmarkedAt != null &&
-                        !protectsPlaylistEdit(playlist.id, id, now() - PROPAGATION_MILLIS)
-                    ) {
-                        Mutation(null).seedPlaylist(playlist.id, songs)
-                    }
-                }
+                val normalizedId = normalizeRemotePlaylistBrowseId(id).ifBlank { id }
+                val cachedContinuation = pendingContinuations.remove(mutation.revision)
+                streamRemotePlaylistContents(
+                    hasSeededEntries = { database.playlistEntries(mutation.localId).isNotEmpty() },
+                    initialContinuation = cachedContinuation,
+                    fetchFirstPage = { YouTube.playlist(normalizedId).getOrThrow() },
+                    fetchNextPage = { cont -> YouTube.playlistContinuation(cont, normalizedId).getOrThrow() },
+                    commitPage = { songs, remoteCountHint ->
+                        database.withTransaction {
+                            val current = libraryMutation(mutation.account, mutation.target, mutation.targetId)
+                            val playlist = getPlaylistById(mutation.localId)?.playlist
+                            if (current?.revision != mutation.revision ||
+                                current.completedAt != null ||
+                                current.rejected ||
+                                playlist?.id != mutation.localId ||
+                                playlist.bookmarkedAt == null ||
+                                protectsPlaylistEdit(playlist.id, normalizedId, now() - PROPAGATION_MILLIS)
+                            ) {
+                                return@withTransaction false
+                            }
+                            if (songs.isNotEmpty()) {
+                                Mutation(null).seedPlaylist(playlist.id, songs, appendMissing = true)
+                            }
+                            val currentCount = playlistSongIdsForAutoDownload(playlist.id).size
+                            val updatedRemoteCount =
+                                listOfNotNull(playlist.remoteSongCount, remoteCountHint, currentCount.takeIf { it > 0 }).maxOrNull()
+                            val normalizedBrowse =
+                                if (!playlist.isLocal && playlist.browseId != normalizedId) normalizedId else playlist.browseId
+                            if (updatedRemoteCount != playlist.remoteSongCount || normalizedBrowse != playlist.browseId) {
+                                update(playlist.copy(browseId = normalizedBrowse, remoteSongCount = updatedRemoteCount))
+                            }
+                            true
+                        }
+                    },
+                )
             }
         }
     }
 }
+
+private val REMOTE_SONG_COUNT_REGEX = Regex("""\d+(?:[.,\s\u00A0\u202F']\d{3})+(?!\d)|\d+""")
+
+internal suspend fun streamRemotePlaylistContents(
+    hasSeededEntries: suspend () -> Boolean,
+    initialContinuation: String?,
+    fetchFirstPage: suspend () -> moe.rukamori.archivetune.innertube.pages.PlaylistPage,
+    fetchNextPage: suspend (String) -> moe.rukamori.archivetune.innertube.pages.PlaylistContinuationPage,
+    commitPage: suspend (songs: List<SongItem>, remoteCountHint: Int?) -> Boolean,
+) {
+    val seenContinuations = HashSet<String>()
+    var pageCount = 0
+
+    suspend fun startFromFirstPage(): String? {
+        val firstPage = fetchFirstPage()
+        val remoteCount = parseRemoteSongCount(firstPage.playlist.songCountText)
+        if (!commitPage(firstPage.songs, remoteCount)) return null
+        return firstPage.songsContinuation?.takeUnless(String::isBlank)
+            ?: firstPage.continuation?.takeUnless(String::isBlank)
+    }
+
+    var continuation: String? =
+        if (hasSeededEntries() && !initialContinuation.isNullOrBlank()) {
+            try {
+                seenContinuations.add(initialContinuation)
+                pageCount++
+                val page2 = fetchNextPage(initialContinuation)
+                if (!commitPage(page2.songs, null)) return
+                page2.continuation?.takeUnless(String::isBlank)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Cached continuation may have expired (e.g. HTTP 400); fall back cleanly to page 1.
+                seenContinuations.clear()
+                pageCount = 0
+                startFromFirstPage()
+            }
+        } else {
+            startFromFirstPage()
+        }
+
+    while (continuation != null && pageCount < 500) {
+        if (!seenContinuations.add(continuation)) break
+        pageCount++
+        val nextPage = fetchNextPage(continuation)
+        if (!commitPage(nextPage.songs, null)) return
+        continuation = nextPage.continuation?.takeUnless(String::isBlank)
+    }
+}
+
+internal fun normalizeRemotePlaylistBrowseId(rawId: String): String =
+    rawId.trim().removePrefix("VL")
+
+internal fun parseRemoteSongCount(text: String?): Int? {
+    if (text.isNullOrBlank()) return null
+    val match = REMOTE_SONG_COUNT_REGEX.find(text)?.value ?: return null
+    val digits =
+        buildString(match.length) {
+            for (ch in match) {
+                if (ch in '0'..'9') append(ch)
+            }
+        }
+    return digits.toIntOrNull()
+}
+
+internal fun resolveSongsToSeed(
+    existingEntries: List<PlaylistSongMap>,
+    incomingSongs: List<SongItem>,
+    appendMissing: Boolean = false,
+): List<SongItem> {
+    if (incomingSongs.isEmpty()) return emptyList()
+    if (existingEntries.isEmpty()) return incomingSongs
+    if (!appendMissing) return emptyList()
+    val existingSetIds = existingEntries.mapNotNullTo(HashSet()) { it.setVideoId?.takeIf(String::isNotBlank) }
+    val existingSongIds = existingEntries.mapTo(HashSet()) { it.songId }
+    val existingNoSetSongIds =
+        existingEntries
+            .asSequence()
+            .filter { it.setVideoId.isNullOrBlank() }
+            .mapTo(HashSet()) { it.songId }
+    return incomingSongs.filter { song ->
+        val setId = song.setVideoId?.takeIf(String::isNotBlank)
+        if (setId != null) {
+            if (!existingSetIds.add(setId)) {
+                false
+            } else {
+                song.id !in existingNoSetSongIds
+            }
+        } else {
+            existingSongIds.add(song.id)
+        }
+    }
+}
+
+internal suspend fun seedPlaylistTracks(
+    dao: moe.rukamori.archivetune.db.DatabaseDao,
+    playlistId: String,
+    songs: List<SongItem>,
+    appendMissing: Boolean = false,
+): Int {
+    val existingEntries = dao.playlistEntries(playlistId)
+    val songsToInsert =
+        resolveSongsToSeed(
+            existingEntries = existingEntries,
+            incomingSongs = songs,
+            appendMissing = appendMissing,
+        )
+    if (songsToInsert.isEmpty()) return 0
+    val startPosition = (existingEntries.maxOfOrNull { it.position } ?: -1) + 1
+    songsToInsert.forEachIndexed { offset, song ->
+        dao.insert(song.toMediaMetadata())
+        dao.insert(
+            PlaylistSongMap(
+                playlistId = playlistId,
+                songId = song.id,
+                position = startPosition + offset,
+                setVideoId = song.setVideoId,
+            ),
+        )
+    }
+    return songsToInsert.size
+}
+
+/**
+ * Atomically saves or un-saves a remote YouTube/YTM playlist and seeds any loaded tracks in the
+ * same database transaction so Room's millisecond `LocalDateTime` truncation can never skip seeding.
+ */
+internal suspend fun toggleRemotePlaylistInTx(
+    dao: moe.rukamori.archivetune.db.DatabaseDao,
+    playlist: PlaylistItem,
+    songs: List<SongItem>,
+    hasMoreSongs: Boolean = false,
+    protectsEdit: suspend (localId: String, remoteId: String) -> Boolean = { _, _ -> false },
+    enqueuePlaylistLike: suspend (remoteId: String, localId: String, desired: Boolean) -> Unit,
+    enqueueContents: suspend (remoteId: String, localId: String, desired: Boolean) -> Unit,
+    onSpotifyBookmarkToggled: suspend (localId: String, bookmarked: Boolean) -> Unit = { _, _ -> },
+): PlaylistEntity {
+    val normalizedId = normalizeRemotePlaylistBrowseId(playlist.id).ifBlank { playlist.id }
+    val normalizedPlaylist = if (normalizedId == playlist.id) playlist else playlist.copy(id = normalizedId)
+    val stored =
+        dao.playlistEntityByBrowseId(normalizedId)
+            ?: dao.playlistEntityByBrowseId("VL$normalizedId")
+    if (stored != null) {
+        if (!protectsEdit(stored.id, normalizedId)) {
+            dao.update(stored, normalizedPlaylist)
+        }
+        val current =
+            dao.playlistEntityByBrowseId(normalizedId)
+                ?: dao.getPlaylistById(stored.id)?.playlist
+                ?: stored
+        val next = current.localToggleLike()
+        dao.update(next)
+        if (!current.isLocal) {
+            enqueuePlaylistLike(normalizedId, current.id, next.bookmarkedAt != null)
+            if (next.bookmarkedAt != null) {
+                if (songs.isNotEmpty()) {
+                    seedPlaylistTracks(
+                        dao = dao,
+                        playlistId = current.id,
+                        songs = songs,
+                        appendMissing = !next.isEditable,
+                    )
+                }
+                val entriesCount = dao.playlistEntries(current.id).size
+                val isIncomplete =
+                    entriesCount == 0 ||
+                        (!next.isEditable && next.remoteSongCount != null && entriesCount < next.remoteSongCount)
+                val needsRemoteContents = isIncomplete || hasMoreSongs
+                if (needsRemoteContents) {
+                    enqueueContents(normalizedId, current.id, true)
+                }
+            } else {
+                val pending =
+                    dao.libraryMutation(LOCAL_CONTENTS, CONTENTS, normalizedId)
+                        ?: dao.libraryMutation(LOCAL_CONTENTS, CONTENTS, "VL$normalizedId")
+                if (pending != null && pending.completedAt == null) {
+                    enqueueContents(pending.targetId, current.id, false)
+                }
+            }
+            onSpotifyBookmarkToggled(current.id, next.bookmarkedAt != null)
+        }
+        return next
+    } else {
+        val created =
+            PlaylistEntity(
+                name = normalizedPlaylist.title,
+                browseId = normalizedId,
+                thumbnailUrl = normalizedPlaylist.thumbnail,
+                isEditable = normalizedPlaylist.isEditable,
+                remoteSongCount = parseRemoteSongCount(normalizedPlaylist.songCountText),
+                playEndpointParams = normalizedPlaylist.playEndpoint?.params,
+                shuffleEndpointParams = normalizedPlaylist.shuffleEndpoint?.params,
+                radioEndpointParams = normalizedPlaylist.radioEndpoint?.params,
+            ).localToggleLike()
+        dao.insert(created)
+        if (songs.isNotEmpty()) {
+            seedPlaylistTracks(dao = dao, playlistId = created.id, songs = songs)
+        }
+        enqueuePlaylistLike(normalizedId, created.id, true)
+        if (songs.isEmpty() || hasMoreSongs) {
+            enqueueContents(normalizedId, created.id, true)
+        }
+        return created
+    }
+}
+
+internal fun shouldAllowPlaylistSyncSession(
+    allowAnonymous: Boolean,
+    syncStillEnabled: Boolean,
+    refreshAccount: String?,
+    sessionIsCurrent: Boolean,
+): Boolean =
+    if (allowAnonymous) {
+        refreshAccount == null || sessionIsCurrent
+    } else {
+        syncStillEnabled && sessionIsCurrent
+    }
 
 enum class LibrarySyncState { Pending, NeedsAttention, RemovalNeedsAttention }
 
@@ -890,6 +1231,13 @@ private fun Throwable.isRetryable(): Boolean =
 internal const val LIBRARY_WORK_NAME = "vibra-library-mutations"
 private const val LIBRARY_WAKEUP = "vibra-library-wakeup"
 private const val LIBRARY_RECOVERY = "vibra-library-recovery"
+
+private fun hasActiveInternet(context: Context): Boolean =
+    runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
 
 private fun libraryNetwork() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 

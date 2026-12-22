@@ -90,6 +90,18 @@ interface DatabaseDao {
     @Query("SELECT * FROM library_mutation WHERE account = :account AND target = :target AND targetId = :targetId")
     suspend fun libraryMutation(account: String, target: String, targetId: String): app.vibra.library.LibraryMutation?
 
+    // Vibra: observe active streaming import of a multi-page remote playlist (excluding backed-off retries).
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM library_mutation
+            WHERE account = '' AND target = 'contents' AND localId = :playlistId
+              AND desired = 1 AND completedAt IS NULL AND rejected = 0 AND nextAttemptAt IS NULL
+        )
+        """,
+    )
+    fun observePlaylistContentsPending(playlistId: String): Flow<Boolean>
+
     @Query("""
         SELECT EXISTS(SELECT 1 FROM library_mutation
         WHERE account = :account AND (localId = :localId OR (target = :target AND targetId = :targetId))
@@ -1708,8 +1720,9 @@ interface DatabaseDao {
     fun playlistPlayCounts(): Flow<List<PlaylistPlayCount>>
 
     @Transaction
+    // Vibra: match both canonical browseId and legacy VL-prefixed rows so Save/Saved state never desyncs.
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE browseId = :browseId",
+        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE browseId = :browseId OR browseId = 'VL' || :browseId LIMIT 1",
     )
     fun playlistByBrowseId(browseId: String): Flow<Playlist?>
 
@@ -2543,7 +2556,8 @@ interface DatabaseDao {
                         playlistItem.thumbnail
                     },
                 isEditable = playlistItem.isEditable,
-                remoteSongCount = playlistItem.songCountText?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() },
+                // Vibra: parse localized song counts with thousands separators (e.g. "1,631 songs", "2.145 brani").
+                remoteSongCount = app.vibra.library.parseRemoteSongCount(playlistItem.songCountText),
                 playEndpointParams = playlistItem.playEndpoint?.params,
                 shuffleEndpointParams = playlistItem.shuffleEndpoint?.params,
                 radioEndpointParams = playlistItem.radioEndpoint?.params,

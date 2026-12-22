@@ -894,12 +894,8 @@ class SyncUtils
                                                 thumbnailUrl = playlist.thumbnail,
                                                 isEditable = playlist.isEditable,
                                                 bookmarkedAt = now,
-                                                remoteSongCount =
-                                                    playlist.songCountText?.let {
-                                                        Regex(
-                                                            """\d+""",
-                                                        ).find(it)?.value?.toIntOrNull()
-                                                    },
+                                                // Vibra: parse localized song counts with thousands separators.
+                                                remoteSongCount = app.vibra.library.parseRemoteSongCount(playlist.songCountText),
                                                 playEndpointParams = playlist.playEndpoint?.params,
                                                 shuffleEndpointParams = playlist.shuffleEndpoint?.params,
                                                 radioEndpointParams = playlist.radioEndpoint?.params,
@@ -1109,11 +1105,14 @@ class SyncUtils
             propagateFailures: Boolean = false,
             onProgress: (completedSongs: Int, totalSongs: Int) -> Unit = { _, _ -> },
         ) = playlistSyncMutex.withLock {
+            // Vibra: allow explicit/on-demand playlist sync for public remote playlists even when
+            // logged out or when background YTM account sync is disabled.
             syncPlaylist(
                 browseId = browseId,
                 playlistId = playlistId,
                 propagateFailures = propagateFailures,
                 onProgress = onProgress,
+                allowAnonymous = true,
             )
         }
 
@@ -1123,23 +1122,35 @@ class SyncUtils
             authoritative: Boolean = false,
             propagateFailures: Boolean = false,
             onProgress: (completedSongs: Int, totalSongs: Int) -> Unit = { _, _ -> },
+            allowAnonymous: Boolean = false,
         ) = coroutineScope {
-            if (!isYtmSyncEnabled()) {
+            if (!allowAnonymous && !isYtmSyncEnabled()) {
                 Timber.w("syncPlaylist: Skipping - sync disabled")
                 return@coroutineScope
             }
             val refresh = libraryActions.refreshSnapshot()
             val gen = syncGeneration.get()
+            // Vibra: gate background sync on active signed-in session, while permitting explicit
+            // on-demand fetches of public playlists when signed out or with YTM sync disabled.
+            suspend fun sessionAllowed(): Boolean =
+                app.vibra.library.shouldAllowPlaylistSyncSession(
+                    allowAnonymous = allowAnonymous,
+                    syncStillEnabled = isSyncStillEnabled(gen),
+                    refreshAccount = refresh.account,
+                    sessionIsCurrent = libraryActions.isCurrent(refresh),
+                )
             suspend fun canApply(): Boolean =
-                isSyncStillEnabled(gen) && libraryActions.isCurrent(refresh) &&
+                sessionAllowed() &&
                     !libraryActions.protectsPlaylist(refresh, playlistId, browseId) &&
                     database.getPlaylistById(playlistId)?.playlist?.browseId == browseId
             if (!canApply()) return@coroutineScope
-            Timber.d("syncPlaylist: Starting sync for browseId=$browseId, playlistId=$playlistId")
+            val normalizedBrowseId =
+                app.vibra.library.normalizeRemotePlaylistBrowseId(browseId).ifBlank { browseId }
+            Timber.d("syncPlaylist: Starting sync for browseId=$normalizedBrowseId, playlistId=$playlistId")
 
             val page =
                 (withTimeoutOrNull(LIBRARY_SYNC_REMOTE_TIMEOUT_MS) {
-                    libraryActions.withRefreshAuth(refresh) { YouTube.playlist(browseId).completed() }
+                    libraryActions.withRefreshAuth(refresh) { YouTube.playlist(normalizedBrowseId).completed() }
                 } ?: Result.failure(java.net.SocketTimeoutException("syncPlaylist timed out after ${LIBRARY_SYNC_REMOTE_TIMEOUT_MS}ms")))
                     .getOrElse { e ->
                         Timber.e(e, "syncPlaylist: Failed to fetch playlist from YouTube")
@@ -1218,6 +1229,8 @@ class SyncUtils
                     }
                 }
                 Timber.d("syncPlaylist: Local and remote are in sync, no changes needed")
+                // Vibra: mark any pending LOCAL_CONTENTS mutation completed when local already matches remote.
+                libraryActions.markPlaylistContentsCompleted(playlistId = playlistId, browseId = browseId)
                 onProgress(remoteIds.size, remoteIds.size)
                 return@coroutineScope
             }
@@ -1301,11 +1314,16 @@ class SyncUtils
                         }
                     }
 
-                    check(libraryActions.isCurrent(refresh))
+                    // Vibra: allow anonymous/sync-off on-demand sync to commit when sessionAllowed() holds.
+                    check(sessionAllowed())
                     true
                 }
                 if (enqueuedMoves) libraryActions.requestSync()
-                if (applied) downloadUtil.downloadPlaylistAdditions(downloadSnapshot, remoteIds)
+                if (applied) {
+                    // Vibra: clear any pending LOCAL_CONTENTS mutation once full sync succeeds so isRefreshing settles.
+                    libraryActions.markPlaylistContentsCompleted(playlistId = playlistId, browseId = browseId)
+                    downloadUtil.downloadPlaylistAdditions(downloadSnapshot, remoteIds)
+                }
                 Timber.d("syncPlaylist: Successfully synced playlist")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e

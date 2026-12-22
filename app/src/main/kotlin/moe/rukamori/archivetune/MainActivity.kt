@@ -1254,7 +1254,10 @@ class MainActivity : ComponentActivity() {
 
         when (val path = uri.pathSegments.firstOrNull()) {
             "playlist" -> {
-                uri.getQueryParameter("list")?.let { playlistId ->
+                uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }?.let { rawPlaylistId ->
+                    // Vibra: strip optional VL prefix from shared playlist links before routing.
+                    val playlistId =
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(rawPlaylistId).ifBlank { rawPlaylistId }
                     if (playlistId.startsWith("OLAK5uy_")) {
                         coroutineScope.launch {
                             YouTube
@@ -1291,7 +1294,11 @@ class MainActivity : ComponentActivity() {
                         uri.host.equals("youtu.be", ignoreCase = true) -> path
                         else -> null
                     }?.trim()?.takeIf { it.isNotEmpty() }
-                val playlistId = uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }
+                val playlistId =
+                    uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                        // Vibra: normalize optional VL prefix on watch?list= links too.
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                    }
                 val shouldShufflePlaylist = uri.requestsShuffledPlayback()
 
                 videoId?.let { vid ->

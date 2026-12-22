@@ -110,8 +110,13 @@ fun YouTubePlaylistMenu(
   val downloadUtil = LocalDownloadUtil.current
   val playerConnection = LocalPlayerConnection.current ?: return
   val syncUtils = LocalSyncUtils.current
+  // Vibra: normalize optional VL prefix so DB browseId lookup matches canonical rows.
+  val normalizedPlaylistId =
+    remember(playlist.id) {
+      app.vibra.library.normalizeRemotePlaylistBrowseId(playlist.id).ifBlank { playlist.id }
+    }
   val dbPlaylist by
-    remember(database, playlist.id) { database.playlistByBrowseId(playlist.id) }
+    remember(database, normalizedPlaylistId) { database.playlistByBrowseId(normalizedPlaylistId) }
       .collectAsStateWithLifecycle(initialValue = null)
 
   var showChoosePlaylistDialog by rememberSaveable { mutableStateOf(false) }
@@ -501,7 +506,13 @@ fun YouTubePlaylistMenu(
             MediaMenuToggle(
               selected = dbPlaylist?.playlist?.bookmarkedAt != null,
               onClick = {
-                syncUtils.libraryActions.togglePlaylist(playlist, songs)
+                // Vibra: pass continuation token so multi-page playlists seed loaded tracks and stream the rest immediately.
+                syncUtils.libraryActions.togglePlaylist(
+                  playlist = playlist,
+                  songs = songs,
+                  hasMoreSongs = continuation != null,
+                  initialContinuation = continuation,
+                )
               },
             ) {
               Icon(
@@ -575,14 +586,13 @@ fun YouTubePlaylistMenu(
                       val playlistEntity =
                         PlaylistEntity(
                           name = playlist.title,
-                          browseId = playlist.id,
+                          // Vibra: persist canonical browseId without optional VL prefix.
+                          browseId = normalizedPlaylistId,
                           thumbnailUrl = playlist.thumbnail,
                           isEditable = false,
                           isAutoSync = newValue,
-                          remoteSongCount =
-                            playlist.songCountText?.let {
-                              Regex("""\d+""").find(it)?.value?.toIntOrNull()
-                            },
+                          // Vibra: parse localized song counts with thousands separators.
+                          remoteSongCount = app.vibra.library.parseRemoteSongCount(playlist.songCountText),
                           playEndpointParams = playlist.playEndpoint?.params,
                           shuffleEndpointParams = playlist.shuffleEndpoint?.params,
                           radioEndpointParams = playlist.radioEndpoint?.params,
