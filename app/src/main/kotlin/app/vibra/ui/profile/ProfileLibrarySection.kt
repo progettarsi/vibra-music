@@ -1094,6 +1094,7 @@ private fun LibraryInlineCreateButton(
 internal fun LazyGridScope.profileLibraryBrowserSection(
     library: LibraryData,
     shelf: PinnedShelfController,
+    hasQuickStats: Boolean = true,
     pinnedEditMode: Boolean,
     onEnterPinnedEditMode: () -> Unit,
     onExitPinnedEditMode: () -> Unit,
@@ -1129,7 +1130,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                         placementSpec = itemPlacementSpec,
                         fadeOutSpec = itemFadeSpec,
                     )
-                    .padding(top = 26.dp, bottom = 10.dp)
+                    .padding(top = if (hasQuickStats) 26.dp else 8.dp, bottom = 10.dp)
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,

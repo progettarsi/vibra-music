@@ -201,9 +201,17 @@ fun VibraProfileScreen(
     val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val accountImage by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
     val pageData: VibraLibraryViewModel = hiltViewModel()
+    val hasListeningStats by pageData.hasListeningStats.collectAsStateWithLifecycle()
     val topArtists by pageData.weekTopArtist.collectAsStateWithLifecycle()
     val weekMinutes by pageData.weekMinutes.collectAsStateWithLifecycle()
     val streakDays by pageData.streakDays.collectAsStateWithLifecycle()
+    val showQuickStats =
+        ProfileScrollLogic.shouldShowQuickStats(
+            hasListeningHistory = hasListeningStats,
+            hasWeekTopArtist = topArtists.isNotEmpty(),
+            weekMinutes = weekMinutes,
+            streakDays = streakDays,
+        )
     val library = rememberFullLibraryData(pageData)
     val shelf = rememberPinnedShelfController(library)
 
@@ -330,6 +338,12 @@ fun VibraProfileScreen(
             animationSpec = VibraMotion.screen(),
             label = "profileEditProgress",
         )
+    val quickStatsRevealState =
+        animateFloatAsState(
+            targetValue = if (showQuickStats) 1f else 0f,
+            animationSpec = VibraMotion.screen(),
+            label = "profileQuickStatsReveal",
+        )
     // Synchronize background content dim with containerHeightFraction so lower cards stay dimmed
     // until Edit content has completely faded out before gliding back up.
     val contentDimAlpha: () -> Float = { ProfileEditTransitionMath.backgroundDimAlpha(editProgressState.value) }
@@ -337,7 +351,11 @@ fun VibraProfileScreen(
 
     // Scroll-linked thresholds computed in derivedStateOf (0 per-frame recompositions)
     val hasLibraryContent = !library.isEmpty
-    val libraryAnchorIndex = ProfileScrollLogic.computeLibraryAnchorIndex(shelf.placedTiles.size)
+    val libraryAnchorIndex =
+        ProfileScrollLogic.computeLibraryAnchorIndex(
+            pinnedTileCount = shelf.placedTiles.size,
+            hasQuickStats = showQuickStats,
+        )
     val compactHeaderHeightPxF = with(density) { compactHeaderHeight.toPx() }
     val compactHeaderHeightPx = compactHeaderHeightPxF.roundToInt()
     val morphDistancePx = with(density) { morphDistance.toPx() }
@@ -539,29 +557,50 @@ fun VibraProfileScreen(
                                 )
                             }
 
-                            // 2. Quick Statistics Bento (3-card morph source for Profile <-> Stats)
-                            item(key = "profile_quick_stats", span = { GridItemSpan(2) }, contentType = "quick_stats") {
-                                QuickStatisticsBento(
-                                    topArtistId = topArtist?.id,
-                                    topArtistName = topArtist?.title ?: topArtistFallbackLabel,
-                                    topArtistThumb = resolvedTopArtistThumb,
-                                    topArtistMinutes = topArtistMinutes,
-                                    weekMinutes = weekMinutes,
-                                    streakDays = streakDays,
-                                    enabled = !editing && !pinnedEditMode,
-                                    windowSize = windowSize,
-                                    onClick = openStats,
-                                    modifier =
-                                        Modifier.graphicsLayer {
-                                            alpha = if (statsFlight?.isFlying() == true) 0f else contentDimAlpha()
-                                        },
-                                )
+                            // 2. Quick Statistics Bento (3-card morph source for Profile <-> Stats;
+                            // hidden until listening data exists, animating in smoothly on first data)
+                            if (showQuickStats) {
+                                item(key = "profile_quick_stats", span = { GridItemSpan(2) }, contentType = "quick_stats") {
+                                    QuickStatisticsBento(
+                                        topArtistId = topArtist?.id,
+                                        topArtistName = topArtist?.title ?: topArtistFallbackLabel,
+                                        topArtistThumb = resolvedTopArtistThumb,
+                                        topArtistMinutes = topArtistMinutes,
+                                        weekMinutes = weekMinutes,
+                                        streakDays = streakDays,
+                                        enabled = !editing && !pinnedEditMode,
+                                        windowSize = windowSize,
+                                        onClick = openStats,
+                                        modifier =
+                                            Modifier
+                                                .animateItem(
+                                                    fadeInSpec = itemFadeSpec,
+                                                    placementSpec = itemPlacementSpec,
+                                                    fadeOutSpec = itemFadeSpec,
+                                                )
+                                                .graphicsLayer {
+                                                    val reveal = quickStatsRevealState.value.coerceIn(0f, 1f)
+                                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                                    val s = 0.96f + 0.04f * reveal
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    translationY = -10.dp.toPx() * (1f - reveal)
+                                                    alpha =
+                                                        if (statsFlight?.isFlying() == true) {
+                                                            0f
+                                                        } else {
+                                                            contentDimAlpha() * reveal
+                                                        }
+                                                },
+                                    )
+                                }
                             }
 
                             // 3. Full Filterable Personal Library (with headerless Pinned Shelf at the start)
                             profileLibraryBrowserSection(
                                 library = library,
                                 shelf = shelf,
+                                hasQuickStats = showQuickStats,
                                 pinnedEditMode = pinnedEditMode,
                                 onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
                                 onExitPinnedEditMode = { pinnedEditMode = false },

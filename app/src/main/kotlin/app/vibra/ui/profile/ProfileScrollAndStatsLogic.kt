@@ -14,13 +14,30 @@ object ProfileScrollLogic {
     const val HeaderCollapsedThreshold: Float = 0.98f
 
     /**
+     * Returns `true` when the Profile Quick Statistics bento has real listening data to display.
+     *
+     * Uses all-time listening presence (`hasListeningHistory`) so users returning after a >7-day
+     * break retain access to historical periods in Your Stats, while brand-new users with zero
+     * listening events never see an empty placeholder card on Profile.
+     */
+    fun shouldShowQuickStats(
+        hasListeningHistory: Boolean,
+        hasWeekTopArtist: Boolean,
+        weekMinutes: Int,
+        streakDays: Int,
+    ): Boolean = hasListeningHistory || hasWeekTopArtist || weekMinutes > 0 || streakDays > 0
+
+    /**
      * Deterministic `LazyVerticalGrid` item index of `"profile_lib_hdr"`:
      * - index 0: `profile_header`
-     * - index 1: `profile_quick_stats`
-     * - index 2: `profile_lib_hdr` (Pinned tiles now live inside Library immediately after the header)
+     * - index 1: `profile_quick_stats` (when [hasQuickStats] is `true`)
+     * - index 1 or 2: `profile_lib_hdr` (Pinned tiles live inside Library immediately after the header)
      */
     @Suppress("UNUSED_PARAMETER")
-    fun computeLibraryAnchorIndex(pinnedTileCount: Int = 0): Int = 2
+    fun computeLibraryAnchorIndex(
+        pinnedTileCount: Int = 0,
+        hasQuickStats: Boolean = true,
+    ): Int = if (hasQuickStats) 2 else 1
 
     /**
      * Returns `true` when the Profile TopBar is already collapsed and the Library section has

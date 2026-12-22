@@ -204,16 +204,58 @@ class VibraLibraryViewModel
                     scope,
                     if (scope == null) ProfileQuickStatsCache.weekMinutes else 0,
                 )
-        val streakDays =
+        private val listeningPresence =
             library.distinctMusicListeningEpochDays()
-                .map { VibraStatsAnalytics.computeStreakDays(it) }
-                .onEach { if (scope == null) ProfileQuickStatsCache.streakDays = it }
+                .map { days ->
+                    ProfileListeningPresence(
+                        hasListeningHistory = days.isNotEmpty(),
+                        streakDays = VibraStatsAnalytics.computeStreakDays(days),
+                    )
+                }
+                .distinctUntilChanged()
+                .onEach {
+                    if (scope == null) {
+                        ProfileQuickStatsCache.hasListeningStats = it.hasListeningHistory
+                        ProfileQuickStatsCache.streakDays = it.streakDays
+                    }
+                }
+                .retainEagerIn(
+                    this,
+                    scope,
+                    if (scope == null) {
+                        ProfileListeningPresence(
+                            hasListeningHistory = ProfileQuickStatsCache.hasListeningStats,
+                            streakDays = ProfileQuickStatsCache.streakDays,
+                        )
+                    } else {
+                        ProfileListeningPresence()
+                    },
+                )
+        val hasListeningStats: StateFlow<Boolean> =
+            listeningPresence
+                .map { it.hasListeningHistory }
+                .distinctUntilChanged()
+                .retainEagerIn(
+                    this,
+                    scope,
+                    if (scope == null) ProfileQuickStatsCache.hasListeningStats else false,
+                )
+        val streakDays: StateFlow<Int> =
+            listeningPresence
+                .map { it.streakDays }
+                .distinctUntilChanged()
                 .retainEagerIn(
                     this,
                     scope,
                     if (scope == null) ProfileQuickStatsCache.streakDays else 0,
                 )
     }
+
+@Immutable
+private data class ProfileListeningPresence(
+    val hasListeningHistory: Boolean = false,
+    val streakDays: Int = 0,
+)
 
 /**
  * Process-scoped snapshot of the Profile quick-stats bento (top artist, weekly minutes, streak).
@@ -223,6 +265,9 @@ class VibraLibraryViewModel
  * flash on Frame 0 while Room still refreshes the live values immediately via [retainEagerIn].
  */
 internal object ProfileQuickStatsCache {
+    @Volatile
+    var hasListeningStats: Boolean = false
+
     @Volatile
     var weekTopArtist: List<Artist> = emptyList()
 

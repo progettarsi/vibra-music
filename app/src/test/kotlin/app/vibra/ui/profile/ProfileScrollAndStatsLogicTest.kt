@@ -15,11 +15,59 @@ import org.junit.Test
 
 class ProfileScrollAndStatsLogicTest {
     @Test
-    fun libraryAnchorIndexIsAlwaysImmediatelyAfterQuickStats() {
-        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 0))
-        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 1))
-        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 3))
-        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = -2))
+    fun libraryAnchorIndexReflectsQuickStatsPresence() {
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 0, hasQuickStats = true))
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 1, hasQuickStats = true))
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 3, hasQuickStats = true))
+        assertEquals(2, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = -2, hasQuickStats = true))
+
+        assertEquals(1, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 0, hasQuickStats = false))
+        assertEquals(1, ProfileScrollLogic.computeLibraryAnchorIndex(pinnedTileCount = 3, hasQuickStats = false))
+    }
+
+    @Test
+    fun quickStatsVisibilityHidesOnlyWhenNoListeningDataExists() {
+        assertFalse(
+            ProfileScrollLogic.shouldShowQuickStats(
+                hasListeningHistory = false,
+                hasWeekTopArtist = false,
+                weekMinutes = 0,
+                streakDays = 0,
+            ),
+        )
+        // Returning user after >7 days without listening keeps access to historical stats
+        assertTrue(
+            ProfileScrollLogic.shouldShowQuickStats(
+                hasListeningHistory = true,
+                hasWeekTopArtist = false,
+                weekMinutes = 0,
+                streakDays = 0,
+            ),
+        )
+        assertTrue(
+            ProfileScrollLogic.shouldShowQuickStats(
+                hasListeningHistory = false,
+                hasWeekTopArtist = true,
+                weekMinutes = 0,
+                streakDays = 0,
+            ),
+        )
+        assertTrue(
+            ProfileScrollLogic.shouldShowQuickStats(
+                hasListeningHistory = false,
+                hasWeekTopArtist = false,
+                weekMinutes = 3,
+                streakDays = 0,
+            ),
+        )
+        assertTrue(
+            ProfileScrollLogic.shouldShowQuickStats(
+                hasListeningHistory = false,
+                hasWeekTopArtist = false,
+                weekMinutes = 0,
+                streakDays = 1,
+            ),
+        )
     }
 
     @Test
