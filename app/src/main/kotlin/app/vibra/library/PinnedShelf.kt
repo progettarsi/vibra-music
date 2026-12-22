@@ -6,15 +6,13 @@
 package app.vibra.library
 
 import androidx.compose.runtime.Immutable
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 
 /**
- * Local persistence keys for the Profile screen's customizable 2-column Pinned Shelf.
- * Stored as plain DataStore preferences (view-level layout choice, keeping Room untouched).
+ * Local persistence key for the Profile screen's customizable 2-column Pinned Shelf.
+ * Stored as a plain DataStore preference (view-level layout choice, keeping Room untouched).
  */
 val ProfilePinnedShelfKey = stringPreferencesKey("vibraProfilePinnedShelf")
-val ProfilePinnedShelfCustomizedKey = booleanPreferencesKey("vibraProfilePinnedShelfCustomized")
 
 enum class PinnedItemKind(val wire: String) {
     Playlist("playlist"),
@@ -223,52 +221,6 @@ fun moveShelfItem(
     val moved = mutable.removeAt(from)
     mutable.add(to, moved)
     return mutable
-}
-
-/**
- * Builds a balanced initial shelf when the user has not customized it yet.
- * Respects any legacy [legacyPinnedPlaylistIds] first, then fills with recent playlists,
- * most-played/saved albums, artists, and finally Liked Songs if the library is otherwise sparse.
- * When 3 items are available, the first uses [PinnedTileSize.Wide] (`2x1`) and the next two use
- * [PinnedTileSize.Compact] (`1x1`) for a clean 2-row bento with zero empty slots.
- */
-fun defaultPinnedShelf(
-    playlistIds: List<String>,
-    albumIds: List<String>,
-    artistIds: List<String>,
-    hasLikedSongs: Boolean,
-    legacyPinnedPlaylistIds: List<String> = emptyList(),
-    maxDefaults: Int = 3,
-): List<PinnedShelfEntry> {
-    val candidates = mutableListOf<Pair<PinnedItemKind, String>>()
-    val seen = LinkedHashSet<String>()
-    fun offer(kind: PinnedItemKind, id: String) {
-        if (candidates.size >= maxDefaults) return
-        val key = "${kind.wire}:$id"
-        if (id.isNotBlank() && seen.add(key)) {
-            candidates += kind to id
-        }
-    }
-
-    val playlistSet = playlistIds.toSet()
-    legacyPinnedPlaylistIds.filter { it in playlistSet }.forEach { offer(PinnedItemKind.Playlist, it) }
-    playlistIds.forEach { offer(PinnedItemKind.Playlist, it) }
-    albumIds.forEach { offer(PinnedItemKind.Album, it) }
-    artistIds.forEach { offer(PinnedItemKind.Artist, it) }
-    if (hasLikedSongs) {
-        offer(PinnedItemKind.Liked, LikedShelfItemId)
-    }
-
-    return when (candidates.size) {
-        0 -> emptyList()
-        1 -> listOf(PinnedShelfEntry(candidates[0].first, candidates[0].second, PinnedTileSize.Wide))
-        2 -> candidates.map { (kind, id) -> PinnedShelfEntry(kind, id, PinnedTileSize.Compact) }
-        else ->
-            candidates.mapIndexed { index, (kind, id) ->
-                val size = if (index == 0) PinnedTileSize.Wide else PinnedTileSize.Compact
-                PinnedShelfEntry(kind, id, size)
-            }
-    }
 }
 
 /**

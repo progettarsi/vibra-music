@@ -29,7 +29,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -43,19 +42,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
-import app.vibra.domain.library.currentLibraryFacade
 import app.vibra.library.PinnedItemKind
 import app.vibra.library.PinnedPlaylistsKey
-import app.vibra.library.PinnedShelfEntry
-import app.vibra.library.ProfilePinnedShelfCustomizedKey
 import app.vibra.library.ProfilePinnedShelfKey
 import app.vibra.library.decodePinnedPlaylists
 import app.vibra.library.decodePinnedShelf
-import app.vibra.library.defaultPinnedShelf
 import app.vibra.library.encodePinnedPlaylists
 import app.vibra.library.encodePinnedShelf
 import app.vibra.library.pinShelfItem
-import app.vibra.library.pinnedFirst
 import app.vibra.library.unpinShelfItem
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
@@ -565,49 +559,13 @@ public fun PlaylistMenu(
   ) {
     // Vibra: pin/unpin playlist on the Profile pinned shelf (and keep library pinned order in sync).
     if (autoPlaylist != true) {
-      val libraryFacade = currentLibraryFacade()
       val (shelfRaw) = rememberPreference(ProfilePinnedShelfKey, "")
-      val (shelfCustomized) = rememberPreference(ProfilePinnedShelfCustomizedKey, false)
       val (pinnedRaw) = rememberPreference(PinnedPlaylistsKey, "")
       val decodedShelf = remember(shelfRaw) { decodePinnedShelf(shelfRaw) }
       val legacyPinned = remember(pinnedRaw) { decodePinnedPlaylists(pinnedRaw) }
-      val defaultShelfEntries by
-        produceState<List<PinnedShelfEntry>>(
-          initialValue = emptyList(),
-          key1 = shelfCustomized,
-          key2 = decodedShelf.isEmpty(),
-          key3 = legacyPinned,
-        ) {
-          value =
-            if (!shelfCustomized && decodedShelf.isEmpty()) {
-              withContext(Dispatchers.IO) {
-                val playlistIds =
-                  libraryFacade
-                    .playlistsByUpdatedDateAsc()
-                    .first()
-                    .asReversed()
-                    .pinnedFirst(legacyPinned) { it.id }
-                    .map { it.id }
-                val albumIds = libraryFacade.allAlbums().first().map { it.id }
-                val artistIds = libraryFacade.allArtists().first().map { it.id }
-                val hasLiked = libraryFacade.likedSongsCount().first() > 0
-                defaultPinnedShelf(
-                  playlistIds = playlistIds,
-                  albumIds = albumIds,
-                  artistIds = artistIds,
-                  hasLikedSongs = hasLiked,
-                  legacyPinnedPlaylistIds = legacyPinned,
-                )
-              }
-            } else {
-              emptyList()
-            }
-        }
-      val effectiveShelf =
-        if (!shelfCustomized && decodedShelf.isEmpty()) defaultShelfEntries else decodedShelf
       val isPinnedInProfile =
-        remember(effectiveShelf, playlist.id) {
-          effectiveShelf.any { it.kind == PinnedItemKind.Playlist && it.id == playlist.id }
+        remember(decodedShelf, playlist.id) {
+          decodedShelf.any { it.kind == PinnedItemKind.Playlist && it.id == playlist.id }
         }
       MediaMenuRow(
         headlineContent = {
@@ -625,9 +583,9 @@ public fun PlaylistMenu(
           Modifier.clickable {
             val nextShelf =
               if (isPinnedInProfile) {
-                unpinShelfItem(effectiveShelf, PinnedItemKind.Playlist, playlist.id)
+                unpinShelfItem(decodedShelf, PinnedItemKind.Playlist, playlist.id)
               } else {
-                pinShelfItem(effectiveShelf, PinnedItemKind.Playlist, playlist.id)
+                pinShelfItem(decodedShelf, PinnedItemKind.Playlist, playlist.id)
               }
             val nextLegacyPinned =
               if (isPinnedInProfile) {
@@ -638,7 +596,6 @@ public fun PlaylistMenu(
                 listOf(playlist.id) + legacyPinned
               }
             PreferenceStore.launchEdit(context.dataStore) {
-              this[ProfilePinnedShelfCustomizedKey] = true
               this[ProfilePinnedShelfKey] = encodePinnedShelf(nextShelf)
               this[PinnedPlaylistsKey] = encodePinnedPlaylists(nextLegacyPinned)
             }

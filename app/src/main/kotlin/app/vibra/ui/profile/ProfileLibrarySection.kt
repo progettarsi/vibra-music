@@ -90,19 +90,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.vibra.domain.settings.rememberMutableVibraSetting
-import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.library.LikedShelfItemId
 import app.vibra.library.PinnedItemKind
-import app.vibra.library.PinnedPlaylistsKey
 import app.vibra.library.PinnedShelfEntry
 import app.vibra.library.PinnedTileGeometry
 import app.vibra.library.PinnedTileSize
 import app.vibra.library.PlacedPinnedTile
-import app.vibra.library.ProfilePinnedShelfCustomizedKey
 import app.vibra.library.ProfilePinnedShelfKey
-import app.vibra.library.decodePinnedPlaylists
 import app.vibra.library.decodePinnedShelf
-import app.vibra.library.defaultPinnedShelf
 import app.vibra.library.encodePinnedShelf
 import app.vibra.library.layoutPinnedShelf
 import app.vibra.library.moveShelfItem
@@ -178,7 +173,6 @@ internal data class ResolvedPinnedTile(
 internal class PinnedShelfController(
     val entries: List<PinnedShelfEntry>,
     val placedTiles: List<PlacedPinnedTile<ResolvedPinnedTile>>,
-    val customized: Boolean,
     private val commit: (List<PinnedShelfEntry>) -> Unit,
 ) {
     fun isPinned(kind: PinnedItemKind, id: String): Boolean {
@@ -206,8 +200,6 @@ internal class PinnedShelfController(
 @Composable
 internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfController {
     var rawShelf by rememberMutableVibraSetting(ProfilePinnedShelfKey, defaultValue = "")
-    var customized by rememberMutableVibraSetting(ProfilePinnedShelfCustomizedKey, defaultValue = false)
-    val legacyPinnedRaw by rememberVibraSetting(PinnedPlaylistsKey, defaultValue = "")
 
     val likedTitle = stringResource(R.string.liked)
     val likedSubtitle = pluralStringResource(R.plurals.n_song, library.likedCount, library.likedCount)
@@ -217,23 +209,7 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
     val albumById = remember(library.albums) { library.albums.associateBy { it.id } }
     val artistById = remember(library.artists) { library.artists.associateBy { it.id } }
 
-    val decoded = remember(rawShelf) { decodePinnedShelf(rawShelf) }
-    val legacyPinnedIds = remember(legacyPinnedRaw) { decodePinnedPlaylists(legacyPinnedRaw) }
-
-    val activeEntries =
-        remember(decoded, customized, library.playlists, library.albums, library.artists, library.likedCount, legacyPinnedIds) {
-            if (!customized && decoded.isEmpty()) {
-                defaultPinnedShelf(
-                    playlistIds = library.playlists.map { it.id },
-                    albumIds = library.albums.map { it.id },
-                    artistIds = library.artists.map { it.id },
-                    hasLikedSongs = library.likedCount > 0,
-                    legacyPinnedPlaylistIds = legacyPinnedIds,
-                )
-            } else {
-                decoded
-            }
-        }
+    val activeEntries = remember(rawShelf) { decodePinnedShelf(rawShelf) }
 
     // Resolve each entry against live library entities (deleted items are dropped safely).
     val resolved =
@@ -316,13 +292,11 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
     val liveEntries = remember(resolved) { resolved.map { it.entry } }
     val placedTiles = remember(resolved) { layoutPinnedShelf(resolved) { it.entry } }
 
-    return remember(liveEntries, placedTiles, customized) {
+    return remember(liveEntries, placedTiles) {
         PinnedShelfController(
             entries = liveEntries,
             placedTiles = placedTiles,
-            customized = customized,
             commit = { updated ->
-                customized = true
                 rawShelf = encodePinnedShelf(updated)
             },
         )

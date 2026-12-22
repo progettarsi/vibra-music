@@ -49,35 +49,6 @@ class PinnedShelfTest {
     }
 
     @Test
-    fun defaultShelfBuildsBalancedBentoRespectingLegacyPinnedPlaylists() {
-        val defaults =
-            defaultPinnedShelf(
-                playlistIds = listOf("p1", "p2"),
-                albumIds = listOf("al1"),
-                artistIds = listOf("ar1"),
-                hasLikedSongs = true,
-                legacyPinnedPlaylistIds = listOf("p2"),
-            )
-        assertEquals(3, defaults.size)
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Playlist, "p2", PinnedTileSize.Wide), defaults[0])
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Playlist, "p1", PinnedTileSize.Compact), defaults[1])
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Album, "al1", PinnedTileSize.Compact), defaults[2])
-        assertEveryRowFillsTwoColumns(layoutPinnedShelf(defaults) { it })
-    }
-
-    @Test
-    fun defaultShelfFallsBackToLikedSongsWhenLibraryOnlyHasLikes() {
-        val defaults =
-            defaultPinnedShelf(
-                playlistIds = emptyList(),
-                albumIds = emptyList(),
-                artistIds = emptyList(),
-                hasLikedSongs = true,
-            )
-        assertEquals(listOf(PinnedShelfEntry(PinnedItemKind.Liked, LikedShelfItemId, PinnedTileSize.Wide)), defaults)
-    }
-
-    @Test
     fun layoutPinnedShelfEliminatesMidGridAndTrailingOrphans() {
         // Case 1: [Compact A, Wide B, Compact C] -> pairs A+C on row 1, then Wide B on row 2
         val mixed =
