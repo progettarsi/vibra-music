@@ -151,6 +151,9 @@ object VibraWidgetUpdater {
                 specific2x2Ids = specific2x2Ids,
             )
         }
+        if (specific4x2Ids == null && specific2x2Ids == null) {
+            VibraQuickPicksWidgetUpdater.refreshWidgets(appContext)
+        }
     }
 
     fun hasInstalledWidgets(context: Context): Boolean {

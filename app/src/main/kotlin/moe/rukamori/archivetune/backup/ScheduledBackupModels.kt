@@ -16,6 +16,12 @@ enum class ScheduledBackupFrequency {
     CUSTOM,
 }
 
+enum class ScheduledBackupRunStatus {
+    SUCCESS,
+    PERMISSION_REVOKED,
+    FAILED,
+}
+
 data class ScheduledBackupSettings(
     val enabled: Boolean = false,
     val frequency: ScheduledBackupFrequency = ScheduledBackupFrequency.WEEKLY,
@@ -23,4 +29,15 @@ data class ScheduledBackupSettings(
     val directoryUri: Uri? = null,
     val directoryName: String? = null,
     val overwriteExisting: Boolean = false,
-)
+    val includeAccount: Boolean = false,
+    val maxBackupsToKeep: Int = DEFAULT_MAX_BACKUPS_TO_KEEP,
+    val lastRunEpochMs: Long? = null,
+    val lastRunStatus: ScheduledBackupRunStatus? = null,
+    val lastErrorMessage: String? = null,
+) {
+    companion object {
+        const val DEFAULT_MAX_BACKUPS_TO_KEEP = 5
+        const val UNLIMITED_BACKUPS = 0
+        val RETENTION_OPTIONS: List<Int> = listOf(3, 5, 10, UNLIMITED_BACKUPS)
+    }
+}

@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +45,7 @@ sealed interface PendingBackupImportUi {
     data class NativeReady(
         val uri: Uri,
         val availableCategories: Set<BackupCategory>,
+        val manifest: VibraBackupManifest? = null,
     ) : PendingBackupImportUi
 
     data class ValidationError(
@@ -66,14 +69,34 @@ fun VibraAutoBackupImportHost(
     viewModel: BackupRestoreViewModel,
     modalIdPrefix: String,
     onClearPendingUri: () -> Unit,
+    onDismissed: () -> Unit = {},
     onNativeRestoreStarted: () -> Unit = {},
+    onNativeRestoreFailed: () -> Unit = {},
     onExternalImportFinished: (Boolean) -> Unit = {},
+    onValidatingChanged: (Boolean) -> Unit = {},
+    onActiveFlowChanged: (Boolean) -> Unit = {},
     showProgressOverlay: Boolean = true,
 ) {
     val context = LocalContext.current
     val restoreCorruptedMessage = stringResource(R.string.restore_corrupted)
+    val androidLabel = stringResource(R.string.vibra_backup_platform_android)
+    val desktopLabel = stringResource(R.string.vibra_backup_platform_desktop)
     val backupRestoreProgress by viewModel.backupRestoreProgress.collectAsStateWithLifecycle()
     var uiState by remember { mutableStateOf<PendingBackupImportUi?>(null) }
+    val currentOnValidatingChanged by rememberUpdatedState(onValidatingChanged)
+    val currentOnActiveFlowChanged by rememberUpdatedState(onActiveFlowChanged)
+
+    LaunchedEffect(uiState) {
+        currentOnValidatingChanged(uiState is PendingBackupImportUi.Validating)
+        currentOnActiveFlowChanged(uiState != null)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            currentOnValidatingChanged(false)
+            currentOnActiveFlowChanged(false)
+        }
+    }
 
     LaunchedEffect(pendingUri) {
         if (pendingUri == null) {
@@ -96,6 +119,7 @@ fun VibraAutoBackupImportHost(
                     PendingBackupImportUi.NativeReady(
                         uri = pendingUri,
                         availableCategories = result.availableCategories,
+                        manifest = result.nativeManifest,
                     )
                 }
             } else {
@@ -123,26 +147,43 @@ fun VibraAutoBackupImportHost(
                 },
                 onDismiss = {
                     uiState = null
+                    viewModel.clearStagedBackup()
                     onClearPendingUri()
+                    onDismissed()
                 },
             )
         }
 
         is PendingBackupImportUi.NativeReady -> {
+            val previewSubtitle =
+                remember(state.manifest, androidLabel, desktopLabel) {
+                    state.manifest?.formatPreviewSubtitle(
+                        androidLabel = androidLabel,
+                        desktopLabel = desktopLabel,
+                    )
+                }
             VibraBackupCategoryOptionsSheet(
                 id = "${modalIdPrefix}_restore_options",
                 title = stringResource(R.string.restore_options_title),
+                subtitle = previewSubtitle,
                 confirmLabel = stringResource(R.string.action_restore),
                 availableCategories = state.availableCategories,
                 onConfirm = { categories ->
                     uiState = null
                     onClearPendingUri()
                     onNativeRestoreStarted()
-                    viewModel.restore(context, state.uri, categories)
+                    viewModel.restore(
+                        context = context,
+                        uri = state.uri,
+                        categories = categories,
+                        onFailed = onNativeRestoreFailed,
+                    )
                 },
                 onDismiss = {
                     uiState = null
+                    viewModel.clearStagedBackup()
                     onClearPendingUri()
+                    onDismissed()
                 },
             )
         }
@@ -153,7 +194,9 @@ fun VibraAutoBackupImportHost(
                 message = state.message,
                 onDismiss = {
                     uiState = null
+                    viewModel.clearStagedBackup()
                     onClearPendingUri()
+                    onDismissed()
                 },
             )
         }
@@ -274,15 +317,22 @@ fun VibraBackupCategoryOptionsSheet(
     id: String,
     title: String,
     confirmLabel: String,
-    availableCategories: Set<BackupCategory> = BackupCategory.entries.toSet(),
+    subtitle: String? = null,
+    displayedCategories: List<BackupCategory> = BackupCategory.entries,
+    availableCategories: Set<BackupCategory> = displayedCategories.toSet(),
     onConfirm: (Set<BackupCategory>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selected by remember(availableCategories) { mutableStateOf(availableCategories) }
+    val initialSelected: Set<BackupCategory> =
+        remember(displayedCategories, availableCategories) {
+            availableCategories.filterTo(linkedSetOf()) { it in displayedCategories }
+        }
+    var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
 
     VibraSettingsModalSheet(
         id = id,
         title = title,
+        subtitle = subtitle,
         onDismiss = onDismiss,
         scrollable = true,
         footer = {
@@ -308,7 +358,7 @@ fun VibraBackupCategoryOptionsSheet(
         },
     ) {
         VibraSettingsCard(hasLeadingIcons = true) {
-            BackupCategory.entries.forEach { category ->
+            displayedCategories.forEach { category ->
                 val isAvailable = category in availableCategories
                 val isChecked = isAvailable && category in selected
                 val labelRes =

@@ -199,6 +199,9 @@ interface DatabaseDao {
     @Query("SELECT localId FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId LIMIT 1")
     suspend fun spotifyImportValue(kind: String, sourceId: String): String?
 
+    @Query("SELECT sourceId FROM spotify_import WHERE localId = :localId LIMIT 1")
+    suspend fun spotifyImportSourceIdForLocal(localId: String): String?
+
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId")
     suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String)
 
@@ -933,6 +936,18 @@ interface DatabaseDao {
 
     @Query("SELECT sum(count) from playCount WHERE song = :songId")
     fun getLifetimePlayCount(songId: String?): Flow<Int>
+
+    // Vibra: unified personal listening stats for a single track (ShowMediaInfo).
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM event WHERE songId = :songId) AS eventCount,
+            (SELECT COALESCE(SUM(playTime), 0) FROM event WHERE songId = :songId) AS eventPlayTimeMs,
+            (SELECT MAX(timestamp) FROM event WHERE songId = :songId) AS lastPlayedEpochMillis,
+            (SELECT COALESCE(SUM(count), 0) FROM playCount WHERE song = :songId) AS lifetimePlayCount
+        """,
+    )
+    fun observeSongListeningStats(songId: String): Flow<app.vibra.mediainfo.SongListeningStatsRow>
 
     @Query("SELECT sum(count) from playCount WHERE song = :songId AND year = :year")
     fun getPlayCountByYear(

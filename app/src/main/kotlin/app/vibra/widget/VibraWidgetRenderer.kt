@@ -121,11 +121,12 @@ internal object VibraWidgetRenderer {
             // on non-One UI launchers so our true iOS 60% squircle bitmap defines the card silhouette.
             views.setInt(android.R.id.background, "setBackgroundColor", Color.TRANSPARENT)
             val cardBitmap =
-                render4x2CardSurfaceBitmap(
+                renderCardSurfaceBitmap(
                     widthDp = spec.widthDp,
                     heightDp = spec.heightDp,
                     outerRadiusDp = spec.outerRadiusDp,
                     surface = surface,
+                    maxSidePx = CARD_SURFACE_MAX_PX,
                 )
             views.setImageViewBitmap(R.id.widget_bg_fill, cardBitmap)
             views.setViewVisibility(R.id.widget_bg_fill, View.VISIBLE)
@@ -207,7 +208,7 @@ internal object VibraWidgetRenderer {
         return views
     }
 
-    private fun resolveWidgetBoundsDp(
+    internal fun resolveWidgetBoundsDp(
         context: Context,
         options: Bundle?,
     ): Pair<Int, Int> {
@@ -231,7 +232,7 @@ internal object VibraWidgetRenderer {
         return widthDp to heightDp
     }
 
-    private fun isHostedByOneUiHome(
+    internal fun isHostedByOneUiHome(
         context: Context,
         options: Bundle?,
     ): Boolean {
@@ -340,14 +341,15 @@ internal object VibraWidgetRenderer {
      * Renders an aspect-exact iOS 60% corner-smoothing squircle card surface (fill + 1dp hairline border)
      * for non-One UI launchers and solid surface modes.
      */
-    private fun render4x2CardSurfaceBitmap(
+    internal fun renderCardSurfaceBitmap(
         widthDp: Int,
         heightDp: Int,
         outerRadiusDp: Int,
         surface: ResolvedWidgetSurface,
+        maxSidePx: Float = CARD_SURFACE_MAX_PX,
     ): Bitmap {
         val longSide = maxOf(widthDp, heightDp).coerceAtLeast(1).toFloat()
-        val scale = (CARD_SURFACE_MAX_PX / longSide).coerceIn(1.2f, 2.5f)
+        val scale = (maxSidePx / longSide).coerceIn(0.85f, 2.5f)
         val bmpW = (widthDp * scale).roundToInt().coerceAtLeast(16)
         val bmpH = (heightDp * scale).roundToInt().coerceAtLeast(16)
         val radiusPx = outerRadiusDp * scale

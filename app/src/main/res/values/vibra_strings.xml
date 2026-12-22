@@ -241,6 +241,25 @@
     <string name="vibra_media_info_on_phone">On this phone</string>
     <string name="vibra_media_info_local_title">Numbers and description unavailable</string>
     <string name="vibra_media_info_local_body">This track is a file on your phone, so it has no online views or description.</string>
+    <string name="vibra_media_info_source">Source</string>
+    <string name="vibra_media_info_source_youtube">YouTube</string>
+    <string name="vibra_media_info_source_youtube_video">YouTube Video</string>
+    <string name="vibra_media_info_source_youtube_podcast">YouTube Podcast</string>
+    <string name="vibra_media_info_source_spotify">Spotify</string>
+    <string name="vibra_media_info_source_local">Local</string>
+    <string name="vibra_media_info_spotify_id">Spotify ID</string>
+    <string name="vibra_media_info_analysis">Audio analysis &amp; AutoDJ</string>
+    <string name="vibra_media_info_bpm">BPM</string>
+    <string name="vibra_media_info_energy">Estimated energy</string>
+    <string name="vibra_media_info_energy_low">Low</string>
+    <string name="vibra_media_info_energy_medium">Medium</string>
+    <string name="vibra_media_info_energy_high">High</string>
+    <string name="vibra_media_info_key">Key</string>
+    <string name="vibra_media_info_tags">Audio tags</string>
+    <string name="vibra_media_info_listening">Your listening</string>
+    <string name="vibra_media_info_plays">Plays</string>
+    <string name="vibra_media_info_time_listened">Time listened</string>
+    <string name="vibra_media_info_last_played">Last played</string>
 
     <string name="vibra_lyrics_select_verse">Select verse</string>
     <string name="vibra_lyrics_card_preview">Lyrics card preview. %1$s</string>
@@ -523,6 +542,22 @@
     <string name="vibra_external_import_success_history">Imported from %1$s: %2$d songs, %3$d history entries</string>
     <string name="vibra_external_import_failed">Could not import backup</string>
     <string name="vibra_external_import_too_large">This backup file is too large to import safely.</string>
+    <string name="vibra_backup_platform_android">Android</string>
+    <string name="vibra_backup_platform_desktop">Desktop</string>
+    <string name="vibra_scheduled_backup_include_account">Include account credentials</string>
+    <string name="vibra_scheduled_backup_include_account_desc">Saves login cookies and tokens in automatic backup files</string>
+    <string name="vibra_scheduled_backup_retention">Backups to keep</string>
+    <string name="vibra_scheduled_backup_retention_desc">Older automatic backups are removed automatically</string>
+    <string name="vibra_scheduled_backup_retention_unlimited">Unlimited</string>
+    <plurals name="vibra_scheduled_backup_retention_count">
+        <item quantity="one">Keep %1$d backup</item>
+        <item quantity="other">Keep %1$d backups</item>
+    </plurals>
+    <string name="vibra_scheduled_backup_status_title">Last automatic backup</string>
+    <string name="vibra_scheduled_backup_status_success">Succeeded · %1$s</string>
+    <string name="vibra_scheduled_backup_status_permission_revoked">Folder access revoked — select the folder again</string>
+    <string name="vibra_scheduled_backup_status_failed">Failed · %1$s</string>
+    <string name="vibra_scheduled_backup_status_failed_detail">Failed (%1$s) · %2$s</string>
 
     <!-- Stats Wrapped export -->
     <string name="vibra_wrapped_card_title">Export your recap</string>
@@ -733,6 +768,12 @@
     <string name="vibra_widget_4x2_description">Rectangular player with cover, track details, and expressive controls</string>
     <string name="vibra_widget_2x2_label">VIBRA · 2×2</string>
     <string name="vibra_widget_2x2_description">Full-bleed square cover with exponential scrim and Play/Pause button</string>
+    <string name="vibra_widget_quick_picks_label">VIBRA · Quick Picks</string>
+    <string name="vibra_widget_quick_picks_description">Adaptive speed dial to launch your Quick Picks straight from the home screen</string>
+    <string name="vibra_widget_quick_picks_empty">Play music in VIBRA to fill your Quick Picks</string>
+    <string name="vibra_widget_quick_picks_refresh_desc">Refresh Quick Picks</string>
+    <string name="vibra_widget_quick_picks_shuffle_desc">Shuffle Quick Picks</string>
+    <string name="vibra_widget_quick_picks_play_tile_desc">Play %1$s</string>
     <string name="vibra_widget_idle_title">Nothing playing</string>
     <string name="vibra_widget_idle_subtitle">Tap to open VIBRA</string>
     <string name="vibra_widget_settings_section">Widgets</string>

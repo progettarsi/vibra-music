@@ -576,6 +576,11 @@ class HomeViewModel
                     items = songs,
                     numItemsPerColumn = 4,
                 )
+            // Vibra: mirror fresh remote Quick Picks into the adaptive home screen widget.
+            app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                context = context,
+                remoteSongs = songs,
+            )
             updateAllYtItems()
             return true
         }
@@ -671,6 +676,13 @@ class HomeViewModel
                         emit(quickPicksWithFallback(emptyList()))
                     }.collect { picks ->
                         quickPicks.value = picks
+                        // Vibra: mirror updated local Quick Picks into the adaptive home screen widget.
+                        if (!picks.isNullOrEmpty()) {
+                            app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                                context = context,
+                                localSongs = picks,
+                            )
+                        }
                         updateAllLocalItems()
                     }
             }
@@ -955,6 +967,14 @@ class HomeViewModel
                         ) {
                             remoteQuickPicksFallback?.takeIf { it.items.isNotEmpty() }?.let { fallback ->
                                 remoteQuickPicks.value = fallback
+                                // Vibra: mirror fallback remote Quick Picks into the adaptive home screen widget.
+                                val fallbackSongs = fallback.items.filterIsInstance<SongItem>()
+                                if (fallbackSongs.isNotEmpty()) {
+                                    app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                                        context = context,
+                                        remoteSongs = fallbackSongs,
+                                    )
+                                }
                             }
                         }
                         applyRemoteHomePage(

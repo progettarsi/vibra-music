@@ -242,6 +242,25 @@
     <string name="vibra_media_info_on_phone">Sul telefono</string>
     <string name="vibra_media_info_local_title">Numeri e descrizione non disponibili</string>
     <string name="vibra_media_info_local_body">Questo brano è un file sul telefono, quindi non ha visualizzazioni né descrizione online.</string>
+    <string name="vibra_media_info_source">Sorgente</string>
+    <string name="vibra_media_info_source_youtube">YouTube</string>
+    <string name="vibra_media_info_source_youtube_video">YouTube Video</string>
+    <string name="vibra_media_info_source_youtube_podcast">YouTube Podcast</string>
+    <string name="vibra_media_info_source_spotify">Spotify</string>
+    <string name="vibra_media_info_source_local">Locale</string>
+    <string name="vibra_media_info_spotify_id">ID Spotify</string>
+    <string name="vibra_media_info_analysis">Analisi audio e AutoDJ</string>
+    <string name="vibra_media_info_bpm">BPM</string>
+    <string name="vibra_media_info_energy">Energia stimata</string>
+    <string name="vibra_media_info_energy_low">Bassa</string>
+    <string name="vibra_media_info_energy_medium">Media</string>
+    <string name="vibra_media_info_energy_high">Alta</string>
+    <string name="vibra_media_info_key">Tonalità</string>
+    <string name="vibra_media_info_tags">Tag audio</string>
+    <string name="vibra_media_info_listening">Il tuo ascolto</string>
+    <string name="vibra_media_info_plays">Ascolti</string>
+    <string name="vibra_media_info_time_listened">Tempo ascoltato</string>
+    <string name="vibra_media_info_last_played">Ultimo ascolto</string>
 
     <string name="vibra_lyrics_select_verse">Seleziona verso</string>
     <string name="vibra_lyrics_card_preview">Anteprima della card. %1$s</string>
@@ -500,6 +519,22 @@
     <string name="vibra_external_import_success_history">Importato da %1$s: %2$d brani, %3$d voci cronologia</string>
     <string name="vibra_external_import_failed">Impossibile importare il backup</string>
     <string name="vibra_external_import_too_large">Questo file di backup è troppo grande per essere importato in sicurezza.</string>
+    <string name="vibra_backup_platform_android">Android</string>
+    <string name="vibra_backup_platform_desktop">Desktop</string>
+    <string name="vibra_scheduled_backup_include_account">Includi credenziali account</string>
+    <string name="vibra_scheduled_backup_include_account_desc">Salva cookie e token di accesso nei file di backup automatico</string>
+    <string name="vibra_scheduled_backup_retention">Backup da mantenere</string>
+    <string name="vibra_scheduled_backup_retention_desc">I backup automatici più vecchi vengono eliminati automaticamente</string>
+    <string name="vibra_scheduled_backup_retention_unlimited">Illimitati</string>
+    <plurals name="vibra_scheduled_backup_retention_count">
+        <item quantity="one">Mantieni %1$d backup</item>
+        <item quantity="other">Mantieni %1$d backup</item>
+    </plurals>
+    <string name="vibra_scheduled_backup_status_title">Ultimo backup automatico</string>
+    <string name="vibra_scheduled_backup_status_success">Riuscito · %1$s</string>
+    <string name="vibra_scheduled_backup_status_permission_revoked">Permesso cartella revocato — seleziona di nuovo la cartella</string>
+    <string name="vibra_scheduled_backup_status_failed">Non riuscito · %1$s</string>
+    <string name="vibra_scheduled_backup_status_failed_detail">Non riuscito (%1$s) · %2$s</string>
 
     <!-- Esportazione riepilogo statistiche -->
     <string name="vibra_wrapped_card_title">Esporta il tuo riepilogo</string>
@@ -717,6 +752,12 @@
     <string name="vibra_widget_4x2_description">Player rettangolare con copertina, dettagli traccia e controlli espressivi</string>
     <string name="vibra_widget_2x2_label">VIBRA · 2×2</string>
     <string name="vibra_widget_2x2_description">Copertina quadrata full-bleed con scrim esponenziale e pulsante Play/Pausa</string>
+    <string name="vibra_widget_quick_picks_label">VIBRA · Scelte rapide</string>
+    <string name="vibra_widget_quick_picks_description">Speed dial adattivo per avviare subito i tuoi Quick Picks dalla schermata Home</string>
+    <string name="vibra_widget_quick_picks_empty">Ascolta musica su VIBRA per riempire i tuoi Quick Picks</string>
+    <string name="vibra_widget_quick_picks_refresh_desc">Aggiorna Quick Picks</string>
+    <string name="vibra_widget_quick_picks_shuffle_desc">Riproduci Quick Picks in ordine casuale</string>
+    <string name="vibra_widget_quick_picks_play_tile_desc">Riproduci %1$s</string>
     <string name="vibra_widget_idle_title">Nessuna riproduzione</string>
     <string name="vibra_widget_idle_subtitle">Tocca per aprire VIBRA</string>
     <string name="vibra_widget_settings_section">Widget</string>

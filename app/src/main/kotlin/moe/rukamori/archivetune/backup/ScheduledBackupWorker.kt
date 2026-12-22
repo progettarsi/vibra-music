@@ -17,10 +17,53 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.utils.reportException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+
+internal data class ScheduledBackupFileEntry(
+    val documentId: String,
+    val displayName: String,
+    val lastModified: Long,
+)
+
+internal fun scheduledBackupCategories(includeAccount: Boolean): Set<BackupArchiveCategory> =
+    buildSet {
+        add(BackupArchiveCategory.LIBRARY)
+        add(BackupArchiveCategory.SETTINGS)
+        add(BackupArchiveCategory.DOWNLOADS)
+        if (includeAccount) {
+            add(BackupArchiveCategory.ACCOUNT)
+        }
+    }
+
+internal fun selectBackupsToPrune(
+    entries: List<ScheduledBackupFileEntry>,
+    appNamePrefix: String,
+    maxToKeep: Int,
+    excludeDocumentId: String? = null,
+): List<ScheduledBackupFileEntry> {
+    if (maxToKeep <= ScheduledBackupSettings.UNLIMITED_BACKUPS) return emptyList()
+    val pattern = Regex("^${Regex.escape(appNamePrefix)}_\\d{14}\\.backup$")
+    val eligible =
+        entries
+            .filter { entry ->
+                entry.documentId != excludeDocumentId && pattern.matches(entry.displayName)
+            }.sortedWith(
+                compareByDescending<ScheduledBackupFileEntry> { it.displayName }
+                    .thenByDescending { it.lastModified },
+            )
+    val keepCount =
+        if (excludeDocumentId != null) {
+            (maxToKeep - 1).coerceAtLeast(0)
+        } else {
+            maxToKeep
+        }
+    return eligible.drop(keepCount)
+}
 
 class ScheduledBackupWorker(
     context: Context,
@@ -32,29 +75,149 @@ class ScheduledBackupWorker(
                 applicationContext,
                 ScheduledBackupWorkerEntryPoint::class.java,
             )
-        val settings = dependencies.repository().getSettings() ?: return Result.success()
-        if (!settings.enabled || settings.directoryUri == null) return Result.success()
+        val repository = dependencies.repository()
+        val settings = repository.getSettings() ?: return Result.success()
+        val treeUri = settings.directoryUri
+        if (!settings.enabled || treeUri == null) return Result.success()
 
+        if (!hasPersistedTreePermission(treeUri)) {
+            repository.recordRunFailure(
+                status = ScheduledBackupRunStatus.PERMISSION_REVOKED,
+                errorMessage = null,
+                epochMs = System.currentTimeMillis(),
+            )
+            return Result.failure()
+        }
+
+        var createdNewDestination: Uri? = null
         return try {
             val destination = createDestination(settings)
+            if (destination.newlyCreated) {
+                createdNewDestination = destination.uri
+            }
             dependencies.createBackupUseCase()(
-                uri = destination,
-                categories = BackupArchiveCategory.entries.toSet(),
+                uri = destination.uri,
+                categories = scheduledBackupCategories(settings.includeAccount),
             )
+            createdNewDestination = null
+            if (!settings.overwriteExisting && settings.maxBackupsToKeep > ScheduledBackupSettings.UNLIMITED_BACKUPS) {
+                runCatching {
+                    pruneOldBackups(
+                        treeUri = treeUri,
+                        maxToKeep = settings.maxBackupsToKeep,
+                        excludeDocumentId = runCatching { DocumentsContract.getDocumentId(destination.uri) }.getOrNull(),
+                    )
+                }.onFailure(::reportException)
+            }
+            repository.recordRunSuccess(System.currentTimeMillis())
             dependencies.scheduler().appendNext(settings)
             Result.success()
         } catch (cancellation: CancellationException) {
+            cleanupPartialDestination(createdNewDestination)
             throw cancellation
         } catch (security: SecurityException) {
+            cleanupPartialDestination(createdNewDestination)
             reportException(security)
+            repository.recordRunFailure(
+                status = ScheduledBackupRunStatus.PERMISSION_REVOKED,
+                errorMessage = security.message,
+                epochMs = System.currentTimeMillis(),
+            )
             Result.failure()
         } catch (exception: Exception) {
+            cleanupPartialDestination(createdNewDestination)
             reportException(exception)
-            Result.retry()
+            repository.recordRunFailure(
+                status = ScheduledBackupRunStatus.FAILED,
+                errorMessage = exception.message,
+                epochMs = System.currentTimeMillis(),
+            )
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                // Return success after recording failure and appending the next run so WorkManager
+                // promotes the APPEND_OR_REPLACE successor from BLOCKED to ENQUEUED.
+                dependencies.scheduler().appendNext(settings)
+                Result.success()
+            }
         }
     }
 
-    private fun createDestination(settings: ScheduledBackupSettings): Uri {
+    private fun hasPersistedTreePermission(treeUri: Uri): Boolean =
+        applicationContext.contentResolver.persistedUriPermissions.any { permission ->
+            permission.uri == treeUri && permission.isReadPermission && permission.isWritePermission
+        }
+
+    private suspend fun cleanupPartialDestination(uri: Uri?) {
+        if (uri == null) return
+        withContext(NonCancellable) {
+            runCatching {
+                DocumentsContract.deleteDocument(applicationContext.contentResolver, uri)
+            }
+        }
+    }
+
+    private fun pruneOldBackups(
+        treeUri: Uri,
+        maxToKeep: Int,
+        excludeDocumentId: String?,
+    ) {
+        val childrenUri =
+            DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri),
+            )
+        val entries = ArrayList<ScheduledBackupFileEntry>()
+        applicationContext.contentResolver
+            .query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val modifiedColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                if (idColumn < 0 || nameColumn < 0) return@use
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(idColumn) || cursor.isNull(nameColumn)) continue
+                    val docId = cursor.getString(idColumn) ?: continue
+                    val displayName = cursor.getString(nameColumn) ?: continue
+                    val lastModified =
+                        if (modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)) {
+                            cursor.getLong(modifiedColumn)
+                        } else {
+                            0L
+                        }
+                    entries.add(ScheduledBackupFileEntry(docId, displayName, lastModified))
+                }
+            }
+        val toDelete =
+            selectBackupsToPrune(
+                entries = entries,
+                appNamePrefix = applicationContext.getString(R.string.app_name),
+                maxToKeep = maxToKeep,
+                excludeDocumentId = excludeDocumentId,
+            )
+        toDelete.forEach { entry ->
+            runCatching {
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.documentId)
+                DocumentsContract.deleteDocument(applicationContext.contentResolver, docUri)
+            }
+        }
+    }
+
+    private data class DestinationFile(
+        val uri: Uri,
+        val newlyCreated: Boolean,
+    )
+
+    private fun createDestination(settings: ScheduledBackupSettings): DestinationFile {
         val treeUri = requireNotNull(settings.directoryUri)
         val fileName =
             if (settings.overwriteExisting) {
@@ -65,7 +228,7 @@ class ScheduledBackupWorker(
             }
 
         if (settings.overwriteExisting) {
-            findChildDocument(treeUri, fileName)?.let { return it }
+            findChildDocument(treeUri, fileName)?.let { return DestinationFile(it, newlyCreated = false) }
         }
 
         val parentDocumentUri =
@@ -73,12 +236,14 @@ class ScheduledBackupWorker(
                 treeUri,
                 DocumentsContract.getTreeDocumentId(treeUri),
             )
-        return DocumentsContract.createDocument(
-            applicationContext.contentResolver,
-            parentDocumentUri,
-            BACKUP_MIME_TYPE,
-            fileName,
-        ) ?: throw IllegalStateException("Failed to create scheduled backup file")
+        val createdUri =
+            DocumentsContract.createDocument(
+                applicationContext.contentResolver,
+                parentDocumentUri,
+                BACKUP_MIME_TYPE,
+                fileName,
+            ) ?: throw IllegalStateException("Failed to create scheduled backup file")
+        return DestinationFile(createdUri, newlyCreated = true)
     }
 
     private fun findChildDocument(
@@ -101,9 +266,11 @@ class ScheduledBackupWorker(
                 null,
                 null,
             )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val idColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idColumn < 0 || nameColumn < 0) return@use null
                 while (cursor.moveToNext()) {
+                    if (cursor.isNull(idColumn) || cursor.isNull(nameColumn)) continue
                     if (cursor.getString(nameColumn) == displayName) {
                         return@use DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idColumn))
                     }
@@ -114,6 +281,7 @@ class ScheduledBackupWorker(
 
     companion object {
         private const val BACKUP_MIME_TYPE = "application/octet-stream"
+        private const val MAX_RETRY_ATTEMPTS = 3
         private val FILE_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
     }
 }

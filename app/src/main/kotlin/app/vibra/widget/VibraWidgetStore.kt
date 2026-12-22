@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.map
  * Kept strictly separate from the shared `settings` DataStore so playback/widget updates never
  * wake unrelated UI collectors (PERFORMANCE_ANDROID.md §6).
  */
-private val Context.vibraWidgetDataStore: DataStore<Preferences> by preferencesDataStore(
+internal val Context.vibraWidgetDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "vibra_widget",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )

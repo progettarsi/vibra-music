@@ -16,10 +16,12 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,16 +79,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import app.vibra.mediainfo.TrackAudioAnalysis
+import app.vibra.mediainfo.TrackDetailsMapper
+import app.vibra.mediainfo.TrackEnergyLevel
+import app.vibra.mediainfo.TrackPersonalStats
+import app.vibra.mediainfo.TrackSourceInfo
+import app.vibra.mediainfo.TrackSourceKind
 import app.vibra.ui.components.MenuCard
 import app.vibra.ui.components.MenuTokens
 import app.vibra.ui.components.VibraArtwork
-import app.vibra.ui.components.concentric
+import app.vibra.ui.components.VibraDialogTokens
 import app.vibra.ui.components.vibraDialogNaturalMaxHeight
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
-import app.vibra.ui.motion.VibraFilledTonalButton
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.theme.VibraDisplay
+import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.awaitCancellation
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
@@ -161,6 +169,11 @@ private fun MediaInfoContent(
     val waiting = state is MediaInfoState.Loading ||
         (model?.metadata is MediaInfoState.Loading && model.statistics is MediaInfoState.Loading)
     val isLocal = model?.isLocal ?: videoId.isLocalMediaId()
+    val sourceInfo = model?.extras?.source ?: TrackDetailsMapper.resolveSource(
+        isLocal = isLocal,
+        hasSpotifyLink = false,
+        spotifyTrackId = null,
+    )
     // BottomSheetPage already provides MenuTokens.Gutter on each side.
     Column(
         modifier = Modifier
@@ -178,7 +191,7 @@ private fun MediaInfoContent(
                 artwork = model?.artwork ?: knownTrack?.thumbnailUrl,
                 overview = model?.overview?.takeIf { it.isNotEmpty() }
                     ?: mediaInfoOverview(knownTrack?.album?.title, knownTrack?.duration?.takeIf { it > 0 }),
-                isLocal = isLocal,
+                source = sourceInfo,
                 onCopy = copyValue,
             )
         }
@@ -189,88 +202,285 @@ private fun MediaInfoContent(
             }
             model == null -> MenuCard { MediaInfoStatus(state) }
             else -> {
+                // Vibra: personal listening stats and AutoDJ/Algo audio analysis unified in Details.
+                model.extras?.personalStats?.let { personal ->
+                    PersonalStatsCard(personal, copyValue)
+                }
+                model.extras?.analysis?.let { analysis ->
+                    AudioAnalysisCard(analysis, copyValue)
+                }
+                AudioCard(model.technicalDetails, sourceInfo, copyValue)
                 if (!isLocal) NumbersCard(model.statistics, model.metrics, copyValue)
-                AudioCard(model.technicalDetails, copyValue)
                 if (isLocal) LocalTrackNotice() else DescriptionCard(model.descriptionState)
                 Text(
                     stringResource(R.string.vibra_media_info_copy_hint),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = VibraTheme.colors.secondary,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TrackCard(
     title: String,
     artist: String?,
     artwork: String?,
     overview: List<MediaInfoDetail>,
-    isLocal: Boolean,
+    source: TrackSourceInfo,
     onCopy: (String) -> Unit,
 ) {
     val inset = MenuTokens.CompactHeaderInset
+    val colors = VibraTheme.colors
+    val sourceLabel = trackSourceLabel(source)
+    val sourceIcon = trackSourceIcon(source.kind)
+    val sourceIconTint = if (source.kind == TrackSourceKind.SPOTIFY) colors.mixGreen else colors.accent
     MenuCard {
         Column(Modifier.padding(inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val artworkRadius = concentric(MenuTokens.CardRadius, inset)
-                val artworkShape = remember(artworkRadius) { app.vibra.ui.theme.SmoothCornerShape(artworkRadius) }
                 VibraArtwork(
                     url = artwork,
-                    shape = artworkShape,
-                    modifier = Modifier.size(88.dp),
+                    shape = VibraDialogTokens.BadgeShape,
+                    modifier = Modifier.size(84.dp),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         title,
                         fontFamily = VibraDisplay,
-                        fontSize = 22.sp,
-                        lineHeight = 26.sp,
+                        fontSize = 21.sp,
+                        lineHeight = 25.sp,
                         fontWeight = FontWeight.Bold,
+                        color = colors.accent,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!artist.isNullOrBlank()) {
                         Text(
                             artist,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             lineHeight = 19.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.muted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
-            if (overview.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                InfoPill(
+                    text = sourceLabel,
+                    color = colors.badgeFill,
+                    textColor = colors.accent,
+                    icon = sourceIcon,
+                    iconTint = sourceIconTint,
+                    strokeColor = colors.cardHairlineStroke,
+                    modifier = Modifier.copyValue(stringResource(R.string.vibra_media_info_source), sourceLabel, onCopy),
+                )
+                overview.forEach { detail ->
+                    val value = detail.value ?: return@forEach
+                    val duration = detail.labelRes == R.string.vibra_menu_duration
+                    InfoPill(
+                        text = value,
+                        color = colors.controlSurface,
+                        textColor = colors.accent,
+                        icon = if (duration) R.drawable.ic_solar_clock_circle else R.drawable.ic_solar_vinyl,
+                        iconTint = colors.muted,
+                        modifier = Modifier.copyValue(stringResource(detail.labelRes), value, onCopy),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun trackSourceLabel(source: TrackSourceInfo): String =
+    when (source.kind) {
+        TrackSourceKind.LOCAL -> stringResource(R.string.vibra_media_info_source_local)
+        TrackSourceKind.SPOTIFY -> stringResource(R.string.vibra_media_info_source_spotify)
+        TrackSourceKind.YOUTUBE -> when {
+            source.isPodcast -> stringResource(R.string.vibra_media_info_source_youtube_podcast)
+            source.isMusicVideo -> stringResource(R.string.vibra_media_info_source_youtube_video)
+            else -> stringResource(R.string.vibra_media_info_source_youtube)
+        }
+    }
+
+private fun trackSourceIcon(kind: TrackSourceKind): Int =
+    when (kind) {
+        TrackSourceKind.LOCAL -> R.drawable.ic_solar_sd_card
+        TrackSourceKind.SPOTIFY -> R.drawable.ic_spotify_mark
+        TrackSourceKind.YOUTUBE -> R.drawable.ic_solar_music_note
+    }
+
+// Vibra: personal listening statistics card inside unified Track Details.
+@Composable
+private fun PersonalStatsCard(
+    stats: TrackPersonalStats,
+    onCopy: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val locale = remember(context) { context.resources.configuration.locales[0] }
+    val playsText = if (stats.playCount > 0) TrackDetailsMapper.formatPlayCount(stats.playCount, locale) else null
+    val durationText = TrackDetailsMapper.formatListeningDuration(stats.totalPlayTimeMs)
+    val lastPlayedText = stats.lastPlayedEpochMillis?.let { TrackDetailsMapper.formatLastPlayed(it, locale) }
+
+    val gridItems = buildList {
+        playsText?.let { add(R.string.vibra_media_info_plays to it) }
+        durationText?.let { add(R.string.vibra_media_info_time_listened to it) }
+    }
+    if (gridItems.isEmpty() && lastPlayedText == null) return
+
+    InfoCard(
+        title = stringResource(R.string.vibra_media_info_listening),
+        headerIcon = R.drawable.ic_solar_history,
+    ) {
+        if (gridItems.isNotEmpty()) {
+            InfoGrid(gridItems) { (labelRes, value), modifier ->
+                val label = stringResource(labelRes)
+                Column(
+                    modifier
+                        .copyValue(label, value, onCopy)
+                        .infoTile()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
-                    if (isLocal) {
+                    Text(
+                        value,
+                        fontFamily = VibraDisplay,
+                        fontSize = 23.sp,
+                        lineHeight = 27.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VibraTheme.colors.accent,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    InfoLabel(label, 12.5.sp)
+                }
+            }
+        }
+        if (lastPlayedText != null) {
+            val label = stringResource(R.string.vibra_media_info_last_played)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .copyValue(label, lastPlayedText, onCopy)
+                    .infoTile()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_solar_clock_circle),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = VibraTheme.colors.muted,
+                )
+                Column(Modifier.weight(1f)) {
+                    InfoLabel(label, 12.sp)
+                    Text(
+                        lastPlayedText,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VibraTheme.colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Vibra: AutoDJ & personalization engine audio analysis card inside unified Track Details.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioAnalysisCard(
+    analysis: TrackAudioAnalysis,
+    onCopy: (String) -> Unit,
+) {
+    val energyLabel = analysis.energyLevel?.let { level ->
+        stringResource(
+            when (level) {
+                TrackEnergyLevel.LOW -> R.string.vibra_media_info_energy_low
+                TrackEnergyLevel.MEDIUM -> R.string.vibra_media_info_energy_medium
+                TrackEnergyLevel.HIGH -> R.string.vibra_media_info_energy_high
+            },
+        )
+    }
+    val tiles = buildList {
+        analysis.bpm?.let { bpm ->
+            add(Triple(R.string.vibra_media_info_bpm, "$bpm BPM", "$bpm"))
+        }
+        analysis.energyPercent?.let { pct ->
+            val display = if (energyLabel != null) "$pct% · $energyLabel" else "$pct%"
+            add(Triple(R.string.vibra_media_info_energy, display, "$pct%"))
+        }
+        analysis.keyDisplay?.let { keyText ->
+            add(Triple(R.string.vibra_media_info_key, keyText, keyText))
+        }
+    }
+    if (tiles.isEmpty() && analysis.tags.isEmpty()) return
+
+    InfoCard(
+        title = stringResource(R.string.vibra_media_info_analysis),
+        headerIcon = R.drawable.ic_solar_tuning_2,
+    ) {
+        if (tiles.isNotEmpty()) {
+            InfoGrid(tiles) { (labelRes, displayValue, copyText), modifier ->
+                val label = stringResource(labelRes)
+                Column(
+                    modifier
+                        .copyValue(label, copyText, onCopy)
+                        .infoTile()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        displayValue,
+                        fontFamily = VibraDisplay,
+                        fontSize = 19.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VibraTheme.colors.accent,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    InfoLabel(label, 12.5.sp)
+                }
+            }
+        }
+        if (analysis.tags.isNotEmpty()) {
+            val tagsLabel = stringResource(R.string.vibra_media_info_tags)
+            val colors = VibraTheme.colors
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .infoTile()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                InfoLabel(tagsLabel, 12.sp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    analysis.tags.forEach { tag ->
                         InfoPill(
-                            text = stringResource(R.string.vibra_media_info_on_phone),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            textColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            icon = R.drawable.ic_solar_sd_card,
-                        )
-                    }
-                    overview.forEach { detail ->
-                        val value = detail.value ?: return@forEach
-                        val duration = detail.labelRes == R.string.vibra_menu_duration
-                        val width = if (duration) Modifier else Modifier.weight(1f, fill = false)
-                        InfoPill(
-                            text = value,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            icon = if (duration) R.drawable.ic_solar_clock_circle else R.drawable.ic_solar_vinyl,
-                            modifier = width.copyValue(stringResource(detail.labelRes), value, onCopy),
+                            text = tag,
+                            color = colors.controlSurface,
+                            textColor = colors.accent,
+                            height = 30.dp,
+                            modifier = Modifier.copyValue(tagsLabel, tag, onCopy),
                         )
                     }
                 }
@@ -284,12 +494,19 @@ private fun InfoPill(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
-    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    textColor: Color = VibraTheme.colors.accent,
     icon: Int? = null,
-    height: Dp = 36.dp,
+    iconTint: Color = VibraTheme.colors.muted,
+    strokeColor: Color = Color.Transparent,
+    height: Dp = 34.dp,
 ) {
     Row(
-        modifier.clip(CircleShape).background(color).heightIn(min = height).padding(horizontal = 10.dp),
+        modifier
+            .clip(CircleShape)
+            .background(color)
+            .then(if (strokeColor.alpha > 0f) Modifier.border(1.dp, strokeColor, CircleShape) else Modifier)
+            .heightIn(min = height)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -297,11 +514,11 @@ private fun InfoPill(
             Icon(
                 painterResource(icon),
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(16.dp),
+                tint = iconTint,
             )
         }
-        Text(text, color = textColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, color = textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -328,15 +545,18 @@ private fun NumbersCard(
                 Column(
                     modifier.copyValue(label, metric.value, onCopy)
                         .infoTile()
-                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
                     Text(
                         metric.displayValue ?: "—",
-                        fontSize = 26.sp,
-                        lineHeight = 30.sp,
+                        fontFamily = VibraDisplay,
+                        fontSize = 23.sp,
+                        lineHeight = 27.sp,
                         fontWeight = FontWeight.Bold,
+                        color = VibraTheme.colors.accent,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                     )
-                    InfoLabel(label, 13.sp)
+                    InfoLabel(label, 12.5.sp)
                 }
             }
             else -> MediaInfoStatus(state)
@@ -346,12 +566,13 @@ private fun NumbersCard(
 
 @Composable
 private fun SkeletonLine(width: Dp, height: Dp) {
-    Box(Modifier.size(width, height).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+    Box(Modifier.size(width, height).background(VibraTheme.colors.controlSurface, CircleShape))
 }
 
 @Composable
 private fun AudioCard(
     state: MediaInfoState<List<MediaInfoDetail>>,
+    source: TrackSourceInfo,
     onCopy: (String) -> Unit,
 ) {
     val fields = (state as? MediaInfoState.Success)?.data.orEmpty().mapNotNull { detail ->
@@ -367,13 +588,16 @@ private fun AudioCard(
     }
     InfoCard(
         title = stringResource(R.string.vibra_media_info_audio),
-        grouped = state !is MediaInfoState.Success || fields.size > 1,
+        headerIcon = R.drawable.ic_solar_soundwave,
+        grouped = state !is MediaInfoState.Success || fields.size > 1 || source.spotifyTrackId != null,
         trailing = badgeText?.let { value ->
             {
+                val colors = VibraTheme.colors
                 InfoPill(
                     text = value,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    textColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = colors.badgeFill,
+                    textColor = colors.accent,
+                    strokeColor = colors.cardHairlineStroke,
                     height = 24.dp,
                     modifier = Modifier.copyValue(badgeLabel, externalSource ?: itag, onCopy),
                 )
@@ -387,11 +611,24 @@ private fun AudioCard(
             InfoGrid(grid) { (labelRes, value), modifier ->
                 val label = stringResource(labelRes)
                 Column(modifier.copyValue(label, value, onCopy).infoTile().padding(12.dp)) {
-                    InfoLabel(label, 13.sp)
-                    Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    InfoLabel(label, 12.5.sp)
+                    Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = VibraTheme.colors.accent)
                 }
             }
-            fields[R.string.media_id]?.let { MediaIdTile(it, onCopy) }
+            source.spotifyTrackId?.let { spotifyId ->
+                CopyableIdTile(
+                    label = stringResource(R.string.vibra_media_info_spotify_id),
+                    value = spotifyId,
+                    onCopy = onCopy,
+                )
+            }
+            fields[R.string.media_id]?.let {
+                CopyableIdTile(
+                    label = stringResource(R.string.media_id),
+                    value = it,
+                    onCopy = onCopy,
+                )
+            }
         } else {
             MediaInfoStatus(state)
         }
@@ -414,12 +651,19 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
             val label = stringResource(R.string.codecs)
             Column(
                 Modifier.weight(1f)
-                    .clip(app.vibra.ui.theme.VibraShapes.Medium)
+                    .clip(VibraDialogTokens.RowShape)
                     .copyValue(label, codec, onCopy)
                     .padding(6.dp),
             ) {
-                InfoLabel(label, 13.sp)
-                Text(codec.uppercase(), fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+                InfoLabel(label, 12.5.sp)
+                Text(
+                    codec.uppercase(),
+                    fontFamily = VibraDisplay,
+                    fontSize = 28.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VibraTheme.colors.accent,
+                )
             }
         }
         Column(
@@ -432,8 +676,11 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
                     modifier = Modifier.clip(CircleShape)
                         .copyValue(stringResource(R.string.bitrate), bitrate, onCopy)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
-                    fontSize = 17.sp,
+                    fontFamily = VibraDisplay,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
+                    color = VibraTheme.colors.accent,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 )
             }
             if (sampleRate != null) {
@@ -442,8 +689,8 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
                     modifier = Modifier.clip(CircleShape)
                         .copyValue(stringResource(R.string.sample_rate), sampleRate, onCopy)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.5.sp,
+                    color = VibraTheme.colors.muted,
                 )
             }
         }
@@ -451,26 +698,36 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
 }
 
 @Composable
-private fun MediaIdTile(value: String, onCopy: (String) -> Unit) {
-    val label = stringResource(R.string.media_id)
+private fun CopyableIdTile(label: String, value: String, onCopy: (String) -> Unit) {
+    val colors = VibraTheme.colors
     Row(
         Modifier.fillMaxWidth().copyValue(label, value, onCopy).infoTile().padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            InfoLabel(label, 13.sp)
-            Text(value, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+            InfoLabel(label, 12.5.sp)
+            Text(value, fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, color = colors.accent)
         }
         Box(
-            Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+            Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(colors.badgeFill)
+                .then(
+                    if (colors.cardHairlineStroke.alpha > 0f) {
+                        Modifier.border(1.dp, colors.cardHairlineStroke, CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 painterResource(R.drawable.ic_solar_copy),
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp),
+                tint = colors.accent,
             )
         }
     }
@@ -493,26 +750,45 @@ private fun DescriptionCard(state: MediaInfoState<String>) {
                         Text(
                             description,
                             modifier = if (fade) Modifier.descriptionFade() else Modifier,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
+                            color = VibraTheme.colors.accent,
                             maxLines = if (expanded) Int.MAX_VALUE else 4,
                             onTextLayout = { if (!expanded) hasMore = it.hasVisualOverflow },
                         )
                     }
                 }
                 if (expanded || hasMore) {
-                    Spacer(Modifier.height(8.dp))
-                    VibraFilledTonalButton(
-                        onClick = { expanded = !expanded },
-                        modifier = Modifier.heightIn(min = 40.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    Spacer(Modifier.height(10.dp))
+                    val colors = VibraTheme.colors
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.controlSurface)
+                            .then(
+                                if (colors.cardHairlineStroke.alpha > 0f) {
+                                    Modifier.border(1.dp, colors.cardHairlineStroke, CircleShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable(role = Role.Button) { expanded = !expanded }
+                            .heightIn(min = 38.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(stringResource(if (expanded) R.string.vibra_media_info_show_less else R.string.vibra_media_info_show_all))
-                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(if (expanded) R.string.vibra_media_info_show_less else R.string.vibra_media_info_show_all),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.accent,
+                        )
                         Icon(
                             painterResource(if (expanded) R.drawable.ic_solar_alt_arrow_up else R.drawable.ic_solar_alt_arrow_down),
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.accent,
                         )
                     }
                 }
@@ -555,6 +831,7 @@ private fun LocalTrackNotice() {
 private fun InfoCard(
     title: String,
     grouped: Boolean = true,
+    headerIcon: Int? = null,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -563,16 +840,39 @@ private fun InfoCard(
         contentDescription = title
     }
     if (grouped) {
+        val colors = VibraTheme.colors
         MenuCard(modifier = heading) {
             Column(
-                Modifier.fillMaxWidth().padding(MenuTokens.CardInset),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(VibraDialogTokens.RowInset),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (trailing != null) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) { trailing() }
+                if (headerIcon != null || trailing != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (headerIcon != null) {
+                            Icon(
+                                painterResource(headerIcon),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = colors.muted,
+                            )
+                            Text(
+                                title,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        trailing?.invoke()
+                    }
                 }
                 content()
             }
@@ -585,7 +885,7 @@ private fun InfoCard(
 @Composable
 private fun <T> InfoGrid(items: List<T>, tile: @Composable (T, Modifier) -> Unit) {
     items.chunked(2).forEach { row ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             row.forEach { item -> tile(item, Modifier.weight(1f)) }
         }
     }
@@ -593,12 +893,23 @@ private fun <T> InfoGrid(items: List<T>, tile: @Composable (T, Modifier) -> Unit
 
 @Composable
 private fun InfoLabel(label: String, size: TextUnit) {
-    Text(label, fontSize = size, lineHeight = (size.value + 4).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(label, fontSize = size, lineHeight = (size.value + 4).sp, color = VibraTheme.colors.muted)
 }
 
 @Composable
-private fun Modifier.infoTile(): Modifier =
-    clip(MenuTokens.RowShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+private fun Modifier.infoTile(): Modifier {
+    val colors = VibraTheme.colors
+    val shape = VibraDialogTokens.RowShape
+    return clip(shape)
+        .background(colors.nestedSurface, shape)
+        .then(
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Modifier.border(1.dp, colors.cardHairlineStroke, shape)
+            } else {
+                Modifier
+            },
+        )
+}
 
 @Composable
 private fun Modifier.copyValue(label: String, value: String?, onCopy: (String) -> Unit): Modifier {
@@ -624,7 +935,7 @@ private fun MediaInfoStatus(state: MediaInfoState<*>) {
         if (state is MediaInfoState.Loading) {
             VibraLoadingIndicator(modifier = Modifier.size(24.dp))
         }
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = VibraTheme.colors.muted)
     }
 }
 

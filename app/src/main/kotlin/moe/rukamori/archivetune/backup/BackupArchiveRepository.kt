@@ -65,9 +65,12 @@ class BackupArchiveRepository
                 val includeSettings = BackupArchiveCategory.SETTINGS in categories
                 val includeAccount = BackupArchiveCategory.ACCOUNT in categories
                 val includeLibrary = BackupArchiveCategory.LIBRARY in categories
-                val settingsExcludedKeys = if (includeAccount) emptySet() else ACCOUNT_PREFERENCE_KEYS
+                val includePreferences = includeSettings || includeAccount
+                require(includeLibrary || includePreferences) {
+                    "At least one exportable backup category (library, settings, or account) is required"
+                }
                 val dbFile = context.getDatabasePath(InternalDatabase.DB_NAME)
-                val totalUnits = (if (includeSettings) 1 else 0) + (if (includeLibrary) 2 else 0)
+                val totalUnits = (if (includePreferences) 1 else 0) + (if (includeLibrary) 2 else 0)
                 val unitSpan = 100f / totalUnits.coerceAtLeast(1)
                 var completedUnits = 0
                 var lastProgress: BackupArchiveProgress? = null
@@ -111,10 +114,14 @@ class BackupArchiveRepository
                         zipStream.write(manifest.encodeToJson().toByteArray(Charsets.UTF_8))
                         zipStream.closeEntry()
 
-                        if (includeSettings) {
+                        if (includePreferences) {
                             emit(BackupArchiveStep.EXPORT_SETTINGS, indeterminate = true)
                             zipStream.putNextEntry(ZipEntry(SETTINGS_XML_FILENAME))
-                            writeSettingsToXml(zipStream, settingsExcludedKeys)
+                            writeSettingsToXml(
+                                outputStream = zipStream,
+                                includeSettings = includeSettings,
+                                includeAccount = includeAccount,
+                            )
                             zipStream.closeEntry()
                             completedUnits++
                         }
@@ -225,7 +232,8 @@ class BackupArchiveRepository
 
         private suspend fun writeSettingsToXml(
             outputStream: OutputStream,
-            excludedKeyNames: Set<String>,
+            includeSettings: Boolean,
+            includeAccount: Boolean,
         ) {
             val preferences =
                 context.dataStore.data
@@ -238,10 +246,7 @@ class BackupArchiveRepository
             serializer.startTag(null, "Settings")
 
             preferences.forEach { (key, value) ->
-                if (
-                    !isExcludedPreference(key.name, excludedKeyNames) &&
-                    key.name !in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS
-                ) {
+                if (shouldIncludePreference(key.name, includeSettings = includeSettings, includeAccount = includeAccount)) {
                     serializer.writePreference(key, value)
                 }
             }
@@ -293,6 +298,22 @@ class BackupArchiveRepository
                     "spotify_hash_",
                     "spotify_session_",
                 )
+
+            fun isAccountPreference(name: String): Boolean =
+                name in ACCOUNT_PREFERENCE_KEYS || ACCOUNT_PREFERENCE_PREFIXES.any { name.startsWith(it) }
+
+            fun shouldIncludePreference(
+                name: String,
+                includeSettings: Boolean,
+                includeAccount: Boolean,
+            ): Boolean {
+                if (name in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS) return false
+                return if (isAccountPreference(name)) {
+                    includeAccount
+                } else {
+                    includeSettings
+                }
+            }
 
             fun isExcludedPreference(
                 name: String,
