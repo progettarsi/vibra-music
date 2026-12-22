@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -241,6 +242,8 @@ fun LyricsScreen(
     }
 
     var showLiveSyncOffset by remember(mediaMetadata.id) { mutableStateOf(false) }
+    // Vibra: increments when the user picks "Share verses" in LyricsMenu.
+    var shareSelectionTrigger by remember(mediaMetadata.id) { mutableIntStateOf(0) }
     val latestOnLyricsSyncOffsetChange by rememberUpdatedState(onLyricsSyncOffsetChange)
 
     LaunchedEffect(mediaMetadata.id, currentLyrics?.syncOffsetMs) {
@@ -269,6 +272,7 @@ fun LyricsScreen(
                 onDismiss = menuState::dismiss,
                 lyricsRenderViewModel = lyricsRenderViewModel,
                 onOpenLiveSyncOffset = { showLiveSyncOffset = true },
+                onStartShareSelection = { shareSelectionTrigger++ },
             )
         }
     }
@@ -363,6 +367,7 @@ fun LyricsScreen(
                     topInset = topBarInset,
                     horizontalPadding = 0.dp,
                     onTopEdgeFractionChange = onTopEdgeFractionChange,
+                    shareSelectionTrigger = shareSelectionTrigger,
                     modifier =
                         Modifier
                             .weight(1.15f)
@@ -389,6 +394,7 @@ fun LyricsScreen(
                 topInset = topBarInset,
                 horizontalPadding = VibraDimens.Gutter,
                 onTopEdgeFractionChange = onTopEdgeFractionChange,
+                shareSelectionTrigger = shareSelectionTrigger,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -410,6 +416,7 @@ fun LyricsScreen(
                     topInset = if (showTopBar) topBarInset else 0.dp,
                     horizontalPadding = VibraDimens.Gutter,
                     onTopEdgeFractionChange = onTopEdgeFractionChange,
+                    shareSelectionTrigger = shareSelectionTrigger,
                     modifier =
                         Modifier
                             .weight(1f)
@@ -464,7 +471,7 @@ fun LyricsScreen(
 @Composable
 private fun LyricsPane(
     lyricsMode: LyricsMode,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
@@ -474,6 +481,7 @@ private fun LyricsPane(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    shareSelectionTrigger: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val legacyV2EdgeModifier =
@@ -511,6 +519,7 @@ private fun LyricsPane(
         topInset = topInset,
         horizontalPadding = horizontalPadding,
         onTopEdgeFractionChange = onTopEdgeFractionChange,
+        shareSelectionTrigger = shareSelectionTrigger,
         modifier = modifier,
         lyricsListModifier = legacyV2EdgeModifier,
         textColor = Color.White,
@@ -628,7 +637,7 @@ private const val EdgeFade = 0.1f
 @Composable
 private fun LyricsContent(
     lyricsMode: LyricsMode,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
@@ -639,6 +648,7 @@ private fun LyricsContent(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    shareSelectionTrigger: Int = 0,
     modifier: Modifier = Modifier,
     lyricsListModifier: Modifier = Modifier,
 ) {
@@ -668,6 +678,7 @@ private fun LyricsContent(
                 topInset = topInset,
                 horizontalPadding = horizontalPadding,
                 onTopEdgeFractionChange = onTopEdgeFractionChange,
+                shareSelectionTrigger = shareSelectionTrigger,
             )
         }
     }

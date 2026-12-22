@@ -137,6 +137,8 @@ fun LyricsMenu(
   onDismiss: () -> Unit,
   lyricsRenderViewModel: LyricsRenderViewModel,
   onOpenLiveSyncOffset: (() -> Unit)? = null,
+  // Vibra: optional callback to enter verse share selection mode from the menu.
+  onStartShareSelection: (() -> Unit)? = null,
   viewModel: LyricsMenuViewModel = hiltViewModel(),
 ) {
   val context = LocalContext.current
@@ -801,6 +803,22 @@ fun LyricsMenu(
           onValueChange = onShowTranslationsChange,
         ),
     )
+    // Vibra: discoverable entry point for verse share selection when lyrics are available.
+    if (
+      onStartShareSelection != null &&
+        currentLyrics.isNotBlank() &&
+        currentLyrics != LyricsEntity.LYRICS_NOT_FOUND
+    ) {
+      MediaMenuRow(
+        headlineContent = { Text(stringResource(R.string.vibra_lyrics_share_menu_action)) },
+        leadingContent = { Icon(painterResource(R.drawable.ic_solar_share), null) },
+        modifier =
+          Modifier.clickable {
+            onDismiss()
+            onStartShareSelection()
+          },
+      )
+    }
   }
 }
 

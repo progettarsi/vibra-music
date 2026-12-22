@@ -280,6 +280,11 @@
     <string name="vibra_lyrics_style_atmosphere">Blur</string>
     <string name="vibra_lyrics_style_dark">Dark</string>
     <string name="vibra_lyrics_style_light">Light</string>
+    <string name="vibra_lyrics_copy_text">Copy text</string>
+    <string name="vibra_lyrics_copied">Lyrics copied</string>
+    <string name="vibra_lyrics_share_menu_action">Share verses</string>
+    <string name="vibra_lyrics_include_translation">Translation</string>
+    <string name="vibra_lyrics_selected_count">%1$s · %2$d/%3$d</string>
     <string name="vibra_algo_moment">For this moment</string>
     <string name="vibra_algo_discoveries">Discoveries for you</string>
     <string name="vibra_algo_rotation">Back in rotation</string>

@@ -1,6 +1,6 @@
 /*
- * Vibra (2026) - an independent music client built on the ArchiveTune engine.
- * GPL-3.0 License. Derived from ArchiveTune (github.com/rukamori/ArchiveTune).
+ * Vibra (2026) — an independent music client built on the ArchiveTune engine.
+ * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
 @file:OptIn(
@@ -10,7 +10,6 @@
 
 package app.vibra.ui.lyrics
 
-import app.vibra.ui.theme.VibraIcons
 import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
@@ -20,43 +19,42 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable as foundationClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,10 +66,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -89,28 +87,30 @@ import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraBottomSheet
 import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.components.VibraDialogPillButton
+import app.vibra.ui.components.VibraDialogSection
 import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
-import app.vibra.ui.motion.VibraButton
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.selectable
-import app.vibra.ui.motion.VibraIconButton
-import app.vibra.ui.motion.interactiveSurface
-import app.vibra.ui.haptics.rememberVibraHaptics
-import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.LocalVibraRadii
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 
 @Composable
 internal fun LyricsSelectionBar(
-    @Suppress("UNUSED_PARAMETER") exportTint: Color,
+    selectedCount: Int,
+    maxCount: Int = MaxExportVerses,
     onCancel: () -> Unit,
+    onCopyText: () -> Unit,
     onPreview: () -> Unit,
     modifier: Modifier = Modifier,
-    selectedCount: Int = 0,
 ) {
     val haptics = rememberVibraHaptics()
     val colors = VibraTheme.colors
@@ -121,6 +121,13 @@ internal fun LyricsSelectionBar(
         animationSpec = VibraMotion.press(),
         label = "lyricsShareScale",
     )
+    val copyInteraction = remember { MutableInteractionSource() }
+    val copyPressed by copyInteraction.collectIsPressedAsState()
+    val copyScale by animateFloatAsState(
+        targetValue = if (copyPressed) 0.92f else 1f,
+        animationSpec = VibraMotion.press(),
+        label = "lyricsCopyScale",
+    )
     val cancelInteraction = remember { MutableInteractionSource() }
     val cancelPressed by cancelInteraction.collectIsPressedAsState()
     val cancelScale by animateFloatAsState(
@@ -128,11 +135,12 @@ internal fun LyricsSelectionBar(
         animationSpec = VibraMotion.press(),
         label = "lyricsCancelScale",
     )
+    val shareBaseLabel = stringResource(R.string.vibra_lyrics_share)
     val shareLabel =
         if (selectedCount > 0) {
-            "${stringResource(R.string.vibra_lyrics_share)} · $selectedCount"
+            stringResource(R.string.vibra_lyrics_selected_count, shareBaseLabel, selectedCount, maxCount)
         } else {
-            stringResource(R.string.vibra_lyrics_share)
+            shareBaseLabel
         }
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -165,18 +173,49 @@ internal fun LyricsSelectionBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                painterResource(app.vibra.ui.theme.VibraIcons.Share),
+                painterResource(VibraIcons.Share),
                 contentDescription = null,
-                tint = Color.White,
+                tint = colors.accent,
                 modifier = Modifier.size(18.dp),
             )
             Text(
                 shareLabel,
-                color = Color.White,
+                color = colors.accent,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier =
+                Modifier
+                    .size(54.dp)
+                    .graphicsLayer {
+                        scaleX = copyScale
+                        scaleY = copyScale
+                    }.vibraGlassSurface(
+                        shape = CircleShape,
+                        blurRadius = VibraBlurTokens.SurfaceBlur,
+                        tint = if (copyPressed) colors.contentGlassTapped else Color.Unspecified,
+                        strokeColor = colors.surfaceStroke,
+                        role = VibraGlassRole.Content,
+                    ).foundationClickable(
+                        interactionSource = copyInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.press()
+                            onCopyText()
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(VibraIcons.Copy),
+                contentDescription = stringResource(R.string.vibra_lyrics_copy_text),
+                tint = colors.accent,
+                modifier = Modifier.size(20.dp),
             )
         }
         Box(
@@ -204,9 +243,9 @@ internal fun LyricsSelectionBar(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(app.vibra.ui.theme.VibraIcons.CloseCircleBold),
+                painterResource(VibraIcons.CloseCircleBold),
                 contentDescription = stringResource(R.string.cancel),
-                tint = Color.White,
+                tint = colors.accent,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -224,43 +263,59 @@ private sealed interface CardPreview {
 internal fun LyricsExportDialog(
     content: LyricsCardContent,
     accent: ArtworkAccent,
+    defaultIncludeTranslation: Boolean = false,
     onDismiss: () -> Unit,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
-    val haptics = rememberVibraHaptics()
+    val vibraColors = VibraTheme.colors
     // The card takes the cover's colour, like the player; the sheet itself stays in the theme.
     val primary = accent.color
     val onPrimary = accent.on
+    val rawCoverArgb = content.rawCoverColor ?: primary.toArgb()
     var format by rememberSaveable { mutableStateOf(LyricsCardFormat.Square) }
     var style by rememberSaveable { mutableStateOf(LyricsCardStyle.Cover) }
+    var includeTranslation by rememberSaveable(content) { mutableStateOf(defaultIncludeTranslation) }
+    val effectiveIncludeTranslation = includeTranslation && content.hasTranslations
+    val renderOptions =
+        LyricsCardRenderOptions(
+            format = format,
+            style = style,
+            includeTranslation = effectiveIncludeTranslation,
+        )
     var cover by remember(content) { mutableStateOf<Bitmap?>(null) }
     var coverReady by remember(content) { mutableStateOf(false) }
-    var preview by remember(content, format, style, primary, onPrimary) { mutableStateOf<CardPreview>(CardPreview.Loading) }
-    var lastReady by remember(content, primary, onPrimary) { mutableStateOf<Bitmap?>(null) }
+    var preview by remember(content, renderOptions, primary, onPrimary) {
+        mutableStateOf<CardPreview>(CardPreview.Loading)
+    }
+    var lastReady by remember(content, format, primary, onPrimary) {
+        mutableStateOf<Pair<LyricsCardFormat, Bitmap>?>(null)
+    }
     var busy by remember { mutableStateOf(false) }
-    var status by remember(content, format, style) { mutableStateOf<Int?>(null) }
-    var attempt by remember { mutableStateOf(0) }
+    var status by remember(content, renderOptions) { mutableStateOf<Int?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(content) {
-        cover = try {
-            loadLyricsCardCover(context, content.coverUrl)
-        } catch (exception: CancellationException) {
-            throw exception
-        } catch (_: Exception) {
-            null
+    LaunchedEffect(content, attempt) {
+        if (cover == null && content.coverUrl != null) {
+            coverReady = false
+            cover = try {
+                loadLyricsCardCover(context, content.coverUrl)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                null
+            }
         }
         coverReady = true
     }
-    LaunchedEffect(content, format, style, coverReady, primary, onPrimary, attempt) {
+    LaunchedEffect(content, renderOptions, coverReady, cover, primary, onPrimary, attempt) {
         if (coverReady) {
             preview = CardPreview.Loading
             preview = try {
-                renderLyricsCard(context, content, format, cover, primary, onPrimary, style)
+                renderLyricsCard(context, content, renderOptions, cover, primary, onPrimary)
                     ?.let {
-                        lastReady = it
+                        lastReady = format to it
                         CardPreview.Ready(it)
                     } ?: CardPreview.TooLong
             } catch (exception: CancellationException) {
@@ -279,12 +334,28 @@ internal fun LyricsExportDialog(
         scope.launch {
             try {
                 if (share) {
-                    shareLyricsCard(context, writeLyricsCardToCache(context, bitmap))
+                    val file =
+                        writeLyricsCardToCache(
+                            context = context,
+                            bitmap = bitmap,
+                            title = content.title,
+                            artist = content.subtitle,
+                        )
+                    shareLyricsCard(context, file)
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveLyricsCardToGallery(context, bitmap)
+                    saveLyricsCardToGallery(
+                        context = context,
+                        bitmap = bitmap,
+                        title = content.title,
+                        artist = content.subtitle,
+                    )
                     status = R.string.vibra_lyrics_saved
                 } else {
-                    saveLegacy(bitmap)
+                    saveLegacy(
+                        bitmap,
+                        lyricsCardFileName(title = content.title, artist = content.subtitle),
+                    )
+                    status = R.string.vibra_lyrics_document_saved
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -298,7 +369,7 @@ internal fun LyricsExportDialog(
 
     val card = preview
     val formatControls: @Composable () -> Unit = {
-        app.vibra.ui.components.VibraDialogSection(
+        VibraDialogSection(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Column(
@@ -307,7 +378,20 @@ internal fun LyricsExportDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LyricsFormatSelector(format, enabled = !busy, onSelect = { format = it })
-                LyricsStyleSelector(style, primary = primary, enabled = !busy, onSelect = { style = it })
+                LyricsStyleSelector(
+                    style = style,
+                    primary = primary,
+                    rawCoverArgb = rawCoverArgb,
+                    enabled = !busy,
+                    onSelect = { style = it },
+                )
+                if (content.hasTranslations) {
+                    LyricsTranslationToggle(
+                        checked = includeTranslation,
+                        enabled = !busy,
+                        onCheckedChange = { includeTranslation = it },
+                    )
+                }
             }
         }
     }
@@ -320,25 +404,47 @@ internal fun LyricsExportDialog(
             val targetWidth = minOf(safeW, safeH * format.aspectRatio, 300.dp)
             val width by animateDpAsState(targetWidth, Liquid.spatial(), label = "lyrics card width")
             val height by animateDpAsState(targetWidth / format.aspectRatio, Liquid.spatial(), label = "lyrics card height")
-            val previewShape = app.vibra.ui.theme.LocalVibraRadii.current.fieldShape
-            val bitmap = when (card) {
-                is CardPreview.Ready -> card.bitmap
-                CardPreview.Loading -> lastReady
-                else -> null
-            }
+            val previewShape = LocalVibraRadii.current.fieldShape
+            val sameFormatBitmap =
+                when (card) {
+                    is CardPreview.Ready -> card.bitmap
+                    CardPreview.Loading -> lastReady?.takeIf { it.first == format }?.second
+                    else -> null
+                }
+            val previewAlpha by animateFloatAsState(
+                targetValue = if (card is CardPreview.Ready) 1f else 0.72f,
+                animationSpec = Liquid.effects(),
+                label = "lyrics card alpha",
+            )
             when {
-                bitmap != null -> Image(
-                    bitmap = bitmap.asImageBitmap(),
+                sameFormatBitmap != null -> Image(
+                    bitmap = sameFormatBitmap.asImageBitmap(),
                     contentDescription = stringResource(
                         R.string.vibra_lyrics_card_preview,
-                        content.verses.joinToString("\n"),
+                        content.verses.joinToString("\n") { it.text },
                     ),
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(width, height)
-                        .shadow(14.dp, previewShape, clip = false)
-                        .clip(previewShape),
+                    modifier =
+                        Modifier
+                            .size(width, height)
+                            .shadow(14.dp, previewShape, clip = false)
+                            .clip(previewShape)
+                            .graphicsLayer { alpha = previewAlpha },
                 )
-                card == CardPreview.Loading -> CircularProgressIndicator(Modifier.size(28.dp))
+                card == CardPreview.Loading -> Box(
+                    modifier =
+                        Modifier
+                            .size(width, height)
+                            .clip(previewShape)
+                            .background(vibraColors.nestedSurface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        color = vibraColors.accent,
+                        strokeWidth = 2.5.dp,
+                    )
+                }
                 card == CardPreview.TooLong -> Text(
                     stringResource(
                         if (format == LyricsCardFormat.Square) R.string.vibra_lyrics_card_too_long
@@ -353,7 +459,14 @@ internal fun LyricsExportDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(stringResource(R.string.vibra_lyrics_card_failed), textAlign = TextAlign.Center)
-                    VibraDialogButton(onClick = { attempt++ }) {
+                    VibraDialogButton(
+                        onClick = {
+                            if (cover == null && content.coverUrl != null) {
+                                coverReady = false
+                            }
+                            attempt++
+                        },
+                    ) {
                         Text(stringResource(R.string.vibra_lyrics_retry))
                     }
                 }
@@ -364,15 +477,31 @@ internal fun LyricsExportDialog(
         Row(
             modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             val enabled = !busy && card is CardPreview.Ready
+            VibraDialogPillButton(
+                onClick = {
+                    copyLyricsTextToClipboard(
+                        context,
+                        content.asPlainText(effectiveIncludeTranslation),
+                    )
+                    status = R.string.vibra_lyrics_copied
+                },
+                enabled = !busy,
+                primary = false,
+                height = 50.dp,
+            ) {
+                Icon(
+                    painterResource(VibraIcons.Copy),
+                    contentDescription = stringResource(R.string.vibra_lyrics_copy_text),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             LyricsExportAction(
                 label = stringResource(R.string.vibra_lyrics_save),
                 icon = VibraIcons.Download,
-                onClick = {
-                    haptics.press()
-                    export(share = false)
-                },
+                onClick = { export(share = false) },
                 modifier = Modifier.weight(1f),
                 enabled = enabled,
                 primary = false,
@@ -380,11 +509,8 @@ internal fun LyricsExportDialog(
             LyricsExportAction(
                 label = stringResource(R.string.vibra_lyrics_share),
                 icon = VibraIcons.Share,
-                onClick = {
-                    haptics.press()
-                    export(share = true)
-                },
-                modifier = Modifier.weight(1.3f),
+                onClick = { export(share = true) },
+                modifier = Modifier.weight(1.25f),
                 enabled = enabled,
                 primary = true,
             )
@@ -395,6 +521,7 @@ internal fun LyricsExportDialog(
                 stringResource(message),
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall,
+                color = vibraColors.muted,
                 textAlign = TextAlign.Center,
             )
         }
@@ -411,9 +538,7 @@ internal fun LyricsExportDialog(
             shouldDismissOnBackPress = !busy,
             shouldDismissOnClickOutside = !busy,
         ),
-        containerColor = colors.surfaceContainer,
-        sheetShape = app.vibra.ui.theme.VibraShapes.SheetTop,
-        handleWidth = 36.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         BoxWithConstraints(
             Modifier.fillMaxWidth()
@@ -466,7 +591,7 @@ private fun LyricsFormatSelector(
     val colors = VibraTheme.colors
     BoxWithConstraints(
         Modifier.widthIn(max = 284.dp).fillMaxWidth()
-            .background(colors.nestedSurface, CircleShape)
+            .background(colors.controlSurface, CircleShape)
             .padding(3.dp).selectableGroup(),
     ) {
         val segmentWidth = maxWidth / 2
@@ -478,7 +603,7 @@ private fun LyricsFormatSelector(
         Box(Modifier.matchParentSize()) {
             Box(
                 Modifier.offset(x = offset).width(segmentWidth).fillMaxHeight()
-                    .background(VibraNoir.Accent, CircleShape),
+                    .background(colors.accent, CircleShape),
             )
         }
         Row {
@@ -486,7 +611,7 @@ private fun LyricsFormatSelector(
                 val selected = format == option
                 val story = option == LyricsCardFormat.Story
                 val ink by animateColorAsState(
-                    if (selected) VibraNoir.OnAccent else VibraNoir.Muted,
+                    if (selected) colors.onAccent else colors.muted,
                     Liquid.effects(),
                     label = "lyrics format label",
                 )
@@ -507,6 +632,8 @@ private fun LyricsFormatSelector(
                         stringResource(if (story) R.string.vibra_lyrics_story_format else R.string.vibra_lyrics_square_format),
                         color = ink,
                         style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -519,13 +646,15 @@ private fun LyricsFormatSelector(
 private fun LyricsStyleSelector(
     style: LyricsCardStyle,
     primary: Color,
+    rawCoverArgb: Int,
     enabled: Boolean,
     onSelect: (LyricsCardStyle) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = VibraTheme.colors
     val haptics = rememberVibraHaptics()
+    val coverPalette = remember(rawCoverArgb) { resolveCoverCardPalette(rawCoverArgb) }
     Row(
-        modifier = Modifier.selectableGroup(),
+        modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -539,12 +668,12 @@ private fun LyricsStyleSelector(
                     LyricsCardStyle.Light -> R.string.vibra_lyrics_style_light
                 }
             val bgColor by animateColorAsState(
-                if (selected) VibraTheme.colors.accent else VibraTheme.colors.nestedSurface,
+                if (selected) colors.accent else colors.controlSurface,
                 Liquid.effects(),
                 label = "lyrics style bg",
             )
             val ink by animateColorAsState(
-                if (selected) VibraNoir.OnAccent else VibraNoir.Muted,
+                if (selected) colors.onAccent else colors.muted,
                 Liquid.effects(),
                 label = "lyrics style label",
             )
@@ -569,7 +698,14 @@ private fun LyricsStyleSelector(
                         .clip(CircleShape)
                         .border(1.dp, ink.copy(alpha = 0.35f), CircleShape)
                 when (option) {
-                    LyricsCardStyle.Cover -> Box(swatchModifier.background(primary))
+                    LyricsCardStyle.Cover ->
+                        Box(
+                            swatchModifier.background(
+                                Brush.verticalGradient(
+                                    listOf(Color(coverPalette.topArgb), Color(coverPalette.bottomArgb)),
+                                ),
+                            ),
+                        )
                     LyricsCardStyle.Atmosphere ->
                         Box(
                             swatchModifier.background(
@@ -584,9 +720,62 @@ private fun LyricsStyleSelector(
                     color = ink,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LyricsTranslationToggle(
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = VibraTheme.colors
+    val haptics = rememberVibraHaptics()
+    val bgColor by animateColorAsState(
+        targetValue = if (checked) colors.accent else colors.controlSurface,
+        animationSpec = Liquid.effects(),
+        label = "lyrics translation bg",
+    )
+    val ink by animateColorAsState(
+        targetValue = if (checked) colors.onAccent else colors.muted,
+        animationSpec = Liquid.effects(),
+        label = "lyrics translation ink",
+    )
+    Row(
+        modifier =
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(CircleShape)
+                .background(bgColor, CircleShape)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onCheckedChange(next)
+                    },
+                ).padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(if (checked) VibraIcons.Check else VibraIcons.Global),
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = stringResource(R.string.vibra_lyrics_include_translation),
+            color = ink,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -599,7 +788,7 @@ private fun LyricsExportAction(
     enabled: Boolean,
     primary: Boolean,
 ) {
-    app.vibra.ui.components.VibraDialogPillButton(
+    VibraDialogPillButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
@@ -607,41 +796,78 @@ private fun LyricsExportAction(
         height = 50.dp,
     ) {
         Icon(painterResource(icon), contentDescription = null, Modifier.size(18.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 /** Kept at screen level so a pending document picker survives the preview and screen layout. */
 @Composable
-internal fun rememberLegacyLyricsCardSaver(): suspend (Bitmap) -> Unit {
+internal fun rememberLegacyLyricsCardSaver(): suspend (Bitmap, String) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingFile by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeDeferred = remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         val fileName = pendingFile ?: return@rememberLauncherForActivityResult
+        val deferred = activeDeferred.value
         scope.launch {
             try {
                 copyLyricsCardToDocument(context, fileName, uri)
-                if (uri != null) Toast.makeText(context, R.string.vibra_lyrics_document_saved, Toast.LENGTH_SHORT).show()
+                val saved = uri != null
+                val deliveredToCaller = deferred?.complete(saved) == true
+                if (saved && !deliveredToCaller) {
+                    Toast.makeText(context, R.string.vibra_lyrics_document_saved, Toast.LENGTH_SHORT).show()
+                }
             } catch (exception: CancellationException) {
+                deferred?.cancel(exception)
                 throw exception
-            } catch (_: Exception) {
-                Toast.makeText(context, R.string.vibra_lyrics_save_failed, Toast.LENGTH_SHORT).show()
+            } catch (exception: Exception) {
+                val deliveredToCaller = deferred?.completeExceptionally(exception) == true
+                if (!deliveredToCaller) {
+                    Toast.makeText(context, R.string.vibra_lyrics_save_failed, Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 pendingFile = null
+                if (activeDeferred.value === deferred) {
+                    activeDeferred.value = null
+                }
             }
         }
     }
-    return { bitmap ->
-        check(pendingFile == null)
+    return saver@{ bitmap, suggestedName ->
+        if (pendingFile != null || activeDeferred.value != null) {
+            return@saver
+        }
         val file = writeLyricsCardToCache(context, bitmap)
+        val deferred = CompletableDeferred<Boolean>()
         pendingFile = file.name
+        activeDeferred.value = deferred
         try {
-            launcher.launch(lyricsCardFileName())
+            launcher.launch(suggestedName)
         } catch (exception: Exception) {
             pendingFile = null
+            if (activeDeferred.value === deferred) {
+                activeDeferred.value = null
+            }
+            deferred.cancel()
             copyLyricsCardToDocument(context, file.name, null)
             throw exception
+        }
+        val saved =
+            try {
+                deferred.await()
+            } catch (exception: CancellationException) {
+                deferred.cancel(exception)
+                throw exception
+            }
+        if (!saved) {
+            throw CancellationException("Document save cancelled")
         }
     }
 }

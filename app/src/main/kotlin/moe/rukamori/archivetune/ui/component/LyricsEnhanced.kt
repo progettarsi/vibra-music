@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -81,6 +82,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -113,11 +115,15 @@ import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.lyrics.LyricsEntrance
 import app.vibra.ui.lyrics.LyricsCardContent
+import app.vibra.ui.lyrics.LyricsCardContentSaver
+import app.vibra.ui.lyrics.LyricsCardVerse
 import app.vibra.ui.lyrics.LyricsExportDialog
 import app.vibra.ui.lyrics.LyricsSelectionBar
 import app.vibra.ui.lyrics.MaxExportVerses
 import app.vibra.ui.lyrics.VibraLyricsList
 import app.vibra.ui.lyrics.VibraLyricsSkeleton
+import app.vibra.ui.lyrics.buildLyricsCardSubtitle
+import app.vibra.ui.lyrics.copyLyricsTextToClipboard
 import app.vibra.ui.lyrics.rememberLyricsEntrance
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
@@ -160,7 +166,7 @@ fun LyricsEnhanced(
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
     lyricsSyncOffset: Int,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     modifier: Modifier = Modifier,
     textColorOverride: Color? = null,
@@ -171,6 +177,8 @@ fun LyricsEnhanced(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    // Vibra: incremented from LyricsMenu to immediately enter verse share selection.
+    shareSelectionTrigger: Int = 0,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val player = playerConnection.player
@@ -251,7 +259,8 @@ fun LyricsEnhanced(
     val plainLyricsListState = key(lyricsSessionKey) { rememberLazyListState() }
 
     var selectedIndices by remember(lyricsSessionKey) { mutableStateOf(emptySet<Int>()) }
-    var preview by remember(lyricsSessionKey) { mutableStateOf<LyricsCardContent?>(null) }
+    // Vibra: persist open export preview across track changes and screen rotation.
+    var preview by rememberSaveable(stateSaver = LyricsCardContentSaver) { mutableStateOf<LyricsCardContent?>(null) }
     val selecting = selectedIndices.isNotEmpty()
     BackHandler(enabled = selecting && preview == null) { selectedIndices = emptySet() }
 
@@ -357,28 +366,78 @@ fun LyricsEnhanced(
                         emptyList()
                     } else {
                         lyricsEntries.mapIndexedNotNull { index, entry ->
-                            entry.text.trim().takeIf(String::isNotBlank)?.let { PlainLyricLine(index, it) }
+                            entry.text.trim().takeIf(String::isNotBlank)?.let { text ->
+                                // Vibra: preserve per-line translation for plain-lyrics export cards.
+                                val translation =
+                                    providedTranslationTextForEntry(entry)?.trim()?.takeIf(String::isNotEmpty)
+                                PlainLyricLine(index = index, text = text, translation = translation)
+                            }
                         }
                     },
             )
         }
+    // Vibra: menu-triggered share selection pre-selects the active synced line or first non-blank verse.
+    LaunchedEffect(shareSelectionTrigger) {
+        if (shareSelectionTrigger <= 0 || selectedIndices.isNotEmpty()) return@LaunchedEffect
+        val initialIndex =
+            if (isSynced) {
+                val pos = playbackSyncPosition()
+                val lines = syncedLyrics.lines
+                lines
+                    .indexOfLast { line ->
+                        line.lineText().isNotBlank() && pos in line.start..line.end
+                    }.takeIf { it >= 0 }
+                    ?: lines
+                        .indexOfLast { line ->
+                            line.lineText().isNotBlank() && line.start <= pos
+                        }.takeIf { it >= 0 }
+                    ?: lines.indexOfFirst { it.lineText().isNotBlank() }.takeIf { it >= 0 }
+            } else {
+                plainLyrics.items.firstOrNull { it.text.isNotBlank() }?.index
+            }
+        if (initialIndex != null) {
+            selectedIndices = setOf(initialIndex)
+        }
+    }
     fun selectedCard(): LyricsCardContent? {
         val metadata = mediaMetadata ?: return null
+        val sortedIndices = selectedIndices.sorted()
+        var prevIndex: Int? = null
         val verses =
             if (isSynced) {
-                selectedIndices.sorted().mapNotNull { index ->
-                    syncedLyrics.lines.getOrNull(index)?.lineText()?.takeIf(String::isNotBlank)
+                sortedIndices.mapNotNull { index ->
+                    val line = syncedLyrics.lines.getOrNull(index) ?: return@mapNotNull null
+                    val text = line.lineText().trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    val hasGapBefore = prevIndex?.let { index > it + 1 } == true
+                    prevIndex = index
+                    LyricsCardVerse(
+                        text = text,
+                        translation = line.lineTranslation(),
+                        hasGapBefore = hasGapBefore,
+                    )
                 }
             } else {
-                plainLyrics.items.filter { it.index in selectedIndices }.map { it.text }
+                val plainByIndex = plainLyrics.items.associateBy { it.index }
+                sortedIndices.mapNotNull { index ->
+                    val item = plainByIndex[index] ?: return@mapNotNull null
+                    val text = item.text.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    val hasGapBefore = prevIndex?.let { index > it + 1 } == true
+                    prevIndex = index
+                    LyricsCardVerse(
+                        text = text,
+                        translation = item.translation,
+                        hasGapBefore = hasGapBefore,
+                    )
+                }
             }
         if (verses.isEmpty()) return null
         return LyricsCardContent(
             title = metadata.title,
-            subtitle = metadata.album?.title?.takeIf { it.isNotBlank() && it != metadata.title }
-                ?: metadata.artists.joinToString { it.name },
+            // Vibra: artist primary, album fallback only if artist is blank.
+            subtitle = buildLyricsCardSubtitle(metadata.artists.map { it.name }, metadata.album?.title),
             coverUrl = metadata.thumbnailUrl,
             verses = verses,
+            rawCoverColor = exportTint.toArgb(),
         )
     }
 
@@ -739,9 +798,16 @@ fun LyricsEnhanced(
                             .padding(bottom = 14.dp),
                 ) {
                     LyricsSelectionBar(
-                        exportTint = exportTint,
                         selectedCount = selectedIndices.size,
+                        maxCount = MaxExportVerses,
                         onCancel = { selectedIndices = emptySet() },
+                        onCopyText = {
+                            selectedCard()?.asPlainText(includeTranslation = showTranslations)?.let { text ->
+                                copyLyricsTextToClipboard(context, text)
+                                Toast.makeText(context, R.string.vibra_lyrics_copied, Toast.LENGTH_SHORT).show()
+                                selectedIndices = emptySet()
+                            }
+                        },
                         onPreview = { preview = selectedCard() },
                     )
                 }
@@ -754,6 +820,7 @@ fun LyricsEnhanced(
             content = content,
             // Taken once when the card opens, so the preview is not redrawn while the accent fades.
             accent = remember(content) { artworkAccent(exportTint) },
+            defaultIncludeTranslation = showTranslations && content.hasTranslations,
             onDismiss = { preview = null },
             saveLegacy = saveLegacy,
         )
@@ -808,7 +875,11 @@ private fun LyricsMissing(textColor: Color) {
 }
 
 @Immutable
-private data class PlainLyricLine(val index: Int, val text: String)
+private data class PlainLyricLine(
+    val index: Int,
+    val text: String,
+    val translation: String? = null,
+)
 
 @Composable
 private fun PlainLyricsView(
@@ -946,6 +1017,14 @@ private fun ISyncedLine.lineText(): String =
         is SyncedLine -> content
         else -> ""
     }
+
+// Vibra: extract trimmed translation from synced/karaoke lines for lyrics export cards.
+private fun ISyncedLine.lineTranslation(): String? =
+    when (this) {
+        is KaraokeLine -> translation
+        is SyncedLine -> translation
+        else -> null
+    }?.trim()?.takeIf(String::isNotEmpty)
 
 private fun List<WordTimestamp>.toKaraokeSyllables(phonetics: List<String?>): List<KaraokeSyllable> =
     mapIndexed { index, word ->

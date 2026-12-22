@@ -281,6 +281,11 @@
     <string name="vibra_lyrics_style_atmosphere">Sfocato</string>
     <string name="vibra_lyrics_style_dark">Scuro</string>
     <string name="vibra_lyrics_style_light">Chiaro</string>
+    <string name="vibra_lyrics_copy_text">Copia testo</string>
+    <string name="vibra_lyrics_copied">Testo copiato</string>
+    <string name="vibra_lyrics_share_menu_action">Condividi versi</string>
+    <string name="vibra_lyrics_include_translation">Traduzione</string>
+    <string name="vibra_lyrics_selected_count">%1$s · %2$d/%3$d</string>
     <string name="vibra_algo_moment">Per questo momento</string>
     <string name="vibra_algo_discoveries">Scoperte per te</string>
     <string name="vibra_algo_rotation">Di nuovo in rotazione</string>
