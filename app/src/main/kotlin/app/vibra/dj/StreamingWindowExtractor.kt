@@ -671,15 +671,15 @@ internal object StreamingWindowExtractor {
                 mediaFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
 
                 val codec =
-                    try {
-                        MediaCodec.createDecoderByType(mime).also {
-                            it.configure(mediaFormat, null, null, 0)
-                            it.start()
-                        }
-                    } catch (t: Throwable) {
-                        Timber.tag(TAG).d(t, "MediaCodec init failed for mime=%s", mime)
-                        return null
-                    }
+                    createConfiguredCodec(
+                        create = { MediaCodec.createDecoderByType(mime) },
+                        configure = { it.configure(mediaFormat, null, null, 0) },
+                        start = { it.start() },
+                        release = { it.release() },
+                        onFailure = { t ->
+                            Timber.tag(TAG).d(t, "MediaCodec init failed for mime=%s", mime)
+                        },
+                    ) ?: return null
 
                 val sr = format.sampleRate.takeIf { it > 0 } ?: 48_000
                 val ch = format.channelCount.takeIf { it > 0 } ?: 2
@@ -695,6 +695,27 @@ internal object StreamingWindowExtractor {
                     vocalPrior = vocalPrior,
                 )
             }
+        }
+    }
+
+    internal inline fun <T> createConfiguredCodec(
+        create: () -> T,
+        configure: (T) -> Unit,
+        start: (T) -> Unit,
+        release: (T) -> Unit,
+        onFailure: (Throwable) -> Unit = {},
+    ): T? {
+        var created: T? = null
+        return try {
+            create().also { codec ->
+                created = codec
+                configure(codec)
+                start(codec)
+            }
+        } catch (t: Throwable) {
+            created?.let { codec -> runCatching { release(codec) } }
+            onFailure(t)
+            null
         }
     }
 }

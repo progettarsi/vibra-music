@@ -100,6 +100,7 @@ import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -551,6 +552,8 @@ class MusicService :
         )
     private var downloadedUpgradeCheckJob: Job? = null
     private var qualityHotSwapJob: Job? = null
+    // Vibra: serialize local/native quality refreshes on the Main thread to satisfy Media3 single-thread contract.
+    private var activePlaybackQualityRefreshJob: Job? = null
     @Volatile private var upgradeDownloadedQualityOnWifi = true
     @Volatile private var lastDecodedMediaId: String? = null
     @Volatile private var lastDecodedBitDepth: Int? = null
@@ -772,6 +775,11 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
+        if (::mediaNotificationProvider.isInitialized) {
+            mediaNotificationProvider.clearLatestNotification()
+        }
         if (mediaId == null) {
             externalUpgradeScopes.cancelAll()
         } else {
@@ -796,6 +804,8 @@ class MusicService :
         lastDecodedSampleRateHz = null
         lastDecodedBitrateBps = null
         if (mediaId == null) {
+            activePlaybackQualityRefreshJob?.cancel()
+            activePlaybackQualityRefreshJob = null
             _activePlaybackQuality.value = null
         } else {
             refreshActivePlaybackQualityAsync(mediaId)
@@ -803,6 +813,9 @@ class MusicService :
     }
 
     private fun refreshActivePlaybackQualityAsync(mediaId: String) {
+        // Vibra: cancel any stale IO quality lookup before applying external or local/native state.
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
         val activeExt = externalSourceRouter.activeStreamInfo.value[mediaId]
         if (activeExt != null) {
             val upgraded = externalUpgradeSession.activeUpgradeFor(mediaId) != null
@@ -839,19 +852,26 @@ class MusicService :
                 )
             return
         }
-        ioScope.launch {
-            val format = runCatching { database.getFormatByIdBlocking(mediaId) }.getOrNull()
-            val downloaded = runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
-            if (player.currentMediaItem?.mediaId == mediaId && mediaId !in externalSourceRouter.activeStreamInfo.value) {
-                val baseState =
-                    app.vibra.playback.ActivePlaybackQualityState.fromLocalOrNative(
-                        mediaId = mediaId,
-                        format = format,
-                        isDownloadedLocal = downloaded,
-                    )
-                _activePlaybackQuality.value = baseState
+        // Vibra: run Room/cache reads on Dispatchers.IO, then read player.currentMediaItem strictly on Main.
+        activePlaybackQualityRefreshJob =
+            scope.launch {
+                resolveLocalOrNativePlaybackQuality(
+                    mediaId = mediaId,
+                    ioDispatcher = Dispatchers.IO,
+                    loadFormatAndDownloaded = {
+                        val format = runCatching { database.getFormatByIdBlocking(mediaId) }.getOrNull()
+                        val downloaded = runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
+                        format to downloaded
+                    },
+                    isStillCurrentAndNotExternal = {
+                        player.currentMediaItem?.mediaId == mediaId &&
+                            mediaId !in externalSourceRouter.activeStreamInfo.value
+                    },
+                    onResolved = { baseState ->
+                        _activePlaybackQuality.value = baseState
+                    },
+                )
             }
-        }
     }
 
     private fun buildExternalQueryForMediaItem(mediaItem: MediaItem, mediaId: String): app.vibra.modules.core.ExternalTrackQuery? {
@@ -7328,6 +7348,11 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
+        if (::mediaNotificationProvider.isInitialized) {
+            mediaNotificationProvider.clearLatestNotification()
+        }
         externalUpgradeScopes.cancelAll()
         externalUpgradeSession.reset()
         playbackRecoveryBackoff.reset()
@@ -7439,18 +7464,15 @@ class MusicService :
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
 
     private fun handleMediaNotificationDismissed(intent: Intent) {
-        val originalDeleteIntent =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(
-                    EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT,
-                    PendingIntent::class.java,
-                )
-            } else {
-                intent.getParcelableExtra(EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT)
-            }
+        // Vibra: never execute caller-supplied PendingIntents from exported Intent extras;
+        // validate the per-session token and consume only the in-memory Media3 delete PendingIntent.
+        if (!::mediaNotificationProvider.isInitialized) return
+        val token = intent.getStringExtra(EXTRA_MEDIA_NOTIFICATION_DISMISS_TOKEN)
+        val notificationId = intent.getIntExtra(EXTRA_MEDIA_NOTIFICATION_ID, NOTIFICATION_ID)
+        val originalDeleteIntent = mediaNotificationProvider.consumeDeleteIntent(notificationId, token) ?: return
 
         runCatching {
-            originalDeleteIntent?.send()
+            originalDeleteIntent.send()
         }.onFailure {
         }
     }
@@ -7460,12 +7482,13 @@ class MusicService :
         flags: Int,
         startId: Int,
     ): Int {
-        isPlaybackServiceStarted = true
+        // Vibra: handle notification dismiss before mutating service start state or entering foreground.
         if (intent?.action == ACTION_MEDIA_NOTIFICATION_DISMISSED) {
             handleMediaNotificationDismissed(intent)
             return START_NOT_STICKY
         }
 
+        isPlaybackServiceStarted = true
         enterForegroundForStartCommand()
         if (!hasResumablePlaybackNotification()) {
             scheduleStopIfIdle()
@@ -7880,8 +7903,11 @@ class MusicService :
         const val CHANNEL_ID = "music_channel_01"
         const val ACTION_MEDIA_NOTIFICATION_DISMISSED =
             "moe.rukamori.archivetune.action.MEDIA_NOTIFICATION_DISMISSED"
-        const val EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT =
-            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_DELETE_INTENT"
+        // Vibra: opaque per-session token and notification id used to authorize in-memory delete PendingIntent lookup.
+        internal const val EXTRA_MEDIA_NOTIFICATION_DISMISS_TOKEN =
+            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_DISMISS_TOKEN"
+        internal const val EXTRA_MEDIA_NOTIFICATION_ID =
+            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_ID"
         const val NOTIFICATION_ID = 888
         const val ERROR_CODE_NO_STREAM = 1000001
         private const val PLAYBACK_FORMAT_ID_METADATA_KEY = "archivetune_playback_format_id"
@@ -7960,5 +7986,25 @@ internal suspend fun runHistoryTransactionOrReport(
     } catch (_: SQLException) {
     } catch (exception: Exception) {
         reportException(exception)
+    }
+}
+
+// Vibra: isolate blocking Room/cache lookups on ioDispatcher while keeping player/state access on caller (Main).
+internal suspend fun resolveLocalOrNativePlaybackQuality(
+    mediaId: String,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    loadFormatAndDownloaded: () -> Pair<FormatEntity?, Boolean>,
+    isStillCurrentAndNotExternal: () -> Boolean,
+    onResolved: (app.vibra.playback.ActivePlaybackQualityState) -> Unit,
+) {
+    val (format, downloaded) = withContext(ioDispatcher) { loadFormatAndDownloaded() }
+    if (isStillCurrentAndNotExternal()) {
+        val baseState =
+            app.vibra.playback.ActivePlaybackQualityState.fromLocalOrNative(
+                mediaId = mediaId,
+                format = format,
+                isDownloadedLocal = downloaded,
+            )
+        onResolved(baseState)
     }
 }
