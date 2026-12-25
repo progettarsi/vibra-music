@@ -23,6 +23,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import app.vibra.diagnostics.VibraHealthLogger
+import app.vibra.library.LegacyPinnedPlaylistsDataMigration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +90,8 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 
                 override suspend fun cleanUp() {}
             },
+            // Vibra: one-time migration of legacy pinned playlists into the Profile Pinned Shelf before any read/edit.
+            LegacyPinnedPlaylistsDataMigration,
         )
     },
 )

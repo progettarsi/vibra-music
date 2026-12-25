@@ -6,13 +6,18 @@
 package app.vibra.library
 
 import androidx.compose.runtime.Immutable
+import androidx.datastore.core.DataMigration
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 
 /**
- * Local persistence key for the Profile screen's customizable 2-column Pinned Shelf.
- * Stored as a plain DataStore preference (view-level layout choice, keeping Room untouched).
+ * Local persistence keys for the Profile screen's customizable 2-column Pinned Shelf.
+ * Stored as plain DataStore preferences (view-level layout choice, keeping Room untouched).
  */
 val ProfilePinnedShelfKey = stringPreferencesKey("vibraProfilePinnedShelf")
+val LegacyPinnedPlaylistsMigratedKey = booleanPreferencesKey("vibraLegacyPinnedPlaylistsMigrated")
+internal val LegacyProfilePinnedShelfCustomizedKey = booleanPreferencesKey("vibraProfilePinnedShelfCustomized")
 
 enum class PinnedItemKind(val wire: String) {
     Playlist("playlist"),
@@ -257,6 +262,77 @@ fun remapPinnedShelfPlaylistIds(
             }
         }
     }
+}
+
+/**
+ * Converts legacy newline-delimited pinned playlist IDs ([PinnedPlaylistsKey]) into
+ * [PinnedShelfEntry] items, preserving order, trimming whitespace, deduplicating, dropping
+ * blank or delimiter-corrupted entries, and capping at [MaxPinnedShelfItems].
+ */
+fun migrateLegacyPinnedPlaylistIdsToShelfEntries(
+    legacyPinnedPlaylistIds: List<String>,
+): List<PinnedShelfEntry> {
+    val seen = LinkedHashSet<String>()
+    return buildList {
+        for (rawId in legacyPinnedPlaylistIds) {
+            val id = rawId.trim()
+            if (id.isEmpty() || '\t' in id || '\n' in id || '\r' in id) continue
+            if (seen.add(id)) {
+                add(PinnedShelfEntry(kind = PinnedItemKind.Playlist, id = id, size = PinnedTileSize.Compact))
+                if (size >= MaxPinnedShelfItems) break
+            }
+        }
+    }
+}
+
+/**
+ * Returns `true` when the one-time migration from legacy [PinnedPlaylistsKey] into
+ * [ProfilePinnedShelfKey] has not yet been recorded.
+ */
+fun shouldMigrateLegacyPinnedPlaylists(currentData: Preferences): Boolean =
+    currentData[LegacyPinnedPlaylistsMigratedKey] != true
+
+/**
+ * Pure, idempotent one-time migration from legacy [PinnedPlaylistsKey] into [ProfilePinnedShelfKey].
+ *
+ * - If [LegacyPinnedPlaylistsMigratedKey] is already `true`, returns [currentData] unchanged.
+ * - If the user has already written or customized the shelf ([ProfilePinnedShelfKey] is present,
+ *   including `""` when emptied voluntarily, or legacy [LegacyProfilePinnedShelfCustomizedKey] is
+ *   `true`), leaves the shelf untouched and records [LegacyPinnedPlaylistsMigratedKey] = `true`.
+ * - Otherwise migrates any non-empty legacy [PinnedPlaylistsKey] entries into
+ *   [ProfilePinnedShelfKey] (keeping [PinnedPlaylistsKey] aligned) and records
+ *   [LegacyPinnedPlaylistsMigratedKey] = `true`.
+ */
+fun migrateLegacyPinnedPlaylists(currentData: Preferences): Preferences {
+    if (!shouldMigrateLegacyPinnedPlaylists(currentData)) return currentData
+    val alreadyHasShelfChoice =
+        currentData.contains(ProfilePinnedShelfKey) ||
+            currentData[LegacyProfilePinnedShelfCustomizedKey] == true
+    return currentData.toMutablePreferences().apply {
+        if (!alreadyHasShelfChoice) {
+            val legacyIds = decodePinnedPlaylists(currentData[PinnedPlaylistsKey].orEmpty())
+            val migratedEntries = migrateLegacyPinnedPlaylistIdsToShelfEntries(legacyIds)
+            if (migratedEntries.isNotEmpty()) {
+                this[ProfilePinnedShelfKey] = encodePinnedShelf(migratedEntries)
+                this[PinnedPlaylistsKey] = encodePinnedPlaylists(migratedEntries.map { it.id })
+            }
+        }
+        this[LegacyPinnedPlaylistsMigratedKey] = true
+    }
+}
+
+/**
+ * DataStore [DataMigration] executing [migrateLegacyPinnedPlaylists] atomically during store
+ * initialization, strictly before any UI read or edit can observe or overwrite preferences.
+ */
+object LegacyPinnedPlaylistsDataMigration : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        shouldMigrateLegacyPinnedPlaylists(currentData)
+
+    override suspend fun migrate(currentData: Preferences): Preferences =
+        migrateLegacyPinnedPlaylists(currentData)
+
+    override suspend fun cleanUp() {}
 }
 
 /**

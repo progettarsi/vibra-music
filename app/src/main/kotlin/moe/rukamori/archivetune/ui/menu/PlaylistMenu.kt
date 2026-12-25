@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
+import app.vibra.library.LegacyPinnedPlaylistsMigratedKey
 import app.vibra.library.PinnedItemKind
 import app.vibra.library.PinnedPlaylistsKey
 import app.vibra.library.ProfilePinnedShelfKey
@@ -578,21 +579,24 @@ public fun PlaylistMenu(
         },
         modifier =
           Modifier.clickable {
-            val nextShelf =
-              if (isPinnedInProfile) {
-                unpinShelfItem(decodedShelf, PinnedItemKind.Playlist, playlist.id)
-              } else {
-                pinShelfItem(decodedShelf, PinnedItemKind.Playlist, playlist.id)
-              }
-            val nextPinnedPlaylists =
-              nextShelf
-                .asSequence()
-                .filter { it.kind == PinnedItemKind.Playlist }
-                .map { it.id }
-                .toList()
+            // Vibra: compute next shelf from live post-migration DataStore state inside edit to prevent stale snapshot clobbering.
             PreferenceStore.launchEdit(context.dataStore) {
+              val currentShelf = decodePinnedShelf(this[ProfilePinnedShelfKey].orEmpty())
+              val nextShelf =
+                if (isPinnedInProfile) {
+                  unpinShelfItem(currentShelf, PinnedItemKind.Playlist, playlist.id)
+                } else {
+                  pinShelfItem(currentShelf, PinnedItemKind.Playlist, playlist.id)
+                }
+              val nextPinnedPlaylists =
+                nextShelf
+                  .asSequence()
+                  .filter { it.kind == PinnedItemKind.Playlist }
+                  .map { it.id }
+                  .toList()
               this[ProfilePinnedShelfKey] = encodePinnedShelf(nextShelf)
               this[PinnedPlaylistsKey] = encodePinnedPlaylists(nextPinnedPlaylists)
+              this[LegacyPinnedPlaylistsMigratedKey] = true
             }
             onDismiss()
           },
