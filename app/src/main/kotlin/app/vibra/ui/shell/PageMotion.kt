@@ -286,6 +286,7 @@ class PageMotion {
         if (role?.top == true || lastTransition?.endsWith(">$entryId") == true) {
             lastTransition = null
         }
+        statsFlight?.onTransitionSettled(entryId)
     }
 
     /**
@@ -347,7 +348,8 @@ class PageMotion {
         val isStatsMorph =
             from.destination.route == VibraRoutes.Profile &&
                 to.destination.route == VibraRoutes.Stats &&
-                statsFlight?.canMorphForward(window) == true
+                statsFlight?.canMorphForward(window) == true &&
+                statsFlight?.statsBounds?.isValid() == true
         val isMoodFlight =
             to.destination.route == VibraRoutes.MoodPattern &&
                 moodFlight?.activeSession != null
@@ -368,7 +370,10 @@ class PageMotion {
         isMoodFlight: Boolean = false,
         toIsProfile: Boolean = false,
     ) {
-        if (fromId == toId) return
+        if (fromId == toId) {
+            statsFlight?.cancelFlight()
+            return
+        }
         // During a predictive back gesture (especially when triggered quickly after opening),
         // NavHost can drop inPredictiveBack to false while isPop is still false and invoke
         // enterTransition/exitTransition with (B -> A) right after pop(B -> A, predictive = true).
@@ -397,6 +402,11 @@ class PageMotion {
 
         if (isStatsMorph || isMoodFlight) {
             origins.remove(toId)
+            if (isStatsMorph) {
+                statsFlight?.onForwardStarted(toId)
+            } else {
+                statsFlight?.cancelFlight()
+            }
             assign(
                 topId = toId,
                 underId = fromId,
@@ -408,6 +418,7 @@ class PageMotion {
             )
             return
         }
+        statsFlight?.cancelFlight()
 
         val origin: PageOrigin? =
             when {
@@ -526,6 +537,11 @@ class PageMotion {
         if (!begin(if (predictive) "gesture" else "back", fromId, toId)) return
 
         if (isStatsMorph || isMoodFlight) {
+            if (isStatsMorph) {
+                statsFlight?.onReturnStarted(fromId)
+            } else {
+                statsFlight?.cancelFlight()
+            }
             assign(
                 topId = fromId,
                 underId = toId,
@@ -537,6 +553,7 @@ class PageMotion {
             )
             return
         }
+        statsFlight?.cancelFlight()
 
         // Keep the origin fixed for this transition. The source can be reattached by
         // the revealed page after the animation starts, without changing the page's pose.
@@ -570,6 +587,7 @@ class PageMotion {
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_DESTROY) {
                     expansion?.takeIf { it.entry == entry.id }?.let { finishExpansion(it) }
+                    statsFlight?.onEntryDestroyed(entry.id)
                     origins.remove(entry.id)
                     expansionOrigins.remove(entry.id)
                     expansionDescriptors.remove(entry.id)
@@ -800,6 +818,8 @@ internal fun AnimatedVisibilityScope.PageFrame(
     val originSpringSpec = Liquid.container<Float>(minimumDurationScale = 0.85f)
     val depthEnterSpec = VibraNavTransitions.rememberDepthSpringSpec(isPop = false, reducedMotion = reducedMotion)
     val depthPopSpec = VibraNavTransitions.rememberDepthSpringSpec(isPop = true, reducedMotion = reducedMotion)
+    val statsMorphEnterSpec = VibraNavTransitions.rememberStatsMorphSpringSpec(isPop = false, reducedMotion = reducedMotion)
+    val statsMorphPopSpec = VibraNavTransitions.rememberStatsMorphSpringSpec(isPop = true, reducedMotion = reducedMotion)
     val depthGestureSpec: FiniteAnimationSpec<Float> = if (reducedMotion) snap() else VibraNavTransitions.DepthGestureSpec
     val originGestureSpec: FiniteAnimationSpec<Float> = if (reducedMotion) snap() else VibraNavTransitions.OriginGestureSpec
     // 1 = the page at rest, 0 = not there (still to come in, or gone).
@@ -812,6 +832,7 @@ internal fun AnimatedVisibilityScope.PageFrame(
                     role?.predictive == true ->
                         if (role.style == PageStyle.Origin) originGestureSpec else depthGestureSpec
                     role?.style == PageStyle.Origin -> originSpringSpec
+                    role?.isStatsMorph == true -> if (role.isPop) statsMorphPopSpec else statsMorphEnterSpec
                     role?.isPop == true -> depthPopSpec
                     else -> depthEnterSpec
                 }
@@ -840,7 +861,20 @@ internal fun AnimatedVisibilityScope.PageFrame(
     val currentRole = motion?.role(entry.id)
     val isExiting = transition.targetState == EnterExitState.PostExit
     val isExitingTop = isExiting && currentRole?.top == true
-    val isStatsMorphExit = isExitingTop && currentRole?.isStatsMorph == true
+    val isStatsMorphExit = isExitingTop && currentRole.isStatsMorph
+    val isStatsTopPage = currentRole?.top == true && currentRole.isStatsMorph
+    val statsFlight = motion?.statsFlight
+    DisposableEffect(statsFlight, flight, isStatsTopPage) {
+        val provider: (() -> Float?)? = if (isStatsTopPage) flight::statsMorphProgress else null
+        if (provider != null) {
+            statsFlight?.attachProgress(provider)
+        }
+        onDispose {
+            if (provider != null) {
+                statsFlight?.detachProgress(provider)
+            }
+        }
+    }
     val isCoveredPage =
         !isExitingTop &&
             currentRole?.top == false &&
@@ -911,7 +945,7 @@ internal fun AnimatedVisibilityScope.PageFrame(
                     val role = motion?.role(entry.id)
                     val progress = role?.let { PagePose.progress(shownNow, it.predictive) } ?: 1f
                     if (!reducedMotion && role != null && role.top && role.isStatsMorph) {
-                        val bgAlpha = ((progress - 0.10f) / 0.52f).coerceIn(0f, 1f)
+                        val bgAlpha = StatsTransitionChoreography.statsBackdropAlpha(progress)
                         if (bgAlpha > 0.001f) {
                             drawRect(background, alpha = bgAlpha)
                         }

@@ -221,9 +221,15 @@ fun VibraAppShell(
     val avatarFlight = remember { AvatarFlight() }
     val moodFlight = remember { MoodFlightController() }
     val statsFlight = remember { StatsFlightController() }
+    val animationsEnabled = !disableAnimations && !reducedMotion
     SideEffect {
         pageMotion.statsFlight = statsFlight
         pageMotion.moodFlight = moodFlight
+        statsFlight.morphEnabled = animationsEnabled
+        if (!animationsEnabled) {
+            statsFlight.cancelFlight()
+        }
+        statsFlight.onWindowSizeChanged(containerSize)
     }
     val shellOffset = remember { mutableStateOf(Offset.Zero) }
     val route = currentRoute
@@ -423,6 +429,12 @@ fun VibraAppShell(
         // The flight belongs to the page and stays below search, the dock and the player.
         app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset.value })
 
+        // ── Profile <-> Stats 3-card spatial morph (0-Lookahead graphicsLayer above pages, below dock) ─
+        StatsFlightOverlay(
+            controller = statsFlight,
+            shellOffset = { shellOffset.value },
+        )
+
         // ── Search overlay: clean Noir darkening scrim (0 full-screen blur pass; foreground
         //    chips, edge fades & Dock share ONE downscaled blurred pass over searchFeedSharedBlur) ──
         AnimatedVisibility(
@@ -610,12 +622,6 @@ fun VibraAppShell(
                 shellOffset = { shellOffset.value },
             )
         }
-
-        // ── Profile -> Stats 3-card spatial morph (0-Lookahead graphicsLayer above pages, below dock) ─
-        StatsFlightOverlay(
-            controller = statsFlight,
-            shellOffset = { shellOffset.value },
-        )
 
         // ── Mood entry & return flight (0-Lookahead graphicsLayer above pages/dock, below player) ─
         MoodFlightOverlay(

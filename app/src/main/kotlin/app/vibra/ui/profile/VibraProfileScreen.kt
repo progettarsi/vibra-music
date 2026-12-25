@@ -158,6 +158,7 @@ import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalStatsFlight
 import app.vibra.ui.shell.StatsCardBounds
 import app.vibra.ui.shell.StatsOpeningSeed
+import app.vibra.ui.shell.StatsTransitionChoreography
 import app.vibra.ui.shell.VibraRoutes
 import app.vibra.ui.shell.avatarFlightSource
 import app.vibra.ui.theme.LocalVibraRadii
@@ -254,9 +255,32 @@ fun VibraProfileScreen(
             lookupAlias = topArtist?.title?.let { app.vibra.metadata.MetadataNormalization.artistLookupAlias(it) },
         )
     val statusBarTopPx = with(density) { topPadding.toPx() }
+    val appContext = LocalContext.current.applicationContext
+    val backColor = VibraTheme.colors.back
+    LaunchedEffect(showQuickStats, resolvedTopArtistThumb) {
+        if (showQuickStats) {
+            pageData.prewarmWeekStatsSnapshot(
+                context = appContext,
+                topArtistArtworkUrl = resolvedTopArtistThumb,
+            )
+        }
+    }
+    // Keep ArtworkPalettes warm whenever the #1 artist thumbnail upgrades (e.g. Apple Music HD
+    // portrait resolved after first Stats visit) so repeat opens never flash fallback blue.
+    LaunchedEffect(resolvedTopArtistThumb) {
+        val url = resolvedTopArtistThumb?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (app.vibra.performance.ArtworkPalettes.peek(url) == null) {
+            app.vibra.performance.ArtworkPalettes.load(appContext, url)
+        }
+    }
     val openStats: (StatsCardBounds?) -> Unit = { bounds ->
         if (!editing) {
             pinnedEditMode = false
+            val seedAccent =
+                app.vibra.ui.components.peekStatsAccentColor(
+                    artworkUrl = resolvedTopArtistThumb,
+                    backdropColor = backColor,
+                ) ?: Color(0xFF7D8FC7)
             statsFlight?.prepareOpenFromProfile(
                 seed =
                     StatsOpeningSeed(
@@ -267,11 +291,14 @@ fun VibraProfileScreen(
                         listeningMinutes = weekMinutes,
                         streakDays = streakDays,
                         periodLabel = weekPeriodLabel,
+                        accentColor = seedAccent,
                     ),
                 bounds = bounds,
                 windowSize = windowSize,
                 statusBarTopPx = statusBarTopPx,
                 densityPx = density.density,
+                fontScale = density.fontScale,
+                ownerEntryId = pageFlight?.entryId,
             )
             navController.navigate(VibraRoutes.Stats)
         }
@@ -422,10 +449,20 @@ fun VibraProfileScreen(
         }
     }
 
-    val chipsTransition = remember { MutableTransitionState(false) }
-    // Read showFloatingChips directly in composition so this scope subscribes to derivedStateOf flips
-    // (0 recompositions per scroll frame; only recomposes when the boolean actually toggles).
-    chipsTransition.targetState = showFloatingChips
+    var lastKnownChipsVisible by rememberSaveable { mutableStateOf(false) }
+    val hasGridMeasured by remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.isNotEmpty() }
+    }
+    val effectiveChipsVisible = if (hasGridMeasured) showFloatingChips else lastKnownChipsVisible
+    SideEffect {
+        if (hasGridMeasured && lastKnownChipsVisible != showFloatingChips) {
+            lastKnownChipsVisible = showFloatingChips
+        }
+    }
+    val chipsTransition = remember { MutableTransitionState(lastKnownChipsVisible) }
+    // Read effectiveChipsVisible directly in composition so returning from Stats never pops chips
+    // in late after LazyVerticalGrid's first layout pass (0 per-frame scroll recompositions).
+    chipsTransition.targetState = effectiveChipsVisible
 
     val onSelectFilter: (ProfileLibraryFilter) -> Unit = { filter ->
         if (selectedFilter != filter) {
@@ -446,7 +483,6 @@ fun VibraProfileScreen(
     val editBlurMaxPx = with(density) { VibraRevealTokens.RevealBlur.toPx() }
     val editBlurBleed = if (realBlur) blurBleedFor(VibraRevealTokens.RevealBlur) else 0.dp
 
-    val backColor = VibraTheme.colors.back
     CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
         BoxWithConstraints(
             modifier =
@@ -457,12 +493,16 @@ fun VibraProfileScreen(
         ) {
             val viewportWidth = maxWidth
 
-            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip)
+            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip); frozen during Stats morph
+            // so closing/opening transitions never pay a live GPU blur pass per frame at 120 Hz.
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .vibraSharedBlurSource(screenChromeBlur),
+                        .vibraSharedBlurSource(
+                            layer = screenChromeBlur,
+                            frozen = { statsExitProgress() > 0.001f },
+                        ),
             ) {
                 // Layer 0 (zIndex = 0f): Blurred avatar backdrop melting into canvas (exits upward during Profile -> Stats)
                 Box(
@@ -476,14 +516,13 @@ fun VibraProfileScreen(
                                     translationY = 0f
                                     alpha = 1f
                                 } else {
-                                    val eased = 1f - (1f - exit) * (1f - exit)
-                                    translationY = -76.dp.toPx() * eased
-                                    alpha = (1f - exit * 1.45f).coerceIn(0f, 1f)
+                                    translationY = -56.dp.toPx() * StatsTransitionChoreography.profileUpperOffsetFraction(exit)
+                                    alpha = StatsTransitionChoreography.profileUpperAlpha(exit)
                                 }
                             }
                             .vibraSharedBlurSource(
                                 layer = backdropBlur,
-                                frozen = { headerState.progress >= 0.999f && !refreshing },
+                                frozen = { (headerState.progress >= 0.999f && !refreshing) || statsExitProgress() > 0.001f },
                             ),
                 ) {
                     val headerAvatarUrls = remember(effectiveAvatar) { listOf(effectiveAvatar) }
@@ -708,9 +747,8 @@ fun VibraProfileScreen(
                                         translationY = 0f
                                         alpha = 1f
                                     } else {
-                                        val eased = 1f - (1f - exit) * (1f - exit)
-                                        translationY = -76.dp.toPx() * eased
-                                        alpha = (1f - exit * 1.45f).coerceIn(0f, 1f)
+                                        translationY = -56.dp.toPx() * StatsTransitionChoreography.profileUpperOffsetFraction(exit)
+                                        alpha = StatsTransitionChoreography.profileUpperAlpha(exit)
                                     }
                                 }
                                 .vibraUnboundedBlurLayer(bleed = editBlurBleed) {
@@ -790,9 +828,8 @@ fun VibraProfileScreen(
                                             translationY = 0f
                                             alpha = 1f
                                         } else {
-                                            val eased = 1f - (1f - exit) * (1f - exit)
-                                            translationY = 96.dp.toPx() * eased
-                                            alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                            translationY = 68.dp.toPx() * StatsTransitionChoreography.profileLowerOffsetFraction(exit)
+                                            alpha = StatsTransitionChoreography.profileLowerAlpha(exit)
                                         }
                                     },
                         ) {
@@ -826,9 +863,8 @@ fun VibraProfileScreen(
                                     translationY = 0f
                                     alpha = 1f
                                 } else {
-                                    val eased = 1f - (1f - exit) * (1f - exit)
-                                    translationY = 96.dp.toPx() * eased
-                                    alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                    translationY = 68.dp.toPx() * StatsTransitionChoreography.profileLowerOffsetFraction(exit)
+                                    alpha = StatsTransitionChoreography.profileLowerAlpha(exit)
                                 }
                             },
                 ) {
@@ -927,7 +963,10 @@ private fun MorphingProfileHeader(
     val swapBlurBleed = if (realBlur) blurBleedFor(swapBlurMax) else 0.dp
     val swapDriftPx = with(density) { 12.dp.toPx() }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    // Ensure layout bounds enclose the translated hero avatar (topPadding + 68 dp + 107 dp = 175 dp)
+    // so parent graphicsLayer alpha fades during Profile <-> Stats transitions never clip the avatar
+    // or username into an offscreen buffer smaller than the hero.
+    Box(modifier = modifier.fillMaxWidth().heightIn(min = topPadding + 190.dp)) {
         val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         // Masked hardware top edge blur & smooth fade dissolving scrolled cards behind TopBar
         VibraEdgeFade(
@@ -1519,11 +1558,11 @@ private fun QuickStatisticsBento(
 
     fun publishIfReady() {
         val b = currentBounds() ?: return
-        statsFlight?.publishProfileBounds(b, windowSize)
+        statsFlight?.publishProfileBounds(b, windowSize, ownerEntryId = pageFlight?.entryId)
     }
 
-    DisposableEffect(statsFlight) {
-        onDispose { statsFlight?.clearProfileBounds() }
+    DisposableEffect(statsFlight, pageFlight) {
+        onDispose { statsFlight?.clearProfileBoundsIfIdle(ownerEntryId = pageFlight?.entryId) }
     }
 
     val openAction = { onClick(currentBounds()) }

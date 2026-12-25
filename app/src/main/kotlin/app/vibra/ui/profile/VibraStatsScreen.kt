@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,6 +129,7 @@ import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalStatsFlight
 import app.vibra.ui.shell.StatsCardBounds
 import app.vibra.ui.shell.StatsOpeningSeed
+import app.vibra.ui.shell.StatsTransitionChoreography
 import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
@@ -203,18 +205,6 @@ fun VibraStatsScreen(navController: NavController) {
     val pageFlight = LocalPageFlight.current
     val statsFlight = LocalStatsFlight.current
     val windowSize = LocalWindowInfo.current.containerSize
-
-    // Connect PageFlight's unified statsMorphProgress() as the single progress source for the 3-card morph.
-    DisposableEffect(statsFlight, pageFlight) {
-        val provider: (() -> Float?)? = pageFlight?.let { pf -> { pf.statsMorphProgress() } }
-        if (provider != null) {
-            statsFlight?.attachProgress(provider)
-        }
-        onDispose {
-            if (provider != null) statsFlight?.detachProgress(provider)
-            statsFlight?.clearStatsTargets()
-        }
-    }
 
     val openingSeed = statsFlight?.profileSeed
     val useOpeningSeed = uiState.isLoading && selectedPeriod == StatsPeriod.Week && openingSeed != null
@@ -345,7 +335,18 @@ fun VibraStatsScreen(navController: NavController) {
             }
         }
     val onSelectPeriod: (StatsPeriod) -> Unit = remember(stats) { stats::select }
+    val statusBarTopPx = remember(density, topPadding) { with(density) { topPadding.toPx() } }
     val statsEnterProgress: () -> Float = { pageFlight?.statsEnterProgress() ?: 1f }
+    // On a StatsMorph forward open, lower body alpha is 0f until t > 0.38f (~110 ms): deferring
+    // lower LazyColumn item inflation by 1 single frame slashes Frame-0 composition work by ~75%
+    // so the 3 morphing cards launch immediately at t = 0.00 without eating the spring budget.
+    var lowerBodyMounted by remember { mutableStateOf(statsEnterProgress() >= 0.5f) }
+    LaunchedEffect(Unit) {
+        if (!lowerBodyMounted) {
+            withFrameNanos { }
+            lowerBodyMounted = true
+        }
+    }
     val upperChoreographyMod =
         Modifier.graphicsLayer {
             val t = statsEnterProgress()
@@ -353,9 +354,8 @@ fun VibraStatsScreen(navController: NavController) {
                 translationY = 0f
                 alpha = 1f
             } else {
-                val eased = 1f - (1f - t) * (1f - t)
-                translationY = -28.dp.toPx() * (1f - eased)
-                alpha = ((t - 0.12f) / 0.55f).coerceIn(0f, 1f)
+                translationY = -24.dp.toPx() * StatsTransitionChoreography.statsUpperOffsetFraction(t)
+                alpha = StatsTransitionChoreography.statsUpperAlpha(t)
             }
         }
     val lowerChoreographyMod =
@@ -365,9 +365,8 @@ fun VibraStatsScreen(navController: NavController) {
                 translationY = 0f
                 alpha = 1f
             } else {
-                val eased = 1f - (1f - t) * (1f - t)
-                translationY = 52.dp.toPx() * (1f - eased)
-                alpha = ((t - 0.20f) / 0.65f).coerceIn(0f, 1f)
+                translationY = 40.dp.toPx() * StatsTransitionChoreography.statsLowerOffsetFraction(t)
+                alpha = StatsTransitionChoreography.statsLowerAlpha(t)
             }
         }
 
@@ -377,12 +376,16 @@ fun VibraStatsScreen(navController: NavController) {
                 Modifier
                     .fillMaxSize(),
         ) {
-            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip) for Layer 2 TopBar glass
+            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip) for Layer 2 TopBar glass;
+            // frozen while in flight so open/close transitions never pay a live GPU blur pass at 120 Hz.
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .vibraSharedBlurSource(screenChromeBlur),
+                        .vibraSharedBlurSource(
+                            layer = screenChromeBlur,
+                            frozen = { statsEnterProgress() < 0.98f },
+                        ),
             ) {
                 // Layer 0: Dynamic AGSL / Canvas ambient glow (bounded top strip, 0 recompositions)
                 StatsAmbientGlow(
@@ -396,7 +399,7 @@ fun VibraStatsScreen(navController: NavController) {
                             .zIndex(0f)
                             .graphicsLayer {
                                 val t = statsEnterProgress()
-                                alpha = if (t >= 0.999f) 1f else ((t - 0.15f) / 0.60f).coerceIn(0f, 1f)
+                                alpha = if (t >= 0.999f) 1f else StatsTransitionChoreography.statsGlowAlpha(t)
                             },
                 )
 
@@ -448,12 +451,16 @@ fun VibraStatsScreen(navController: NavController) {
                                 accentColor = { accentColorState.value },
                                 liveFlightSnapshot = liveFlightSnapshot,
                                 windowSize = windowSize,
+                                statusBarTopPx = statusBarTopPx,
+                                isAtTopOfList = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
                                 onOpenArtist = { artistId -> navController.navigateToArtist(artistId) },
                             )
                         }
 
                         // 4. Lower body: Loading skeleton / Empty state / Full v2 analytics
-                        if (uiState.isLoading && !useOpeningSeed) {
+                        if (!lowerBodyMounted) {
+                            // Mounted 1 frame later while lowerChoreographyMod alpha is still 0f.
+                        } else if (uiState.isLoading && !useOpeningSeed) {
                             item(key = "stats_loading_skeleton", contentType = "skeleton") {
                                 StatsLowerSkeleton(modifier = lowerChoreographyMod)
                             }
@@ -673,7 +680,7 @@ fun VibraStatsScreen(navController: NavController) {
                     leadingDotColor = { accentColorState.value },
                     scrollProgress = topBarScrollProgress,
                     trailingContent = {
-                        if (!uiState.isEmpty) {
+                        if (!uiState.isLoading && !uiState.isEmpty) {
                             ProvideVibraBlurStack(addedBlur = topEdgeBlur) {
                                 VibraCollapsibleGlassPillButton(
                                     text = stringResource(R.string.vibra_stats_recap),
@@ -835,8 +842,11 @@ private fun StatsHeroAndKpiSection(
     accentColor: () -> Color,
     liveFlightSnapshot: StatsOpeningSeed,
     windowSize: androidx.compose.ui.unit.IntSize,
+    statusBarTopPx: Float,
+    isAtTopOfList: () -> Boolean,
     onOpenArtist: (String) -> Unit,
 ) {
+    val density = LocalDensity.current
     val pageFlight = LocalPageFlight.current
     val statsFlight = LocalStatsFlight.current
     val boundsHolder = remember { arrayOfNulls<Rect>(3) }
@@ -847,7 +857,16 @@ private fun StatsHeroAndKpiSection(
         val s = boundsHolder[2] ?: return
         val bounds = StatsCardBounds(h, l, s)
         if (bounds.isValid()) {
-            statsFlight?.publishStatsTargets(bounds, liveFlightSnapshot, windowSize, accentColor)
+            statsFlight?.publishStatsTargets(
+                bounds = bounds,
+                snapshot = liveFlightSnapshot,
+                windowSize = windowSize,
+                accentColor = accentColor,
+                statusBarTopPx = statusBarTopPx,
+                densityPx = density.density,
+                fontScale = density.fontScale,
+                isAtTopOfList = isAtTopOfList(),
+            )
         }
     }
 
@@ -855,8 +874,8 @@ private fun StatsHeroAndKpiSection(
         publishIfReady()
     }
 
-    DisposableEffect(statsFlight) {
-        onDispose { statsFlight?.clearStatsTargets() }
+    DisposableEffect(statsFlight, pageFlight) {
+        onDispose { statsFlight?.clearStatsTargetsIfIdle(statsEntryId = pageFlight?.entryId) }
     }
 
     if (snapshot.isLoading) {

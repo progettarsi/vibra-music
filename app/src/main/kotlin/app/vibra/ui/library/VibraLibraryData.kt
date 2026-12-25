@@ -129,8 +129,8 @@ internal class LibraryReadinessTracker {
 @HiltViewModel
 class VibraLibraryViewModel
     internal constructor(
-        library: LibraryFacade,
-        scope: CoroutineScope?,
+        private val library: LibraryFacade,
+        private val scope: CoroutineScope?,
         spotifySync: SpotifySyncRepository? = null,
         private val spotifyFolderRepository: SpotifyFolderRepository? = null,
     ) : ViewModel() {
@@ -142,8 +142,108 @@ class VibraLibraryViewModel
         ) : this(library, null, spotifySync, spotifyFolderRepository)
 
         private val weekAgo = daysAgoMillis(7)
+        private val statsPrewarmStarted = AtomicBoolean(false)
         private val readiness = LibraryReadinessTracker()
         val loaded: StateFlow<Boolean> = readiness.loaded
+
+        /**
+         * Quietly pre-warms the Week [StatsSnapshotCache] and `#1` artist [app.vibra.performance.ArtworkPalettes]
+         * off the Main Thread while Profile sits idle, so even the very first tap into Your Stats opens
+         * with Frame 0 real data + real accent color (zero skeleton flash, zero blue->accent flash,
+         * zero mid-transition Room recomposition spike at 120 Hz).
+         */
+        fun prewarmWeekStatsSnapshot(
+            context: android.content.Context? = null,
+            topArtistArtworkUrl: String? = null,
+        ) {
+            if (scope != null) return
+            if (!statsPrewarmStarted.compareAndSet(false, true)) return
+            viewModelScope.launch(Dispatchers.Default) {
+                delay(350L)
+                try {
+                    val alreadyCached = StatsSnapshotCache.initialWeekUiState
+                    var resolvedThumb = topArtistArtworkUrl?.takeIf { it.isNotBlank() }
+                    if (alreadyCached == null) {
+                        val start = daysAgoMillis(7)
+                        val songs = library.mostPlayedMusicSongs(start, limit = 20).first()
+                        val songStats = library.mostPlayedMusicSongsStats(start, limit = 100).first()
+                        val artists = library.mostPlayedMusicArtists(start, limit = 10).first()
+                        val albums = library.mostPlayedMusicAlbums(start, limit = 6).first()
+                        val events = library.musicListeningEventsSince(start).first()
+                        val firstSeen = library.musicSongFirstSeenMap().first()
+                        val epochDays = library.distinctMusicListeningEpochDays().first()
+                        val streak = VibraStatsAnalytics.computeStreakDays(epochDays)
+                        val counters = VibraStatsAnalytics.computePeriodCounters(events, firstSeen, start)
+                        val rhythm = VibraStatsAnalytics.computePeriodRhythm(events, StatsPeriod.Week)
+                        val exactMinutes = VibraStatsAnalytics.msToMinutes(events.sumOf { it.playTimeMs.coerceAtLeast(0L) })
+                        val snap =
+                            PeriodSnapshot(
+                                period = StatsPeriod.Week,
+                                songs = songs,
+                                playCounts = songStats.associate { it.id to it.songCountListened },
+                                artists = artists,
+                                albums = albums,
+                                totalMinutes = exactMinutes,
+                                rhythm = rhythm,
+                                periodCounters = counters,
+                                topGenre = null,
+                            )
+                        val topArtist = artists.firstOrNull()
+                        val topSong = songs.firstOrNull()
+                        val topArtistSnap =
+                            if (topArtist != null || topSong != null) {
+                                val name = topArtist?.artist?.name ?: topSong?.artists?.firstOrNull()?.name
+                                if (name != null) {
+                                    StatsTopArtistSnapshot(
+                                        artistId = topArtist?.id,
+                                        name = name,
+                                        imageUrl = topArtist?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: topSong?.song?.thumbnailUrl?.takeIf { it.isNotBlank() },
+                                        minutes = VibraStatsAnalytics.msToMinutes(topArtist?.timeListened?.toLong() ?: 0L),
+                                    )
+                                } else {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                        if (resolvedThumb == null) {
+                            resolvedThumb = topArtistSnap?.imageUrl
+                        }
+                        StatsSnapshotCache.record(
+                            period = StatsPeriod.Week,
+                            snapshot = snap,
+                            uiState =
+                                StatsUiState(
+                                    period = StatsPeriod.Week,
+                                    isLoading = false,
+                                    songs = snap.songs,
+                                    playCounts = snap.playCounts,
+                                    artists = snap.artists,
+                                    albums = snap.albums,
+                                    totalMinutes = snap.totalMinutes,
+                                    streakDays = streak,
+                                    rhythm = snap.rhythm,
+                                    periodCounters = snap.periodCounters,
+                                    topGenre = null,
+                                    topArtist = topArtistSnap,
+                                ),
+                            streakDays = streak,
+                        )
+                    } else if (resolvedThumb == null) {
+                        resolvedThumb = alreadyCached.topArtist?.imageUrl
+                    }
+                    // Pre-warm #1 artist palette off Main Thread so Frame 0 of StatsFlightOverlay &
+                    // VibraStatsScreen start with the exact harmonized accent (zero blue->accent flash).
+                    if (context != null && !resolvedThumb.isNullOrBlank() && app.vibra.performance.ArtworkPalettes.peek(resolvedThumb) == null) {
+                        app.vibra.performance.ArtworkPalettes.load(context.applicationContext, resolvedThumb)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Best-effort prewarm; VibraStatsViewModel handles live loading & retries.
+                }
+            }
+        }
 
         val spotifySyncState: StateFlow<SpotifySyncState> =
             spotifySync?.state ?: MutableStateFlow(SpotifySyncState())
@@ -269,6 +369,42 @@ internal object ProfileQuickStatsCache {
 }
 
 /**
+ * Process-scoped snapshot cache for Your Stats v2 so opening Stats (first time after Profile
+ * pre-warm or any repeat open) renders real Frame 0 data with zero skeleton flash and zero
+ * mid-transition Room recomposition spike during the 120 Hz opening morph.
+ */
+internal object StatsSnapshotCache {
+    @Volatile
+    var snapshots: Map<StatsPeriod, PeriodSnapshot> = emptyMap()
+
+    @Volatile
+    var streakDays: Int = 0
+
+    @Volatile
+    var portraitsByArtistId: Map<String, String> = emptyMap()
+
+    @Volatile
+    var initialWeekUiState: StatsUiState? = null
+
+    fun record(
+        period: StatsPeriod,
+        snapshot: PeriodSnapshot,
+        uiState: StatsUiState,
+        streakDays: Int,
+        portraits: Map<String, String> = portraitsByArtistId,
+    ) {
+        snapshots = snapshots + (period to snapshot)
+        this.streakDays = streakDays
+        if (portraits.isNotEmpty()) {
+            portraitsByArtistId = portraits
+        }
+        if (period == StatsPeriod.Week) {
+            initialWeekUiState = uiState
+        }
+    }
+}
+
+/**
  * Immutable `#1` artist snapshot paired atomically with a specific [StatsPeriod].
  * [imageUrl] is guaranteed to belong strictly to [artistId] (never carried over from another artist).
  */
@@ -300,7 +436,7 @@ data class StatsUiState(
         get() = !isLoading && songs.isEmpty() && artists.isEmpty() && totalMinutes == 0
 }
 
-private data class PeriodSnapshot(
+internal data class PeriodSnapshot(
     val period: StatsPeriod,
     val songs: List<Song>,
     val playCounts: Map<String, Int>,
@@ -370,7 +506,8 @@ class VibraStatsViewModel
             }.retainIn(this, scope, null)
 
         /** Per-period in-memory snapshot cache enabling 0 ms period switching with zero stale tearing. */
-        private val periodSnapshotsCache = MutableStateFlow<Map<StatsPeriod, PeriodSnapshot>>(emptyMap())
+        private val periodSnapshotsCache =
+            MutableStateFlow(if (scope == null) StatsSnapshotCache.snapshots else emptyMap())
         private val prewarmStarted = AtomicBoolean(false)
 
         /**
@@ -378,7 +515,8 @@ class VibraStatsViewModel
          * Out-of-order async portrait resolutions only ever write to their own `artistId` key and
          * can NEVER overwrite or leak into a different period's `#1` artist.
          */
-        private val resolvedPortraitsByArtistId = MutableStateFlow<Map<String, String>>(emptyMap())
+        private val resolvedPortraitsByArtistId =
+            MutableStateFlow(if (scope == null) StatsSnapshotCache.portraitsByArtistId else emptyMap())
         private val portraitRequestsInFlight = ConcurrentHashMap.newKeySet<String>()
 
         private val enrichmentEntriesFlow: Flow<Map<String, app.vibra.metadata.EnrichedMetadata>> =
@@ -585,21 +723,40 @@ class VibraStatsViewModel
                 resolvedPortraitsByArtistId,
                 enrichmentEntriesFlow,
             ) { snap, streak, portraitsByArtistId, _ ->
-                StatsUiState(
-                    period = snap.period,
-                    isLoading = false,
-                    songs = snap.songs,
-                    playCounts = snap.playCounts,
-                    artists = snap.artists,
-                    albums = snap.albums,
-                    totalMinutes = snap.totalMinutes,
-                    streakDays = streak,
-                    rhythm = snap.rhythm,
-                    periodCounters = snap.periodCounters,
-                    topGenre = snap.topGenre,
-                    topArtist = buildTopArtistSnapshot(snap, portraitsByArtistId),
-                )
-            }.distinctUntilChanged().retainIn(this, scope, StatsUiState())
+                val state =
+                    StatsUiState(
+                        period = snap.period,
+                        isLoading = false,
+                        songs = snap.songs,
+                        playCounts = snap.playCounts,
+                        artists = snap.artists,
+                        albums = snap.albums,
+                        totalMinutes = snap.totalMinutes,
+                        streakDays = streak,
+                        rhythm = snap.rhythm,
+                        periodCounters = snap.periodCounters,
+                        topGenre = snap.topGenre,
+                        topArtist = buildTopArtistSnapshot(snap, portraitsByArtistId),
+                    )
+                if (scope == null) {
+                    StatsSnapshotCache.record(
+                        period = snap.period,
+                        snapshot = snap,
+                        uiState = state,
+                        streakDays = streak,
+                        portraits = portraitsByArtistId,
+                    )
+                }
+                state
+            }.distinctUntilChanged().retainIn(
+                this,
+                scope,
+                if (scope == null && period.value == StatsPeriod.Week) {
+                    StatsSnapshotCache.initialWeekUiState ?: StatsUiState()
+                } else {
+                    StatsUiState()
+                },
+            )
 
         private val onDemandGenreCache = LinkedHashMap<String, String?>()
 

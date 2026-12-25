@@ -48,6 +48,16 @@ object VibraNavTransitions {
     const val DepthPopStiffness: Float = 620f
     const val VisibilityThreshold: Float = 0.002f
 
+    /**
+     * Critically damped spring stiffnesses dedicated to the Profile <-> Stats 3-card spatial morph
+     * (`dampingRatio = 1.0f`, zero overshoot, velocity-preserving on mid-flight interruptions):
+     * calibrated to match VIBRA's `Liquid.container()` physical mass (`260f` Enter / `300f` Pop)
+     * so all 3 morphing cards glide effortlessly across the display at 120 Hz.
+     */
+    const val StatsMorphEnterStiffness: Float = 260f
+    const val StatsMorphPopStiffness: Float = 300f
+    const val StatsMorphVisibilityThreshold: Float = 0.001f
+
     /** Incoming/popping foreground scale (`0.92f <-> 1.0f`) for [VibraNavTransitionProfile.DepthZoom]. */
     const val DepthTopInitialScale: Float = 0.92f
 
@@ -198,6 +208,46 @@ object VibraNavTransitions {
     ): FiniteAnimationSpec<Float> {
         val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
         return depthSpringSpec(
+            isPop = isPop,
+            reducedMotion = reducedMotion,
+            durationScale = scale,
+        )
+    }
+
+    /**
+     * Critically damped spring spec dedicated to Profile <-> Stats 3-card spatial morph transitions
+     * (interruptible, zero overshoot, velocity-preserving at 120 Hz).
+     */
+    fun statsMorphSpringSpec(
+        isPop: Boolean,
+        reducedMotion: Boolean,
+        durationScale: Float = 1f,
+        minimumDurationScale: Float = 0.85f,
+    ): FiniteAnimationSpec<Float> {
+        if (reducedMotion) return snap()
+        val baseStiffness = if (isPop) StatsMorphPopStiffness else StatsMorphEnterStiffness
+        val resolvedStiffness =
+            if (minimumDurationScale > 0f && durationScale > 0f && durationScale < minimumDurationScale) {
+                val ratio = durationScale / minimumDurationScale
+                baseStiffness * ratio * ratio
+            } else {
+                baseStiffness
+            }
+        return spring(
+            dampingRatio = 1.0f,
+            stiffness = resolvedStiffness,
+            visibilityThreshold = StatsMorphVisibilityThreshold,
+        )
+    }
+
+    /** Composable helper resolving the current `MotionDurationScale` for Profile <-> Stats morph springs. */
+    @Composable
+    fun rememberStatsMorphSpringSpec(
+        isPop: Boolean,
+        reducedMotion: Boolean = rememberReducedMotion(),
+    ): FiniteAnimationSpec<Float> {
+        val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        return statsMorphSpringSpec(
             isPop = isPop,
             reducedMotion = reducedMotion,
             durationScale = scale,

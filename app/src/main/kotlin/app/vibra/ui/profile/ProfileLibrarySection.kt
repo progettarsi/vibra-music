@@ -362,23 +362,18 @@ private class StatsLowerLayerNode(
         constraints: Constraints,
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
+        // Read animated lambdas strictly inside the layer block so Profile <-> Stats and Edit
+        // transitions never invalidate layout placement at 120 Hz (PERFORMANCE_ANDROID.md §4).
         return layout(placeable.width, placeable.height) {
-            val exit = lowerExitProgress()
-            val dim = contentDimAlpha()
-            if (exit <= 0.001f && dim >= 0.999f) {
-                placeable.place(0, 0)
-            } else {
-                placeable.placeWithLayer(0, 0) {
-                    val e = lowerExitProgress()
-                    val d = contentDimAlpha()
-                    if (e <= 0.001f) {
-                        translationY = 0f
-                        alpha = d
-                    } else {
-                        val eased = 1f - (1f - e) * (1f - e)
-                        translationY = 96.dp.toPx() * eased
-                        alpha = (d * (1f - e * 1.35f).coerceIn(0f, 1f))
-                    }
+            placeable.placeWithLayer(0, 0) {
+                val e = lowerExitProgress()
+                val d = contentDimAlpha()
+                if (e <= 0.001f) {
+                    translationY = 0f
+                    alpha = d
+                } else {
+                    translationY = 68.dp.toPx() * app.vibra.ui.shell.StatsTransitionChoreography.profileLowerOffsetFraction(e)
+                    alpha = d * app.vibra.ui.shell.StatsTransitionChoreography.profileLowerAlpha(e)
                 }
             }
         }
