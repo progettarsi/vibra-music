@@ -13,9 +13,12 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.constants.PlayerStreamClient
@@ -35,8 +38,11 @@ import moe.rukamori.archivetune.utils.potoken.BotGuardRenderProcessGoneException
 import moe.rukamori.archivetune.utils.potoken.BotGuardTokenGenerator
 import moe.rukamori.archivetune.utils.potoken.BrokenWebViewException
 import moe.rukamori.archivetune.utils.potoken.PoTokenException
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import timber.log.Timber
 
 class PlaybackSourcesExhausted : IOException("No playable source available")
@@ -175,12 +181,16 @@ class PlaybackFallbackResolver @Inject constructor(
         )
     }
 
-    internal suspend fun resolve(request: AudioStreamRequest, priority: StreamResolutionPriority): ResolvedAudioStream {
+    internal suspend fun resolve(
+        request: AudioStreamRequest,
+        priority: StreamResolutionPriority,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)? = null,
+    ): ResolvedAudioStream {
         if (request.playbackAttemptId == 0L) {
             resetNativeSessionIfRequired()
             return try {
                 withTimeout(UNTRACKED_RESOLUTION_TIMEOUT_MS) {
-                    resolveWithAnonymousFallback(request, priority)
+                    resolveWithAnonymousFallback(request, priority, onNativeStreamRejected)
                 }
             } catch (timeout: TimeoutCancellationException) {
                 Timber.tag(TAG).w("timeout after %dms on untracked resolution for mediaId=%s", UNTRACKED_RESOLUTION_TIMEOUT_MS, request.mediaId)
@@ -201,37 +211,48 @@ class PlaybackFallbackResolver @Inject constructor(
                     BotGuardFallbackPolicy.resolveWithFallback(
                         mediaId = request.mediaId,
                         primary = {
-                            val state = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, auth)
-                            val stream =
-                                native.resolveSingle(
-                                    request.copy(authState = state, allowCatalogReplacement = false),
-                                    priority,
-                                )
-                            try {
-                                probeNative(stream)
-                                stream
-                            } catch (rejected: NativeStreamRejectedException) {
-                                val usedPlayerId = stream.playerId
-                                if (
-                                    rejected.httpStatus == 403 &&
-                                    usedPlayerId != null &&
-                                    native.refreshPlayerIfStale(usedPlayerId)
-                                ) {
-                                    native
-                                        .resolveSingle(
-                                            request.copy(authState = state, allowCatalogReplacement = false),
-                                            priority,
-                                        ).also { probeNative(it) }
-                                } else {
-                                    throw rejected
-                                }
-                            }
+                            StreamResolutionHedge.raceWithHedge(
+                                hedgeDelayMs = ANONYMOUS_HEDGE_DELAY_MS,
+                                enableHedge = priority == StreamResolutionPriority.FOREGROUND,
+                                primary = {
+                                    resolvePrimaryNativeWithProbe(
+                                        request = request,
+                                        auth = auth,
+                                        priority = priority,
+                                        allowCatalogReplacement = false,
+                                        useSingle = true,
+                                        onNativeStreamRejected = onNativeStreamRejected,
+                                    )
+                                },
+                                hedge = {
+                                    resolveAnonymousHedge(
+                                        request = request,
+                                        onNativeStreamRejected = onNativeStreamRejected,
+                                    )
+                                },
+                                onHedgeTriggered = {
+                                    Timber.tag(TAG).w(
+                                        "Primary resolution stalled >%dms; launching anonymous hedge mediaId=%s stage=%s",
+                                        ANONYMOUS_HEDGE_DELAY_MS,
+                                        request.mediaId,
+                                        attempt.stage.name,
+                                    )
+                                },
+                                onHedgeWon = {
+                                    Timber.tag(TAG).w(
+                                        "Anonymous hedge won race mediaId=%s stage=%s; cancelling stalled primary",
+                                        request.mediaId,
+                                        attempt.stage.name,
+                                    )
+                                },
+                            )
                         },
                         fallback = {
                             resolveViaInnerTubeFallbackClients(
                                 request = request,
                                 authState = auth,
                                 probeResult = true,
+                                onNativeStreamRejected = onNativeStreamRejected,
                             )
                         },
                     )
@@ -268,56 +289,216 @@ class PlaybackFallbackResolver @Inject constructor(
     private suspend fun resolveWithAnonymousFallback(
         request: AudioStreamRequest,
         priority: StreamResolutionPriority,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)? = null,
     ): ResolvedAudioStream {
         var effectiveAuth = request.authState
         return BotGuardFallbackPolicy.resolveWithFallback(
             mediaId = request.mediaId,
             primary = {
-                try {
-                    native.resolve(
-                        request.copy(
-                            authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, effectiveAuth),
-                        ),
-                        priority,
-                    )
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (failure: Exception) {
-                    if (BotGuardFallbackPolicy.classifyFailureReason(failure) != null) throw failure
-                    val rejectedLogin =
-                        failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
-                            (failure is moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException &&
-                                failure.kind == moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.HTTP &&
-                                failure.httpStatus in setOf(401, 403))
-                    val accountWithoutDirectStream =
-                        failure is YTPlayerUtils.BadStreamPlayerResponseException &&
-                            (failure.cause as? moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException)?.kind ==
-                            moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.NO_FORMAT
-                    if (!request.authState.hasLoginCookie || (!rejectedLogin && !accountWithoutDirectStream)) throw failure
-                    effectiveAuth = PlaybackAuthState.EMPTY
-                    try {
-                        native.resolve(
-                            request.copy(
-                                authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, effectiveAuth),
-                            ),
-                            priority,
+                StreamResolutionHedge.raceWithHedge(
+                    hedgeDelayMs = ANONYMOUS_HEDGE_DELAY_MS,
+                    enableHedge = priority == StreamResolutionPriority.FOREGROUND,
+                    primary = {
+                        try {
+                            resolvePrimaryNativeWithProbe(
+                                request = request,
+                                auth = effectiveAuth,
+                                priority = priority,
+                                allowCatalogReplacement = request.allowCatalogReplacement,
+                                useSingle = false,
+                                onNativeStreamRejected = onNativeStreamRejected,
+                            )
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (failure: Exception) {
+                            if (BotGuardFallbackPolicy.classifyFailureReason(failure) != null) throw failure
+                            val rejectedLogin =
+                                failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
+                                    (failure is moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException &&
+                                        failure.kind == moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.HTTP &&
+                                        failure.httpStatus in setOf(401, 403))
+                            val accountWithoutDirectStream =
+                                failure is YTPlayerUtils.BadStreamPlayerResponseException &&
+                                    (failure.cause as? moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException)?.kind ==
+                                    moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.NO_FORMAT
+                            if (!request.authState.hasLoginCookie || (!rejectedLogin && !accountWithoutDirectStream)) throw failure
+                            effectiveAuth = PlaybackAuthState.EMPTY
+                            try {
+                                resolvePrimaryNativeWithProbe(
+                                    request = request,
+                                    auth = effectiveAuth,
+                                    priority = priority,
+                                    allowCatalogReplacement = request.allowCatalogReplacement,
+                                    useSingle = false,
+                                    onNativeStreamRejected = onNativeStreamRejected,
+                                )
+                            } catch (anonymousFailure: Exception) {
+                                if (anonymousFailure is CancellationException) throw anonymousFailure
+                                if (BotGuardFallbackPolicy.classifyFailureReason(anonymousFailure) != null) throw anonymousFailure
+                                failure.addSuppressed(anonymousFailure)
+                                throw failure
+                            }
+                        }
+                    },
+                    hedge = {
+                        resolveAnonymousHedge(
+                            request = request,
+                            onNativeStreamRejected = onNativeStreamRejected,
                         )
-                    } catch (anonymousFailure: Exception) {
-                        if (anonymousFailure is CancellationException) throw anonymousFailure
-                        if (BotGuardFallbackPolicy.classifyFailureReason(anonymousFailure) != null) throw anonymousFailure
-                        failure.addSuppressed(anonymousFailure)
-                        throw failure
-                    }
-                }
+                    },
+                    onHedgeTriggered = {
+                        Timber.tag(TAG).w(
+                            "Untracked primary resolution stalled >%dms; launching anonymous hedge mediaId=%s",
+                            ANONYMOUS_HEDGE_DELAY_MS,
+                            request.mediaId,
+                        )
+                    },
+                    onHedgeWon = {
+                        Timber.tag(TAG).w(
+                            "Anonymous hedge won untracked race mediaId=%s; cancelling stalled primary",
+                            request.mediaId,
+                        )
+                    },
+                )
             },
             fallback = {
                 resolveViaInnerTubeFallbackClients(
                     request = request,
                     authState = effectiveAuth,
                     probeResult = true,
+                    onNativeStreamRejected = onNativeStreamRejected,
                 )
             },
         )
+    }
+
+    private suspend fun resolvePrimaryNativeWithProbe(
+        request: AudioStreamRequest,
+        auth: PlaybackAuthState,
+        priority: StreamResolutionPriority,
+        allowCatalogReplacement: Boolean,
+        useSingle: Boolean,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)?,
+    ): ResolvedAudioStream {
+        val state = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, auth)
+        val effectiveRequest = request.copy(authState = state, allowCatalogReplacement = allowCatalogReplacement)
+        val stream =
+            if (useSingle) {
+                native.resolveSingle(effectiveRequest, priority)
+            } else {
+                native.resolve(effectiveRequest, priority)
+            }
+        return try {
+            probeNative(stream)
+            stream.copy(preDeliveryProbed = true)
+        } catch (rejected: NativeStreamRejectedException) {
+            val status = rejected.httpStatus
+            if (status == 403) {
+                val minterGeneration = stream.gvsPoTokenMinterGeneration
+                val binding = stream.gvsPoTokenBinding
+                if (minterGeneration != null && binding != null) {
+                    native.reportRejectedGvsPoToken(minterGeneration, binding)
+                }
+            }
+            val refreshedPlayer =
+                status == 403 &&
+                    stream.playerId != null &&
+                    native.refreshPlayerIfStale(stream.playerId)
+            val invalidatedCachedMinter =
+                status == 403 &&
+                    !stream.preDeliveryProbed &&
+                    stream.gvsPoTokenMinterGeneration != null &&
+                    stream.gvsPoTokenBinding != null
+            if (refreshedPlayer || invalidatedCachedMinter) {
+                onNativeStreamRejected?.invoke(request.mediaId, stream, status)
+                val retried =
+                    try {
+                        native.resolveSingle(effectiveRequest, priority)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (retryError: Exception) {
+                        handleRejectedNativeStream(
+                            mediaId = request.mediaId,
+                            stream = stream,
+                            httpStatus = status,
+                            onNativeStreamRejected = onNativeStreamRejected,
+                            reportGvsToken = false,
+                        )
+                        throw retryError
+                    }
+                try {
+                    probeNative(retried)
+                    retried.copy(preDeliveryProbed = true)
+                } catch (retryRejected: NativeStreamRejectedException) {
+                    handleRejectedNativeStream(
+                        mediaId = request.mediaId,
+                        stream = retried,
+                        httpStatus = retryRejected.httpStatus,
+                        onNativeStreamRejected = onNativeStreamRejected,
+                    )
+                    throw retryRejected
+                }
+            } else {
+                handleRejectedNativeStream(
+                    mediaId = request.mediaId,
+                    stream = stream,
+                    httpStatus = status,
+                    onNativeStreamRejected = onNativeStreamRejected,
+                    reportGvsToken = false,
+                )
+                throw rejected
+            }
+        }
+    }
+
+    /**
+     * Lock-free, strictly anonymous direct-URL hedge launched after ~1.5s if primary resolution
+     * stalls. Every candidate is probed beyond 1 MiB before winning the race.
+     */
+    private suspend fun resolveAnonymousHedge(
+        request: AudioStreamRequest,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)?,
+    ): ResolvedAudioStream {
+        var lastRejection: NativeStreamRejectedException? = null
+        repeat(MAX_ANONYMOUS_HEDGE_ATTEMPTS) { attemptIndex ->
+            val playbackData =
+                withTimeout(ANONYMOUS_HEDGE_ATTEMPT_TIMEOUT_MS) {
+                    YTPlayerUtils.resolveAnonymousDirectPlaybackData(
+                        videoId = request.mediaId,
+                        playlistId = request.playlistId,
+                        audioQuality = request.quality,
+                        networkMetered = request.networkMetered,
+                        pinnedFormatId = request.pinnedFormatId,
+                    )
+                }
+            val stream = playbackData.toFallbackResolvedAudioStream(runtimeVersion = "anonymous-hedge")
+            try {
+                probeNative(stream)
+                YTPlayerUtils.markStreamUrlSuccessful(stream.url)
+                return stream.copy(preDeliveryProbed = true)
+            } catch (rejected: NativeStreamRejectedException) {
+                lastRejection = rejected
+                val status = rejected.httpStatus
+                handleRejectedNativeStream(
+                    mediaId = request.mediaId,
+                    stream = stream,
+                    httpStatus = status,
+                    onNativeStreamRejected = onNativeStreamRejected,
+                )
+                Timber.tag(TAG).w(
+                    "anonymousHedge rejected mediaId=%s client=%s status=%s attempt=%d/%d",
+                    request.mediaId,
+                    StreamProbePolicy.extractExplicitClientKey(stream.url) ?: "unknown",
+                    status?.toString() ?: "io",
+                    attemptIndex + 1,
+                    MAX_ANONYMOUS_HEDGE_ATTEMPTS,
+                )
+                if (!isRetryableClientProbeRejection(status)) {
+                    throw rejected
+                }
+            }
+        }
+        throw lastRejection ?: NativeStreamRejectedException()
     }
 
     /**
@@ -328,6 +509,7 @@ class PlaybackFallbackResolver @Inject constructor(
         request: AudioStreamRequest,
         authState: PlaybackAuthState = request.authState,
         probeResult: Boolean,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)? = null,
     ): ResolvedAudioStream {
         val connectivityManager =
             context.getSystemService(ConnectivityManager::class.java)
@@ -364,37 +546,35 @@ class PlaybackFallbackResolver @Inject constructor(
                     stream.formatId,
                     attemptIndex + 1,
                 )
-                return stream
+                return stream.copy(preDeliveryProbed = true)
             } catch (rejected: NativeStreamRejectedException) {
                 lastRejection = rejected
                 val status = rejected.httpStatus
-                val clientKey = StreamClientUtils.resolveRequestProfile(stream.url).clientKey
+                val clientKey = StreamProbePolicy.extractExplicitClientKey(stream.url)
                 Timber.tag(TAG).w(
                     "fallbackClientUsed rejected mediaId=%s client=%s status=%s attempt=%d/%d",
                     request.mediaId,
-                    clientKey,
+                    clientKey ?: "unknown",
                     status?.toString() ?: "io",
                     attemptIndex + 1,
                     MAX_FALLBACK_CLIENT_ATTEMPTS,
                 )
-                if (status != null && status in RETRYABLE_FALLBACK_REJECTION_CODES) {
+                handleRejectedNativeStream(
+                    mediaId = request.mediaId,
+                    stream = stream,
+                    httpStatus = status,
+                    onNativeStreamRejected = onNativeStreamRejected,
+                )
+                val requestedFingerprint = authState.streamCacheFingerprint
+                if (requestedFingerprint != stream.authFingerprint && isRetryableClientProbeRejection(status)) {
                     YTPlayerUtils.markStreamClientFailed(
                         videoId = request.mediaId,
-                        clientKey = clientKey,
+                        clientKey = stream.clientKey ?: clientKey,
                         httpStatusCode = status,
-                        authFingerprint = stream.authFingerprint,
+                        authFingerprint = requestedFingerprint,
                     )
-                    val requestedFingerprint = authState.streamCacheFingerprint
-                    if (requestedFingerprint != stream.authFingerprint) {
-                        YTPlayerUtils.markStreamClientFailed(
-                            videoId = request.mediaId,
-                            clientKey = clientKey,
-                            httpStatusCode = status,
-                            authFingerprint = requestedFingerprint,
-                        )
-                    }
-                    YTPlayerUtils.invalidateCachedStreamUrls(request.mediaId)
-                } else {
+                }
+                if (!isRetryableClientProbeRejection(status)) {
                     throw rejected
                 }
             }
@@ -402,7 +582,42 @@ class PlaybackFallbackResolver @Inject constructor(
         throw lastRejection ?: NativeStreamRejectedException()
     }
 
-    private fun YTPlayerUtils.PlaybackData.toFallbackResolvedAudioStream(): ResolvedAudioStream {
+    private fun handleRejectedNativeStream(
+        mediaId: String,
+        stream: ResolvedAudioStream,
+        httpStatus: Int?,
+        onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)?,
+        reportGvsToken: Boolean = true,
+    ) {
+        if (reportGvsToken && httpStatus == 403) {
+            val minterGeneration = stream.gvsPoTokenMinterGeneration
+            val binding = stream.gvsPoTokenBinding
+            if (minterGeneration != null && binding != null) {
+                native.reportRejectedGvsPoToken(minterGeneration, binding)
+            }
+        }
+        if (isRetryableClientProbeRejection(httpStatus)) {
+            val clientKey = stream.clientKey ?: StreamProbePolicy.extractExplicitClientKey(stream.url)
+            val exclusionStatus = httpStatus?.takeIf { it in RETRYABLE_FALLBACK_REJECTION_CODES }
+            if (clientKey != null) {
+                YTPlayerUtils.markStreamClientFailed(
+                    videoId = mediaId,
+                    clientKey = clientKey,
+                    httpStatusCode = exclusionStatus,
+                    authFingerprint = stream.authFingerprint,
+                )
+            }
+            YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
+        }
+        onNativeStreamRejected?.invoke(mediaId, stream, httpStatus)
+    }
+
+    private fun isRetryableClientProbeRejection(httpStatus: Int?): Boolean =
+        httpStatus != null && (httpStatus in RETRYABLE_FALLBACK_REJECTION_CODES || httpStatus in 200..299)
+
+    private fun YTPlayerUtils.PlaybackData.toFallbackResolvedAudioStream(
+        runtimeVersion: String = "innertube-fallback",
+    ): ResolvedAudioStream {
         val parts = format.mimeType.split(';')
         val baseMime = parts.firstOrNull()?.trim().orEmpty().ifBlank { "audio/mp4" }
         val codecs =
@@ -434,13 +649,14 @@ class PlaybackFallbackResolver @Inject constructor(
             expiresAtMs = expiresAtMs,
             authFingerprint = authFingerprint,
             source = StreamSource.YOUTUBEI,
-            runtimeVersion = "innertube-fallback",
+            runtimeVersion = runtimeVersion,
             title = videoDetails?.title,
             durationSeconds = videoDetails?.lengthSeconds?.toIntOrNull(),
             thumbnailUrl = videoDetails?.thumbnail?.thumbnails?.lastOrNull()?.url,
             loudnessDb = audioConfig?.loudnessDb ?: format.loudnessDb,
             perceptualLoudnessDb = audioConfig?.perceptualLoudnessDb,
             playbackTrackingUrl = playbackTracking?.videostatsPlaybackUrl?.baseUrl,
+            clientKey = clientKey,
         )
     }
 
@@ -457,34 +673,78 @@ class PlaybackFallbackResolver @Inject constructor(
         )
     }
 
-    private suspend fun probeNative(stream: ResolvedAudioStream) = withContext(Dispatchers.IO) {
-        if (stream.gvsPoTokenMinterGeneration != null) return@withContext
-        try {
-            val probeOffset = if (stream.contentLength > 1_000_000L) stream.contentLength - 1L else 0L
-            val probeRange = if (probeOffset > 0L) "bytes=$probeOffset-$probeOffset" else "bytes=0-1023"
-            val request = Request.Builder().url(stream.url).apply {
-                stream.requestHeaders.forEach { (name, value) -> header(name, value) }
-            }.header("Range", probeRange).build()
-            probeHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw NativeStreamRejectedException(response.code)
-                }
-                if (response.body.byteStream().read() == -1) {
-                    throw NativeStreamRejectedException(response.code)
-                }
-            }
-        } catch (rejected: NativeStreamRejectedException) {
-            throw rejected
-        } catch (_: IOException) {
-            throw NativeStreamRejectedException(null)
+    private suspend fun probeNative(stream: ResolvedAudioStream) {
+        if (stream.preDeliveryProbed) return
+        StreamProbePolicy.probe(stream.contentLength) { byteRange ->
+            executeRangeProbe(stream, byteRange)
         }
     }
+
+    private suspend fun executeRangeProbe(
+        stream: ResolvedAudioStream,
+        byteRange: LongRange,
+    ): StreamProbeResult =
+        withContext(Dispatchers.IO) {
+            val request =
+                Request
+                    .Builder()
+                    .url(stream.url)
+                    .apply {
+                        stream.requestHeaders.forEach { (name, value) -> header(name, value) }
+                    }.header("Range", StreamProbePolicy.rangeHeaderValue(byteRange))
+                    .build()
+            val call = probeHttpClient.newCall(request)
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(e)
+                            }
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            response.use { res ->
+                                if (!continuation.isActive) return
+                                val code = res.code
+                                val hasBytes =
+                                    if (res.isSuccessful) {
+                                        try {
+                                            res.body.byteStream().read() != -1
+                                        } catch (io: IOException) {
+                                            if (continuation.isActive) {
+                                                continuation.resumeWithException(io)
+                                            }
+                                            return
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                if (continuation.isActive) {
+                                    continuation.resume(StreamProbeResult(code, hasBytes))
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
 
     private companion object {
         const val TAG = "AudioStreamResolver"
         const val UNTRACKED_RESOLUTION_TIMEOUT_MS = 30_000L
         const val FALLBACK_CLIENT_TIMEOUT_MS = 15_000L
         const val MAX_FALLBACK_CLIENT_ATTEMPTS = 3
+        const val ANONYMOUS_HEDGE_DELAY_MS = StreamResolutionHedge.DEFAULT_HEDGE_DELAY_MS
+        const val ANONYMOUS_HEDGE_ATTEMPT_TIMEOUT_MS = 8_000L
+        const val MAX_ANONYMOUS_HEDGE_ATTEMPTS = 3
         val RETRYABLE_FALLBACK_REJECTION_CODES = setOf(403, 404, 410, 416)
     }
 }

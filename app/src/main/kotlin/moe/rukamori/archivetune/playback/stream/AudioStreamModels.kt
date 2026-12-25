@@ -65,4 +65,8 @@ data class ResolvedAudioStream(
     val gvsPoTokenBinding: GvsPoTokenBinding? = null,
     val gvsPoTokenMinterGeneration: Long? = null,
     val playerId: String? = null,
+    // Vibra: true only when this exact URL already passed a >1 MiB HTTP 2xx probe during resolution.
+    val preDeliveryProbed: Boolean = false,
+    // Vibra: exact normalized InnerTube client key when known (e.g. ANDROID_VR@1.37), avoiding URL-param ambiguity.
+    val clientKey: String? = null,
 )
