@@ -224,6 +224,42 @@ fun moveShelfItem(
 }
 
 /**
+ * Remaps playlist IDs on the Profile Pinned Shelf according to [idMap] (`duplicateId -> survivorId`),
+ * preserving non-playlist entries, shelf order, and deduplicating when both copies were pinned
+ * (preferring the survivor's existing tile size if already present).
+ */
+fun remapPinnedShelfPlaylistIds(
+    entries: List<PinnedShelfEntry>,
+    idMap: Map<String, String>,
+): List<PinnedShelfEntry> {
+    if (entries.isEmpty() || idMap.isEmpty()) return entries
+    val survivorSizes =
+        entries
+            .asSequence()
+            .filter { it.kind == PinnedItemKind.Playlist && it.id !in idMap }
+            .associate { it.id to it.size }
+    val seen = LinkedHashSet<String>(entries.size)
+    return buildList(entries.size) {
+        for (entry in entries) {
+            val mapped =
+                if (entry.kind == PinnedItemKind.Playlist) {
+                    val targetId = idMap[entry.id] ?: entry.id
+                    if (targetId == entry.id) {
+                        entry
+                    } else {
+                        entry.copy(id = targetId, size = survivorSizes[targetId] ?: entry.size)
+                    }
+                } else {
+                    entry
+                }
+            if (seen.add(mapped.stableKey)) {
+                add(mapped)
+            }
+        }
+    }
+}
+
+/**
  * Deterministic 2-column packer that preserves user order as closely as possible while
  * guaranteeing ZERO orphan empty cells (neither mid-grid before a `2x1` tile nor trailing
  * after an odd count of `1x1` tiles).

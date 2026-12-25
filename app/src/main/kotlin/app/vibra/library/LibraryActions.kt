@@ -528,6 +528,18 @@ class LibraryActions internal constructor(
         refresh: LibraryRefresh, id: String, remoteId: String? = null,
     ): Boolean = database.protectsPlaylistEdit(id, remoteId?.removePrefix("VL"), protectionSince(refresh))
 
+    internal suspend fun hasPendingPlaylistContents(
+        playlistIds: Collection<String>,
+        browseId: String,
+    ): Boolean {
+        val normalizedId = normalizeRemotePlaylistBrowseId(browseId).ifBlank { browseId.trim() }
+        val candidateTargets = setOf(normalizedId, "VL$normalizedId")
+        val localIds = playlistIds.toSet()
+        return database
+            .pendingLibraryMutations(LOCAL_CONTENTS)
+            .any { it.target == CONTENTS && (it.localId in localIds || it.targetId in candidateTargets) }
+    }
+
     private fun coverFile(name: String): File {
         check(UUID.fromString(name).toString() == name)
         return File(checkNotNull(coverDirectory), name)
@@ -738,7 +750,7 @@ class LibraryActions internal constructor(
         return database.hasProtectedLibraryMutation(account, localId, target, targetId, protectionSince(refresh))
     }
 
-    private fun protectionSince(refresh: LibraryRefresh): Long =
+    internal fun protectionSince(refresh: LibraryRefresh): Long =
         minOf(refresh.startedAt, now() - PROPAGATION_MILLIS)
 
     private fun submit(action: suspend () -> Unit): Job = scope.launch {
