@@ -1560,8 +1560,9 @@ private fun ArtistReleaseSpotlightDots(pagerState: androidx.compose.foundation.p
 }
 
 /**
- * "Upcoming" countdown card (`96 dp` cover, unified Noir glass surface) displaying an artist's
- * announced future album, EP or single with a live day countdown pill.
+ * "Upcoming" countdown card (`96 dp` cover, `112 dp` fixed height matching [ArtistLatestReleaseCard])
+ * displaying an artist's announced future album, EP or single with a countdown eyebrow and circular
+ * reminder action.
  */
 @Composable
 fun ArtistUpcomingReleaseCard(
@@ -1612,23 +1613,28 @@ fun ArtistUpcomingReleaseCard(
             UpcomingReleaseKind.EP -> stringResource(R.string.ep)
             UpcomingReleaseKind.SINGLE -> stringResource(R.string.release_type_single)
         }
-    val trackCountLabel =
-        release.trackCount?.takeIf { it > 0 }?.let { count ->
-            pluralStringResource(R.plurals.vibra_artist_upcoming_tracks, count, count)
-        }
-    val subtitleLine =
-        remember(kindLabel, trackCountLabel) {
-            listOfNotNull(kindLabel, trackCountLabel).joinToString(" · ")
-        }
     val formattedDate =
         remember(release.releaseDate, locale) {
             release.releaseDate?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+        }
+    val trackCountLabel =
+        if (formattedDate == null) {
+            release.trackCount?.takeIf { it > 0 }?.let { count ->
+                pluralStringResource(R.plurals.vibra_artist_upcoming_tracks, count, count)
+            }
+        } else {
+            null
+        }
+    val metaLine =
+        remember(kindLabel, formattedDate, trackCountLabel) {
+            listOfNotNull(kindLabel, formattedDate ?: trackCountLabel).joinToString(" · ")
         }
 
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
+                .height(112.dp)
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -1667,38 +1673,33 @@ fun ArtistUpcomingReleaseCard(
         }
 
         Column(
-            modifier = Modifier.weight(1f).padding(end = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(end = if (onRemindClick != null) 0.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape)
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = countdownLabel.uppercase(locale),
-                    style =
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp,
-                        ),
-                    color = VibraNoir.Accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = countdownLabel.uppercase(locale),
+                style =
+                    MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp,
+                    ),
+                color = VibraNoir.Accent.copy(alpha = 0.74f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
 
             Text(
                 text = release.title,
                 style =
                     MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 19.sp,
-                        lineHeight = 23.sp,
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.2).sp,
                     ),
@@ -1707,102 +1708,71 @@ fun ArtistUpcomingReleaseCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Text(
-                text = subtitleLine,
-                style =
-                    MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 12.5.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                color = VibraNoir.Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            if (metaLine.isNotBlank()) {
+                Text(
+                    text = metaLine,
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    color = VibraNoir.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (onRemindClick != null) {
+            val remindInteraction = remember { MutableInteractionSource() }
+            val remindPressed by remindInteraction.collectIsPressedAsState()
+            val buttonFill by animateColorAsState(
+                targetValue = if (isReminded) VibraNoir.Accent else colors.controlSurface,
+                animationSpec = Liquid.effects(),
+                label = "upcomingRemindFill",
             )
-
-            if (!formattedDate.isNullOrBlank() || onRemindClick != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!formattedDate.isNullOrBlank()) {
-                        Text(
-                            text = formattedDate,
-                            style =
-                                MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                            color = VibraNoir.Secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-
-                    if (onRemindClick != null) {
-                        val pillFill by animateColorAsState(
-                            targetValue = if (isReminded) VibraNoir.Accent else Color.White.copy(alpha = 0.12f),
-                            animationSpec = Liquid.effects(),
-                            label = "upcomingRemindFill",
-                        )
-                        val pillContent by animateColorAsState(
-                            targetValue = if (isReminded) VibraNoir.Back else VibraNoir.Accent,
-                            animationSpec = Liquid.effects(),
-                            label = "upcomingRemindContent",
-                        )
-                        Row(
-                            modifier =
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(pillFill)
-                                    .border(
-                                        width = 0.75.dp,
-                                        color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
-                                        shape = CircleShape,
-                                    ).clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = {
-                                            haptics.tick()
-                                            onRemindClick()
-                                        },
-                                    ).padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(if (isReminded) VibraIcons.Check else VibraIcons.Bell),
-                                contentDescription = null,
-                                tint = pillContent,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text =
-                                    stringResource(
-                                        if (isReminded) {
-                                            R.string.vibra_upcoming_reminded
-                                        } else {
-                                            R.string.vibra_upcoming_remind_me
-                                        },
-                                    ),
-                                style =
-                                    MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                color = pillContent,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+            val buttonContent by animateColorAsState(
+                targetValue = if (isReminded) colors.onAccent else VibraNoir.Accent,
+                animationSpec = Liquid.effects(),
+                label = "upcomingRemindContent",
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .padding(end = 4.dp)
+                        .size(40.dp)
+                        .vibraPressScale(remindPressed, VibraPressScale.Icon)
+                        .clip(CircleShape)
+                        .background(buttonFill)
+                        .border(
+                            width = 0.75.dp,
+                            color = if (isReminded) Color.Transparent else VibraNoir.SurfaceStroke,
+                            shape = CircleShape,
+                        ).clickable(
+                            interactionSource = remindInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.tick()
+                                onRemindClick()
+                            },
+                        ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(if (isReminded) VibraIcons.Check else VibraIcons.Bell),
+                    contentDescription =
+                        stringResource(
+                            if (isReminded) {
+                                R.string.vibra_upcoming_reminded
+                            } else {
+                                R.string.vibra_upcoming_remind_me
+                            },
+                        ),
+                    tint = buttonContent,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
