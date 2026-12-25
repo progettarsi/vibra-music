@@ -55,6 +55,7 @@ class BackupRestoreImprovementsTest {
         assertTrue("scheduledBackupLastRunStatus" in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS)
         assertTrue("scheduledBackupLastRunEpochMs" in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS)
         assertTrue("scheduledBackupLastError" in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS)
+        assertTrue("scheduledBackupManagedDocumentIds" in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS)
     }
 
     @Test
@@ -93,22 +94,27 @@ class BackupRestoreImprovementsTest {
     fun selectBackupsToPruneKeepsNewestMatchingAndProtectsCurrentAndForeignFiles() {
         val entries =
             listOf(
-                ScheduledBackupFileEntry("doc1", "Vibra_20261201020000.backup", 100L),
-                ScheduledBackupFileEntry("doc2", "Vibra_20261202020000.backup", 200L),
-                ScheduledBackupFileEntry("doc3", "Vibra_20261203020000.backup", 300L),
-                ScheduledBackupFileEntry("doc4", "Vibra_20261204020000.backup", 400L),
-                ScheduledBackupFileEntry("doc5", "Vibra_20261205020000.backup", 500L),
+                ScheduledBackupFileEntry("doc1", "Vibra_auto_20261201020000.backup", 100L),
+                ScheduledBackupFileEntry("doc2", "Vibra_auto_20261202020000.backup", 200L),
+                ScheduledBackupFileEntry("doc3", "Vibra_auto_20261203020000.backup", 300L),
+                ScheduledBackupFileEntry("doc4", "Vibra_auto_20261204020000.backup", 400L),
+                ScheduledBackupFileEntry("doc5", "Vibra_auto_20261205020000.backup", 500L),
+                ScheduledBackupFileEntry("manual_ts", "Vibra_20261101120000.backup", 40L),
+                ScheduledBackupFileEntry("foreign_auto", "Vibra_auto_20261101020000.backup", 45L),
                 ScheduledBackupFileEntry("manual", "my_manual_backup.backup", 50L),
                 ScheduledBackupFileEntry("single", "Vibra.backup", 60L),
                 ScheduledBackupFileEntry("other", "notes.txt", 70L),
             )
+        val managed = setOf("doc1", "doc2", "doc3", "doc4", "doc5")
 
         // Keep 3 total, excluding doc5 (just written) -> keep doc4 & doc3, prune doc2 & doc1
+        // Manual timestamped backups and untracked `_auto_` backups are never touched.
         val pruned =
             selectBackupsToPrune(
                 entries = entries,
                 appNamePrefix = "Vibra",
                 maxToKeep = 3,
+                managedDocumentIds = managed,
                 excludeDocumentId = "doc5",
             )
         assertEquals(listOf("doc2", "doc1"), pruned.map { it.documentId })
@@ -116,11 +122,11 @@ class BackupRestoreImprovementsTest {
         // Unlimited (0) prunes nothing
         assertEquals(
             emptyList<ScheduledBackupFileEntry>(),
-            selectBackupsToPrune(entries, "Vibra", ScheduledBackupSettings.UNLIMITED_BACKUPS, "doc5"),
+            selectBackupsToPrune(entries, "Vibra", ScheduledBackupSettings.UNLIMITED_BACKUPS, managed, "doc5"),
         )
 
-        // Keep 1 excluding newly created -> prunes all other timestamped scheduled backups, never foreign files
-        val keepOne = selectBackupsToPrune(entries, "Vibra", 1, "doc5")
+        // Keep 1 excluding newly created -> prunes all other tracked scheduled backups, never manual/untracked/foreign files
+        val keepOne = selectBackupsToPrune(entries, "Vibra", 1, managed, "doc5")
         assertEquals(listOf("doc4", "doc3", "doc2", "doc1"), keepOne.map { it.documentId })
     }
 

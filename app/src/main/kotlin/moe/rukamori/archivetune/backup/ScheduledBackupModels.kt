@@ -36,8 +36,9 @@ data class ScheduledBackupSettings(
     val lastErrorMessage: String? = null,
 ) {
     companion object {
-        const val DEFAULT_MAX_BACKUPS_TO_KEEP = 5
         const val UNLIMITED_BACKUPS = 0
+        // Vibra: default to unlimited so retention requires explicit opt-in and never deletes pre-existing backups.
+        const val DEFAULT_MAX_BACKUPS_TO_KEEP = UNLIMITED_BACKUPS
         val RETENTION_OPTIONS: List<Int> = listOf(3, 5, 10, UNLIMITED_BACKUPS)
     }
 }

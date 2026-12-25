@@ -17,6 +17,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -99,6 +100,32 @@ class ScheduledBackupRepository
                     }.toScheduledBackupSettings()
             }
 
+        // Vibra: track document IDs created by this scheduler so retention never touches manual or foreign backups.
+        suspend fun getManagedBackupDocumentIds(): Set<String> =
+            context.dataStore.data.first()[MANAGED_DOCUMENT_IDS_KEY].orEmpty()
+
+        suspend fun recordManagedBackupDocumentId(documentId: String) {
+            if (documentId.isBlank()) return
+            updateMutex.withLock {
+                context.dataStore.edit { preferences ->
+                    val current = preferences[MANAGED_DOCUMENT_IDS_KEY].orEmpty()
+                    preferences[MANAGED_DOCUMENT_IDS_KEY] = current + documentId
+                }
+            }
+        }
+
+        suspend fun reconcileManagedBackupDocumentIds(retainedDocumentIds: Set<String>) {
+            updateMutex.withLock {
+                context.dataStore.edit { preferences ->
+                    if (retainedDocumentIds.isEmpty()) {
+                        preferences.remove(MANAGED_DOCUMENT_IDS_KEY)
+                    } else {
+                        preferences[MANAGED_DOCUMENT_IDS_KEY] = retainedDocumentIds
+                    }
+                }
+            }
+        }
+
         suspend fun recordRunSuccess(epochMs: Long) {
             updateMutex.withLock {
                 context.dataStore.edit { preferences ->
@@ -135,9 +162,14 @@ class ScheduledBackupRepository
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
                 val directoryName = resolveDirectoryName(uri)
+                val targetUriString = uri.toString()
                 context.dataStore
                     .edit { preferences ->
-                        preferences[DIRECTORY_URI_KEY] = uri.toString()
+                        // Vibra: reset tracked scheduler backups when switching to a different folder, preserving them on permission re-grant for the same folder.
+                        if (preferences[DIRECTORY_URI_KEY] != targetUriString) {
+                            preferences.remove(MANAGED_DOCUMENT_IDS_KEY)
+                        }
+                        preferences[DIRECTORY_URI_KEY] = targetUriString
                         preferences[DIRECTORY_NAME_KEY] = directoryName
                         if (preferences[LAST_RUN_STATUS_KEY] == ScheduledBackupRunStatus.PERMISSION_REVOKED.name) {
                             preferences.remove(LAST_RUN_STATUS_KEY)
@@ -182,6 +214,7 @@ class ScheduledBackupRepository
             private val LAST_RUN_EPOCH_MS_KEY = longPreferencesKey("scheduledBackupLastRunEpochMs")
             private val LAST_RUN_STATUS_KEY = stringPreferencesKey("scheduledBackupLastRunStatus")
             private val LAST_ERROR_KEY = stringPreferencesKey("scheduledBackupLastError")
+            private val MANAGED_DOCUMENT_IDS_KEY = stringSetPreferencesKey("scheduledBackupManagedDocumentIds")
 
             val NON_PORTABLE_PREFERENCE_KEYS: Set<String> =
                 setOf(
@@ -191,6 +224,7 @@ class ScheduledBackupRepository
                     LAST_RUN_EPOCH_MS_KEY.name,
                     LAST_RUN_STATUS_KEY.name,
                     LAST_ERROR_KEY.name,
+                    MANAGED_DOCUMENT_IDS_KEY.name,
                     RedownloadOnRestoreKey.name,
                 )
 
