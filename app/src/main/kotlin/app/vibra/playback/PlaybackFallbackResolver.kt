@@ -570,7 +570,7 @@ class PlaybackFallbackResolver @Inject constructor(
                     YTPlayerUtils.markStreamClientFailed(
                         videoId = request.mediaId,
                         clientKey = stream.clientKey ?: clientKey,
-                        httpStatusCode = status,
+                        httpStatusCode = status?.takeIf { it in RETRYABLE_FALLBACK_REJECTION_CODES },
                         authFingerprint = requestedFingerprint,
                     )
                 }

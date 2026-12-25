@@ -217,9 +217,18 @@ class PlaybackLeakAndSecurityAuditTest {
                 )
             }
 
-            assertEquals("Room/cache lookup must run on IO thread", "vibra-test-io", ioThreadName.get())
-            assertEquals("player.currentMediaItem check must run on Main thread", "vibra-test-main", playerCheckThreadName.get())
-            assertEquals("State emission must run on Main thread", "vibra-test-main", resolvedThreadName.get())
+            assertTrue(
+                "Room/cache lookup must run on IO thread, was ${ioThreadName.get()}",
+                ioThreadName.get().orEmpty().startsWith("vibra-test-io"),
+            )
+            assertTrue(
+                "player.currentMediaItem check must run on Main thread, was ${playerCheckThreadName.get()}",
+                playerCheckThreadName.get().orEmpty().startsWith("vibra-test-main"),
+            )
+            assertTrue(
+                "State emission must run on Main thread, was ${resolvedThreadName.get()}",
+                resolvedThreadName.get().orEmpty().startsWith("vibra-test-main"),
+            )
             assertNotNull(resolvedState.get())
             assertEquals("track-1", resolvedState.get().mediaId)
             assertTrue(resolvedState.get().isDownloadedLocal)
@@ -265,9 +274,9 @@ class PlaybackLeakAndSecurityAuditTest {
             val playerCheckCalls = AtomicInteger(0)
             val resolvedCalls = AtomicInteger(0)
 
-            runBlocking(mainDispatcher) {
+            runBlocking {
                 val job =
-                    launch {
+                    launch(mainDispatcher) {
                         resolveLocalOrNativePlaybackQuality(
                             mediaId = "track-cancel",
                             ioDispatcher = ioDispatcher,

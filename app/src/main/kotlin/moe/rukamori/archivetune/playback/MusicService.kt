@@ -781,9 +781,6 @@ class MusicService :
         downloadedUpgradeCheckJob = null
         activePlaybackQualityRefreshJob?.cancel()
         activePlaybackQualityRefreshJob = null
-        if (::mediaNotificationProvider.isInitialized) {
-            mediaNotificationProvider.clearLatestNotification()
-        }
         if (mediaId == null) {
             externalUpgradeScopes.cancelAll()
         } else {
