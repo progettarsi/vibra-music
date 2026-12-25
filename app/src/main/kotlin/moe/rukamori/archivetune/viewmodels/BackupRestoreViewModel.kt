@@ -35,6 +35,7 @@ import app.vibra.backup.ExternalLibraryMerger
 import app.vibra.backup.InvalidBackupReason
 import app.vibra.backup.RestoreTransaction
 import app.vibra.backup.VibraBackupManifest
+import app.vibra.library.migrateLegacyPinnedPlaylists
 import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
@@ -804,8 +805,13 @@ class BackupRestoreViewModel
                                     percent = 95,
                                     indeterminate = true,
                                 )
+                                // Vibra: migrate legacy pinned playlists from restored backups even if this device already ran the one-time migration.
+                                val normalizedSettings =
+                                    restoredSettings?.let { settings ->
+                                        if (includeSettings) migrateLegacyPinnedPlaylists(settings) else settings
+                                    }
                                 context.dataStore.edit { prefs ->
-                                    restoredSettings?.let { prefs += it }
+                                    normalizedSettings?.let { prefs += it }
                                     if (includeDownloads) {
                                         prefs[RedownloadOnRestoreKey] = true
                                     }

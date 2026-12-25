@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.library.LegacyPinnedPlaylistsMigratedKey
 import app.vibra.library.LikedShelfItemId
 import app.vibra.library.PinnedItemKind
 import app.vibra.library.PinnedPlaylistsKey
@@ -315,6 +316,7 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
                 PreferenceStore.launchEdit(context.dataStore) {
                     this[ProfilePinnedShelfKey] = encodedShelf
                     this[PinnedPlaylistsKey] = encodedPlaylists
+                    this[LegacyPinnedPlaylistsMigratedKey] = true
                 }
             },
         )
