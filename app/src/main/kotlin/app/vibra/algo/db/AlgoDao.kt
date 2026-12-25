@@ -242,6 +242,18 @@ interface AlgoDao {
     @Query("DELETE FROM algo_candidate")
     suspend fun clearCandidates()
 
+    @Query("SELECT * FROM algo_home_impression WHERE lastShownAt >= :since")
+    suspend fun homeImpressionsSince(since: Long): List<AlgoHomeImpression>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHomeImpressions(rows: List<AlgoHomeImpression>)
+
+    @Query("DELETE FROM algo_home_impression WHERE lastShownAt < :before")
+    suspend fun pruneHomeImpressions(before: Long)
+
+    @Query("DELETE FROM algo_home_impression")
+    suspend fun clearHomeImpressions()
+
     /** Forgets what was learned about the listener; song tags and features are facts, they stay. */
     @Transaction
     suspend fun clearProfile() {
@@ -249,5 +261,6 @@ interface AlgoDao {
         clearAffinities()
         clearExplore()
         clearCandidates()
+        clearHomeImpressions()
     }
 }

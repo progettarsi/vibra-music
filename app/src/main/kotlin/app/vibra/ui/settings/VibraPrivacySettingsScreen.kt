@@ -3,9 +3,22 @@
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package app.vibra.ui.settings
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -22,9 +37,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.algo.AlgoEnabledKey
 import app.vibra.algo.AlgoExternalKey
+import app.vibra.algo.AlgoMode
+import app.vibra.algo.AlgoModeKey
 import app.vibra.algo.work.AlgoEntryPoint
 import app.vibra.ui.components.ConfirmSeverity
 import app.vibra.ui.components.VibraConfirmDialog
+import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.effects
+import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.motion.spatial
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.LocalDatabase
@@ -58,8 +79,52 @@ fun VibraPrivacySettingsScreen(
     val (pauseListenHistory, setPauseListenHistory) = rememberPreference(PauseListenHistoryKey, false)
     val (pauseSearchHistory, setPauseSearchHistory) = rememberPreference(PauseSearchHistoryKey, false)
     val (algoEnabled, setAlgoEnabled) = rememberPreference(AlgoEnabledKey, true)
+    val (algoModeRaw, setAlgoModeRaw) = rememberPreference(AlgoModeKey, AlgoMode.DYNAMIC.name)
     val (algoExternal, setAlgoExternal) = rememberPreference(AlgoExternalKey, true)
     val (disableScreenshot, setDisableScreenshot) = rememberPreference(DisableScreenshotKey, false)
+
+    val algoMode = AlgoMode.fromPreference(algoModeRaw)
+    val reducedMotion = rememberReducedMotion()
+    val motionScheme = MaterialTheme.motionScheme
+    val modeEnterTransition =
+        remember(reducedMotion, motionScheme) {
+            if (reducedMotion) {
+                EnterTransition.None
+            } else {
+                expandVertically(
+                    animationSpec = motionScheme.spatial(LiquidSpeed.Default),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(animationSpec = motionScheme.effects(LiquidSpeed.Fast))
+            }
+        }
+    val modeExitTransition =
+        remember(reducedMotion, motionScheme) {
+            if (reducedMotion) {
+                ExitTransition.None
+            } else {
+                shrinkVertically(
+                    animationSpec = motionScheme.effects(LiquidSpeed.Default),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(animationSpec = motionScheme.effects(LiquidSpeed.Fast))
+            }
+        }
+    val familiarLabel = stringResource(R.string.vibra_algo_mode_familiar)
+    val dynamicLabel = stringResource(R.string.vibra_algo_mode_dynamic)
+    val discoveryLabel = stringResource(R.string.vibra_algo_mode_discovery)
+    val algoModeOptions =
+        remember(familiarLabel, dynamicLabel, discoveryLabel) {
+            listOf(
+                AlgoMode.FAMILIAR to familiarLabel,
+                AlgoMode.DYNAMIC to dynamicLabel,
+                AlgoMode.DISCOVERY to discoveryLabel,
+            )
+        }
+    val algoModeDescription =
+        when (algoMode) {
+            AlgoMode.FAMILIAR -> stringResource(R.string.vibra_algo_mode_familiar_desc)
+            AlgoMode.DYNAMIC -> stringResource(R.string.vibra_algo_mode_dynamic_desc)
+            AlgoMode.DISCOVERY -> stringResource(R.string.vibra_algo_mode_discovery_desc)
+        }
 
     LaunchedEffect(algoEnabled) { if (algoEnabled) algoEngine.warm() }
 
@@ -186,12 +251,26 @@ fun VibraPrivacySettingsScreen(
             VibraSettingsSectionHeader(title = stringResource(R.string.vibra_settings_section_data))
             VibraSettingsCard {
                 row {
-                    VibraSettingsSwitchRow(
-                        title = stringResource(R.string.vibra_settings_personalized_recs),
-                        subtitle = stringResource(R.string.vibra_algo_enabled_summary),
-                        checked = algoEnabled,
-                        onCheckedChange = setAlgoEnabled,
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        VibraSettingsSwitchRow(
+                            title = stringResource(R.string.vibra_settings_personalized_recs),
+                            subtitle = stringResource(R.string.vibra_algo_enabled_summary),
+                            checked = algoEnabled,
+                            onCheckedChange = setAlgoEnabled,
+                        )
+                        AnimatedVisibility(
+                            visible = algoEnabled,
+                            enter = modeEnterTransition,
+                            exit = modeExitTransition,
+                        ) {
+                            VibraSettingsSegmentedRow(
+                                options = algoModeOptions,
+                                selected = algoMode,
+                                onSelect = { mode -> setAlgoModeRaw(mode.name) },
+                                description = algoModeDescription,
+                            )
+                        }
+                    }
                 }
                 row {
                     VibraSettingsSwitchRow(

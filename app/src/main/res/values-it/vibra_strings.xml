@@ -298,7 +298,13 @@
     <string name="vibra_algo_rotation">Di nuovo in rotazione</string>
     <string name="vibra_algo_title">Personalizzazione</string>
     <string name="vibra_algo_enabled">Consigli intelligenti</string>
-    <string name="vibra_algo_enabled_summary">Impara da ascolti, salti e like per adattare la coda, Per te e la Home. Tutto resta su questo dispositivo.</string>
+    <string name="vibra_algo_enabled_summary">Adatta Home, Per te e coda in locale su questo dispositivo. Se disattivato, usa l\'algoritmo classico di Spotify e YouTube Music.</string>
+    <string name="vibra_algo_mode_familiar">Fedele</string>
+    <string name="vibra_algo_mode_familiar_desc">Resta vicino ai tuoi gusti consolidati e agli artisti che già conosci, con poche deviazioni.</string>
+    <string name="vibra_algo_mode_dynamic">Dinamico</string>
+    <string name="vibra_algo_mode_dynamic_desc">Segue velocemente le fisse del momento, ruota gli album ignorati in Home e bilancia brani noti e novità.</string>
+    <string name="vibra_algo_mode_discovery">Scoperta</string>
+    <string name="vibra_algo_mode_discovery_desc">Spinge di più su artisti e brani nuovi, con ricambio più rapido e massima varietà.</string>
     <string name="vibra_algo_external">Dati musicali online</string>
     <string name="vibra_algo_external_summary">Cerca generi, mood e velocità su MusicBrainz, AcousticBrainz e ListenBrainz. Titoli e nomi degli artisti vengono inviati a MusicBrainz.</string>
     <string name="vibra_algo_reset">Azzera personalizzazione</string>

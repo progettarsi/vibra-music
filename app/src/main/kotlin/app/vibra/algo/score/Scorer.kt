@@ -4,6 +4,7 @@
  */
 package app.vibra.algo.score
 
+import app.vibra.algo.AlgoMode
 import app.vibra.algo.AlgoTuning
 import app.vibra.algo.features.LocalAudioFeatures
 import app.vibra.algo.features.LyricContextAnalyzer
@@ -41,6 +42,7 @@ data class ScoreContext(
     val repeatAppetite: Double = 0.0,
     val targetEnergy: Float? = null,
     val targetBpm: Float? = null,
+    val mode: AlgoMode = AlgoMode.DYNAMIC,
 )
 
 /** How new a song is to the listener. */
@@ -128,16 +130,24 @@ internal fun score(candidate: Candidate, profile: ProfileView, session: SessionS
     val bridgeBonus = if (novelty == Novelty.KNOWN_ARTIST && artist > 0.0) AlgoTuning.W_BRIDGE_DISCOVERY * artist else 0.0
 
     // A song heard minutes ago stays out whatever the listener's habits; past that window, someone
-    // who likes repeats gets their songs back sooner.
+    // who likes repeats gets their songs back sooner, and songs intentionally looped this week
+    // shed 24h fatigue while still respecting the hard rest window.
+    val preset = context.mode.profile()
     val relief = 1.0 - AlgoTuning.REPEAT_RELIEF * context.repeatAppetite.coerceIn(0.0, 1.0)
     val rest = profile.rest(metadata.id, context.now).let { if (it >= 1.0) it else it * relief }
+    val loopRelief = profile.voluntaryLoopRelief(metadata.id, context.now).coerceIn(0.0, 1.0)
+    val effectiveFatigue = profile.fatigue(metadata.id, context.now) * (1.0 - AlgoTuning.VOLUNTARY_LOOP_MAX_RELIEF * loopRelief)
     val repetition =
         AlgoTuning.W_REST * rest +
             relief * (
-                AlgoTuning.W_FATIGUE * profile.fatigue(metadata.id, context.now) +
+                AlgoTuning.W_FATIGUE * effectiveFatigue +
                     AlgoTuning.W_ARTIST_FATIGUE * profile.artistFatigue(artists, context.now) +
                     AlgoTuning.W_SERVED * (if (profile.served(metadata.id, context.now)) 1.0 else 0.0)
             )
+
+    val momentumBoost =
+        preset.momentumWeight * profile.songMomentum(metadata.id, context.now) +
+            0.5 * preset.momentumWeight * profile.artistMomentum(artists, context.now)
 
     val total =
         AlgoTuning.W_YT_RANK * candidate.rankPrior +
@@ -150,6 +160,7 @@ internal fun score(candidate: Candidate, profile: ProfileView, session: SessionS
             AlgoTuning.W_BPM * bpmMatch +
             AlgoTuning.W_LYRIC_CONTEXT * lyricContext +
             bridgeBonus +
+            momentumBoost +
             AlgoTuning.W_LIKED * (if (liked) 1.0 else 0.0) +
             AlgoTuning.W_DURATION * duration -
             repetition -

@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import app.vibra.algo.AlgoEngine
+import app.vibra.algo.AlgoTuning
+import app.vibra.algo.db.AlgoHomeImpression
 import app.vibra.algo.features.SongFeatures
 import app.vibra.algo.profile.bucketOf
 import app.vibra.algo.score.Candidate
@@ -21,6 +23,7 @@ import app.vibra.canvas.ArtistUpcomingReleaseRepository
 import app.vibra.canvas.FollowedArtistUpcoming
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.home.HomeFeedBlender
+import app.vibra.home.HomeFeedFreshnessContext
 import app.vibra.home.HomeShelf
 import app.vibra.home.HomeShelfImpressionTracker
 import app.vibra.home.HomeShelfItem
@@ -43,9 +46,11 @@ import app.vibra.ui.theme.VibraEmotionalShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +58,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -124,6 +130,13 @@ class AlgoHomeViewModel
         private val sessionLedger = HomeFeedSessionLedger()
         private val forYouExposure = ForYouExposureTracker()
         private val shelfImpressions = HomeShelfImpressionTracker()
+        private val impressionLedger =
+            HomeImpressionLedger(
+                recentClickGraceMs = RECENT_CLICK_GRACE_MS,
+                maxIgnoredCount = MAX_IGNORED_COUNT,
+            )
+        private val impressionLoadMutex = Mutex()
+        private var impressionFlushJob: Job? = null
         private val composeMutex = Mutex()
         private val planMutex = Mutex()
         private val planGeneration = AtomicLong(0L)
@@ -154,8 +167,31 @@ class AlgoHomeViewModel
         private var pendingVibraRefreshReset: Boolean = false
         @Volatile private var visibleShelfPrefixReader: () -> Int = { 0 }
         @Volatile private var isAtTopReader: () -> Boolean = { true }
+        @Volatile private var lastObservedResetEpoch: Long = algo.resetEpoch.value
 
         init {
+            // Hydrate persistent Home impression ledger off the main thread.
+            viewModelScope.launch(Dispatchers.IO) {
+                loadPersistentImpressionsIfNeeded()
+            }
+
+            // React to personalization master switch, mode changes, and full engine resets cleanly
+            // without committing a stale plan into the append-only HomeFeedSessionLedger.
+            viewModelScope.launch {
+                combine(algo.enabled, algo.mode, algo.resetEpoch) { enabled, mode, epoch ->
+                    Triple(enabled, mode, epoch)
+                }.distinctUntilChanged().drop(1).collect { (_, _, epoch) ->
+                    val wasReset = epoch != lastObservedResetEpoch
+                    lastObservedResetEpoch = epoch
+                    if (wasReset) {
+                        clearPersistentImpressionsInMemory()
+                        shelfImpressions.clear()
+                    }
+                    _plan.value = AlgoHomePlan.EMPTY
+                    resetComposedSession(recordExposure = false)
+                }
+            }
+
             viewModelScope.launch {
                 val followedFlow =
                     database
@@ -358,6 +394,167 @@ class AlgoHomeViewModel
                 )
         }
 
+        private fun currentAlgoConfigHash(): Int {
+            var h = if (algo.active) 17 else 31
+            h = 31 * h + algo.currentMode.ordinal
+            h = 31 * h + algo.resetEpoch.value.hashCode()
+            return h
+        }
+
+        private suspend fun loadPersistentImpressionsIfNeeded() {
+            if (impressionLedger.isLoaded || database.isClosed) return
+            impressionLoadMutex.withLock {
+                if (impressionLedger.isLoaded || database.isClosed) return
+                val since = System.currentTimeMillis() - AlgoTuning.HOME_IMPRESSION_RETENTION_MS
+                val rows =
+                    runCatching {
+                        if (database.isClosed) emptyList() else database.algo.homeImpressionsSince(since)
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        emptyList()
+                    }
+                impressionLedger.hydrateFromDatabase(rows)
+            }
+        }
+
+        private fun clearPersistentImpressionsInMemory() {
+            impressionFlushJob?.cancel()
+            impressionFlushJob = null
+            impressionLedger.clear()
+        }
+
+        private fun snapshotIgnoredItemCounts(nowMs: Long): Map<String, Int> =
+            impressionLedger.snapshotIgnoredCounts(
+                nowMs = nowMs,
+                cooldownMs = AlgoTuning.HOME_IMPRESSION_COOLDOWN_MS,
+            )
+
+        private fun buildFreshnessContext(
+            nowMs: Long,
+            refreshSeed: Long,
+            algoActive: Boolean,
+        ): HomeFeedFreshnessContext {
+            if (!algoActive) return HomeFeedFreshnessContext.NONE
+            val base = shelfImpressions.snapshot(nowMs = nowMs, refreshSeed = refreshSeed)
+            val preset = algo.currentMode.profile()
+            val ignored = snapshotIgnoredItemCounts(nowMs)
+            return base.copy(
+                ignoredItemCounts = ignored,
+                ignorePenaltyStep = preset.ignorePenaltyStep,
+                ignoreCooldownThreshold = preset.ignoreCooldownCount,
+            )
+        }
+
+        /**
+         * Records lingered visible Home blocks (excluding QuickAccessRow) once per session so
+         * persistently ignored albums/playlists gradually cool down across app restarts.
+         */
+        fun recordVisibleBlocks(
+            blocks: List<HomeBlock>,
+            sessionId: String,
+        ) {
+            if (!algo.active || blocks.isEmpty()) return
+            val keys = extractCanonicalKeys(blocks)
+            if (keys.isEmpty()) return
+            recordVisibleCanonicalKeys(keys, sessionId)
+        }
+
+        /** Records lingered visible Home shelf items (Classic & Tablet Home) once per session. */
+        fun recordVisibleShelfItems(
+            items: List<HomeShelfItem>,
+            sessionId: String,
+        ) {
+            if (!algo.active || items.isEmpty()) return
+            val keys = items.mapNotNull(HomeFeedBlender::canonicalIdentityKey)
+            if (keys.isEmpty()) return
+            recordVisibleCanonicalKeys(keys, sessionId)
+        }
+
+        /** Resets the ignore counter for an item the listener explicitly tapped or played. */
+        fun recordTargetInteraction(target: HomeItemTarget) {
+            if (!algo.active) return
+            val key = HomeFeedBlender.canonicalIdentityKey(target) ?: return
+            recordCanonicalClick(key)
+        }
+
+        /** Resets the ignore counter for a Classic/Tablet shelf item the listener clicked. */
+        fun recordShelfItemInteraction(item: HomeShelfItem) {
+            if (!algo.active) return
+            val key = HomeFeedBlender.canonicalIdentityKey(item) ?: return
+            recordCanonicalClick(key)
+        }
+
+        private fun recordVisibleCanonicalKeys(
+            keys: List<String>,
+            sessionId: String,
+        ) {
+            val changed =
+                impressionLedger.recordVisible(
+                    keys = keys,
+                    sessionId = sessionId,
+                    nowMs = System.currentTimeMillis(),
+                )
+            if (changed) scheduleImpressionFlush()
+        }
+
+        private fun recordCanonicalClick(key: String) {
+            impressionLedger.recordClick(key = key, nowMs = System.currentTimeMillis())
+            scheduleImpressionFlush()
+        }
+
+        private fun scheduleImpressionFlush() {
+            impressionFlushJob?.cancel()
+            impressionFlushJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    delay(IMPRESSION_FLUSH_DEBOUNCE_MS)
+                    if (database.isClosed || !algo.active) return@launch
+                    // Ensure Room rows are hydrated & merged before flushing pre-load impressions back to Room.
+                    loadPersistentImpressionsIfNeeded()
+                    val batch = impressionLedger.drainDirtyBatch()
+                    if (batch.isNotEmpty()) {
+                        runCatching {
+                            if (!database.isClosed) database.algo.upsertHomeImpressions(batch)
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            Timber.w("Home impression flush failed: %s", err.javaClass.simpleName)
+                        }
+                    }
+                }
+        }
+
+        private fun extractCanonicalKeys(blocks: List<HomeBlock>): List<String> {
+            val out = ArrayList<String>(blocks.size * 3)
+            for (block in blocks) {
+                when (block) {
+                    is HomeBlock.QuickAccessRow,
+                    is HomeBlock.UpcomingReleases,
+                    -> Unit
+                    is HomeBlock.WideCoverCard ->
+                        HomeFeedBlender.canonicalIdentityKey(block.card.target)?.let { out += it }
+                    is HomeBlock.WideBleedCard ->
+                        HomeFeedBlender.canonicalIdentityKey(block.card.target)?.let { out += it }
+                    is HomeBlock.GroupedTracklist ->
+                        block.tracks.forEach { track ->
+                            HomeFeedBlender.canonicalIdentityKey(track.target)?.let { out += it }
+                        }
+                    is HomeBlock.ThreeColGrid ->
+                        block.items.forEach { card ->
+                            HomeFeedBlender.canonicalIdentityKey(card.target)?.let { out += it }
+                        }
+                    is HomeBlock.BentoOnePlusTwo -> {
+                        HomeFeedBlender.canonicalIdentityKey(block.lead.target)?.let { out += it }
+                        HomeFeedBlender.canonicalIdentityKey(block.secondaryTop.target)?.let { out += it }
+                        HomeFeedBlender.canonicalIdentityKey(block.secondaryBottom.target)?.let { out += it }
+                    }
+                    is HomeBlock.RhythmicGrid ->
+                        block.items.forEach { card ->
+                            HomeFeedBlender.canonicalIdentityKey(card.target)?.let { out += it }
+                        }
+                }
+            }
+            return out
+        }
+
         /** Triggers a non-blocking Spotify Home refresh alongside YouTube Home refresh. */
         fun refreshSpotifyHome(force: Boolean = true) {
             spotifyHome.refresh(force = force)
@@ -376,6 +573,7 @@ class AlgoHomeViewModel
             item: SpotifyHomeFeedItem,
             navController: NavController,
         ) {
+            recordShelfItemInteraction(HomeShelfItem.Spotify(item))
             viewModelScope.launch {
                 spotifyActions.open(item, navController)
             }
@@ -396,6 +594,7 @@ class AlgoHomeViewModel
             item: SpotifyHomeFeedItem,
             playback: PlaybackFacade?,
         ) {
+            recordShelfItemInteraction(HomeShelfItem.Spotify(item))
             viewModelScope.launch {
                 spotifyActions.playItem(item, playback)
             }
@@ -519,6 +718,17 @@ class AlgoHomeViewModel
             val targetNonce = composedSessionNonce.get()
             val baseId = feedId ?: if (hasSpotify) "spotify_only" else "local_only"
             val sessionId = "${baseId}_r${targetNonce}_${if (separatePodcasts && isPodcastMode) "pod" else "mus"}"
+            val expectedConfigHash = currentAlgoConfigHash()
+            val isPodcastFilter =
+                (separatePodcasts && isPodcastMode) ||
+                    HomeLayoutComposer.isPodcastKeyword(homeUi?.selectedChip?.title)
+
+            // When YouTube shelves are present in music mode, wait until updateInternal has emitted
+            // the matching AlgoHomePlan for the current (feedId, enabled, mode, resetEpoch) so the
+            // append-only HomeFeedSessionLedger never locks a stale or fallback feed.
+            if (hasYt && !isPodcastFilter && (effectivePlan.feedId != feedId || effectivePlan.algoConfigHash != expectedConfigHash)) {
+                return
+            }
 
             val requestKey =
                 computeComposeRequestKey(
@@ -565,7 +775,8 @@ class AlgoHomeViewModel
                             )
                         val newReleasesTitle = context.getString(R.string.new_releases)
                         val now = System.currentTimeMillis()
-                        val freshnessCtx = shelfImpressions.snapshot(nowMs = now, refreshSeed = targetNonce.toLong())
+                        val algoActive = algo.active
+                        val freshnessCtx = buildFreshnessContext(nowMs = now, refreshSeed = targetNonce.toLong(), algoActive = algoActive)
                         val allYtShelves = ytSimilarShelves + ytFeedShelves
                         val spShelvesCount = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it).size } ?: 0
                         val resolvedShelves =
@@ -821,6 +1032,7 @@ class AlgoHomeViewModel
             h = 31 * h + plan.blendedShelves.size
             h = 31 * h + plan.sections.size
             h = 31 * h + (plan.feedId?.hashCode() ?: 0)
+            h = 31 * h + (plan.algoConfigHash ?: 0)
             h = 31 * h + (spotifyFeed?.sections?.size ?: 0)
             h = 31 * h + spotifyHome.newReleases.value.size
             h = 31 * h + upcomingCount
@@ -894,7 +1106,11 @@ class AlgoHomeViewModel
                         .distinctBy { it.key }
 
                 val active = algo.active
-                if (active) algo.awaitReady()
+                val configHash = currentAlgoConfigHash()
+                if (active) {
+                    algo.awaitReady()
+                    loadPersistentImpressionsIfNeeded()
+                }
                 currentCoroutineContext().ensureActive()
                 if (planGeneration.get() != targetPlanGen) return@withLock
 
@@ -922,12 +1138,13 @@ class AlgoHomeViewModel
                 val initialSeen = HomeFeedBlender.canonicalKeysForLocalItems(keepListening)
 
                 val freshnessCtx =
-                    shelfImpressions.snapshot(
+                    buildFreshnessContext(
                         nowMs = now,
                         refreshSeed = composedSessionNonce.get().toLong(),
+                        algoActive = active,
                     )
                 val relevanceThreshold =
-                    if (profile != null && algo.profile.size > 0) {
+                    if (active && profile != null && algo.profile.size > 0) {
                         HomeFeedBlender.DEFAULT_RELEVANCE_THRESHOLD
                     } else {
                         0.0
@@ -971,6 +1188,8 @@ class AlgoHomeViewModel
                                 spotifyNewReleases = spotifyNewReleases,
                                 newReleasesTitle = newReleasesTitle,
                                 blockedArtistNames = blockedNames,
+                                freshness = freshnessCtx,
+                                minRelevanceThreshold = relevanceThreshold,
                             )
 
                         newSimilar.isNotEmpty() -> {
@@ -1011,6 +1230,7 @@ class AlgoHomeViewModel
                 _plan.value =
                     AlgoHomePlan(
                         feedId = feedId,
+                        algoConfigHash = configHash,
                         shelfScores = scores,
                         sections = sections,
                         blendedShelves = blended,
@@ -1067,6 +1287,7 @@ class AlgoHomeViewModel
                     repeatAppetite = algo.profile.repeatAppetite(bucket),
                     targetEnergy = algo.profile.preferredEnergy(bucket),
                     targetBpm = algo.profile.preferredBpm(bucket),
+                    mode = algo.currentMode,
                 )
 
             suspend fun pick(songs: List<MediaMetadata>): List<MediaMetadata> {
@@ -1179,5 +1400,177 @@ class AlgoHomeViewModel
             const val MAX_FOLLOWED_ARTISTS_FOR_UPCOMING = 12
             const val MAX_HOME_UPCOMING_RELEASES = 4
             const val FRESHNESS_ROTATION_MS = 2L * 60L * 60L * 1_000L
+            const val IMPRESSION_FLUSH_DEBOUNCE_MS = 1_500L
+            const val RECENT_CLICK_GRACE_MS = HomeImpressionLedger.DEFAULT_RECENT_CLICK_GRACE_MS
+            const val MAX_IGNORED_COUNT = HomeImpressionLedger.DEFAULT_MAX_IGNORED_COUNT
         }
     }
+
+/**
+ * Thread-safe in-memory ledger for persistent Home item impressions with cold-start merge semantics:
+ * impressions or clicks recorded before Room hydration finishes are deterministically merged with
+ * persisted history so cold-start races never reset `ignoredCount` or drop recent-click grace.
+ */
+internal class HomeImpressionLedger(
+    private val recentClickGraceMs: Long = DEFAULT_RECENT_CLICK_GRACE_MS,
+    private val maxIgnoredCount: Int = DEFAULT_MAX_IGNORED_COUNT,
+) {
+    private val lock = Any()
+    private val impressions = HashMap<String, AlgoHomeImpression>()
+    private val dirtyKeys = HashSet<String>()
+    private val sessionRecorded = HashSet<String>()
+    private var lastSessionId: String? = null
+    @Volatile var isLoaded: Boolean = false
+        private set
+
+    fun hydrateFromDatabase(rows: List<AlgoHomeImpression>): Boolean =
+        synchronized(lock) {
+            if (isLoaded) return false
+            rows.forEach { row ->
+                val existing = impressions[row.canonicalKey]
+                if (existing == null) {
+                    impressions[row.canonicalKey] = row
+                } else {
+                    val merged = mergeColdStartImpression(persisted = row, inMemory = existing)
+                    impressions[row.canonicalKey] = merged
+                    if (merged != row) {
+                        dirtyKeys += row.canonicalKey
+                    }
+                }
+            }
+            isLoaded = true
+            dirtyKeys.isNotEmpty()
+        }
+
+    fun clear() {
+        synchronized(lock) {
+            impressions.clear()
+            dirtyKeys.clear()
+            sessionRecorded.clear()
+            lastSessionId = null
+            isLoaded = true
+        }
+    }
+
+    fun recordVisible(
+        keys: List<String>,
+        sessionId: String,
+        nowMs: Long,
+    ): Boolean {
+        var changed = false
+        synchronized(lock) {
+            if (lastSessionId != sessionId) {
+                lastSessionId = sessionId
+                sessionRecorded.clear()
+            }
+            for (key in keys) {
+                if (!sessionRecorded.add(key)) continue
+                val prev = impressions[key]
+                // If the user clicked this item recently within the last few hours, don't immediately re-penalize.
+                val recentlyClicked = prev?.lastClickedAt?.let { nowMs - it < recentClickGraceMs } == true
+                val nextCount = if (recentlyClicked) 0 else ((prev?.ignoredCount ?: 0) + 1).coerceAtMost(maxIgnoredCount)
+                impressions[key] =
+                    AlgoHomeImpression(
+                        canonicalKey = key,
+                        ignoredCount = nextCount,
+                        lastShownAt = nowMs,
+                        lastClickedAt = prev?.lastClickedAt,
+                    )
+                dirtyKeys += key
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    fun recordClick(
+        key: String,
+        nowMs: Long,
+    ) {
+        synchronized(lock) {
+            impressions[key] =
+                AlgoHomeImpression(
+                    canonicalKey = key,
+                    ignoredCount = 0,
+                    lastShownAt = nowMs,
+                    lastClickedAt = nowMs,
+                )
+            sessionRecorded += key
+            dirtyKeys += key
+        }
+    }
+
+    fun snapshotIgnoredCounts(
+        nowMs: Long,
+        cooldownMs: Long,
+    ): Map<String, Int> {
+        val cutoff = nowMs - cooldownMs
+        synchronized(lock) {
+            if (impressions.isEmpty()) return emptyMap()
+            val out = HashMap<String, Int>()
+            impressions.values.forEach { row ->
+                if (row.ignoredCount > 0 && row.lastShownAt >= cutoff) {
+                    out[row.canonicalKey] = row.ignoredCount
+                }
+            }
+            return out
+        }
+    }
+
+    fun drainDirtyBatch(): List<AlgoHomeImpression> =
+        synchronized(lock) {
+            if (dirtyKeys.isEmpty()) return emptyList()
+            val rows = dirtyKeys.mapNotNull { impressions[it] }
+            dirtyKeys.clear()
+            rows
+        }
+
+    internal fun currentImpression(key: String): AlgoHomeImpression? =
+        synchronized(lock) { impressions[key] }
+
+    internal fun mergeColdStartImpression(
+        persisted: AlgoHomeImpression,
+        inMemory: AlgoHomeImpression,
+    ): AlgoHomeImpression {
+        val mergedLastShownAt = maxOf(persisted.lastShownAt, inMemory.lastShownAt)
+        val memClick = inMemory.lastClickedAt
+        val dbClick = persisted.lastClickedAt
+        val mergedLastClickedAt =
+            when {
+                memClick != null && dbClick != null -> maxOf(memClick, dbClick)
+                memClick != null -> memClick
+                else -> dbClick
+            }
+
+        val mergedIgnoredCount =
+            if (memClick != null) {
+                val clickOverridesHistory =
+                    memClick >= persisted.lastShownAt && (dbClick == null || memClick >= dbClick)
+                when {
+                    clickOverridesHistory -> inMemory.ignoredCount.coerceIn(0, maxIgnoredCount)
+                    mergedLastClickedAt != null && mergedLastShownAt - mergedLastClickedAt < recentClickGraceMs -> 0
+                    else -> inMemory.ignoredCount.coerceIn(0, maxIgnoredCount)
+                }
+            } else {
+                val withinPersistedClickGrace =
+                    dbClick != null && inMemory.lastShownAt - dbClick < recentClickGraceMs
+                if (withinPersistedClickGrace) {
+                    0
+                } else {
+                    (persisted.ignoredCount + inMemory.ignoredCount).coerceIn(0, maxIgnoredCount)
+                }
+            }
+
+        return AlgoHomeImpression(
+            canonicalKey = persisted.canonicalKey,
+            ignoredCount = mergedIgnoredCount,
+            lastShownAt = mergedLastShownAt,
+            lastClickedAt = mergedLastClickedAt,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_RECENT_CLICK_GRACE_MS = 6L * 60L * 60L * 1_000L
+        const val DEFAULT_MAX_IGNORED_COUNT = 10
+    }
+}

@@ -30,6 +30,8 @@ data class AlgoHomeSection(val kind: Kind, val songs: List<MediaMetadata>) {
 data class AlgoHomePlan(
     /** Feed load identifier this plan belongs to, preventing stale-plan flashes on refresh. */
     val feedId: String? = null,
+    /** Hash of (active, mode, resetEpoch) this plan was computed for; null on [EMPTY]. */
+    val algoConfigHash: Int? = null,
     /** Score of each shelf the engine ranked; a shelf without a score keeps its place in the feed. */
     val shelfScores: Map<String, Double> = emptyMap(),
     val sections: List<AlgoHomeSection> = emptyList(),

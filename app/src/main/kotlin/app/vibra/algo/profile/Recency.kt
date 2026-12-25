@@ -12,7 +12,13 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 /** One track that reached the listener's ears in the last days. */
-internal data class Play(val songId: String, val artistIds: List<String>, val at: Long, val heard: Boolean)
+internal data class Play(
+    val songId: String,
+    val artistIds: List<String>,
+    val at: Long,
+    val heard: Boolean,
+    val voluntary: Boolean = false,
+)
 
 /**
  * The last week of plays, kept by time rather than by session, so a song heard before a pause is
@@ -70,6 +76,84 @@ internal class PlayLog {
 
     /** Not heard in the last [AlgoTuning.FRESH_MS]: it brings something new to today's listening. */
     fun fresh(songId: String, now: Long): Boolean = lastPlayed(songId)?.let { now - it > AlgoTuning.FRESH_MS } ?: true
+
+    /**
+     * Short-term momentum (0..1) over the last 7 days: surfaces current obsessions above the flat
+     * `tanh()` saturation of long-term affinity. Requires repeated plays so a single play does not spike.
+     */
+    fun songMomentum(songId: String, now: Long): Double {
+        var weighted = 0.0
+        synchronized(plays) {
+            plays.forEach { play ->
+                if (play.songId == songId && play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
+                    val w = if (play.voluntary) AlgoTuning.VOLUNTARY_PLAY_WEIGHT else 1.0
+                    weighted += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
+                }
+            }
+        }
+        if (weighted < AlgoTuning.MOMENTUM_SONG_MIN_WEIGHT) return 0.0
+        val span = (AlgoTuning.MOMENTUM_SONG_SATURATION - 1.0).coerceAtLeast(1.0)
+        return ((weighted - 1.0) / span).coerceIn(0.0, 1.0)
+    }
+
+    /** Short-term artist momentum (0..1) over the last 7 days. */
+    fun artistMomentum(artistIds: List<String>, now: Long): Double {
+        if (artistIds.isEmpty()) return 0.0
+        var weighted = 0.0
+        synchronized(plays) {
+            plays.forEach { play ->
+                if (play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS && play.artistIds.any { it in artistIds }) {
+                    val w = if (play.voluntary) AlgoTuning.VOLUNTARY_PLAY_WEIGHT else 1.0
+                    weighted += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
+                }
+            }
+        }
+        if (weighted < AlgoTuning.MOMENTUM_ARTIST_MIN_WEIGHT) return 0.0
+        val span = (AlgoTuning.MOMENTUM_ARTIST_SATURATION - 1.0).coerceAtLeast(1.0)
+        return ((weighted - 1.0) / span).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Relief factor (0..1) applied to 24h fatigue when the listener intentionally loops a song
+     * (either >= 2 voluntary picks/replays or >= 3 playlist/heard plays within 7 days).
+     * Never bypasses the hard rest window ([AlgoTuning.REST_HARD_MS]).
+     */
+    fun voluntaryLoopRelief(songId: String, now: Long): Double {
+        var score = 0.0
+        synchronized(plays) {
+            plays.forEach { play ->
+                if (play.songId == songId && play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
+                    val w = if (play.voluntary) 1.0 else AlgoTuning.VOLUNTARY_LOOP_NON_VOLUNTARY_WEIGHT
+                    score += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
+                }
+            }
+        }
+        if (score < AlgoTuning.VOLUNTARY_LOOP_THRESHOLD) return 0.0
+        val span = (AlgoTuning.VOLUNTARY_LOOP_SATURATION - AlgoTuning.VOLUNTARY_LOOP_THRESHOLD).coerceAtLeast(0.5)
+        return ((score - AlgoTuning.VOLUNTARY_LOOP_THRESHOLD) / span).coerceIn(0.25, 1.0)
+    }
+
+    /** Songs with the strongest recent listening momentum over the last 7 days. */
+    fun topMomentumSongs(now: Long, limit: Int): List<Pair<String, Double>> {
+        if (limit <= 0) return emptyList()
+        val totals = HashMap<String, Double>()
+        synchronized(plays) {
+            plays.forEach { play ->
+                if (play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
+                    val w = if (play.voluntary) AlgoTuning.VOLUNTARY_PLAY_WEIGHT else 1.0
+                    totals[play.songId] = (totals[play.songId] ?: 0.0) + w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
+                }
+            }
+        }
+        val span = (AlgoTuning.MOMENTUM_SONG_SATURATION - 1.0).coerceAtLeast(1.0)
+        return totals.entries
+            .asSequence()
+            .filter { it.value >= AlgoTuning.MOMENTUM_SONG_MIN_WEIGHT }
+            .map { it.key to ((it.value - 1.0) / span).coerceIn(0.0, 1.0) }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .toList()
+    }
 }
 
 private fun decay(ageMs: Long, halfLifeMs: Long): Double = 2.0.pow(-ageMs.coerceAtLeast(0).toDouble() / halfLifeMs)

@@ -152,7 +152,7 @@ import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 private const val MobileHeroReserveKey = "mobile_hero_reserve"
-private const val MobileSeenAfterMillis = 800L
+private const val MobileSeenAfterMillis = 1_200L
 private const val MobileSeenItemsPerSection = 5
 private val MobileTracklistHorizontalPadding = 12.dp
 private val HomeNeutralPlayingGlowFallback = Color(0xFFD6D8DE)
@@ -246,6 +246,15 @@ fun VibraHomeScreen(
                                 reported.add(key)
                         }.flatMap { it.items.take(MobileSeenItemsPerSection) }
                 if (seen.isNotEmpty()) viewModel.markHomeItemsShown(seen)
+
+                val currentFeed = algoHome.composedFeed.value
+                if (currentFeed != null && currentFeed.blocks.isNotEmpty()) {
+                    val visibleKeySet = visibleKeys.toHashSet()
+                    val visibleBlocks = currentFeed.blocks.filter { it.key in visibleKeySet }
+                    if (visibleBlocks.isNotEmpty()) {
+                        algoHome.recordVisibleBlocks(visibleBlocks, currentFeed.sessionId)
+                    }
+                }
             }
     }
 
@@ -629,7 +638,18 @@ private fun VibraClassicHomeRoute(
     }.collectAsStateWithLifecycle(initialValue = forYou.preview.value.coverUrls)
     val onOpenSpotify: (SpotifyHomeFeedItem) -> Unit =
         remember(algoHome, navController) {
-            { item -> algoHome.openSpotifyItem(item, navController) }
+            { item ->
+                algoHome.recordShelfItemInteraction(app.vibra.home.HomeShelfItem.Spotify(item))
+                algoHome.openSpotifyItem(item, navController)
+            }
+        }
+    val onRecordShelfItemClick: (app.vibra.home.HomeShelfItem) -> Unit =
+        remember(algoHome) {
+            { item -> algoHome.recordShelfItemInteraction(item) }
+        }
+    val onRecordVisibleShelfItems: (List<app.vibra.home.HomeShelfItem>, String) -> Unit =
+        remember(algoHome) {
+            { items, sessionId -> algoHome.recordVisibleShelfItems(items, sessionId) }
         }
     VibraClassicHome(
         state = state,
@@ -642,6 +662,8 @@ private fun VibraClassicHomeRoute(
         onRefresh = onRefresh,
         onLoadMore = onLoadMore,
         onOpenSpotify = onOpenSpotify,
+        onRecordShelfItemClick = onRecordShelfItemClick,
+        onRecordVisibleShelfItems = onRecordVisibleShelfItems,
         modifier = modifier,
         logoState = logoState,
         previewCoverUrls = previewCoverUrls,
@@ -789,6 +811,7 @@ private fun VibraMobileFeedColumn(
     val handleTargetClick: (HomeItemTarget) -> Unit =
         remember(actions, algoHome, navController, offlineAvailability, glassToast, offlineUnavailableText) {
             { target ->
+                algoHome.recordTargetInteraction(target)
                 when (target) {
                     is HomeItemTarget.YouTube -> actions.open(target.item)
                     is HomeItemTarget.Local -> actions.open(target.item)
@@ -818,6 +841,7 @@ private fun VibraMobileFeedColumn(
             haptics,
         ) {
             { target ->
+                algoHome.recordTargetInteraction(target)
                 when (target) {
                     is HomeItemTarget.YouTube -> actions.play(target.item)
                     is HomeItemTarget.Local -> actions.play(target.item)

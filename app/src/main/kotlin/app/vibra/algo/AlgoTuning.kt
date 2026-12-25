@@ -20,10 +20,10 @@ internal object AlgoTuning {
     const val REMOVAL_CONFIRM_MS = 6_000L
     const val REMOVAL_BULK_LIMIT = 10
 
-    // Long-term taste.
-    const val SONG_HALF_LIFE_MS = 45 * DAY_MS
-    const val ARTIST_HALF_LIFE_MS = 90 * DAY_MS
-    const val TAG_HALF_LIFE_MS = 60 * DAY_MS
+    // Long-term taste (faster half-lives so shifting habits surface in weeks, not quarters).
+    const val SONG_HALF_LIFE_MS = 21 * DAY_MS
+    const val ARTIST_HALF_LIFE_MS = 45 * DAY_MS
+    const val TAG_HALF_LIFE_MS = 30 * DAY_MS
     const val ARTIST_SHARE = 0.5
     const val TAG_SHARE = 0.3
     const val GLOBAL_WEIGHT = 0.6
@@ -51,6 +51,18 @@ internal object AlgoTuning {
     const val SESSION_IDLE_MS = 30 * MINUTE_MS
     const val SESSION_VECTOR_SIZE = 48
     const val SESSION_RECENT = 40
+
+    // Short-term momentum (last 7 days) & loop relief for intentional repeats.
+    const val MOMENTUM_HALF_LIFE_MS = 3 * DAY_MS
+    const val MOMENTUM_SONG_MIN_WEIGHT = 1.5
+    const val MOMENTUM_SONG_SATURATION = 6.0
+    const val MOMENTUM_ARTIST_MIN_WEIGHT = 2.0
+    const val MOMENTUM_ARTIST_SATURATION = 8.0
+    const val VOLUNTARY_PLAY_WEIGHT = 1.35
+    const val VOLUNTARY_LOOP_NON_VOLUNTARY_WEIGHT = 0.75
+    const val VOLUNTARY_LOOP_THRESHOLD = 1.8
+    const val VOLUNTARY_LOOP_SATURATION = 4.0
+    const val VOLUNTARY_LOOP_MAX_RELIEF = 0.85
 
     // Variety: how long a song rests after it was heard, and how much of each batch must be fresh.
     const val PLAY_LOG_MS = 7 * DAY_MS
@@ -134,7 +146,7 @@ internal object AlgoTuning {
     // Looking for candidates on the network: by event, inside a budget.
     const val POOL_REQUESTS_PER_HOUR = 6
     const val POOL_REQUESTS_PER_DAY = 40
-    const val POOL_LOW_WATER = 40
+    const val POOL_LOW_WATER = 60
     const val MUSICBRAINZ_PER_DAY = 30
     const val ACOUSTICBRAINZ_PER_DAY = 20
     const val LISTENBRAINZ_PER_DAY = 12
@@ -155,7 +167,9 @@ internal object AlgoTuning {
     const val SIGNAL_RETENTION_MS = 180 * DAY_MS
     const val AFFINITY_RETENTION_MS = 120 * DAY_MS
     const val AFFINITY_FLOOR = 0.02
-    const val CANDIDATE_SERVED_RETENTION_MS = 30 * DAY_MS
-    const val CANDIDATE_UNSERVED_RETENTION_MS = 21 * DAY_MS
+    const val CANDIDATE_SERVED_RETENTION_MS = 14 * DAY_MS
+    const val CANDIDATE_UNSERVED_RETENTION_MS = 10 * DAY_MS
     const val CANDIDATE_CAP = 600
+    const val HOME_IMPRESSION_RETENTION_MS = 30 * DAY_MS
+    const val HOME_IMPRESSION_COOLDOWN_MS = 10 * DAY_MS
 }

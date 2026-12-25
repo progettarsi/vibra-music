@@ -148,10 +148,22 @@ class CandidatePool internal constructor(
     suspend fun familiar(bucket: Int, now: Long, limit: Int): List<MediaMetadata> {
         val profile = engine.profile
         val top = profile.top(AffinityKind.SONG, bucket, limit * AlgoTuning.FAMILIAR_DRAW, now)
+        val momentum = profile.topMomentumSongs(now, limit)
+        val combined = LinkedHashMap<String, Double>(top.size + momentum.size)
+        top.forEach { (id, affinity) -> combined[id] = affinity }
+        momentum.forEach { (id, m) ->
+            val base = combined[id] ?: profile.affinity(AffinityKind.SONG, id, bucket, now).coerceAtLeast(0.25)
+            // Current-week obsessions get a strong lift in the familiar draw so they are never
+            // drowned out by older saturated favourites.
+            combined[id] = base + 0.85 * m
+        }
         val ids =
             rotate(
-                top.map { (id, affinity) ->
-                    id to affinity * (1.0 - profile.rest(id, now)) * (1.0 - 0.7 * profile.fatigue(id, now))
+                combined.entries.map { (id, weight) ->
+                    val loopRelief = profile.voluntaryLoopRelief(id, now).coerceIn(0.0, 1.0)
+                    val effectiveFatigue =
+                        profile.fatigue(id, now) * (1.0 - AlgoTuning.VOLUNTARY_LOOP_MAX_RELIEF * loopRelief)
+                    id to weight * (1.0 - profile.rest(id, now)) * (1.0 - 0.7 * effectiveFatigue)
                 },
                 limit,
                 random,
@@ -237,7 +249,16 @@ class CandidatePool internal constructor(
             store(counts.values.map { it.first to (0.35 + 0.15 * it.second).coerceAtMost(0.9) }, CandidateSource.RELATED_CACHED, seed?.id, now)
         }
 
-        val from = seed ?: top.shuffled().firstOrNull() ?: return
+        val momentumIds = engine.profile.topMomentumSongs(now, 6).map { it.first }
+        val momentumSeed =
+            if (seed == null && momentumIds.isNotEmpty() && random.nextBoolean()) {
+                database.getSongsByIds(listOf(momentumIds.shuffled(random).first()))
+                    .firstOrNull { !it.song.isPodcast }
+                    ?.toMediaMetadata()
+            } else {
+                null
+            }
+        val from = seed ?: momentumSeed ?: top.shuffled(random).firstOrNull() ?: return
         if (!mayUseNetwork() || (seed == null && dao.unservedCandidateCount() >= AlgoTuning.POOL_LOW_WATER)) {
             trim(now)
             return
@@ -260,9 +281,10 @@ class CandidatePool internal constructor(
     }
 
     private suspend fun trim(now: Long) {
+        val preset = engine.currentMode.profile()
         dao.pruneCandidates(
-            servedBefore = now - AlgoTuning.CANDIDATE_SERVED_RETENTION_MS,
-            addedBefore = now - AlgoTuning.CANDIDATE_UNSERVED_RETENTION_MS,
+            servedBefore = now - preset.poolServedRetentionMs,
+            addedBefore = now - preset.poolUnservedRetentionMs,
         )
         dao.capCandidates(AlgoTuning.CANDIDATE_CAP)
     }

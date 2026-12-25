@@ -164,7 +164,23 @@ class ForYouViewModel @Inject constructor(
     private val bag = ForYouBag()
     private var selecting = false
     private var lastPreviewSignature: Int = 0
+    @Volatile private var lastHomeUi: HomeUiState? = null
     private var previewJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            combine(algo.enabled, algo.mode, algo.resetEpoch) { enabled, mode, epoch ->
+                Triple(enabled, mode, epoch)
+            }.distinctUntilChanged().drop(1).collect {
+                _preparedSession.value = null
+                lastPreviewSignature = 0
+                val ui = lastHomeUi
+                if (ui != null) {
+                    updatePreview(ui, forceRegenerate = true)
+                }
+            }
+        }
+    }
 
     /**
      * Recomputes the unified [PreparedForYouSession] (exact ordered playback queue + Hero covers +
@@ -174,6 +190,7 @@ class ForYouViewModel @Inject constructor(
         ui: HomeUiState?,
         forceRegenerate: Boolean = false,
     ) {
+        lastHomeUi = ui
         val offline = !online.value
         val sig = previewSignature(ui, offline)
         if (!forceRegenerate && sig == lastPreviewSignature && _preparedSession.value != null) return
@@ -213,7 +230,10 @@ class ForYouViewModel @Inject constructor(
             try {
                 val offline = !online.value
                 val sig = previewSignature(ui, offline)
-                val existing = _preparedSession.value?.takeIf { it.offline == offline && it.orderedTracks.isNotEmpty() }
+                val existing =
+                    _preparedSession.value?.takeIf {
+                        it.offline == offline && it.signature == sig && it.orderedTracks.isNotEmpty()
+                    }
                 val session =
                     existing ?: withContext(Dispatchers.Default) {
                         buildSession(
@@ -330,6 +350,9 @@ class ForYouViewModel @Inject constructor(
 
     private fun previewSignature(ui: HomeUiState?, offline: Boolean): Int {
         var h = if (offline) 1 else 0
+        h = 31 * h + if (algo.active) 1 else 0
+        h = 31 * h + algo.currentMode.ordinal
+        h = 31 * h + algo.resetEpoch.value.hashCode()
         h = 31 * h + (ui?.quickPicks?.size ?: 0)
         h = 31 * h + (ui?.quickPicks?.firstOrNull()?.id?.hashCode() ?: 0)
         h = 31 * h + (ui?.quickPicks?.lastOrNull()?.id?.hashCode() ?: 0)

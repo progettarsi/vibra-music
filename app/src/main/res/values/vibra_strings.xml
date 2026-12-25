@@ -297,7 +297,13 @@
     <string name="vibra_algo_rotation">Back in rotation</string>
     <string name="vibra_algo_title">Personalization</string>
     <string name="vibra_algo_enabled">Smart recommendations</string>
-    <string name="vibra_algo_enabled_summary">Learns from what you play, skip and like to shape the queue, For You and Home. Everything stays on this device.</string>
+    <string name="vibra_algo_enabled_summary">Shapes Home, For You and queues locally on this device. When off, uses the classic Spotify and YouTube Music recommendations.</string>
+    <string name="vibra_algo_mode_familiar">Familiar</string>
+    <string name="vibra_algo_mode_familiar_desc">Stays close to your established favourites and known artists, with fewer surprises.</string>
+    <string name="vibra_algo_mode_dynamic">Dynamic</string>
+    <string name="vibra_algo_mode_dynamic_desc">Reacts quickly to your current obsessions, rotates ignored Home picks and balances favourites with discoveries.</string>
+    <string name="vibra_algo_mode_discovery">Discovery</string>
+    <string name="vibra_algo_mode_discovery_desc">Pushes more new artists and fresh tracks, with faster rotation and wider variety.</string>
     <string name="vibra_algo_external">Online music data</string>
     <string name="vibra_algo_external_summary">Looks up genres, mood and tempo on MusicBrainz, AcousticBrainz and ListenBrainz. Song titles and artist names are sent to MusicBrainz.</string>
     <string name="vibra_algo_reset">Reset personalization</string>

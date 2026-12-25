@@ -967,6 +967,139 @@ fun VibraSettingsDestructiveRow(
 }
 
 /**
+ * Horizontal segmented selector for compact 2–4 option presets inside a [VibraSettingsCard].
+ * Draws the sliding active pill strictly in `drawWithCache` (0 recompositions/frame at 120 Hz),
+ * uses only [VibraShapes] tokens (Hybrid 1B), and fires [rememberVibraHaptics().tick] on selection.
+ */
+@Composable
+fun <T> VibraSettingsSegmentedRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    enabled: Boolean = true,
+) {
+    if (options.isEmpty()) return
+    val colors = VibraTheme.colors
+    val haptics = rememberVibraHaptics()
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val trackShape = VibraSettingsTokens.InnerButtonShape
+    val indicatorProgressState =
+        animateFloatAsState(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "settingsSegmentedIndicator",
+        )
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(
+                    start = VibraSettingsTokens.RowPaddingStart,
+                    end = VibraSettingsTokens.RowPaddingEnd,
+                    top = 4.dp,
+                    bottom = VibraSettingsTokens.RowPaddingVertical,
+                )
+                .alpha(if (enabled) 1f else 0.45f),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(trackShape)
+                    .background(colors.nestedSurface, trackShape)
+                    .then(
+                        if (colors.surfaceStroke.alpha > 0f) {
+                            Modifier.border(0.75.dp, colors.surfaceStroke, trackShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .drawWithCache {
+                        val inset = 3.dp.toPx()
+                        val count = options.size.coerceAtLeast(1)
+                        val innerWidth = (size.width - inset * 2f).coerceAtLeast(0f)
+                        val slotWidth = innerWidth / count
+                        val pillHeight = (size.height - inset * 2f).coerceAtLeast(0f)
+                        val pillRadius = (10.dp.toPx()).coerceAtMost(pillHeight / 2f)
+                        val pillColor = colors.accent
+                        onDrawBehind {
+                            val clamped = indicatorProgressState.value.coerceIn(0f, (count - 1).toFloat())
+                            val left = inset + clamped * slotWidth
+                            drawRoundRect(
+                                color = pillColor,
+                                topLeft = Offset(left, inset),
+                                size = Size(slotWidth, pillHeight),
+                                cornerRadius = CornerRadius(pillRadius, pillRadius),
+                            )
+                        }
+                    },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.onAccent else colors.secondary,
+                        animationSpec = Liquid.effects(LiquidSpeed.Fast),
+                        label = "settingsSegmentLabelColor",
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clickable(
+                                    enabled = enabled,
+                                    role = Role.RadioButton,
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    onClick = {
+                                        if (!isSelected) {
+                                            haptics.tick()
+                                            onSelect(value)
+                                        }
+                                    },
+                                ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style =
+                                VibraSettingsTokens.RowValueStyle.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!description.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = description,
+                style = VibraSettingsTokens.RowSubtitleStyle,
+                color = colors.secondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        }
+    }
+}
+
+/**
  * Material 3 Expressive + Vibra Noir Glass pill switch (52×32 dp, r=16 dp):
  * - Track: unified Vibra glass (`surface` / `tappedSurface` + `1 dp` `surfaceStroke` per DESIGN.md §7)
  *   when OFF, luminous white (`accent` 90%) when ON — no specular gradient.
