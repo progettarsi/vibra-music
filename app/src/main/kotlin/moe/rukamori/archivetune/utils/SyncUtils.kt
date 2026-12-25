@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.utils
 
 import android.content.Context
+import androidx.datastore.preferences.core.edit
 import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.library.CHANNEL
 import app.vibra.library.LibraryActions
@@ -21,6 +22,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -93,6 +95,7 @@ class SyncUtils
         private val syncMutex = Mutex()
         private val likedSongsSyncMutex = Mutex()
         private val playlistSyncMutex = Mutex()
+        private val duplicateCleanupMutex = Mutex()
         private val podcastSyncMutex = Mutex()
         private val dbWriteSemaphore = Semaphore(2)
 
@@ -198,85 +201,131 @@ class SyncUtils
 
         suspend fun cleanupDuplicatePlaylists() =
             withContext(Dispatchers.IO) {
-                try {
-                    val allPlaylists = database.playlistsByNameAsc().first()
-                    // Vibra: normalize optional VL prefix so PL... and VLPL... duplicates merge cleanly.
-                    val browseIdGroups =
-                        allPlaylists
-                            .filter { !it.playlist.browseId.isNullOrBlank() }
-                            .groupBy {
-                                val raw = it.playlist.browseId!!
-                                app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                duplicateCleanupMutex.withLock {
+                    val remappedIds = linkedMapOf<String, String>()
+                    try {
+                        // Vibra: read all remote-backed playlists (including unbookmarked copies) so
+                        // PL/VLPL duplicates are merged without deleting bookmarked/auto-sync rows.
+                        val allPlaylists = database.playlistsWithBrowseId()
+                        val browseIdGroups =
+                            allPlaylists
+                                .filter { !it.playlist.browseId.isNullOrBlank() }
+                                .groupBy {
+                                    val raw = it.playlist.browseId!!
+                                    app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw.trim() }
+                                }
+                                .filterValues { it.size >= 2 }
+                        if (browseIdGroups.isEmpty()) return@withLock
+
+                        val prefsSnapshot = context.dataStore.data.first()
+                        val pinnedIds =
+                            buildSet {
+                                app.vibra.library
+                                    .decodePinnedShelf(prefsSnapshot[app.vibra.library.ProfilePinnedShelfKey].orEmpty())
+                                    .asSequence()
+                                    .filter { it.kind == app.vibra.library.PinnedItemKind.Playlist }
+                                    .mapTo(this) { it.id }
+                                addAll(
+                                    app.vibra.library.decodePinnedPlaylists(
+                                        prefsSnapshot[app.vibra.library.PinnedPlaylistsKey].orEmpty(),
+                                    ),
+                                )
                             }
 
-                    val refresh = libraryActions.refreshSnapshot()
-                    for ((browseId, playlists) in browseIdGroups) {
-                        if (playlists.size < 2) continue
-                        database.withTransaction {
-                            if (playlists.any { libraryActions.protectsPlaylist(refresh, it.id, browseId) }) return@withTransaction
-                            val toKeep = playlists.reduce(::preferredPlaylistCopy)
-                            playlists.filter { it.id != toKeep.id }.forEach { duplicate ->
-                                getPlaylistById(duplicate.id)?.playlist
-                                    ?.takeIf {
-                                        app.vibra.library.matchesNormalizedPlaylistBrowseId(it.browseId, browseId)
+                        val refresh = libraryActions.refreshSnapshot()
+                        val protectSince = libraryActions.protectionSince(refresh)
+
+                        for (browseId in browseIdGroups.keys) {
+                            val groupRemap =
+                                database.withTransaction {
+                                    app.vibra.library.mergeDuplicatePlaylistGroupInTx(
+                                        dao = this,
+                                        normalizedBrowseId = browseId,
+                                        pinnedIds = pinnedIds,
+                                        isProtected = { freshGroup ->
+                                            if (refresh.account != null && !libraryActions.isCurrent(refresh)) {
+                                                true
+                                            } else {
+                                                val groupIds = freshGroup.map { it.id }
+                                                freshGroup.any {
+                                                    libraryActions.protectsPlaylist(refresh, it.id, browseId) ||
+                                                        libraryActions.protects(refresh, it.id, PLAYLIST, browseId) ||
+                                                        libraryActions.protects(refresh, it.id, PLAYLIST, "VL$browseId")
+                                                } ||
+                                                    libraryActions.hasPendingPlaylistContents(groupIds, browseId) ||
+                                                    database.spotifySync.hasProtectedPlaylistOutbox(groupIds, protectSince)
+                                            }
+                                        },
+                                        remapSpotifyLinks = { fromId, toId ->
+                                            database.spotifySync.remapPlaylistLinkLocalId(fromId, toId)
+                                        },
+                                    )
+                                }
+                            remappedIds.putAll(groupRemap)
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Timber.e(e, "Error cleaning up duplicate playlists")
+                    } finally {
+                        // Vibra: flush pin & cover-style remaps for any already-committed DB merges even on cancel/partial error.
+                        if (remappedIds.isNotEmpty()) {
+                            withContext(NonCancellable) {
+                                runCatching {
+                                    context.dataStore.edit { prefs ->
+                                        val rawShelf = prefs[app.vibra.library.ProfilePinnedShelfKey].orEmpty()
+                                        if (rawShelf.isNotBlank()) {
+                                            val currentShelf = app.vibra.library.decodePinnedShelf(rawShelf)
+                                            val updatedShelf =
+                                                app.vibra.library.remapPinnedShelfPlaylistIds(currentShelf, remappedIds)
+                                            if (updatedShelf != currentShelf) {
+                                                prefs[app.vibra.library.ProfilePinnedShelfKey] =
+                                                    app.vibra.library.encodePinnedShelf(updatedShelf)
+                                            }
+                                        }
+                                        val rawPinned = prefs[app.vibra.library.PinnedPlaylistsKey].orEmpty()
+                                        if (rawPinned.isNotBlank()) {
+                                            val currentPinned = app.vibra.library.decodePinnedPlaylists(rawPinned)
+                                            val updatedPinned =
+                                                app.vibra.library.remapPinnedPlaylistIds(currentPinned, remappedIds)
+                                            if (updatedPinned != currentPinned) {
+                                                prefs[app.vibra.library.PinnedPlaylistsKey] =
+                                                    app.vibra.library.encodePinnedPlaylists(updatedPinned)
+                                            }
+                                        }
+                                        remappedIds.forEach { (fromId, toId) ->
+                                            val fromKey = app.vibra.ui.components.playlistCoverStyleKey(fromId)
+                                            val toKey = app.vibra.ui.components.playlistCoverStyleKey(toId)
+                                            val donorStyle = prefs[fromKey]
+                                            if (donorStyle != null) {
+                                                if (prefs[toKey] == null) {
+                                                    prefs[toKey] = donorStyle
+                                                }
+                                                prefs.remove(fromKey)
+                                            }
+                                        }
                                     }
-                                    ?.let { delete(it) }
+                                }.onFailure { remapError ->
+                                    Timber.e(remapError, "Error remapping playlist pins after duplicate cleanup")
+                                }
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Timber.e(e, "Error cleaning up duplicate playlists")
                 }
             }
-
-        private fun preferredPlaylistCopy(
-            current: Playlist,
-            candidate: Playlist,
-        ): Playlist {
-            val bySongCount = candidate.songCount.compareTo(current.songCount)
-            if (bySongCount != 0) {
-                return if (bySongCount > 0) candidate else current
-            }
-
-            val byLastUpdated = compareNullableDateTimes(candidate.playlist.lastUpdateTime, current.playlist.lastUpdateTime)
-            if (byLastUpdated != 0) {
-                return if (byLastUpdated > 0) candidate else current
-            }
-
-            val byCreatedAt = compareNullableDateTimes(candidate.playlist.createdAt, current.playlist.createdAt)
-            if (byCreatedAt != 0) {
-                return if (byCreatedAt > 0) candidate else current
-            }
-
-            if (candidate.playlist.isEditable != current.playlist.isEditable) {
-                return if (candidate.playlist.isEditable) candidate else current
-            }
-
-            return if (candidate.id < current.id) candidate else current
-        }
-
-        private fun compareNullableDateTimes(
-            first: LocalDateTime?,
-            second: LocalDateTime?,
-        ): Int {
-            if (first == second) return 0
-            if (first == null) return -1
-            if (second == null) return 1
-            return first.compareTo(second)
-        }
 
         private fun canonicalPlaylistCopies(playlists: List<Playlist>): List<Playlist> =
             playlists
                 .groupBy { playlist ->
                     // Vibra: canonicalize optional VL prefix so auto-sync doesn't double-sync legacy rows.
                     playlist.playlist.browseId?.let { raw ->
-                        app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw.trim() }
                     } ?: playlist.id
                 }
                 .values
                 .map { copies ->
-                    copies.reduce(::preferredPlaylistCopy)
+                    copies.reduce { current, candidate ->
+                        app.vibra.library.preferredPlaylistCopy(current, candidate)
+                    }
                 }
 
         private suspend fun isLoggedIn(): Boolean {

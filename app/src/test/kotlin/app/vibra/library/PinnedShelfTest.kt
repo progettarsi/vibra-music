@@ -118,6 +118,46 @@ class PinnedShelfTest {
         assertEquals(PinnedTileSize.Compact, PinnedTileGeometry.toggleSize(PinnedTileSize.Wide))
     }
 
+    @Test
+    fun remapPinnedShelfPlaylistIdsMigratesDuplicatesDeduplicatesAndPreservesNonPlaylists() {
+        val entries =
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Album, "LP_DUP", PinnedTileSize.Compact), // Album with same id must stay untouched
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_DUP", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_KEEP", PinnedTileSize.Compact),
+            )
+
+        // 1. Only duplicate pinned -> survivor inherits slot & Wide size.
+        val singlePinned = entries.take(3)
+        assertEquals(
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Album, "LP_DUP", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+            ),
+            remapPinnedShelfPlaylistIds(singlePinned, mapOf("LP_DUP" to "LP_SURV")),
+        )
+
+        // 2. Both duplicate and survivor pinned -> deduplicates and preserves survivor's existing size.
+        val bothPinned =
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_DUP", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Compact),
+            )
+        assertEquals(
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+            ),
+            remapPinnedShelfPlaylistIds(bothPinned, mapOf("LP_DUP" to "LP_SURV")),
+        )
+
+        // 3. No matching IDs -> unchanged.
+        assertEquals(entries, remapPinnedShelfPlaylistIds(entries, mapOf("LP_OTHER" to "LP_SURV")))
+    }
+
     private fun <T> assertEveryRowFillsTwoColumns(placed: List<PlacedPinnedTile<T>>) {
         var col = 0
         for (tile in placed) {

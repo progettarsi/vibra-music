@@ -220,6 +220,10 @@ interface DatabaseDao {
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId")
     suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String)
 
+    // Vibra: preserve Spotify playlist import provenance when deduplicating PL/VLPL playlist rows.
+    @Query("UPDATE spotify_import SET localId = :toId WHERE kind = 'playlist' AND localId = :fromId")
+    suspend fun remapSpotifyPlaylistImportLocalId(fromId: String, toId: String)
+
     @Transaction
     @Query("SELECT song.* FROM song INNER JOIN format ON format.id = song.id WHERE song.isLocal = 0")
     fun downloadedSongsList(): List<Song>
@@ -1738,6 +1742,31 @@ interface DatabaseDao {
     @Query("SELECT * FROM playlist WHERE browseId = :browseId LIMIT 1")
     fun playlistEntityByBrowseId(browseId: String): PlaylistEntity?
 
+    // Vibra: fetch all remote-backed playlists (bookmarked or not) so PL/VLPL dedup can merge without losing bookmarked copies.
+    @Transaction
+    @Query(
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId IS NOT NULL AND TRIM(browseId) != ''
+        ORDER BY name
+        """,
+    )
+    suspend fun playlistsWithBrowseId(): List<Playlist>
+
+    // Vibra: re-read fresh PL/VLPL duplicate rows inside a transaction before merging.
+    @Transaction
+    @Query(
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId IS NOT NULL AND (
+            TRIM(browseId) = :normalizedBrowseId OR TRIM(browseId) = 'VL' || :normalizedBrowseId
+        )
+        """,
+    )
+    suspend fun playlistsByNormalizedBrowseId(normalizedBrowseId: String): List<Playlist>
+
     @Transaction
     @Query("SELECT COUNT(*) from playlist_song_map WHERE playlistId = :playlistId AND songId = :songId LIMIT 1")
     fun checkInPlaylist(
@@ -2839,6 +2868,10 @@ interface DatabaseDao {
     @Transaction
     @Query("SELECT * FROM tag WHERE id IN (SELECT tagId FROM playlist_tag_map WHERE playlistId = :playlistId)")
     fun playlistTags(playlistId: String): Flow<List<TagEntity>>
+
+    // Vibra: read raw playlist tag mappings inside a transaction so duplicate dedup preserves user tags.
+    @Query("SELECT * FROM playlist_tag_map WHERE playlistId = :playlistId")
+    suspend fun playlistTagMaps(playlistId: String): List<PlaylistTagMap>
 
     @Transaction
     @Query("SELECT DISTINCT playlistId FROM playlist_tag_map WHERE tagId IN (:tagIds)")
