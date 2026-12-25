@@ -19,6 +19,8 @@ enum class StreamSource {
     YOUTUBEI,
     INVIDIOUS,
     PIPED,
+    // Vibra: progressive audio stream resolved by an external module.
+    EXTERNAL,
 }
 
 enum class GvsPoTokenBinding { VIDEO, SESSION }
