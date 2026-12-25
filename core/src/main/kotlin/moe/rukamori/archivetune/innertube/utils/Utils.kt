@@ -8,6 +8,8 @@
 package moe.rukamori.archivetune.innertube.utils
 
 import kotlinx.coroutines.CancellationException
+import io.ktor.client.plugins.ResponseException
+import java.io.IOException
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.distinctByPlaylistEntry
 import moe.rukamori.archivetune.innertube.pages.LibraryPage
@@ -25,6 +27,10 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> =
             YouTube.playlistContinuation(continuation, page.playlist.id).getOrThrow()
         }
     }.onFailure { if (it is CancellationException) throw it }
+
+private fun Throwable.isTransientPlaylistFailure(): Boolean =
+    this is IOException ||
+        (this is ResponseException && response.status.value.let { it == 429 || it in 500..599 })
 
 internal suspend fun completePlaylistPage(
     page: PlaylistPage,
@@ -54,7 +60,8 @@ internal suspend fun completePlaylistPage(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (usingSectionFallback && songs.isNotEmpty()) break
+                // Vibra: never truncate silently on transient network/server errors.
+                if (usingSectionFallback && songs.isNotEmpty() && !e.isTransientPlaylistFailure()) break
                 throw e
             }
         if (continuationPage == null) {

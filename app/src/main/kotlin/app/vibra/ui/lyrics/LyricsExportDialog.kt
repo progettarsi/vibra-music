@@ -384,7 +384,7 @@ internal fun LyricsExportDialog(
                 LyricsFormatSelector(format, enabled = !busy, onSelect = { format = it })
                 LyricsStyleSelector(
                     style = style,
-                    rawCoverArgb = rawCoverArgb,
+                    rawCoverArgb = primary.toArgb(),
                     enabled = !busy,
                     onSelect = { style = it },
                 )

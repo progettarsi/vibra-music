@@ -987,7 +987,8 @@ class SyncUtils
                                 Timber.e(e, "Failed to sync playlist ${playlist.title}")
                             }
                         }
-                        if (propagateFailures && syncedPlaylists == 0 && firstPlaylistFailure != null) {
+                        // Vibra: every playlist was attempted above; surface partial failures so callers can retry.
+                        if (propagateFailures && firstPlaylistFailure != null) {
                             throw firstPlaylistFailure
                         }
                     }.onFailure { e ->

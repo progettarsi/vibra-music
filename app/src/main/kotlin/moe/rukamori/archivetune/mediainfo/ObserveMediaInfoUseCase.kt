@@ -39,7 +39,9 @@ class ObserveMediaInfoUseCase @Inject constructor(private val repository: MediaI
             }
         }
         try {
-            val initialLocal = localChannel.receiveCatching().getOrNull() ?: return@channelFlow
+            val firstLocal = localChannel.receiveCatching()
+            firstLocal.exceptionOrNull()?.let { throw it }
+            val initialLocal = firstLocal.getOrNull() ?: return@channelFlow
             val isLocal = (initialLocal as? MediaInfoState.Success)?.data?.isLocal == true
             val metadata = if (isLocal) {
                 flowOf<MediaInfoState<MediaInfoMetadata>>(MediaInfoState.Empty)

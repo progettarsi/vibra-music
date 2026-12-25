@@ -8,7 +8,6 @@ package app.vibra.ui.lyrics
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -158,6 +157,7 @@ internal suspend fun renderLyricsCard(
             val contrastBackgrounds =
                 drawCardBackground(
                     canvas = canvas,
+                    bitmap = bitmap,
                     style = style,
                     cover = cover,
                     coverPalette = coverPalette,
@@ -496,6 +496,7 @@ private fun worstContrastAlpha(
  */
 private suspend fun drawCardBackground(
     canvas: Canvas,
+    bitmap: Bitmap,
     style: LyricsCardStyle,
     cover: Bitmap?,
     coverPalette: CoverCardPalette?,
@@ -578,7 +579,7 @@ private suspend fun drawCardBackground(
                     )
                 canvas.drawPaint(bgPaint)
                 bgPaint.shader = null
-                applyAtmosphereGrain(canvas, width, height)
+                applyAtmosphereGrain(bitmap)
                 intArrayOf(
                     scrimmedGreyColor(topLum, topScrimAlpha),
                     scrimmedGreyColor(bodyLum, bodyScrimAlpha),
@@ -598,7 +599,7 @@ private suspend fun drawCardBackground(
                     )
                 canvas.drawPaint(bgPaint)
                 bgPaint.shader = null
-                applyAtmosphereGrain(canvas, width, height)
+                applyAtmosphereGrain(bitmap)
                 intArrayOf(darkPrimary, deeper)
             }
         }
@@ -708,39 +709,34 @@ private fun scrimmedGreyColor(
 }
 
 /**
- * Deterministic triangular-distribution analog micro-grain stamped from a 128×128 repeating tile
- * in a single canvas draw call to eliminate 8-bit gradient banding without per-row JNI churn.
+ * Deterministic triangular-distribution analog micro-grain that breaks 8-bit gradient banding.
+ * Additive and symmetric per pixel; cooperative cancellation is checked every few rows.
  */
-private fun applyAtmosphereGrain(canvas: Canvas, width: Int, height: Int) {
-    val tileSize = 128
-    val pixels = IntArray(tileSize * tileSize)
+private suspend fun applyAtmosphereGrain(bitmap: Bitmap) {
+    val w = bitmap.width
+    val h = bitmap.height
+    val row = IntArray(w)
     var seed = 0x517CC1B7
 
-    for (i in pixels.indices) {
-        seed = seed xor (seed shl 13)
-        seed = seed xor (seed ushr 17)
-        seed = seed xor (seed shl 5)
-        val u1 = (seed and 0xFF) - 128
-        val u2 = ((seed ushr 8) and 0xFF) - 128
-        val delta = ((u1 + u2) * 5) / 256
-        pixels[i] =
-            when {
-                delta > 0 -> ((delta * 2).coerceIn(0, 255) shl 24) or 0x00FFFFFF
-                delta < 0 -> ((-delta * 4).coerceIn(0, 255) shl 24)
-                else -> 0
+    for (y in 0 until h) {
+        if (y and 0x3F == 0) currentCoroutineContext().ensureActive()
+        bitmap.getPixels(row, 0, w, 0, y, w, 1)
+        for (x in 0 until w) {
+            seed = seed xor (seed shl 13)
+            seed = seed xor (seed ushr 17)
+            seed = seed xor (seed shl 5)
+            val u1 = (seed and 0xFF) - 128
+            val u2 = ((seed ushr 8) and 0xFF) - 128
+            val delta = ((u1 + u2) * 5) / 256
+            if (delta != 0) {
+                val c = row[x]
+                val r = (((c ushr 16) and 0xFF) + delta).coerceIn(0, 255)
+                val g = (((c ushr 8) and 0xFF) + delta).coerceIn(0, 255)
+                val b = ((c and 0xFF) + delta).coerceIn(0, 255)
+                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
-    }
-
-    val tile = Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
-    try {
-        tile.setPixels(pixels, 0, tileSize, 0, 0, tileSize, tileSize)
-        val grainPaint =
-            Paint().apply {
-                shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-            }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grainPaint)
-    } finally {
-        tile.recycle()
+        }
+        bitmap.setPixels(row, 0, w, 0, y, w, 1)
     }
 }
 

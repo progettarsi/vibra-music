@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -87,7 +88,6 @@ object VibraQuickPicksWidgetUpdater {
         val localSnapshot = if (localSongs.isEmpty()) emptyList() else localSongs.toList()
         val nextJob =
             scope.launch(Dispatchers.IO) {
-                if (!hasInstalledWidgets(appContext)) return@launch
                 val candidates =
                     buildList(remoteSnapshot.size + localSnapshot.size) {
                         if (remoteSnapshot.isNotEmpty()) {
@@ -98,7 +98,11 @@ object VibraQuickPicksWidgetUpdater {
                         }
                     }
                 if (candidates.isEmpty()) return@launch
+                // Vibra: keep the latest candidates even before a widget exists so a widget added
+                // later does not start from an empty Home pool.
+                ensureActive()
                 lastHomeCandidates = candidates
+                if (!hasInstalledWidgets(appContext)) return@launch
                 delay(HOME_SYNC_DEBOUNCE_MS)
                 refreshWidgets(
                     context = appContext,

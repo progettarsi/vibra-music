@@ -213,7 +213,7 @@ interface DatabaseDao {
 
     // Vibra: restrict reverse lookup to song/top-song mappings where sourceId differs from localId.
     @Query(
-        "SELECT sourceId FROM spotify_import WHERE kind IN ('song', 'spotify_top_song') AND localId = :localId AND sourceId != :localId ORDER BY updatedAt DESC LIMIT 1",
+        "SELECT sourceId FROM spotify_import WHERE kind IN ('song', 'top_song') AND localId = :localId AND sourceId != :localId ORDER BY updatedAt DESC LIMIT 1",
     )
     suspend fun spotifyImportSourceIdForLocal(localId: String): String?
 

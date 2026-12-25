@@ -707,8 +707,7 @@ private fun TopSongSlide(
     onLongClick: () -> Unit,
 ) {
     val colors = VibraTheme.colors
-    val albumCoverRadius = LocalVibraRadii.current.albumCover
-    val coverShape = remember(albumCoverRadius) { RoundedCornerShape(albumCoverRadius) }
+    val coverShape = VibraShapes.AlbumCover
     val imageModel = rememberShareSafeImageRequest(card.song.thumbnailUrl)
     val blurredBackdrop =
         rememberPreBakedBlurredArtwork(

@@ -1050,6 +1050,8 @@ internal suspend fun streamRemotePlaylistContents(
                 seenContinuations.add(initialContinuation)
                 pageCount++
                 val page2 = fetchNextPage(initialContinuation)
+                // Vibra: an empty page 2 means this was the suggestions section, not real pagination.
+                usingSectionFallback = page2.songs.isEmpty()
                 if (!commitPage(page2.songs, null)) return
                 page2.continuation?.takeUnless(String::isBlank)
             } catch (cancelled: CancellationException) {
@@ -1078,7 +1080,8 @@ internal suspend fun streamRemotePlaylistContents(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (usingSectionFallback && committedSongs) break
+                // Vibra: only swallow non-transient failures of the suggestions fallback.
+                if (usingSectionFallback && committedSongs && !error.isRetryable()) break
                 throw error
             }
         if (usingSectionFallback && nextPage.songs.isEmpty() && committedSongs) {

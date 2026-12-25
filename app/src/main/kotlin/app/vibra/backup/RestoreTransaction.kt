@@ -158,7 +158,7 @@ class RestoreTransaction(
         /** Each is a database file only under its own suffix; "-shm" is rebuilt by SQLite and never restored. */
         val DATABASE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
 
-        const val DEFAULT_MAX_ENTRY_BYTES = 512L * 1024L * 1024L
+        const val DEFAULT_MAX_ENTRY_BYTES = 600L * 1024L * 1024L
         const val MAX_METADATA_ENTRY_BYTES = 16L * 1024L * 1024L
         private const val STAGE_BUFFER_SIZE = 8 * 1024
 

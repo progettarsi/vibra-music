@@ -146,8 +146,14 @@ internal object VibraQuickPicksWidgetRenderer {
     ): Set<Int> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val sizes = extractOptionSizesApi31(options)
-            if (sizes.isNotEmpty()) {
-                val distinctSizes = if (sizes.size >= 2) selectDistinctSizeVariants(sizes) else sizes
+            // Vibra: mirror build(): a single distinct variant falls back to the widget bounds.
+            val distinctSizes =
+                when {
+                    sizes.size >= 2 -> selectDistinctSizeVariants(sizes).takeIf { it.size >= 2 }
+                    sizes.size == 1 -> sizes
+                    else -> null
+                }
+            if (distinctSizes != null) {
                 return distinctSizes.mapTo(LinkedHashSet(distinctSizes.size)) { sz ->
                     QuickPicksWidgetSpec
                         .resolve(sz.width.roundToInt(), sz.height.roundToInt())

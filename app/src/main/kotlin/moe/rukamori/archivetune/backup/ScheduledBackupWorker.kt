@@ -95,6 +95,13 @@ class ScheduledBackupWorker(
 
         var createdNewDestination: Uri? = null
         var stagedTempFile: File? = null
+        // Vibra: drop staged archives left behind by a killed worker (process death skips `finally`).
+        withContext(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - STALE_TEMP_AGE_MS
+            applicationContext.cacheDir
+                .listFiles { f -> f.name.startsWith(STAGED_TEMP_PREFIX) && f.lastModified() < cutoff }
+                ?.forEach { runCatching { it.delete() } }
+        }
         return try {
             val destination = createDestination(settings)
             if (destination.newlyCreated) {
@@ -321,6 +328,7 @@ class ScheduledBackupWorker(
         private const val BACKUP_MIME_TYPE = "application/octet-stream"
         private const val MAX_RETRY_ATTEMPTS = 3
         private const val STAGED_TEMP_PREFIX = "vibra_sched_backup_"
+        private const val STALE_TEMP_AGE_MS = 60L * 60L * 1000L
         private const val STAGED_TEMP_SUFFIX = ".tmp"
         private const val COPY_BUFFER_SIZE = 64 * 1024
         private val FILE_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
