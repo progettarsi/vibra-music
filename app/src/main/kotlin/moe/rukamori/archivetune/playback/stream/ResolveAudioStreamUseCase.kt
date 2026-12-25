@@ -335,19 +335,52 @@ class ResolveAudioStreamUseCase
             cache.entries.removeIf { it.value.url == url }
         }
 
-        /** Records a fresh native URL rejection and evicts streams minted by that generator. */
-        fun reportRejectedStream(url: String): Boolean {
+        /** Records a fresh native URL rejection, excludes its client, and evicts affected cache entries. */
+        fun reportRejectedStream(
+            url: String,
+            httpStatusCode: Int? = 403,
+        ): Boolean {
             var rejectedPlayerId: String? = null
+            var rejectedMediaId: String? = null
+            var rejectedAuthFingerprint: String? = null
+            var rejectedClientKey: String? = null
             val handled =
                 synchronized(inFlightLock) {
-                    if (!YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) {
-                        rejectedPlayerId =
-                            cache.values
-                                .firstOrNull { it.url == url && it.source == StreamSource.YOUTUBEI }
-                                ?.playerId
+                    val notExpired = !YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)
+                    if (notExpired) {
+                        val matchingEntry =
+                            cache.entries.firstOrNull { (_, value) ->
+                                value.url == url && value.source == StreamSource.YOUTUBEI
+                            }
+                        rejectedPlayerId = matchingEntry?.value?.playerId
+                        rejectedMediaId = matchingEntry?.key?.mediaId
+                        rejectedAuthFingerprint = matchingEntry?.value?.authFingerprint
+                        rejectedClientKey = matchingEntry?.value?.clientKey
                     }
-                    reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+                    val gvsHandled =
+                        reportRejectedCachedStream(url, cache, youtubeiRepository::reportRejectedGvsPoToken)
+                    // Vibra: also evict non-GVS rejected streams (e.g. fallback/hedge clients) from cache.
+                    val urlEvicted = notExpired && cache.entries.removeIf { it.value.url == url }
+                    gvsHandled || urlEvicted
                 }
+            // Vibra: exclude the rejected client for 10 min and invalidate YTPlayerUtils stream URL caches.
+            if (!YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) {
+                val mediaId = rejectedMediaId
+                if (mediaId != null) {
+                    val clientKey = rejectedClientKey ?: app.vibra.playback.StreamProbePolicy.extractExplicitClientKey(url)
+                    if (clientKey != null) {
+                        YTPlayerUtils.markStreamClientFailed(
+                            videoId = mediaId,
+                            clientKey = clientKey,
+                            httpStatusCode = httpStatusCode,
+                            authFingerprint =
+                                rejectedAuthFingerprint
+                                    ?: moe.rukamori.archivetune.innertube.YouTube.currentPlaybackAuthState().streamCacheFingerprint,
+                        )
+                    }
+                    YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
+                }
+            }
             rejectedPlayerId?.let { playerId ->
                 scope.launch {
                     runCatching { youtubeiRepository.refreshPlayerIfStale(playerId) }
@@ -393,7 +426,22 @@ class ResolveAudioStreamUseCase
         private suspend fun resolveUncached(
             request: AudioStreamRequest,
             priority: StreamResolutionPriority,
-        ): ResolvedAudioStream = fallbackResolver.resolve(request, priority)
+        ): ResolvedAudioStream =
+            fallbackResolver.resolve(
+                request = request,
+                priority = priority,
+                onNativeStreamRejected = { mediaId, rejectedStream, httpStatus ->
+                    // Vibra: evict stale cached entries for this mediaId (and poisoned minter generation on 403).
+                    synchronized(inFlightLock) {
+                        cache.keys.removeIf { it.mediaId == mediaId }
+                        if (httpStatus == 403) {
+                            rejectedStream.gvsPoTokenMinterGeneration?.let { generation ->
+                                cache.entries.removeIf { it.value.gvsPoTokenMinterGeneration == generation }
+                            }
+                        }
+                    }
+                },
+            )
 
         private fun AudioStreamRequest.resolutionPriority(
             consumer: ResolutionConsumer,
