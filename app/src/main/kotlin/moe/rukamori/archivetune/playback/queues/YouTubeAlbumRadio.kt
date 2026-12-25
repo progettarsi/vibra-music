@@ -51,8 +51,8 @@ class YouTubeAlbumRadio(
             Queue.Status(
                 title =
                     albumSongs
-                        .first()
-                        .album
+                        .firstOrNull() // Vibra: avoid NoSuchElementException when albumSongs returns empty.
+                        ?.album
                         ?.name
                         .orEmpty(),
                 items = albumSongs.lazyMediaItems { metadataOf(it) },

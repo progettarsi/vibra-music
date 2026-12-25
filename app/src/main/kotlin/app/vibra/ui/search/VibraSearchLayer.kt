@@ -120,6 +120,7 @@ import app.vibra.search.buildTypingQuickMatches
 import app.vibra.search.formatSearchSubtitle
 import app.vibra.search.resolveSearchPresentationMode
 import app.vibra.search.resolveTopResult
+import app.vibra.search.searchErrorMessageRes
 import app.vibra.search.toRecentSearchMediaItem
 import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.LocalVibraBlurStack
@@ -570,6 +571,7 @@ fun VibraSearchLayer(
                         quickMatches = quickMatches,
                         isLoading = suggestionState.isLoading || suggestionState.suggestionsLoading,
                         hasError = suggestionState.hasError && suggestionState.suggestionsError,
+                        errorMessageRes = searchErrorMessageRes(suggestionState.error ?: suggestionState.suggestionsErrorCause),
                         bottomPadding = bottomDockPadding,
                         searchFeedHaze = searchFeedHaze,
                         searchFeedSharedBlur = searchFeedSharedBlur,
@@ -891,6 +893,7 @@ private fun SearchTypingSuggestionsContent(
     quickMatches: List<YTItem>,
     isLoading: Boolean,
     hasError: Boolean,
+    errorMessageRes: Int,
     bottomPadding: Dp,
     searchFeedHaze: HazeState,
     searchFeedSharedBlur: VibraSharedBlurLayer,
@@ -1038,7 +1041,7 @@ private fun SearchTypingSuggestionsContent(
                 item(key = "typing_error") {
                     VibraMessageCard(
                         title = stringResource(R.string.vibra_search_online_error),
-                        body = stringResource(R.string.error_no_internet),
+                        body = stringResource(errorMessageRes),
                         action = {
                             VibraPrimaryWhiteButton(
                                 text = stringResource(R.string.vibra_search_retry),

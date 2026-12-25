@@ -118,6 +118,12 @@
     <string name="vibra_compact_menus">Menu compatti</string>
     <string name="vibra_compact_menus_description">Usa menu più compatti per canzoni, album e playlist</string>
     <string name="vibra_search_online_error">La ricerca online non è disponibile</string>
+    <string name="vibra_search_error_rate_limited">YouTube Music sta limitando temporaneamente le ricerche. Riprova tra un momento.</string>
+    <string name="vibra_search_error_blocked">La ricerca è stata bloccata da YouTube Music. Accedi o riprova più tardi.</string>
+    <string name="vibra_search_error_parsing">Impossibile leggere i risultati di ricerca da YouTube Music. Riprova.</string>
+    <string name="vibra_queue_load_error">Impossibile avviare questa radio o mix. Riprova.</string>
+    <string name="vibra_queue_load_error_offline">Impossibile caricare la coda. Controlla la connessione a internet.</string>
+    <string name="vibra_queue_empty_error">Nessun brano riproducibile trovato per questa radio o mix.</string>
     <string name="vibra_search_retry">Riprova</string>
     <string name="vibra_search_library">Dalla tua libreria</string>
     <string name="vibra_cover_shape">Forma della copertina</string>

@@ -212,6 +212,7 @@ import moe.rukamori.archivetune.extensions.toPersistQueue
 import moe.rukamori.archivetune.extensions.toQueue
 import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.innertube.models.response.PlayerResponse
@@ -518,6 +519,9 @@ class MusicService :
     val currentMediaMetadata = MutableStateFlow<moe.rukamori.archivetune.models.MediaMetadata?>(null)
     val queueRestoreCompleted = MutableStateFlow(false)
     val infiniteQueueLoading = MutableStateFlow(false)
+    // Vibra: observable error state for user-initiated queue loads that fail or return empty.
+    val queueLoadError = MutableStateFlow<app.vibra.playback.QueueLoadError?>(null)
+    private var lastQueueLoadErrorToastAtElapsedMs: Long = 0L
     private val playerInitialized = MutableStateFlow(false)
     private val currentSong =
         currentMediaMetadata
@@ -4136,6 +4140,21 @@ class MusicService :
         }
     }
 
+    // Vibra: surface user-tapped queue failures/empty results on the Main thread with light throttling.
+    private fun showQueueLoadErrorToast(messageResId: Int) {
+        scope.launch(Dispatchers.Main.immediate + SilentHandler) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastQueueLoadErrorToastAtElapsedMs < QUEUE_LOAD_ERROR_TOAST_INTERVAL_MS) return@launch
+            lastQueueLoadErrorToastAtElapsedMs = now
+            Toast
+                .makeText(
+                    this@MusicService,
+                    messageResId,
+                    Toast.LENGTH_SHORT,
+                ).show()
+        }
+    }
+
     private val bluetoothReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -4438,6 +4457,7 @@ class MusicService :
         clearAutomix()
         autoAddedMediaIds.clear()
         cancelQueueLoad()
+        queueLoadError.value = null
         resetExternalUpgradeScopeForTrack(queue.preloadItem?.id)
         var optimisticAttemptId: Long? = null
         // Vibra: show the tapped track optimistically while queue/stream resolution runs off the main thread.
@@ -4449,8 +4469,9 @@ class MusicService :
             }
         }
         val generation = queueLoadGeneration
-        queueLoadJob = scope.launch(SilentHandler) {
+        queueLoadJob = scope.launch(app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("MusicService.playQueue")) {
             var loadedIntoPlayer = false
+            var handledOptimisticFailure = false
             val hideExplicit = dataStore.get(HideExplicitKey, false)
             val hideVideo = dataStore.get(HideVideoKey, false)
             val autoLoadMoreEnabled = dataStore.get(AutoLoadMoreKey, true)
@@ -4500,7 +4521,37 @@ class MusicService :
                 if (initialStatus.title != null) {
                     queueTitle = initialStatus.title
                 }
-                if (initialStatus.items.isEmpty()) return@launch
+                if (initialStatus.items.isEmpty()) {
+                    // Vibra: notify the user and expose error state instead of failing silently on empty queue.
+                    if (!loadedIntoPlayer && queue !is EmptyQueue && generation == queueLoadGeneration) {
+                        val emptyError = app.vibra.playback.QueueLoadErrorMapper.emptyQueue()
+                        queueLoadError.value = emptyError
+                        app.vibra.diagnostics.VibraHealthLogger.warn(
+                            category = "QUEUE",
+                            message = "playQueue resolved empty items for ${queue.javaClass.simpleName}",
+                        )
+                        val optimisticMediaId = queue.preloadItem?.id
+                        if (optimisticAttemptId != null &&
+                            optimisticMediaId != null &&
+                            playbackAttempts.state.value.id == optimisticAttemptId
+                        ) {
+                            playbackAttempts.fail(
+                                optimisticAttemptId,
+                                optimisticMediaId,
+                                PlaybackException(
+                                    getString(emptyError.messageResId),
+                                    null,
+                                    PlaybackException.ERROR_CODE_UNSPECIFIED,
+                                ),
+                            )
+                            handledOptimisticFailure = true
+                        }
+                        if (playWhenReady) {
+                            showQueueLoadErrorToast(emptyError.messageResId)
+                        }
+                    }
+                    return@launch
+                }
                 if (preloadItem != null) {
                     (player as ProgressivePlayer).expandAroundCurrent(initialStatus.items, initialStatus.mediaItemIndex)
                 } else {
@@ -4522,8 +4573,46 @@ class MusicService :
                         applyCurrentFirstShuffleOrder()
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Vibra: log and surface queue load failures instead of swallowing them in SilentHandler.
+                val classified = e.classifyInnerTubeError()
+                app.vibra.diagnostics.VibraHealthLogger.warn(
+                    category = "QUEUE",
+                    message = "playQueue failed for ${queue.javaClass.simpleName} category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                    throwable = e,
+                )
+                reportException(e)
+                if (!loadedIntoPlayer && queue !is EmptyQueue && generation == queueLoadGeneration) {
+                    val mapped = app.vibra.playback.QueueLoadErrorMapper.fromThrowable(e)
+                    queueLoadError.value = mapped
+                    val optimisticMediaId = queue.preloadItem?.id
+                    if (optimisticAttemptId != null &&
+                        optimisticMediaId != null &&
+                        playbackAttempts.state.value.id == optimisticAttemptId
+                    ) {
+                        val errorCode =
+                            if (mapped.reason == app.vibra.playback.QueueLoadErrorReason.OFFLINE) {
+                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                            } else {
+                                PlaybackException.ERROR_CODE_UNSPECIFIED
+                            }
+                        playbackAttempts.fail(
+                            optimisticAttemptId,
+                            optimisticMediaId,
+                            PlaybackException(getString(mapped.messageResId), e, errorCode),
+                        )
+                        handledOptimisticFailure = true
+                    }
+                    if (playWhenReady) {
+                        showQueueLoadErrorToast(mapped.messageResId)
+                    }
+                }
+                return@launch
             } finally {
                 if (!loadedIntoPlayer &&
+                    !handledOptimisticFailure &&
                     generation == queueLoadGeneration &&
                     optimisticAttemptId != null &&
                     playbackAttempts.state.value.id == optimisticAttemptId
@@ -4612,51 +4701,77 @@ class MusicService :
         }
 
         cancelQueueLoad()
+        queueLoadError.value = null
         val generation = queueLoadGeneration
-        queueLoadJob = scope.launch(SilentHandler) {
-            val radioQueue =
-                YouTubeQueue(
-                    endpoint = WatchEndpoint(videoId = currentMediaId),
-                    followAutomixPreview = true,
-                )
-            val initialStatus =
-                withContext(Dispatchers.IO) {
-                    radioQueue
-                        .getInitialStatus()
-                        .filterPlaybackContent(
-                            hideExplicit = dataStore.get(HideExplicitKey, false),
-                            hideVideo = dataStore.get(HideVideoKey, false),
-                        )
-                }
+        queueLoadJob = scope.launch(app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("MusicService.startRadioSeamlessly")) {
+            try {
+                val radioQueue =
+                    YouTubeQueue(
+                        endpoint = WatchEndpoint(videoId = currentMediaId),
+                        followAutomixPreview = true,
+                    )
+                val initialStatus =
+                    withContext(Dispatchers.IO) {
+                        radioQueue
+                            .getInitialStatus()
+                            .filterPlaybackContent(
+                                hideExplicit = dataStore.get(HideExplicitKey, false),
+                                hideVideo = dataStore.get(HideVideoKey, false),
+                            )
+                    }
 
-            if (generation != queueLoadGeneration) return@launch
-            if (initialStatus.title != null) {
-                queueTitle = initialStatus.title
-            }
-
-            var radioItems =
-                initialStatus.items.filter { item ->
-                    item.mediaId != currentMediaId
-                }
-            if (algo.active) { // Vibra
-                radioItems =
-                    algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
-                        .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
                 if (generation != queueLoadGeneration) return@launch
-            }
-
-            if (radioItems.isNotEmpty()) {
-                val itemCount = player.mediaItemCount
-
-                if (itemCount > currentIndex + 1) {
-                    player.removeMediaItems(currentIndex + 1, itemCount)
+                if (initialStatus.title != null) {
+                    queueTitle = initialStatus.title
                 }
 
-                player.addMediaItems(currentIndex + 1, radioItems)
-            }
+                var radioItems =
+                    initialStatus.items.filter { item ->
+                        item.mediaId != currentMediaId
+                    }
+                if (algo.active) { // Vibra
+                    radioItems =
+                        algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
+                            .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                    if (generation != queueLoadGeneration) return@launch
+                }
 
-            currentQueue = radioQueue
-            if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
+                if (radioItems.isNotEmpty()) {
+                    val itemCount = player.mediaItemCount
+
+                    if (itemCount > currentIndex + 1) {
+                        player.removeMediaItems(currentIndex + 1, itemCount)
+                    }
+
+                    player.addMediaItems(currentIndex + 1, radioItems)
+                    currentQueue = radioQueue
+                    if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
+                } else {
+                    // Vibra: inform the user when seamless radio returns no playable tracks without clobbering currentQueue.
+                    val emptyError = app.vibra.playback.QueueLoadErrorMapper.emptyQueue()
+                    queueLoadError.value = emptyError
+                    app.vibra.diagnostics.VibraHealthLogger.warn(
+                        category = "QUEUE",
+                        message = "startRadioSeamlessly returned empty items",
+                    )
+                    showQueueLoadErrorToast(emptyError.messageResId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val classified = e.classifyInnerTubeError()
+                app.vibra.diagnostics.VibraHealthLogger.warn(
+                    category = "QUEUE",
+                    message = "startRadioSeamlessly failed category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                    throwable = e,
+                )
+                reportException(e)
+                if (generation == queueLoadGeneration) {
+                    val mapped = app.vibra.playback.QueueLoadErrorMapper.fromThrowable(e)
+                    queueLoadError.value = mapped
+                    showQueueLoadErrorToast(mapped.messageResId)
+                }
+            }
         }
     }
 
@@ -7894,6 +8009,7 @@ class MusicService :
         const val AUDIO_ROUTE_RECOVERY_MIN_INTERVAL_MS = 1_500L
         const val AUDIO_ROUTE_RECOVERY_RESUME_DELAY_MS = 150L
         const val DEVICE_MUTE_PLAYBACK_NOTICE_INTERVAL_MS = 1_200L
+        const val QUEUE_LOAD_ERROR_TOAST_INTERVAL_MS = 1_500L
         const val MIN_AUDIO_FOCUS_VOLUME_FACTOR = 0.2f
         const val MIN_AUDIO_NORMALIZATION_FACTOR = 0.25f
         const val MAX_AUDIO_NORMALIZATION_FACTOR = 1.414f

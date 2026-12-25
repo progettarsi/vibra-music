@@ -14,8 +14,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.LiveSearchController
 import app.vibra.search.observeLocalSearchPreview
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
 import moe.rukamori.archivetune.constants.*
@@ -101,6 +103,15 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
                 if (current.query == query) current.copy(summaryPage = filteredPage) else current
             }
             filteredPage.summaries.flatMap { it.items }.distinctBy { it::class to it.id }
+        },
+        // Vibra: log classified live-search failures without exposing the user's query string.
+        onError = { channel, error ->
+            val classified = error.classifyInnerTubeError()
+            VibraHealthLogger.warn(
+                category = "SEARCH",
+                message = "LiveSearchController failed channel=$channel category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                throwable = error,
+            )
         },
     )
     val viewState = search.state

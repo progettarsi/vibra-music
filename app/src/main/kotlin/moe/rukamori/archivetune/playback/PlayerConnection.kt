@@ -217,6 +217,7 @@ class PlayerConnection(
 
     val error = MutableStateFlow<PlaybackException?>(null)
     val playbackAttempt = service.playbackAttempts.state
+    val queueLoadError = service.queueLoadError.asStateFlow()
     val waitingForNetworkConnection = service.waitingForNetworkConnection
     val queueRestoreCompleted = service.queueRestoreCompleted
     val activePlaybackQuality = service.activePlaybackQuality
@@ -585,11 +586,13 @@ class PlayerConnection(
     fun dismissPlaybackError() =
         session.runIfActive {
             service.playbackAttempts.dismiss()
+            service.queueLoadError.value = null
             error.value = null
         }
 
     fun retryPlayback() =
         session.runIfActive {
+            service.queueLoadError.value = null
             error.value = null
             service.retryPlayback()
         }
