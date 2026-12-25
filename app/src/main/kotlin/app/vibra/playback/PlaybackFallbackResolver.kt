@@ -47,6 +47,45 @@ class NativeStreamRejectedException(
         if (httpStatus != null) "Native stream rejected (HTTP $httpStatus)" else "Native stream rejected",
     )
 
+class PlaybackStageTimeoutException(
+    val stage: PlaybackStage,
+    val timeoutMs: Long,
+    cause: Throwable? = null,
+) : IOException("Playback stage ${stage.name} timed out after ${timeoutMs}ms", cause)
+
+internal object PlaybackStageTimeoutPolicy {
+    const val DIRECT_STAGE_TIMEOUT_MS = 25_000L
+    const val REFRESHED_STAGE_TIMEOUT_MS = 22_000L
+    const val ANONYMOUS_STAGE_TIMEOUT_MS = 10_000L
+    const val PUBLIC_RELAY_STAGE_TIMEOUT_MS = 8_000L
+
+    fun stageCapMs(stage: PlaybackStage): Long =
+        when (stage) {
+            PlaybackStage.DIRECT -> DIRECT_STAGE_TIMEOUT_MS
+            PlaybackStage.REFRESHED -> REFRESHED_STAGE_TIMEOUT_MS
+            PlaybackStage.ANONYMOUS -> ANONYMOUS_STAGE_TIMEOUT_MS
+            PlaybackStage.INVIDIOUS, PlaybackStage.PIPED -> PUBLIC_RELAY_STAGE_TIMEOUT_MS
+        }
+
+    fun computeEffectiveTimeoutMs(
+        stage: PlaybackStage,
+        deadlineMs: Long?,
+        nowMs: Long,
+    ): Long? {
+        val cap = stageCapMs(stage)
+        if (deadlineMs == null) return cap
+        val remaining = deadlineMs - nowMs
+        if (remaining <= 0L) return null
+        return minOf(cap, remaining)
+    }
+}
+
+internal fun effectivePlaybackAuthForStage(
+    stage: PlaybackStage,
+    requestAuthState: PlaybackAuthState,
+): PlaybackAuthState =
+    if (stage == PlaybackStage.ANONYMOUS) PlaybackAuthState.EMPTY else requestAuthState
+
 /**
  * Pure, JVM-testable classification & fallback orchestrator used when BotGuard PO token minting
  * times out, crashes its WebView renderer, or is in failure cooldown.
@@ -158,7 +197,7 @@ class PlaybackFallbackResolver @Inject constructor(
                 PlaybackStage.INVIDIOUS, PlaybackStage.PIPED -> publicStreams.resolve(request, attempt.stage)
                 else -> {
                     resetNativeSessionIfRequired()
-                    val auth = if (attempt.stage == PlaybackStage.ANONYMOUS) PlaybackAuthState() else request.authState
+                    val auth = effectivePlaybackAuthForStage(attempt.stage, request.authState)
                     BotGuardFallbackPolicy.resolveWithFallback(
                         mediaId = request.mediaId,
                         primary = {
@@ -189,16 +228,22 @@ class PlaybackFallbackResolver @Inject constructor(
                             }
                         },
                         fallback = {
-                            resolveViaInnerTubeFallbackClients(request, probeResult = true)
+                            resolveViaInnerTubeFallbackClients(
+                                request = request,
+                                authState = auth,
+                                probeResult = true,
+                            )
                         },
                     )
                 }
             }
         }
         val effectiveTimeoutMs =
-            attempt.deadlineMs?.let { deadline ->
-                (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
-            } ?: DIRECT_RESOLUTION_TIMEOUT_MS
+            PlaybackStageTimeoutPolicy.computeEffectiveTimeoutMs(
+                stage = attempt.stage,
+                deadlineMs = attempt.deadlineMs,
+                nowMs = SystemClock.elapsedRealtime(),
+            ) ?: throw PlaybackSourcesExhausted()
         val stream = try {
             withTimeout(effectiveTimeoutMs) { operation() }
         } catch (timeout: TimeoutCancellationException) {
@@ -208,10 +253,12 @@ class PlaybackFallbackResolver @Inject constructor(
                 attempt.stage.name,
                 request.mediaId,
             )
-            if (attempt.deadlineMs != null) {
+            val deadlineExpired =
+                attempt.deadlineMs?.let { SystemClock.elapsedRealtime() >= it } == true
+            if (deadlineExpired) {
                 throw PlaybackSourcesExhausted()
             } else {
-                throw IOException("Direct playback stream resolution timed out", timeout)
+                throw PlaybackStageTimeoutException(attempt.stage, effectiveTimeoutMs, timeout)
             }
         }
         if (!attempts.isCurrent(attempt.id, request.mediaId)) throw CancellationException("Playback attempt changed")
@@ -222,13 +269,14 @@ class PlaybackFallbackResolver @Inject constructor(
         request: AudioStreamRequest,
         priority: StreamResolutionPriority,
     ): ResolvedAudioStream {
+        var effectiveAuth = request.authState
         return BotGuardFallbackPolicy.resolveWithFallback(
             mediaId = request.mediaId,
             primary = {
                 try {
                     native.resolve(
                         request.copy(
-                            authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, request.authState),
+                            authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, effectiveAuth),
                         ),
                         priority,
                     )
@@ -246,10 +294,11 @@ class PlaybackFallbackResolver @Inject constructor(
                             (failure.cause as? moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException)?.kind ==
                             moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind.NO_FORMAT
                     if (!request.authState.hasLoginCookie || (!rejectedLogin && !accountWithoutDirectStream)) throw failure
+                    effectiveAuth = PlaybackAuthState.EMPTY
                     try {
                         native.resolve(
                             request.copy(
-                                authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, PlaybackAuthState.EMPTY),
+                                authState = YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(request.mediaId, effectiveAuth),
                             ),
                             priority,
                         )
@@ -262,7 +311,11 @@ class PlaybackFallbackResolver @Inject constructor(
                 }
             },
             fallback = {
-                resolveViaInnerTubeFallbackClients(request, probeResult = true)
+                resolveViaInnerTubeFallbackClients(
+                    request = request,
+                    authState = effectiveAuth,
+                    probeResult = true,
+                )
             },
         )
     }
@@ -273,6 +326,7 @@ class PlaybackFallbackResolver @Inject constructor(
      */
     private suspend fun resolveViaInnerTubeFallbackClients(
         request: AudioStreamRequest,
+        authState: PlaybackAuthState = request.authState,
         probeResult: Boolean,
     ): ResolvedAudioStream {
         val connectivityManager =
@@ -289,6 +343,7 @@ class PlaybackFallbackResolver @Inject constructor(
                         connectivityManager = connectivityManager,
                         preferredStreamClient = PlayerStreamClient.ANDROID_VR,
                         networkMetered = request.networkMetered,
+                        authState = authState,
                     ).getOrThrow()
                 }
             val stream = playbackData.toFallbackResolvedAudioStream()
@@ -329,6 +384,15 @@ class PlaybackFallbackResolver @Inject constructor(
                         httpStatusCode = status,
                         authFingerprint = stream.authFingerprint,
                     )
+                    val requestedFingerprint = authState.streamCacheFingerprint
+                    if (requestedFingerprint != stream.authFingerprint) {
+                        YTPlayerUtils.markStreamClientFailed(
+                            videoId = request.mediaId,
+                            clientKey = clientKey,
+                            httpStatusCode = status,
+                            authFingerprint = requestedFingerprint,
+                        )
+                    }
                     YTPlayerUtils.invalidateCachedStreamUrls(request.mediaId)
                 } else {
                     throw rejected
@@ -418,7 +482,6 @@ class PlaybackFallbackResolver @Inject constructor(
 
     private companion object {
         const val TAG = "AudioStreamResolver"
-        const val DIRECT_RESOLUTION_TIMEOUT_MS = 25_000L
         const val UNTRACKED_RESOLUTION_TIMEOUT_MS = 30_000L
         const val FALLBACK_CLIENT_TIMEOUT_MS = 15_000L
         const val MAX_FALLBACK_CLIENT_ATTEMPTS = 3
