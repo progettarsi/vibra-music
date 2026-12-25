@@ -2,12 +2,21 @@
 package moe.rukamori.archivetune.backup
 
 import app.vibra.backup.RestoreTransaction
+import app.vibra.playback.LogicalQueue
+import app.vibra.playback.QueueContentV2
+import app.vibra.playback.QueuePersistenceDisk
+import app.vibra.playback.QueuePersistenceWriter
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import moe.rukamori.archivetune.constants.RedownloadOnRestoreKey
 import moe.rukamori.archivetune.db.InternalDatabase
+import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.PersistPlayerState
+import moe.rukamori.archivetune.models.PersistQueue
 import moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -303,4 +312,72 @@ class BackupRestoreImprovementsTest {
             assertTrue(txStream.stagedDatabaseHasSqliteHeader())
             assertTrue(File(txStream.staging, BackupArchiveRepository.SETTINGS_XML_FILENAME).isFile)
         }
+
+    @Test
+    fun clearPersistedQueueForRestoreClearsV2PreviousContentLegacyAndPendingWriterSubmit() =
+        runBlocking {
+            val filesDir = temp.newFolder("restore-queue-clear")
+            val disk = QueuePersistenceDisk(filesDir)
+
+            fun sampleContent(count: Int): QueueContentV2 {
+                val queue =
+                    LogicalQueue().apply {
+                        reset(List(count) { MediaMetadata("s$it", "Song $it", emptyList(), 60) }, 0)
+                    }
+                return QueueContentV2(
+                    content = queue.content,
+                    continuation = PersistQueue("Fixture", emptyList(), 0, 0),
+                )
+            }
+
+            val playerState = PersistPlayerState(false, 0, false, 1f, 500L, 0, 3)
+            val first = sampleContent(3)
+            val second = sampleContent(4)
+            disk.write(first, first.content.order.first(), playerState)
+            disk.write(second, second.content.order.first(), playerState)
+            File(filesDir, "persistent_queue.data").writeText("legacy-queue")
+            File(filesDir, "persistent_player_state.data").writeText("legacy-state")
+            File(filesDir, "persistent_automix.data").writeText("legacy-automix")
+
+            val writer = QueuePersistenceWriter.get(filesDir)
+            writer.submit(sampleContent(6), null, playerState)
+
+            BackupRestoreViewModel.clearPersistedQueueForRestore(filesDir)
+
+            // Late onDestroy() checkpoint after restore wipe must be ignored.
+            writer.submit(sampleContent(8), null, playerState)
+            assertTrue(writer.flush())
+
+            assertTrue(disk.isCleared())
+            assertNull(disk.read())
+            assertFalse(File(filesDir, "queue-checkpoint-v2.previous").exists())
+            assertFalse(File(filesDir, "persistent_queue.data").exists())
+            assertFalse(File(filesDir, "persistent_player_state.data").exists())
+            assertFalse(File(filesDir, "persistent_automix.data").exists())
+            assertEquals(0, filesDir.listFiles().orEmpty().count { it.name.startsWith("queue-content-v2-") })
+        }
+
+    @Test
+    fun restoreClearsPersistedQueueViaClearPersistedQueueForRestoreGuard() {
+        val vmFile =
+            listOf(
+                File("src/main/kotlin/moe/rukamori/archivetune/viewmodels/BackupRestoreViewModel.kt"),
+                File("app/src/main/kotlin/moe/rukamori/archivetune/viewmodels/BackupRestoreViewModel.kt"),
+            ).firstOrNull { it.isFile }
+                ?: error("Could not locate BackupRestoreViewModel.kt")
+        val source = vmFile.readText()
+        val restoreStart = source.indexOf("fun restore(")
+        assertTrue("restore() not found", restoreStart >= 0)
+        val restoreEnd = source.indexOf("private suspend fun stageFromLocalFileWithFallback(", restoreStart)
+        assertTrue("end of restore() not found", restoreEnd > restoreStart)
+        val restoreBody = source.substring(restoreStart, restoreEnd)
+        assertTrue(
+            "restore() must clear persisted v2 + legacy queue via clearPersistedQueueForRestore(context.filesDir)",
+            restoreBody.contains("clearPersistedQueueForRestore(context.filesDir)"),
+        )
+        assertFalse(
+            "restore() must not delete only legacy PERSISTENT_QUEUE_FILE directly",
+            restoreBody.contains("PERSISTENT_QUEUE_FILE"),
+        )
+    }
 }

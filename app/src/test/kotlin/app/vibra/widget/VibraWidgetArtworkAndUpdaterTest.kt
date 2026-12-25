@@ -5,6 +5,10 @@
 
 package app.vibra.widget
 
+import android.content.ServiceConnection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -371,4 +375,158 @@ class VibraWidgetArtworkAndUpdaterTest {
         assertNull(VibraWidgetSnapshot.extractMediaId("|https://example.com/a.jpg"))
         assertNull(VibraWidgetSnapshot.extractMediaId(null))
     }
+
+    // ── Live Service Sync Connection Lifecycle (Anti-Leak) ───────────────────
+
+    @Test
+    fun `requestLiveSyncWithService skips bindService when service is stopped`() =
+        runBlocking {
+            var bindCalls = 0
+            var unbindCalls = 0
+            var connectedCalls = 0
+
+            requestLiveSyncWithService(
+                isServiceActive = { false },
+                bind = {
+                    bindCalls++
+                    true
+                },
+                unbind = { unbindCalls++ },
+                onConnected = { connectedCalls++ },
+                timeoutMs = 200L,
+            )
+
+            assertEquals(0, bindCalls)
+            assertEquals(0, unbindCalls)
+            assertEquals(0, connectedCalls)
+        }
+
+    @Test
+    fun `requestLiveSyncWithService invokes onConnected and unbinds exactly once`() =
+        runBlocking {
+            var bindCalls = 0
+            var unbindCalls = 0
+            var connectedCalls = 0
+
+            requestLiveSyncWithService(
+                isServiceActive = { true },
+                bind = { conn ->
+                    bindCalls++
+                    conn.onServiceConnected(null, null)
+                    true
+                },
+                unbind = { unbindCalls++ },
+                onConnected = { connectedCalls++ },
+                timeoutMs = 500L,
+            )
+
+            assertEquals(1, bindCalls)
+            assertEquals(1, connectedCalls)
+            assertEquals(1, unbindCalls)
+        }
+
+    @Test
+    fun `requestLiveSyncWithService unbinds once immediately when bindService returns false`() =
+        runBlocking {
+            var bindCalls = 0
+            var unbindCalls = 0
+            var connectedCalls = 0
+
+            requestLiveSyncWithService(
+                isServiceActive = { true },
+                bind = {
+                    bindCalls++
+                    false
+                },
+                unbind = { unbindCalls++ },
+                onConnected = { connectedCalls++ },
+                timeoutMs = 5_000L,
+            )
+
+            assertEquals(1, bindCalls)
+            assertEquals(0, connectedCalls)
+            assertEquals(1, unbindCalls)
+        }
+
+    @Test
+    fun `requestLiveSyncWithService unbinds immediately on onNullBinding and onBindingDied`() =
+        runBlocking {
+            var nullUnbindCalls = 0
+            requestLiveSyncWithService(
+                isServiceActive = { true },
+                bind = { conn ->
+                    conn.onNullBinding(null)
+                    true
+                },
+                unbind = { nullUnbindCalls++ },
+                onConnected = { error("onConnected should not run on null binding") },
+                timeoutMs = 5_000L,
+            )
+            assertEquals(1, nullUnbindCalls)
+
+            var diedUnbindCalls = 0
+            requestLiveSyncWithService(
+                isServiceActive = { true },
+                bind = { conn ->
+                    conn.onBindingDied(null)
+                    true
+                },
+                unbind = { diedUnbindCalls++ },
+                onConnected = { error("onConnected should not run on binding died") },
+                timeoutMs = 5_000L,
+            )
+            assertEquals(1, diedUnbindCalls)
+        }
+
+    @Test
+    fun `requestLiveSyncWithService unbinds on timeout and ignores late onServiceConnected`() =
+        runBlocking {
+            var captured: ServiceConnection? = null
+            var unbindCalls = 0
+            var connectedCalls = 0
+
+            requestLiveSyncWithService(
+                isServiceActive = { true },
+                bind = { conn ->
+                    captured = conn
+                    true
+                },
+                unbind = { unbindCalls++ },
+                onConnected = { connectedCalls++ },
+                timeoutMs = 30L,
+            )
+
+            assertEquals(1, unbindCalls)
+            assertEquals(0, connectedCalls)
+
+            // Simulate a late callback arriving after timeout already unbound the connection.
+            captured!!.onServiceConnected(null, null)
+            assertEquals(1, unbindCalls)
+            assertEquals(0, connectedCalls)
+        }
+
+    @Test
+    fun `requestLiveSyncWithService unbinds cleanly when coroutine is cancelled`() =
+        runBlocking {
+            val boundSignal = CompletableDeferred<Unit>()
+            var unbindCalls = 0
+
+            val job =
+                launch {
+                    requestLiveSyncWithService(
+                        isServiceActive = { true },
+                        bind = {
+                            boundSignal.complete(Unit)
+                            true
+                        },
+                        unbind = { unbindCalls++ },
+                        onConnected = {},
+                        timeoutMs = 5_000L,
+                    )
+                }
+
+            boundSignal.await()
+            job.cancelAndJoin()
+            assertEquals(1, unbindCalls)
+        }
 }

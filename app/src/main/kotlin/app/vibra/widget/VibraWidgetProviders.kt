@@ -15,7 +15,9 @@ import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -325,6 +327,7 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
 }
 
 private const val RECEIVER_ASYNC_TIMEOUT_MS = 5_000L
+private const val LIVE_SYNC_BIND_TIMEOUT_MS = 1_500L
 
 private val widgetReceiverExceptionHandler =
     CoroutineExceptionHandler { _, throwable ->
@@ -340,21 +343,68 @@ private val widgetReceiverScope =
  * Peeks at an already-running [MusicService] (bind flags = 0, never cold-starts the service)
  * to sync live playback state into freshly added/updated widgets.
  */
-private fun requestLiveSyncIfServiceRunning(context: Context) {
+private suspend fun requestLiveSyncIfServiceRunning(context: Context) {
     val serviceIntent = Intent(context, MusicService::class.java)
+    requestLiveSyncWithService(
+        isServiceActive = { VibraWidgetUpdater.isServiceActive },
+        bind = { connection -> context.bindService(serviceIntent, connection, 0) },
+        unbind = { connection -> context.unbindService(connection) },
+        onConnected = { binder -> (binder as? MusicService.MusicBinder)?.service?.updateWidget() },
+    )
+}
+
+internal suspend fun requestLiveSyncWithService(
+    isServiceActive: () -> Boolean,
+    bind: (ServiceConnection) -> Boolean,
+    unbind: (ServiceConnection) -> Unit,
+    onConnected: (IBinder?) -> Unit,
+    timeoutMs: Long = LIVE_SYNC_BIND_TIMEOUT_MS,
+) {
+    if (!isServiceActive()) return
+    val unbound = AtomicBoolean(false)
+    val done = CompletableDeferred<Unit>()
     val connection =
         object : ServiceConnection {
             override fun onServiceConnected(
                 name: ComponentName?,
                 binder: IBinder?,
             ) {
-                (binder as? MusicService.MusicBinder)?.service?.updateWidget()
-                runCatching { context.unbindService(this) }
+                if (!unbound.get()) {
+                    runCatching { onConnected(binder) }
+                }
+                done.complete(Unit)
             }
 
-            override fun onServiceDisconnected(name: ComponentName?) = Unit
+            override fun onServiceDisconnected(name: ComponentName?) {
+                done.complete(Unit)
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                done.complete(Unit)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                done.complete(Unit)
+            }
         }
-    runCatching {
-        context.bindService(serviceIntent, connection, 0)
+
+    fun unbindOnce() {
+        if (unbound.compareAndSet(false, true)) {
+            runCatching { unbind(connection) }
+        }
+    }
+
+    try {
+        val bound =
+            runCatching { bind(connection) }
+                .onFailure { error ->
+                    Timber.tag("VibraWidget").w(error, "bindService failed during widget live sync")
+                }.getOrDefault(false)
+        if (!bound) return
+        withTimeoutOrNull(timeoutMs) {
+            done.await()
+        }
+    } finally {
+        unbindOnce()
     }
 }

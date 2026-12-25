@@ -36,6 +36,8 @@ import app.vibra.backup.InvalidBackupReason
 import app.vibra.backup.RestoreTransaction
 import app.vibra.backup.VibraBackupManifest
 import app.vibra.library.migrateLegacyPinnedPlaylists
+import app.vibra.playback.QueuePersistenceDisk
+import app.vibra.playback.QueuePersistenceWriter
 import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
@@ -85,7 +87,6 @@ import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.db.entities.SongEntity
 import moe.rukamori.archivetune.extensions.zipInputStream
 import moe.rukamori.archivetune.playback.MusicService
-import moe.rukamori.archivetune.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
 import moe.rukamori.archivetune.playlistexport.ExportPlaylistAsCsvUseCase
 import moe.rukamori.archivetune.playlistexport.ExportablePlaylist
 import moe.rukamori.archivetune.playlistexport.ObserveExportablePlaylistsUseCase
@@ -830,9 +831,10 @@ class BackupRestoreViewModel
                                 Toast.makeText(context, R.string.restore_success, Toast.LENGTH_SHORT).show()
                             }
 
-                            try {
-                                context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-                            } catch (_: Exception) {
+                            // Vibra: clear both v2 queue checkpoints/content and legacy files via the singleton writer
+                            // so a late MusicService.onDestroy() checkpoint cannot resurrect the pre-restore queue.
+                            runCatching {
+                                clearPersistedQueueForRestore(context.filesDir)
                             }
 
                             if (!databaseClosed) {
@@ -1556,6 +1558,15 @@ class BackupRestoreViewModel
                     }
                 }
                 return staged
+            }
+
+            // Vibra: serialize queue wipe with QueuePersistenceWriter and seal against late onDestroy() writes.
+            internal suspend fun clearPersistedQueueForRestore(filesDir: File) {
+                val writer = QueuePersistenceWriter.get(filesDir)
+                writer.clearAndSeal()
+                if (!writer.flush()) {
+                    QueuePersistenceDisk(filesDir).clear()
+                }
             }
         }
     }
