@@ -18,6 +18,8 @@ data class LiveSearchState<H, L, I>(
     val suggestionsLoading: Boolean = false,
     val hasError: Boolean = false,
     val suggestionsError: Boolean = false,
+    val error: Throwable? = null,
+    val suggestionsErrorCause: Throwable? = null,
 )
 
 /** Pure orchestration; sources are injected so races and delays can be tested without Android. */
@@ -29,6 +31,7 @@ class LiveSearchController<H, L, I>(
     private val results: suspend (String) -> List<I>,
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val onError: (channel: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     private val mutableState = MutableStateFlow(LiveSearchState<H, L, I>())
     val state: StateFlow<LiveSearchState<H, L, I>> = mutableState.asStateFlow()
@@ -61,9 +64,12 @@ class LiveSearchController<H, L, I>(
                         if (!immediate) pause(150)
                         val values = suggestions(query)
                         ensureActive()
-                        publish { it.copy(suggestions = values, suggestionsLoading = false) }
+                        publish { it.copy(suggestions = values, suggestionsLoading = false, suggestionsError = false, suggestionsErrorCause = null) }
                     } catch (c: CancellationException) { throw c }
-                    catch (_: Exception) { publish { it.copy(suggestionsLoading = false, suggestionsError = true) } }
+                    catch (e: Exception) {
+                        onError("suggestions", e)
+                        publish { it.copy(suggestionsLoading = false, suggestionsError = true, suggestionsErrorCause = e) }
+                    }
                 }
                 if (query.length >= 2 && cached == null) launch {
                     try {
@@ -71,9 +77,12 @@ class LiveSearchController<H, L, I>(
                         val values = results(query)
                         ensureActive()
                         if (request == revision) cache[query] = Cached(nowMillis(), values)
-                        publish { it.copy(items = values, isLoading = false) }
+                        publish { it.copy(items = values, isLoading = false, hasError = false, error = null) }
                     } catch (c: CancellationException) { throw c }
-                    catch (_: Exception) { publish { it.copy(isLoading = false, hasError = true) } }
+                    catch (e: Exception) {
+                        onError("results", e)
+                        publish { it.copy(isLoading = false, hasError = true, error = e) }
+                    }
                 }
             }
         }

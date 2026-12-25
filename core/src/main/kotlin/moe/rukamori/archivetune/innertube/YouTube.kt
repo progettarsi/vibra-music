@@ -352,6 +352,15 @@ object YouTube {
         return "$url${separator}pot=$token"
     }
 
+    // Vibra: structured privacy-safe diagnostic log for search failures (never logs query text).
+    private fun logSearchFailure(endpoint: String, error: Throwable) {
+        val classified = error.classifyInnerTubeError()
+        healthLogger?.invoke(
+            "SEARCH",
+            "endpoint=$endpoint category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+        )
+    }
+
     suspend fun searchSuggestions(query: String): Result<SearchSuggestions> =
         runCatchingCancellable {
             val response = innerTube.getSearchSuggestions(WEB_REMIX, query).body<GetSearchSuggestionsResponse>()
@@ -378,11 +387,21 @@ object YouTube {
                             }
                         }.orEmpty(),
             )
-        }
+        }.onFailure { logSearchFailure("searchSuggestions", it) }
 
-    suspend fun searchSummary(query: String): Result<SearchSummaryPage> =
+    suspend fun searchSummary(
+        query: String,
+        useAccountContext: Boolean = true,
+    ): Result<SearchSummaryPage> =
         runCatchingCancellable {
-            val response = innerTube.search(WEB_REMIX, query).body<SearchResponse>()
+            // Vibra: allow authenticated fallback when anonymous searchSummary is blocked/throttled (403/429).
+            val response =
+                innerTube
+                    .search(
+                        client = WEB_REMIX,
+                        query = query,
+                        useAccountContext = useAccountContext,
+                    ).body<SearchResponse>()
             val contents =
                 response.contents
                     ?.tabbedSearchResultsRenderer
@@ -427,7 +446,7 @@ object YouTube {
                         addAll(summaries)
                     },
             )
-        }
+        }.onFailure { logSearchFailure("searchSummary", it) }
 
     suspend fun search(
         query: String,
@@ -483,7 +502,7 @@ object YouTube {
                         .mapNotNull { it.continuations?.getContinuation() ?: it.contents?.getContinuation() }
                         .firstOrNull(),
             )
-        }
+        }.onFailure { logSearchFailure("search(${filter.value})", it) }
 
     suspend fun searchContinuation(
         continuation: String,
@@ -521,7 +540,7 @@ object YouTube {
                                 ?.token
                     },
             )
-        }
+        }.onFailure { logSearchFailure("searchContinuation", it) }
 
     private fun MusicShelfRenderer.toSearchSummary(): SearchSummary? {
         val items =

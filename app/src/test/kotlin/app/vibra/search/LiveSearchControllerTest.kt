@@ -119,4 +119,41 @@ class LiveSearchControllerTest {
         controller.updateQuery("hello world"); advance(250)
         assertEquals(listOf("hello world"), calls)
     }
+    @Test fun `errors capture cause, notify callback, and clear on successful retry`() {
+        val loggedErrors = mutableListOf<Pair<String, Throwable>>()
+        var failSuggestions = true
+        var failResults = true
+        val suggestionsErr = java.io.IOException("suggestions offline")
+        val resultsErr = moe.rukamori.archivetune.innertube.HttpStatusException(429)
+        val observedController = LiveSearchController(
+            scope = scope,
+            history = { _: String -> history },
+            localItems = { _: String -> library },
+            suggestions = { if (failSuggestions) throw suggestionsErr else listOf("ok:$it") },
+            results = { if (failResults) throw resultsErr else listOf("res:$it") },
+            nowMillis = { clock },
+            pause = { ms -> suspendCancellableCoroutine { waits += (clock + ms) to it } },
+            onError = { channel, error -> loggedErrors += channel to error },
+        )
+        try {
+            observedController.updateQuery("coldplay")
+            advance(250)
+            assertTrue(observedController.state.value.suggestionsError)
+            assertTrue(observedController.state.value.hasError)
+            assertSame(suggestionsErr, observedController.state.value.suggestionsErrorCause)
+            assertSame(resultsErr, observedController.state.value.error)
+            assertEquals(listOf("suggestions" to suggestionsErr, "results" to resultsErr), loggedErrors)
+
+            failSuggestions = false
+            failResults = false
+            observedController.retry()
+            assertFalse(observedController.state.value.suggestionsError)
+            assertFalse(observedController.state.value.hasError)
+            assertNull(observedController.state.value.suggestionsErrorCause)
+            assertNull(observedController.state.value.error)
+            assertEquals(listOf("res:coldplay"), observedController.state.value.items)
+        } finally {
+            observedController.cancel()
+        }
+    }
 }

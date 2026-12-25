@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.spotify
 
 import androidx.media3.common.MediaItem
+import app.vibra.diagnostics.VibraHealthLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.toMediaMetadata
@@ -163,6 +165,7 @@ object SpotifyPlaybackResolver {
                 val res = runCatchingCancellable { searcher.searchSongs(isrc) }
                 if (res.isFailure) {
                     hadTransientError = true
+                    res.exceptionOrNull()?.let { logSearchFailure("isrc", it) }
                 } else {
                     evaluateCandidates(
                         candidates = res.getOrDefault(emptyList()),
@@ -193,6 +196,7 @@ object SpotifyPlaybackResolver {
                     val res = runCatchingCancellable { searcher.searchSongs(query) }
                     if (res.isFailure) {
                         hadTransientError = true
+                        res.exceptionOrNull()?.let { logSearchFailure("song", it) }
                         continue
                     }
                     evaluateCandidates(
@@ -214,6 +218,7 @@ object SpotifyPlaybackResolver {
                     val res = runCatchingCancellable { searcher.searchVideos(videoQuery) }
                     if (res.isFailure) {
                         hadTransientError = true
+                        res.exceptionOrNull()?.let { logSearchFailure("video", it) }
                     } else {
                         evaluateCandidates(
                             candidates = res.getOrDefault(emptyList()),
@@ -257,6 +262,16 @@ object SpotifyPlaybackResolver {
                 hadTransientError = false,
             )
         }
+
+    // Vibra: log classified search failures during Spotify->YouTube track resolution.
+    private fun logSearchFailure(pass: String, error: Throwable) {
+        val classified = error.classifyInnerTubeError()
+        VibraHealthLogger.warn(
+            category = "SPOTIFY_RESOLVE",
+            message = "pass=$pass category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+            throwable = error,
+        )
+    }
 
     private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
         try {

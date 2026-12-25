@@ -15,10 +15,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.SearchAllSnapshot
 import app.vibra.search.SearchStabilityCoordinator
 import app.vibra.search.buildSearchOverview
 import app.vibra.search.resolveTopResult
+import app.vibra.search.searchErrorMessageRes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,12 +33,15 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.constants.HideVideoKey
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ALBUM
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ARTIST
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_COMMUNITY_PLAYLIST
@@ -58,7 +63,6 @@ import moe.rukamori.archivetune.ui.screens.search.decodeOnlineSearchQuery
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.utils.reportException
-import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 
@@ -224,17 +228,36 @@ class OnlineSearchViewModel
          */
         private suspend fun loadAllModeAtomically(targetQuery: String) =
             supervisorScope {
+                // Vibra: bound parallel InnerTube search fan-out to prevent self-inflicted 429 bursts on submit.
+                val concurrencyGate = Semaphore(MAX_CONCURRENT_SEARCH_REQUESTS)
+                val primaryFilters = listOf(FILTER_SONG, FILTER_ARTIST, FILTER_ALBUM)
+                val secondaryFilters = allModeFilters.filterNot { it in primaryFilters }
+
                 val summaryDeferred =
                     async {
-                        loadSummaryIfNeeded(targetQuery)
+                        concurrencyGate.withPermit {
+                            loadSummaryIfNeeded(targetQuery)
+                        }
                     }
-                val filterJobs =
-                    allModeFilters.map { allModeFilter ->
+                val primaryJobs =
+                    primaryFilters.map { allModeFilter ->
                         allModeFilter to
                             async {
-                                loadFilterIfNeeded(targetQuery, allModeFilter)
+                                concurrencyGate.withPermit {
+                                    loadFilterIfNeeded(targetQuery, allModeFilter)
+                                }
                             }
                     }
+                val secondaryJobs =
+                    secondaryFilters.map { allModeFilter ->
+                        allModeFilter to
+                            async {
+                                concurrencyGate.withPermit {
+                                    loadFilterIfNeeded(targetQuery, allModeFilter)
+                                }
+                            }
+                    }
+                val filterJobs = primaryJobs + secondaryJobs
 
                 // Wait for searchSummary first (bounded timeout) so Top Result is decided BEFORE
                 // emitting the first visible "All" snapshot.
@@ -245,9 +268,7 @@ class OnlineSearchViewModel
 
                 // Brief coalesce window for fast category filters already close to finishing.
                 withTimeoutOrNull(FILTER_COALESCE_WINDOW_MS) {
-                    filterJobs
-                        .filter { (f, _) -> f == FILTER_SONG || f == FILTER_ARTIST || f == FILTER_ALBUM }
-                        .forEach { (_, job) -> job.await() }
+                    primaryJobs.forEach { (_, job) -> job.await() }
                 }
                 if (query != targetQuery) return@supervisorScope
 
@@ -355,6 +376,7 @@ class OnlineSearchViewModel
             private const val HYBRID_SEARCH_COALESCE_WINDOW_MS = 150L
             private const val SUMMARY_ATOMIC_WAIT_MS = 1_400L
             private const val FILTER_COALESCE_WINDOW_MS = 120L
+            private const val MAX_CONCURRENT_SEARCH_REQUESTS = 3
             const val LIVE_DEBOUNCE_MS = 260L
         }
 
@@ -363,8 +385,15 @@ class OnlineSearchViewModel
             error: Throwable,
         ) {
             if (error is CancellationException) return
+            // Vibra: log classified search failure (offline/403/429/parsing) without logging user query text.
+            val classified = error.classifyInnerTubeError()
+            VibraHealthLogger.warn(
+                category = "SEARCH",
+                message = "OnlineSearchViewModel failed key=$key category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                throwable = error,
+            )
             reportException(error)
-            failedLoads[key] = if (error is IOException) R.string.error_no_internet else R.string.error_unknown
+            failedLoads[key] = searchErrorMessageRes(error)
         }
 
         private suspend fun loadSummaryIfNeeded(targetQuery: String) {
@@ -510,7 +539,17 @@ class OnlineSearchViewModel
                 val continuation = viewState.continuation
                 if (continuation != null) {
                     val searchResult =
-                        YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
+                        YouTube
+                            .searchContinuation(continuation)
+                            .onFailure { error ->
+                                val classified = error.classifyInnerTubeError()
+                                VibraHealthLogger.warn(
+                                    category = "SEARCH",
+                                    message = "OnlineSearchViewModel loadMore failed filter=$filter category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                                    throwable = error,
+                                )
+                                reportException(error)
+                            }.getOrNull() ?: return@launch
                     val aiContentFilterPolicy = loadAiContentFilterPolicy()
                     val continuedItems =
                         filterAiContent(
