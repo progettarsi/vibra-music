@@ -337,14 +337,16 @@ fun VibraStatsScreen(navController: NavController) {
     val onSelectPeriod: (StatsPeriod) -> Unit = remember(stats) { stats::select }
     val statusBarTopPx = remember(density, topPadding) { with(density) { topPadding.toPx() } }
     val statsEnterProgress: () -> Float = { pageFlight?.statsEnterProgress() ?: 1f }
-    // On a StatsMorph forward open, lower body alpha is 0f until t > 0.38f (~110 ms): deferring
-    // lower LazyColumn item inflation by 1 single frame slashes Frame-0 composition work by ~75%
-    // so the 3 morphing cards launch immediately at t = 0.00 without eating the spring budget.
-    var lowerBodyMounted by remember { mutableStateOf(statsEnterProgress() >= 0.5f) }
+    // On a StatsMorph forward open, lower body alpha is 0f until t > 0.42f (~115 ms): staging
+    // lower LazyColumn inflation across Frame 1 (rhythm) and Frame 2 (songs/artists/albums)
+    // keeps Frame 0 lightweight while completing mount well before statsLowerAlpha > 0f.
+    var lowerBodyStage by remember { androidx.compose.runtime.mutableIntStateOf(if (statsEnterProgress() >= 0.5f) 2 else 0) }
     LaunchedEffect(Unit) {
-        if (!lowerBodyMounted) {
+        if (lowerBodyStage < 2) {
             withFrameNanos { }
-            lowerBodyMounted = true
+            lowerBodyStage = 1
+            withFrameNanos { }
+            lowerBodyStage = 2
         }
     }
     val upperChoreographyMod =
@@ -354,7 +356,7 @@ fun VibraStatsScreen(navController: NavController) {
                 translationY = 0f
                 alpha = 1f
             } else {
-                translationY = -24.dp.toPx() * StatsTransitionChoreography.statsUpperOffsetFraction(t)
+                translationY = -20.dp.toPx() * StatsTransitionChoreography.statsUpperOffsetFraction(t)
                 alpha = StatsTransitionChoreography.statsUpperAlpha(t)
             }
         }
@@ -365,7 +367,7 @@ fun VibraStatsScreen(navController: NavController) {
                 translationY = 0f
                 alpha = 1f
             } else {
-                translationY = 40.dp.toPx() * StatsTransitionChoreography.statsLowerOffsetFraction(t)
+                translationY = 38.dp.toPx() * StatsTransitionChoreography.statsLowerOffsetFraction(t)
                 alpha = StatsTransitionChoreography.statsLowerAlpha(t)
             }
         }
@@ -444,7 +446,7 @@ fun VibraStatsScreen(navController: NavController) {
                             )
                         }
 
-                        // 3. Hero #1 + 2-up Listening & Streak KPI Bento (morph targets from Profile)
+                        // 3. Hero #1 (shared morph target) + 2-up Listening & Streak KPI row (staggered cascade)
                         item(key = "stats_hero_kpi", contentType = "hero_kpi") {
                             StatsHeroAndKpiSection(
                                 snapshot = heroSnapshot,
@@ -453,13 +455,14 @@ fun VibraStatsScreen(navController: NavController) {
                                 windowSize = windowSize,
                                 statusBarTopPx = statusBarTopPx,
                                 isAtTopOfList = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+                                statsEnterProgress = statsEnterProgress,
                                 onOpenArtist = { artistId -> navController.navigateToArtist(artistId) },
                             )
                         }
 
-                        // 4. Lower body: Loading skeleton / Empty state / Full v2 analytics
-                        if (!lowerBodyMounted) {
-                            // Mounted 1 frame later while lowerChoreographyMod alpha is still 0f.
+                        // 4. Lower body: staged across lightweight frames during opening morph
+                        if (lowerBodyStage == 0) {
+                            // Mounted after Frame 3 while lowerChoreographyMod alpha is still 0f.
                         } else if (uiState.isLoading && !useOpeningSeed) {
                             item(key = "stats_loading_skeleton", contentType = "skeleton") {
                                 StatsLowerSkeleton(modifier = lowerChoreographyMod)
@@ -506,8 +509,8 @@ fun VibraStatsScreen(navController: NavController) {
                                 }
                             }
 
-                            // 4b. Top Songs v2 (containerless full-width rows, Top 5 + See all, long-press menu)
-                            if (uiState.songs.isNotEmpty()) {
+                            // 4b. Top Songs v2 (mounted at stage 2 so Frame 0..5 stay locked inside 8.33 ms)
+                            if (lowerBodyStage >= 2 && uiState.songs.isNotEmpty()) {
                                 val hasMoreSongs = uiState.songs.size > TopSongsPreviewCount
                                 item(key = "stats_songs_hdr", contentType = "section_header") {
                                     VibraSectionHeader(
@@ -593,14 +596,14 @@ fun VibraStatsScreen(navController: NavController) {
                                         )
                                     }
                                 }
-                            } else if (uiState.isLoading) {
+                            } else if (lowerBodyStage >= 2 && uiState.isLoading) {
                                 item(key = "stats_songs_skel", contentType = "songs_skeleton") {
                                     StatsSongsSkeleton(modifier = lowerChoreographyMod)
                                 }
                             }
 
                             // 4c. Top Artists (clean circular avatars + name + compact listening time)
-                            if (uiState.artists.isNotEmpty()) {
+                            if (lowerBodyStage >= 2 && uiState.artists.isNotEmpty()) {
                                 item(key = "stats_artists_hdr", contentType = "section_header") {
                                     VibraSectionHeader(
                                         title = stringResource(R.string.vibra_top_artists),
@@ -639,7 +642,7 @@ fun VibraStatsScreen(navController: NavController) {
                             }
 
                             // 4d. Top Albums (Bento 1 large + 2 small full-bleed, zero dark outer frames)
-                            if (uiState.albums.isNotEmpty()) {
+                            if (lowerBodyStage >= 2 && uiState.albums.isNotEmpty()) {
                                 item(key = "stats_albums_hdr", contentType = "section_header") {
                                     VibraSectionHeader(
                                         title = stringResource(R.string.vibra_top_albums),
@@ -844,6 +847,7 @@ private fun StatsHeroAndKpiSection(
     windowSize: androidx.compose.ui.unit.IntSize,
     statusBarTopPx: Float,
     isAtTopOfList: () -> Boolean,
+    statsEnterProgress: () -> Float,
     onOpenArtist: (String) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1048,9 +1052,29 @@ private fun StatsHeroAndKpiSection(
             }
         }
 
-        // 2-up KPI Bento: Listening (period-keyed inner crossfade) + Streak (stable global KPI)
+        // 2-up KPI Bento: glides smoothly up beneath the Hero protagonist (zero collision!)
         Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .graphicsLayer {
+                        val t = statsEnterProgress()
+                        if (t >= 0.999f) {
+                            translationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        } else {
+                            val offset = StatsTransitionChoreography.statsKpiOffsetFraction(t)
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                            translationY = 26.dp.toPx() * offset
+                            val s = 1f - 0.05f * offset
+                            scaleX = s
+                            scaleY = s
+                            alpha = StatsTransitionChoreography.statsKpiAlpha(t)
+                        }
+                    },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
@@ -1063,9 +1087,6 @@ private fun StatsHeroAndKpiSection(
                             val rest = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             boundsHolder[1] = rest
                             publishIfReady()
-                        }
-                        .graphicsLayer {
-                            alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                         }
                         .vibraGlassCard(shape = cardShape),
                 contentAlignment = Alignment.CenterStart,
@@ -1104,9 +1125,6 @@ private fun StatsHeroAndKpiSection(
                             val rest = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             boundsHolder[2] = rest
                             publishIfReady()
-                        }
-                        .graphicsLayer {
-                            alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                         },
             )
         }

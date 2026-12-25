@@ -195,10 +195,14 @@ class StatsFlightTest {
             prevProfileLower = profileLower
         }
 
-        // Exact boundary checks + zero-dead-valley card content crossfade invariant
+        // Exact boundary checks + zero-collision Profile KPI <-> Stats KPI hand-off invariant
         assertEquals(1f, StatsTransitionChoreography.profileUpperAlpha(0f), 1e-6f)
-        assertEquals(0f, StatsTransitionChoreography.profileUpperAlpha(0.45f), 1e-6f)
-        assertEquals(0f, StatsTransitionChoreography.statsLowerAlpha(0.38f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.profileUpperAlpha(0.39f), 1e-6f)
+        assertEquals(1f, StatsTransitionChoreography.profileKpiAlpha(0f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.profileKpiAlpha(0.32f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.statsKpiAlpha(0.32f), 1e-6f)
+        assertEquals(1f, StatsTransitionChoreography.statsKpiAlpha(1f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.statsLowerAlpha(0.42f), 1e-6f)
         assertEquals(1f, StatsTransitionChoreography.statsLowerAlpha(1f), 1e-6f)
         assertEquals(1f, StatsTransitionChoreography.fromCardContentAlpha(0f), 1e-6f)
         assertEquals(0f, StatsTransitionChoreography.fromCardContentAlpha(0.45f), 1e-6f)
@@ -207,22 +211,38 @@ class StatsFlightTest {
 
         for (i in 0..steps) {
             val t = i.toFloat() / steps.toFloat()
+            val profileKpi = StatsTransitionChoreography.profileKpiAlpha(t)
+            val statsKpi = StatsTransitionChoreography.statsKpiAlpha(t)
+            assertFalse(
+                "Profile KPI tiles and Stats KPI tiles must never overlap at t=$t (profile=$profileKpi, stats=$statsKpi)",
+                profileKpi > 0.001f && statsKpi > 0.001f,
+            )
             val peakContentAlpha =
                 maxOf(
                     StatsTransitionChoreography.fromCardContentAlpha(t),
                     StatsTransitionChoreography.toCardContentAlpha(t),
                 )
             assertTrue(
-                "Morphing card text must never dip into a blank valley at t=$t (peak=$peakContentAlpha)",
+                "Cross-artist fallback text must never dip into a blank valley at t=$t (peak=$peakContentAlpha)",
                 peakContentAlpha >= 0.30f,
             )
         }
 
-        // Coordinated path endpoints match exact source and destination bounds
+        // Hero protagonist path endpoints match exact source and destination bounds
         assertEquals(profileBounds.heroCard, StatsTransitionChoreography.heroCardRect(profileBounds.heroCard, statsBounds.heroCard, 0f))
         assertEquals(statsBounds.heroCard, StatsTransitionChoreography.heroCardRect(profileBounds.heroCard, statsBounds.heroCard, 1f))
-        assertEquals(profileBounds.listeningCard, StatsTransitionChoreography.kpiCardRect(profileBounds.listeningCard, statsBounds.listeningCard, 0f))
-        assertEquals(statsBounds.listeningCard, StatsTransitionChoreography.kpiCardRect(profileBounds.listeningCard, statsBounds.listeningCard, 1f))
+
+        // Hero eyebrow shifts right before dot fades in (zero ● / "I" overlap)
+        assertEquals(0f, StatsTransitionChoreography.heroDotAlpha(0.38f), 1e-6f)
+        assertTrue(
+            "Eyebrow must have cleared the 8dp dot slot before dot fades in",
+            StatsTransitionChoreography.heroEyebrowShift(0.38f) >= 0.55f,
+        )
+        // Pixel-locked title endpoints: exact Profile ellipsized match at t=0, full Stats match at t=1
+        assertEquals(1f, StatsTransitionChoreography.heroCompactTitleAlpha(0f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.heroFullTitleAlpha(0f), 1e-6f)
+        assertEquals(0f, StatsTransitionChoreography.heroCompactTitleAlpha(1f), 1e-6f)
+        assertEquals(1f, StatsTransitionChoreography.heroFullTitleAlpha(1f), 1e-6f)
     }
 
     @Test

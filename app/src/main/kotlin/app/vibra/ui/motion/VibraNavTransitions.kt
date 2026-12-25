@@ -49,14 +49,14 @@ object VibraNavTransitions {
     const val VisibilityThreshold: Float = 0.002f
 
     /**
-     * Critically damped spring stiffnesses dedicated to the Profile <-> Stats 3-card spatial morph
+     * Critically damped spring stiffnesses dedicated to the Profile <-> Stats Hero spatial morph
      * (`dampingRatio = 1.0f`, zero overshoot, velocity-preserving on mid-flight interruptions):
-     * calibrated to match VIBRA's `Liquid.container()` physical mass (`260f` Enter / `300f` Pop)
-     * so all 3 morphing cards glide effortlessly across the display at 120 Hz.
+     * velvety ~350 ms Enter / ~290 ms Pop visible travel with a clean 0.0025 settle threshold so
+     * the Hero hand-off completes right as motion finishes at 60-120 Hz.
      */
-    const val StatsMorphEnterStiffness: Float = 260f
-    const val StatsMorphPopStiffness: Float = 300f
-    const val StatsMorphVisibilityThreshold: Float = 0.001f
+    const val StatsMorphEnterStiffness: Float = 145f
+    const val StatsMorphPopStiffness: Float = 175f
+    const val StatsMorphVisibilityThreshold: Float = 0.0025f
 
     /** Incoming/popping foreground scale (`0.92f <-> 1.0f`) for [VibraNavTransitionProfile.DepthZoom]. */
     const val DepthTopInitialScale: Float = 0.92f

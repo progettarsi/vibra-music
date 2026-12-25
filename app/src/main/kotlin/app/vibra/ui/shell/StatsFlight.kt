@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,8 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -36,42 +39,39 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import app.vibra.ui.components.OrganicAccentBackdrop
 import app.vibra.ui.components.OrganicArtistAvatar
 import app.vibra.ui.components.SmallArtworkPx
-import app.vibra.ui.components.StatsKpiTile
 import app.vibra.ui.components.compositeOverlayTint
 import app.vibra.ui.profile.StatsTextPolicy
 import app.vibra.ui.profile.VibraStatsAnalytics
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraDisplay
-import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.WindowCornerPixels
 import app.vibra.ui.theme.resolveContentGlassColor
 import app.vibra.ui.theme.resolveContentGlassStroke
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.pow
 import moe.rukamori.archivetune.R
 
 /**
- * Snapshot of the 3 quick-stats tiles carried from Profile into Your Stats v2 so
+ * Snapshot of the Profile quick-stats hero carried into Your Stats v2 so
  * Frame 0 is immediately populated with real data (zero skeleton flash during morph).
  */
 @Immutable
@@ -86,7 +86,7 @@ data class StatsOpeningSeed(
     val accentColor: Color = Color(0xFF7D8FC7),
 )
 
-/** Window-space bounds of the 3 morphing stats cards (`#1 Artist`, `Listening`, `Streak`). */
+/** Window-space bounds of the stats bento (`#1 Artist` hero + companion KPI tiles). */
 @Immutable
 data class StatsCardBounds(
     val heroCard: Rect,
@@ -103,22 +103,21 @@ data class StatsCardBounds(
         tolerancePx: Float = 2f,
     ): Boolean =
         abs(heroCard.width - other.heroCard.width) <= tolerancePx &&
-            abs(heroCard.height - other.heroCard.height) <= tolerancePx &&
-            abs(listeningCard.width - other.listeningCard.width) <= tolerancePx &&
-            abs(listeningCard.height - other.listeningCard.height) <= tolerancePx &&
-            abs(streakCard.width - other.streakCard.width) <= tolerancePx &&
-            abs(streakCard.height - other.streakCard.height) <= tolerancePx
+            abs(heroCard.height - other.heroCard.height) <= tolerancePx
 }
 
 /**
  * Pure, symmetric C² choreography curves driving every layer of the Profile <-> Stats spatial
  * transition from a single normalized progress `t` (`0f` = Profile at rest, `1f` = Stats at rest).
  *
- * Non-overlapping hand-off design:
- * - Departing Profile chrome & library clear cleanly by `t = 0.44f`.
- * - Incoming Stats chrome (`t = 0.30..0.78`) and lower feed (`t = 0.38..0.88`) settle cleanly
- *   after Profile clears, eliminating text-on-text collisions during both open and close.
- * - All curves use C² `smootherstep` so velocity and acceleration start and finish smoothly at 120 Hz.
+ * Protagonist + Staggered Bento Cascade design (DESIGN.md §6 — zero collision, zero chopped text):
+ * - The `#1 Artist` Hero card is the sole spatial protagonist, smoothly expanding from Profile's
+ *   left bento card (`60%`) to Stats' full-width Hero (`100%`) with a single solid avatar & title.
+ * - Profile's compact right-side KPI tiles glide gently right & clear by `t = 0.32f` before the
+ *   Hero widens across their column; Stats' 2-up KPI row enters only for `t >= 0.32f` right below
+ *   the Hero — guaranteeing 0 pixels of overlap and 0 text-chopping on both Open and Close.
+ * - Profile upper/lower clear by `t = 0.38f`; Stats chrome (`0.28..0.76`) and lower feed
+ *   (`0.42..0.90`) cascade smoothly in after the protagonist settles.
  */
 internal object StatsTransitionChoreography {
     private fun clamp01(x: Float): Float = if (x.isFinite()) x.coerceIn(0f, 1f) else 0f
@@ -134,86 +133,85 @@ internal object StatsTransitionChoreography {
         end: Float,
     ): Float = smootherstep((clamp01(t) - start) / (end - start))
 
-    /** Profile upper (avatar, username, blurred backdrop, TopBar) alpha as Profile exits (`exit`: 0 -> 1). */
-    fun profileUpperAlpha(exit: Float): Float = 1f - rangeSmooth(exit, 0f, 0.44f)
+    /** Profile compact right-side KPI tiles (`Listening` & `Streak`) alpha (`1 -> 0` over `0.00..0.32`). */
+    fun profileKpiAlpha(exit: Float): Float = 1f - rangeSmooth(exit, 0f, 0.32f)
 
-    /** Profile upper upward travel fraction (`0 -> 1`). */
-    fun profileUpperOffsetFraction(exit: Float): Float = rangeSmooth(exit, 0f, 0.56f)
+    /** Profile compact right-side KPI tiles gentle rightward exit travel (`0 -> 1` over `0.00..0.38`). */
+    fun profileKpiOffsetFraction(exit: Float): Float = rangeSmooth(exit, 0f, 0.38f)
 
-    /** Profile lower (Library header, Pinned shelf, Playlists, Floating chips) alpha as Profile exits (`exit`: 0 -> 1). */
-    fun profileLowerAlpha(exit: Float): Float = 1f - rangeSmooth(exit, 0f, 0.44f)
+    /** Profile upper (avatar, username, blurred backdrop, TopBar) alpha (`1 -> 0` over `0.00..0.38`). */
+    fun profileUpperAlpha(exit: Float): Float = 1f - rangeSmooth(exit, 0f, 0.38f)
 
-    /** Profile lower downward travel fraction (`0 -> 1`). */
-    fun profileLowerOffsetFraction(exit: Float): Float = rangeSmooth(exit, 0f, 0.56f)
+    /** Profile upper upward travel fraction (`0 -> 1` over `0.00..0.48`). */
+    fun profileUpperOffsetFraction(exit: Float): Float = rangeSmooth(exit, 0f, 0.48f)
 
-    /** Unified `PageFrame` solid backdrop alpha for Stats (`t`: 0 -> 1). */
-    fun statsBackdropAlpha(t: Float): Float = rangeSmooth(t, 0.06f, 0.50f)
+    /** Profile lower (Library header, Pinned shelf, Playlists, Floating chips) alpha (`1 -> 0` over `0.00..0.38`). */
+    fun profileLowerAlpha(exit: Float): Float = 1f - rangeSmooth(exit, 0f, 0.38f)
 
-    /** Stats translucent ambient bloom alpha (`t`: 0 -> 1). */
-    fun statsGlowAlpha(t: Float): Float = rangeSmooth(t, 0.18f, 0.82f)
+    /** Profile lower downward travel fraction (`0 -> 1` over `0.00..0.48`). */
+    fun profileLowerOffsetFraction(exit: Float): Float = rangeSmooth(exit, 0f, 0.48f)
 
-    /** Stats upper chrome (TopBar, title, period segmented control) alpha (`t`: 0 -> 1). */
-    fun statsUpperAlpha(t: Float): Float = rangeSmooth(t, 0.30f, 0.78f)
+    /** Unified `PageFrame` solid backdrop alpha for Stats (`0 -> 1` over `0.08..0.46`). */
+    fun statsBackdropAlpha(t: Float): Float = rangeSmooth(t, 0.08f, 0.46f)
 
-    /** Stats upper chrome vertical entrance travel (`1` = offset above -> `0` = at rest). */
-    fun statsUpperOffsetFraction(t: Float): Float = 1f - rangeSmooth(t, 0.18f, 0.86f)
+    /** Stats translucent ambient bloom alpha (`0 -> 1` over `0.22..0.85`). */
+    fun statsGlowAlpha(t: Float): Float = rangeSmooth(t, 0.22f, 0.85f)
 
-    /** Stats lower feed (rhythm chart, top songs/artists/albums, empty state) alpha (`t`: 0 -> 1). */
-    fun statsLowerAlpha(t: Float): Float = rangeSmooth(t, 0.38f, 0.88f)
+    /** Stats upper chrome (TopBar, title, period segmented control) alpha (`0 -> 1` over `0.28..0.76`). */
+    fun statsUpperAlpha(t: Float): Float = rangeSmooth(t, 0.28f, 0.76f)
+
+    /** Stats upper chrome gentle downward entrance travel (`1` = offset above -> `0` = at rest). */
+    fun statsUpperOffsetFraction(t: Float): Float = 1f - rangeSmooth(t, 0.20f, 0.84f)
+
+    /** Stats 2-up KPI row (`I tuoi ascolti` & `Serie`) alpha (`0 -> 1` over `0.32..0.78`, strictly after Profile KPIs clear). */
+    fun statsKpiAlpha(t: Float): Float = rangeSmooth(t, 0.32f, 0.78f)
+
+    /** Stats 2-up KPI row upward entrance travel (`1` = offset below -> `0` = at rest). */
+    fun statsKpiOffsetFraction(t: Float): Float = 1f - rangeSmooth(t, 0.26f, 0.84f)
+
+    /** Stats lower feed (rhythm chart, top songs/artists/albums, empty state) alpha (`0 -> 1` over `0.42..0.90`). */
+    fun statsLowerAlpha(t: Float): Float = rangeSmooth(t, 0.42f, 0.90f)
 
     /** Stats lower feed vertical entrance travel (`1` = offset below -> `0` = at rest). */
-    fun statsLowerOffsetFraction(t: Float): Float = 1f - rangeSmooth(t, 0.24f, 0.94f)
+    fun statsLowerOffsetFraction(t: Float): Float = 1f - rangeSmooth(t, 0.34f, 0.94f)
 
-    /** Outgoing Profile card inner text/KPI alpha (`1 -> 0` over `0.06..0.44`, crisp minimal overlap). */
-    fun fromCardContentAlpha(t: Float): Float =
-        (1f - ((clamp01(t) - 0.06f) / 0.38f)).coerceIn(0f, 1f)
+    /** Cross-artist / placeholder outgoing Hero text alpha (only used when artist changed across periods). */
+    fun fromCardContentAlpha(t: Float): Float = (1f - ((clamp01(t) - 0.06f) / 0.38f)).coerceIn(0f, 1f)
 
-    /** Incoming Stats card inner text/KPI alpha (`0 -> 1` over `0.20..0.58`, crisp minimal overlap). */
-    fun toCardContentAlpha(t: Float): Float =
-        ((clamp01(t) - 0.20f) / 0.38f).coerceIn(0f, 1f)
+    /** Cross-artist / placeholder incoming Hero text alpha (only used when artist changed across periods). */
+    fun toCardContentAlpha(t: Float): Float = ((clamp01(t) - 0.20f) / 0.38f).coerceIn(0f, 1f)
 
     /** Surface tint & stroke interpolation factor (`0` = Profile neutral glass, `1` = Stats tinted glass). */
     fun cardSurfaceFraction(t: Float): Float = smootherstep(t)
 
-    /**
-     * Coordinated Hero card geometry at `t`: vertical bounds ease out slightly faster so the Hero
-     * clears space below as it unfurls horizontally to full width (symmetric on Close).
-     */
+    /** Organic accent cookie bloom inside the Hero card (stays subtle while narrow, blooms as Hero widens). */
+    fun heroAccentBloomAlpha(t: Float): Float = lerpFloat(0.24f, 1f, rangeSmooth(t, 0.30f, 0.90f))
+
+    /** Horizontal shift of `Il tuo #1` opening space BEFORE the accent dot fades in (0 overlap). */
+    fun heroEyebrowShift(t: Float): Float = rangeSmooth(t, 0.16f, 0.56f)
+
+    /** Accent dot reveal next to `Il tuo #1` strictly after the eyebrow has cleared its slot (`0.38..0.78`). */
+    fun heroDotAlpha(t: Float): Float = rangeSmooth(t, 0.38f, 0.78f)
+
+    /** Exact Profile-width ellipsized artist name alpha (`1` at `t=0`, clears by `0.18` before full suffix enters). */
+    fun heroCompactTitleAlpha(t: Float): Float = 1f - rangeSmooth(t, 0.06f, 0.18f)
+
+    /** Full Stats-width artist name alpha (`0` at `t=0`, enters `0.16..0.28` — zero `...`/`nk` overlap). */
+    fun heroFullTitleAlpha(t: Float): Float = rangeSmooth(t, 0.16f, 0.28f)
+
+    /** Smooth C² Hero card geometry at `t` (zero linear kinks, zero overlap with retreating KPIs). */
     fun heroCardRect(
         from: Rect,
         to: Rect,
         t: Float,
     ): Rect {
         val ct = clamp01(t)
-        val xT = smootherstep(ct)
-        val yT = 1f - (1f - ct).pow(1.45f)
-        return Rect(
-            left = lerpFloat(from.left, to.left, xT),
-            top = lerpFloat(from.top, to.top, yT),
-            right = lerpFloat(from.right, to.right, xT),
-            bottom = lerpFloat(from.bottom, to.bottom, yT),
-        )
-    }
-
-    /**
-     * Coordinated KPI card (`Listening` / `Streak`) geometry at `t`: vertical drop leads slightly
-     * ahead of horizontal sweep so the KPI tiles fan smoothly below the Hero card instead of
-     * cutting diagonally through its center (symmetric on Close).
-     */
-    fun kpiCardRect(
-        from: Rect,
-        to: Rect,
-        t: Float,
-    ): Rect {
-        val ct = clamp01(t)
-        val xT = smootherstep(ct)
-        val yT = 1f - (1f - ct).pow(1.75f)
-        return Rect(
-            left = lerpFloat(from.left, to.left, xT),
-            top = lerpFloat(from.top, to.top, yT),
-            right = lerpFloat(from.right, to.right, xT),
-            bottom = lerpFloat(from.bottom, to.bottom, yT),
-        )
+        // Slight delay on width expansion lets Profile's right-side KPIs glide cleanly out of the way.
+        val left = lerpFloat(from.left, to.left, ct)
+        val top = lerpFloat(from.top, to.top, ct)
+        val right = lerpFloat(from.right, to.right, rangeSmooth(ct, 0.02f, 0.94f))
+        val bottom = lerpFloat(from.bottom, to.bottom, ct)
+        return Rect(left, top, right, bottom)
     }
 }
 
@@ -225,12 +223,9 @@ private data class StatsLayoutSignature(
 )
 
 /**
- * 0-Lookahead, 100% `graphicsLayer` spatial morph controller connecting Profile's
- * `QuickStatisticsBento` with Your Stats v2's Hero `#1` + Listening/Streak KPI tiles.
- *
- * Driven directly by [PageFlight.statsMorphProgress] so forward spring open, Back button,
- * and Predictive Back finger-scrubbing share one single progress source of truth (0 blink,
- * 0 aspect-ratio stretching, 0 Lookahead overhead on other screens, 0 mid-flight recomposition).
+ * 0-Lookahead, 100% `graphicsLayer` spatial morph controller connecting Profile's `#1 Artist`
+ * card with Your Stats v2's Hero `#1` card while coordinating the surrounding staggered Bento
+ * cascade across forward open, Back button, and Predictive Back finger-scrubbing.
  */
 @Stable
 class StatsFlightController {
@@ -251,6 +246,7 @@ class StatsFlightController {
         private set
     internal var boundWindow: IntSize = IntSize.Zero
         private set
+    internal var morphEnabled: Boolean = true
     internal var liveAccentColor: () -> Color = { Color(0xFF7D8FC7) }
 
     internal var progressProvider by mutableStateOf<(() -> Float?)?>(null)
@@ -266,11 +262,7 @@ class StatsFlightController {
 
     private var pendingInitialProgress: Float? = null
 
-    /** Disabled when reduced motion or shell animations are turned off (no `PageMotion` in NavHost). */
-    internal var morphEnabled: Boolean = true
-
-    // Only bumped when card WIDTH or HEIGHT changes significantly while mounted (0 recompositions
-    // for minor Frame 1 top-offset refinements, which are read directly in draw/layer phase).
+    // Only bumped when Hero WIDTH or HEIGHT changes significantly while mounted.
     internal var activeSizeRevision by mutableIntStateOf(0)
         private set
 
@@ -326,11 +318,12 @@ class StatsFlightController {
         }
         if (bounds != null && bounds.isValid()) {
             profileBounds = bounds
-            if (windowSize.width > 0 && windowSize.height > 0) {
-                boundWindow = windowSize
-            }
-        } else if (windowSize.width > 0 && windowSize.height > 0 && boundWindow != IntSize.Zero && boundWindow != windowSize) {
-            profileBounds = null
+            boundWindow = windowSize
+        }
+        if (!morphEnabled || !canMorphForward(windowSize)) {
+            pendingInitialProgress = null
+            isFlightMounted = false
+            return
         }
         val signature =
             if (windowSize.width > 0 && windowSize.height > 0 && densityPx > 0f) {
@@ -338,8 +331,6 @@ class StatsFlightController {
             } else {
                 null
             }
-        // Reuse exact previously measured bounds for the same viewport/fontScale so repeat opens
-        // are sub-pixel exact on Frame 0; otherwise compute deterministic layout geometry.
         statsBounds =
             when {
                 signature != null && signature == lastMeasuredSignature && lastMeasuredStatsBounds != null ->
@@ -353,39 +344,33 @@ class StatsFlightController {
                     )
                 else -> null
             }
-        if (canMorphForward(windowSize) && statsBounds?.isValid() == true) {
+        if (profileBounds != null && statsBounds != null) {
             pendingInitialProgress = 0f
             isFlightMounted = true
             activeSizeRevision++
-        } else {
-            cancelFlight()
         }
     }
 
-    /**
-     * Aborts any pending or active morph overlay synchronously (restoring `alpha = 1f` on the real
-     * Profile/Stats cards), while preserving [profileSeed] so Frame 0 of `VibraStatsScreen` still
-     * renders without a skeleton flash on fallback transitions.
-     */
     internal fun cancelFlight() {
         pendingInitialProgress = null
         isFlightMounted = false
     }
 
-    /** Invalidates stale bounds and aborts any active flight when the window size changes (rotation/split-screen). */
-    internal fun onWindowSizeChanged(newWindow: IntSize) {
-        if (newWindow.width <= 0 || newWindow.height <= 0) return
-        if (boundWindow != IntSize.Zero && boundWindow != newWindow) {
-            cancelFlight()
+    internal fun onWindowSizeChanged(windowSize: IntSize) {
+        if (windowSize.width <= 0 || windowSize.height <= 0) return
+        if (boundWindow != IntSize.Zero && boundWindow != windowSize) {
             profileBounds = null
             statsBounds = null
-            boundWindow = IntSize.Zero
+            lastMeasuredStatsBounds = null
+            lastMeasuredSignature = null
+            boundWindow = windowSize
+            cancelFlight()
         }
     }
 
     internal fun onForwardStarted(statsEntryId: String) {
         activeStatsEntryId = statsEntryId
-        if (morphEnabled && profileBounds?.isValid() == true && statsBounds?.isValid() == true) {
+        if (morphEnabled && profileBounds != null && statsBounds != null) {
             pendingInitialProgress = 0f
             isFlightMounted = true
         } else {
@@ -395,7 +380,7 @@ class StatsFlightController {
 
     internal fun onReturnStarted(statsEntryId: String) {
         activeStatsEntryId = statsEntryId
-        if (morphEnabled && profileBounds?.isValid() == true && statsBounds?.isValid() == true) {
+        if (morphEnabled && profileBounds != null && statsBounds != null) {
             pendingInitialProgress = 1f
             isFlightMounted = true
         } else {
@@ -409,8 +394,6 @@ class StatsFlightController {
             if (progressProvider?.invoke() == null) {
                 isFlightMounted = false
             }
-        } else if (activeStatsEntryId == null && progressProvider == null && isFlightMounted) {
-            cancelFlight()
         }
     }
 
@@ -479,7 +462,6 @@ class StatsFlightController {
     /** True when Profile's bento is currently on screen and ready to launch a morph. */
     fun canMorphForward(windowSize: IntSize): Boolean {
         if (!morphEnabled) return false
-        if (windowSize.width <= 0 || windowSize.height <= 0) return false
         val pb = profileBounds ?: return false
         return pb.isValid() &&
             pb.heroCard.bottom > 0f &&
@@ -490,7 +472,6 @@ class StatsFlightController {
     /** True when both Profile's bento and Stats' hero+KPI are on screen in the same orientation. */
     fun canMorphReturn(windowSize: IntSize): Boolean {
         if (!morphEnabled) return false
-        if (windowSize.width <= 0 || windowSize.height <= 0) return false
         val pb = profileBounds ?: return false
         val sb = statsBounds ?: return false
         return pb.isValid() &&
@@ -503,11 +484,11 @@ class StatsFlightController {
     }
 
     /**
-     * Single source of truth for flight visibility across [StatsFlightOverlay], Profile cards,
-     * and Stats cards: returns `0f..1f` while in flight, or `null` at rest.
+     * Single source of truth for flight visibility across [StatsFlightOverlay], Profile Hero,
+     * and Stats Hero: returns `0f..1f` while in flight, or `null` at rest.
      */
     fun currentMorphProgress(): Float? {
-        if (!isFlightMounted || !morphEnabled || profileSeed == null) return null
+        if (!morphEnabled || !isFlightMounted) return null
         val pb = profileBounds ?: return null
         val sb = statsBounds ?: return null
         if (!pb.isValid() || !sb.isValid()) return null
@@ -519,7 +500,7 @@ class StatsFlightController {
         return pendingInitialProgress?.coerceIn(0f, 1f)
     }
 
-    /** Draw-phase helper: hides underlying real cards on the exact same frames the overlay draws. */
+    /** Draw-phase helper: hides underlying real Hero cards on the exact same frames the overlay draws. */
     fun isFlying(): Boolean = currentMorphProgress() != null
 
     companion object {
@@ -555,10 +536,9 @@ val LocalStatsFlight = staticCompositionLocalOf<StatsFlightController?> { null }
 private val FlightNoFontPadding = PlatformTextStyle(includeFontPadding = false)
 
 /**
- * Full-screen draw-only overlay interpolating the 3 Stats cards (`#1 Artist`, `Listening`,
- * `Streak`) with true hardware rounded-rect clipping (`Outline.Rounded`), unified surface/stroke
- * color interpolation from Profile neutral glass -> Stats accent-tinted glass, solid gliding `#1`
- * avatar (zero double-vision), and uniform-scale inner contents (zero aspect distortion).
+ * Ultra-light draw-only overlay flying the sole spatial protagonist (`#1 Artist` Hero card)
+ * smoothly between Profile's `QuickStatisticsBento` and Your Stats v2's full-width Hero `#1`
+ * while surrounding KPI tiles and sections cascade cleanly without ever colliding.
  */
 @Composable
 internal fun StatsFlightOverlay(
@@ -579,17 +559,13 @@ internal fun StatsFlightOverlay(
     val density = LocalDensity.current
     val cornerRadiusPx = with(density) { LocalVibraRadii.current.glassCard.toPx() }
     val colors = VibraTheme.colors
-    val listeningLabel = stringResource(R.string.vibra_listening_summary)
-    val streakLabel = stringResource(R.string.vibra_profile_streak)
-    val thisWeekLabel = stringResource(R.string.vibra_period_week)
     val heroEyebrowLabel =
         StatsTextPolicy.heroEyebrow(
             badgeLabel = stringResource(R.string.vibra_stats_number_one),
             titleLabel = stringResource(R.string.vibra_profile_your_number_one),
         )
 
-    // Exact opaque composited surface match at t=0 (Profile card over dark canvas) and t=1
-    // (Stats accent-tinted glass over backColor) so Hero never bleeds KPI text through mid-flight.
+    // Exact opaque composited surface match at t=0 (Profile card) and t=1 (Stats accent-tinted card).
     val fromSurfaceColor = compositeOverlayTint(colors.back, colors.surface)
     val fromStrokeColor = colors.surfaceStroke
     val toSurfaceColorProvider: () -> Color = {
@@ -604,10 +580,6 @@ internal fun StatsFlightOverlay(
 
     val fromHeroRect: () -> Rect = { controller.profileBounds?.heroCard ?: initialPb.heroCard }
     val toHeroRect: () -> Rect = { controller.statsBounds?.heroCard ?: initialSb.heroCard }
-    val fromListeningRect: () -> Rect = { controller.profileBounds?.listeningCard ?: initialPb.listeningCard }
-    val toListeningRect: () -> Rect = { controller.statsBounds?.listeningCard ?: initialSb.listeningCard }
-    val fromStreakRect: () -> Rect = { controller.profileBounds?.streakCard ?: initialPb.streakCard }
-    val toStreakRect: () -> Rect = { controller.statsBounds?.streakCard ?: initialSb.streakCard }
 
     Box(
         modifier =
@@ -615,101 +587,6 @@ internal fun StatsFlightOverlay(
                 .fillMaxSize()
                 .clearAndSetSemantics {},
     ) {
-        // 1. Listening KPI morphing card (zIndex = 1f)
-        val fromDuration = VibraStatsAnalytics.formatCompactDuration(fromSeed.listeningMinutes)
-        val toDuration = VibraStatsAnalytics.formatCompactDuration(toSeed.listeningMinutes)
-        MorphingCardContainer(
-            initialFrom = initialPb.listeningCard,
-            initialTo = initialSb.listeningCard,
-            fromRect = fromListeningRect,
-            toRect = toListeningRect,
-            progress = controller::currentMorphProgress,
-            shellOffset = shellOffset,
-            cornerRadiusPx = cornerRadiusPx,
-            fromSurfaceColor = fromSurfaceColor,
-            toSurfaceColor = toSurfaceColorProvider,
-            fromStrokeColor = fromStrokeColor,
-            toStrokeColor = toStrokeColorProvider,
-            zIndex = 1f,
-            fromContent = {
-                StatsKpiTile(
-                    label = listeningLabel,
-                    value = fromDuration,
-                    subtitle = thisWeekLabel,
-                    compact = true,
-                    showContainer = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            },
-            toContent = {
-                StatsKpiTile(
-                    label = listeningLabel,
-                    value = toDuration,
-                    subtitle = toSeed.periodLabel.ifBlank { thisWeekLabel },
-                    compact = false,
-                    showContainer = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            },
-        )
-
-        // 2. Streak KPI morphing card (zIndex = 1f)
-        val fromDaysPlural = pluralStringResource(R.plurals.vibra_stats_days_count, fromSeed.streakDays, fromSeed.streakDays)
-        val toConsecutiveLabel = pluralStringResource(R.plurals.vibra_stats_consecutive_days, toSeed.streakDays)
-        val (fromStreakVal, fromStreakSub) =
-            StatsTextPolicy.streakCardPresentation(
-                streakDays = fromSeed.streakDays,
-                compact = true,
-                daysPlural = fromDaysPlural,
-                consecutiveDaysPlural = toConsecutiveLabel,
-            )
-        val (toStreakVal, toStreakSub) =
-            StatsTextPolicy.streakCardPresentation(
-                streakDays = toSeed.streakDays,
-                compact = false,
-                daysPlural = fromDaysPlural,
-                consecutiveDaysPlural = toConsecutiveLabel,
-            )
-        MorphingCardContainer(
-            initialFrom = initialPb.streakCard,
-            initialTo = initialSb.streakCard,
-            fromRect = fromStreakRect,
-            toRect = toStreakRect,
-            progress = controller::currentMorphProgress,
-            shellOffset = shellOffset,
-            cornerRadiusPx = cornerRadiusPx,
-            fromSurfaceColor = fromSurfaceColor,
-            toSurfaceColor = toSurfaceColorProvider,
-            fromStrokeColor = fromStrokeColor,
-            toStrokeColor = toStrokeColorProvider,
-            zIndex = 1f,
-            fromContent = {
-                StatsKpiTile(
-                    label = streakLabel,
-                    value = fromStreakVal,
-                    subtitle = fromStreakSub,
-                    leadingIcon = VibraIcons.Fire,
-                    iconTint = if (fromSeed.streakDays > 0) colors.accent else colors.secondary,
-                    compact = true,
-                    showContainer = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            },
-            toContent = {
-                StatsKpiTile(
-                    label = streakLabel,
-                    value = toStreakVal,
-                    subtitle = toStreakSub,
-                    leadingIcon = VibraIcons.Fire,
-                    iconTint = if (toSeed.streakDays > 0) controller.liveAccentColor() else colors.secondary,
-                    compact = false,
-                    showContainer = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            },
-        )
-
-        // 3. Hero #1 Artist morphing card (zIndex = 2f — rides cleanly above KPI tiles with solid shared avatar)
         MorphingHeroArtistCard(
             initialFrom = initialPb.heroCard,
             initialTo = initialSb.heroCard,
@@ -726,17 +603,16 @@ internal fun StatsFlightOverlay(
             fromStrokeColor = fromStrokeColor,
             toStrokeColor = toStrokeColorProvider,
             liveAccentColor = { controller.liveAccentColor() },
-            zIndex = 2f,
         )
     }
 }
 
 /**
- * Dedicated Hero `#1 Artist` morph card:
- * - Single morphing `OrganicAccentBackdrop` (no double-shape ghosting).
- * - Single 100% solid gliding `OrganicArtistAvatar(84.dp)` when Profile & Stats share the same
- *   `#1` artist (or clean co-located crossfade if user switched period before closing Stats).
- * - Exact placeholder & artist typography matching `QuickStatisticsBento` and `StatsHeroAndKpiSection`.
+ * Single-protagonist Hero `#1 Artist` morph card:
+ * - Renders ONE solid `OrganicArtistAvatar(84.dp)` and (when artist matches) ONE single text
+ *   column that smoothly scales and reveals the full artist name as the card widens — zero text
+ *   doubling, zero ghosting, zero crossfade muddiness.
+ * - Keeps the right-edge `OrganicAccentBackdrop` subtle while narrow and blooms cleanly once wide.
  */
 @Composable
 private fun MorphingHeroArtistCard(
@@ -755,7 +631,6 @@ private fun MorphingHeroArtistCard(
     fromStrokeColor: Color,
     toStrokeColor: () -> Color,
     liveAccentColor: () -> Color,
-    zIndex: Float,
 ) {
     val density = LocalDensity.current
     val colors = VibraTheme.colors
@@ -771,6 +646,9 @@ private fun MorphingHeroArtistCard(
     val avatarSizePx = with(density) { avatarSize.toPx() }
     val fromPadX = with(density) { 12.dp.toPx() }
     val toPadX = with(density) { 16.dp.toPx() }
+    val fromGapX = with(density) { 12.dp.toPx() }
+    val toGapX = with(density) { 14.dp.toPx() }
+    val dotSlotPx = with(density) { 14.dp.toPx() } // 8 dp dot + 6 dp gap
     val backdropFromScale = 118f / 144f
     val backdropFromRightInsetPx = with(density) { (144.dp * 0.5f + 118.dp * 0.5f - 32.dp).toPx() }
     val backdropToRightInsetPx = with(density) { (144.dp - 28.dp).toPx() }
@@ -782,11 +660,15 @@ private fun MorphingHeroArtistCard(
             fromSeed.topArtistThumb == resolvedToThumb
     val isFromPlaceholder = fromSeed.topArtistId == null && fromSeed.topArtistMinutes <= 0
     val isToPlaceholder = toSeed.topArtistId == null && toSeed.topArtistMinutes <= 0
+    val sameTextIdentity =
+        !isFromPlaceholder &&
+            !isToPlaceholder &&
+            fromSeed.topArtistName == toSeed.topArtistName &&
+            fromSeed.topArtistMinutes == toSeed.topArtistMinutes
 
     Box(
         modifier =
             Modifier
-                .zIndex(zIndex)
                 .size(width = hostW, height = hostH)
                 .graphicsLayer {
                     val t = progress() ?: run {
@@ -835,7 +717,7 @@ private fun MorphingHeroArtistCard(
                     }
                 },
     ) {
-        // Single unified organic accent backdrop smoothly morphing size, position, color & alpha.
+        // Unified organic accent backdrop: stays subtle while card is narrow, blooms cleanly when wide.
         OrganicAccentBackdrop(
             accentColor = {
                 val t = progress() ?: 1f
@@ -849,17 +731,13 @@ private fun MorphingHeroArtistCard(
                     .graphicsLayer {
                         val t = progress() ?: return@graphicsLayer
                         val cur = StatsTransitionChoreography.heroCardRect(fromRect(), toRect(), t)
-                        val curW = cur.width
-                        val curH = cur.height
-                        val surfaceT = StatsTransitionChoreography.cardSurfaceFraction(t)
                         val s = lerpFloat(backdropFromScale, 1f, t)
                         transformOrigin = TransformOrigin.Center
                         scaleX = s
                         scaleY = s
-                        // Sub-pixel match to Profile (118 dp CenterEnd + 32 dp) -> Stats (144 dp CenterEnd + 28 dp).
-                        translationX = curW - lerpFloat(backdropFromRightInsetPx, backdropToRightInsetPx, t)
-                        translationY = (curH - backdropBaseSizePx) * 0.5f
-                        alpha = lerpFloat(0.24f, 1f, surfaceT)
+                        translationX = cur.width - lerpFloat(backdropFromRightInsetPx, backdropToRightInsetPx, t)
+                        translationY = (cur.height - backdropBaseSizePx) * 0.5f
+                        alpha = StatsTransitionChoreography.heroAccentBloomAlpha(t)
                     },
         )
 
@@ -914,140 +792,249 @@ private fun MorphingHeroArtistCard(
             }
         }
 
-        // Outgoing Profile hero text column (avatar slot left open for the shared solid avatar)
-        Box(
-            modifier =
-                Modifier
-                    .size(width = fromW, height = fromH)
-                    .graphicsLayer {
-                        val t = progress() ?: 0f
-                        val f = fromRect()
-                        val cur = StatsTransitionChoreography.heroCardRect(f, toRect(), t)
-                        val a = StatsTransitionChoreography.fromCardContentAlpha(t)
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                        val s = lerpFloat(1f, 0.96f, 1f - a)
-                        scaleX = s
-                        scaleY = s
-                        translationX = lerpFloat(0f, 4.dp.toPx(), t)
-                        translationY = (cur.height - f.height) * 0.5f
-                        alpha = a
-                    },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Column(
+        if (sameTextIdentity) {
+            // Single shared text column: ZERO doubled/ghosted text, smoothly scales 21sp -> 23sp
+            // and clips strictly inside the live inner right padding as the card widens to 100%.
+            Box(
                 modifier =
                     Modifier
-                        .fillMaxSize()
-                        .padding(start = 12.dp + avatarSize + 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                        .size(width = toW, height = toH)
+                        .graphicsLayer {
+                            val t = progress() ?: 1f
+                            val dest = toRect()
+                            val cur = StatsTransitionChoreography.heroCardRect(fromRect(), dest, t)
+                            // Align left edge of text column to live (padX + avatar + gapX).
+                            val targetTextLeft = toPadX + avatarSizePx + toGapX
+                            val curTextLeft = lerpFloat(fromPadX + avatarSizePx + fromGapX, targetTextLeft, t)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            translationX = curTextLeft - targetTextLeft
+                            translationY = (cur.height - dest.height) * 0.5f
+                        }
+                        .drawWithContent {
+                            val t = progress() ?: 1f
+                            val cur = StatsTransitionChoreography.heroCardRect(fromRect(), toRect(), t)
+                            val targetTextLeft = toPadX + avatarSizePx + toGapX
+                            val curTextLeft = lerpFloat(fromPadX + avatarSizePx + fromGapX, targetTextLeft, t)
+                            val shiftX = curTextLeft - targetTextLeft
+                            val rightPad = lerpFloat(fromPadX, toPadX, t)
+                            val clipRightLocal = (cur.width - rightPad - shiftX).coerceAtLeast(0f)
+                            clipRect(left = 0f, top = 0f, right = clipRightLocal, bottom = size.height) {
+                                this@drawWithContent.drawContent()
+                            }
+                        },
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
-                    text = heroEyebrowLabel,
-                    style =
-                        MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp + avatarSize + 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(8.dp)
+                                    .graphicsLayer {
+                                        val dotA = StatsTransitionChoreography.heroDotAlpha(progress() ?: 1f)
+                                        alpha = dotA
+                                        val s = 0.5f + 0.5f * dotA
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                    .clip(CircleShape)
+                                    .drawBehind { drawRect(liveAccentColor()) },
+                        )
+                        Text(
+                            text = heroEyebrowLabel,
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                ),
+                            color = colors.muted,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier.graphicsLayer {
+                                    val t = progress() ?: 1f
+                                    val shift = StatsTransitionChoreography.heroEyebrowShift(t)
+                                    translationX = dotSlotPx * shift
+                                    translationY = -1.dp.toPx() * t
+                                },
+                        )
+                    }
+                    val fromTextMaxW = (fromW - 120.dp).coerceAtLeast(1.dp)
+                    val artistBaseStyle =
+                        MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = VibraDisplay,
+                            fontSize = 21.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Bold,
                             fontStyle = FontStyle.Normal,
                             platformStyle = FlightNoFontPadding,
-                        ),
-                    color = colors.muted,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = fromSeed.topArtistName,
-                    style =
-                        if (isFromPlaceholder) {
-                            MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontStyle = FontStyle.Normal,
-                                platformStyle = FlightNoFontPadding,
-                            )
-                        } else {
-                            MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = VibraDisplay,
-                                fontSize = 21.sp,
-                                lineHeight = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Normal,
-                                platformStyle = FlightNoFontPadding,
-                            )
-                        },
-                    color = if (isFromPlaceholder) colors.secondary else colors.accent,
-                    maxLines = if (isFromPlaceholder) 3 else 1,
-                    softWrap = isFromPlaceholder,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (fromSeed.topArtistMinutes > 0) {
-                    Text(
-                        text = VibraStatsAnalytics.formatCompactDuration(fromSeed.topArtistMinutes),
-                        style =
-                            MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontStyle = FontStyle.Normal,
-                                fontFeatureSettings = "tnum",
-                                platformStyle = FlightNoFontPadding,
-                            ),
-                        color = colors.secondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // Incoming Stats hero text column (avatar slot left open for the shared solid avatar)
-        Box(
-            modifier =
-                Modifier
-                    .size(width = toW, height = toH)
-                    .graphicsLayer {
-                        val t = progress() ?: 1f
-                        val dest = toRect()
-                        val cur = StatsTransitionChoreography.heroCardRect(fromRect(), dest, t)
-                        val a = StatsTransitionChoreography.toCardContentAlpha(t)
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                        val s = lerpFloat(0.96f, 1f, a)
-                        scaleX = s
-                        scaleY = s
-                        translationX = lerpFloat(-4.dp.toPx(), 0f, t)
-                        translationY = (cur.height - dest.height) * 0.5f
-                        alpha = a
-                    },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp + avatarSize + 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                        )
+                    val textMeasurer = rememberTextMeasurer()
+                    val ellipsisWidthPx =
+                        remember(artistBaseStyle) {
+                            textMeasurer.measure("\u2026", style = artistBaseStyle).size.width.toFloat()
+                        }
+                    var ellipsisSplitPx by remember(toSeed.topArtistName, fromTextMaxW) {
+                        mutableFloatStateOf(Float.POSITIVE_INFINITY)
+                    }
+                    // Prefix-clipped solid artist name: the shared prefix ("Daft Pu") stays 100%
+                    // opaque white on EVERY single frame (zero blink/dimming), while ONLY the
+                    // ellipsized tail ("…") cleanly swaps with the revealed suffix ("nk").
                     Box(
                         modifier =
-                            Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .drawBehind { drawRect(liveAccentColor()) },
-                    )
+                            Modifier.graphicsLayer {
+                                val t = progress() ?: 1f
+                                val s = lerpFloat(1f, 23f / 21f, StatsTransitionChoreography.smootherstep(t))
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = s
+                                scaleY = s
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        // Layer 1: Shared prefix (0..ellipsisSplitPx), ALWAYS alpha = 1f (never blinks!).
+                        Text(
+                            text = toSeed.topArtistName,
+                            style = artistBaseStyle,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier.drawWithContent {
+                                    val split = ellipsisSplitPx
+                                    if (split.isFinite()) {
+                                        clipRect(left = 0f, top = 0f, right = split, bottom = size.height) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    } else {
+                                        drawContent()
+                                    }
+                                },
+                        )
+                        // Layer 2: Revealed full-name suffix (x >= ellipsisSplitPx), fades 0 -> 1 as card widens.
+                        Text(
+                            text = toSeed.topArtistName,
+                            style = artistBaseStyle,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier
+                                    .graphicsLayer {
+                                        alpha = StatsTransitionChoreography.heroFullTitleAlpha(progress() ?: 1f)
+                                    }
+                                    .drawWithContent {
+                                        val split = ellipsisSplitPx
+                                        if (split.isFinite()) {
+                                            clipRect(left = split, top = 0f, right = size.width, bottom = size.height) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        }
+                                    },
+                        )
+                        // Layer 3: Compact Profile ellipsis tail (x >= ellipsisSplitPx), 1 at t=0, clears cleanly.
+                        Text(
+                            text = toSeed.topArtistName,
+                            style = artistBaseStyle,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { layout ->
+                                if (layout.lineCount > 0 && layout.isLineEllipsized(0)) {
+                                    ellipsisSplitPx =
+                                        (layout.getLineRight(0) - ellipsisWidthPx).coerceAtLeast(0f)
+                                } else {
+                                    ellipsisSplitPx = Float.POSITIVE_INFINITY
+                                }
+                            },
+                            modifier =
+                                Modifier
+                                    .widthIn(max = fromTextMaxW)
+                                    .graphicsLayer {
+                                        alpha = StatsTransitionChoreography.heroCompactTitleAlpha(progress() ?: 1f)
+                                    }
+                                    .drawWithContent {
+                                        val split = ellipsisSplitPx
+                                        if (split.isFinite()) {
+                                            clipRect(left = split, top = 0f, right = size.width, bottom = size.height) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        }
+                                    },
+                        )
+                    }
+                    if (toSeed.topArtistMinutes > 0) {
+                        Text(
+                            text = VibraStatsAnalytics.formatCompactDuration(toSeed.topArtistMinutes),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = FlightNoFontPadding,
+                                ),
+                            color = colors.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier.graphicsLayer {
+                                    val t = progress() ?: 1f
+                                    translationY = 1.dp.toPx() * t
+                                },
+                        )
+                    }
+                }
+            }
+        } else {
+            // Cross-artist / placeholder fallback (when user switched period to a different #1 artist before closing)
+            Box(
+                modifier =
+                    Modifier
+                        .size(width = fromW, height = fromH)
+                        .graphicsLayer {
+                            val t = progress() ?: 0f
+                            val f = fromRect()
+                            val cur = StatsTransitionChoreography.heroCardRect(f, toRect(), t)
+                            val a = StatsTransitionChoreography.fromCardContentAlpha(t)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            val s = lerpFloat(1f, 0.96f, 1f - a)
+                            scaleX = s
+                            scaleY = s
+                            translationX = lerpFloat(0f, 4.dp.toPx(), t)
+                            translationY = (cur.height - f.height) * 0.5f
+                            alpha = a
+                        },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(start = 12.dp + avatarSize + 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
                     Text(
                         text = heroEyebrowLabel,
                         style =
-                            MaterialTheme.typography.labelMedium.copy(
+                            MaterialTheme.typography.labelLarge.copy(
                                 fontSize = 13.sp,
                                 lineHeight = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 fontStyle = FontStyle.Normal,
                                 platformStyle = FlightNoFontPadding,
                             ),
@@ -1056,184 +1043,152 @@ private fun MorphingHeroArtistCard(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                Text(
-                    text = toSeed.topArtistName,
-                    style =
-                        if (isToPlaceholder) {
-                            MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontStyle = FontStyle.Normal,
-                                platformStyle = FlightNoFontPadding,
-                            )
-                        } else {
-                            MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = VibraDisplay,
-                                fontSize = 23.sp,
-                                lineHeight = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Normal,
-                                platformStyle = FlightNoFontPadding,
-                            )
-                        },
-                    color = if (isToPlaceholder) colors.secondary else colors.accent,
-                    maxLines = if (isToPlaceholder) 2 else 1,
-                    softWrap = isToPlaceholder,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (toSeed.topArtistMinutes > 0) {
                     Text(
-                        text = VibraStatsAnalytics.formatCompactDuration(toSeed.topArtistMinutes),
+                        text = fromSeed.topArtistName,
                         style =
-                            MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontStyle = FontStyle.Normal,
-                                fontFeatureSettings = "tnum",
-                                platformStyle = FlightNoFontPadding,
-                            ),
-                        color = colors.secondary,
-                        maxLines = 1,
-                        softWrap = false,
+                            if (isFromPlaceholder) {
+                                MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                )
+                            } else {
+                                MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = VibraDisplay,
+                                    fontSize = 21.sp,
+                                    lineHeight = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                )
+                            },
+                        color = if (isFromPlaceholder) colors.secondary else colors.accent,
+                        maxLines = if (isFromPlaceholder) 3 else 1,
+                        softWrap = isFromPlaceholder,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Distortion-free hardware morph container for KPI tiles:
- * - Reads live `fromRect` / `toRect` strictly inside `graphicsLayer` and `drawWithContent`
- *   (zero mid-flight recomposition when measured bounds refine by a few pixels on Frame 1).
- * - Clips to the live interpolated `(curW, curH)` using `RoundedRectClip` (`Outline.Rounded`).
- * - Interpolates surface fill & stroke smoothly from Profile's neutral glass -> Stats' tinted glass.
- * - Crossfades `fromContent` and `toContent` cleanly with non-muddy phased alpha and uniform scale.
- */
-@Composable
-private fun MorphingCardContainer(
-    initialFrom: Rect,
-    initialTo: Rect,
-    fromRect: () -> Rect,
-    toRect: () -> Rect,
-    progress: () -> Float?,
-    shellOffset: () -> Offset,
-    cornerRadiusPx: Float,
-    fromSurfaceColor: Color,
-    toSurfaceColor: () -> Color,
-    fromStrokeColor: Color,
-    toStrokeColor: () -> Color,
-    zIndex: Float,
-    fromContent: @Composable () -> Unit,
-    toContent: @Composable () -> Unit,
-) {
-    val density = LocalDensity.current
-    val hostW = with(density) { max(initialFrom.width, initialTo.width).toDp() }
-    val hostH = with(density) { max(initialFrom.height, initialTo.height).toDp() }
-    val fromW = with(density) { initialFrom.width.toDp() }
-    val fromH = with(density) { initialFrom.height.toDp() }
-    val toW = with(density) { initialTo.width.toDp() }
-    val toH = with(density) { initialTo.height.toDp() }
-    val corners = WindowCornerPixels.uniform(cornerRadiusPx)
-
-    Box(
-        modifier =
-            Modifier
-                .zIndex(zIndex)
-                .size(width = hostW, height = hostH)
-                .graphicsLayer {
-                    val t = progress() ?: run {
-                        alpha = 0f
-                        return@graphicsLayer
-                    }
-                    val cur = StatsTransitionChoreography.kpiCardRect(fromRect(), toRect(), t)
-                    val offset = shellOffset()
-                    val curW = cur.width.coerceAtLeast(1f)
-                    val curH = cur.height.coerceAtLeast(1f)
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = cur.left - offset.x
-                    translationY = cur.top - offset.y
-                    shape = RoundedRectClip(Rect(0f, 0f, curW, curH), corners)
-                    clip = true
-                    alpha = 1f
-                }
-                .drawWithContent {
-                    val t = progress() ?: return@drawWithContent
-                    val cur = StatsTransitionChoreography.kpiCardRect(fromRect(), toRect(), t)
-                    val curW = cur.width.coerceAtLeast(1f)
-                    val curH = cur.height.coerceAtLeast(1f)
-                    val rectSize = Size(curW, curH)
-                    val r = cornerRadiusPx.coerceAtMost(minOf(curW, curH) * 0.5f)
-                    val cr = CornerRadius(r, r)
-                    val surfaceT = StatsTransitionChoreography.cardSurfaceFraction(t)
-                    val fillColor = lerp(fromSurfaceColor, toSurfaceColor(), surfaceT)
-                    drawRoundRect(
-                        color = fillColor,
-                        topLeft = Offset.Zero,
-                        size = rectSize,
-                        cornerRadius = cr,
-                    )
-                    drawContent()
-                    val strokeColor = lerp(fromStrokeColor, toStrokeColor(), surfaceT)
-                    if (strokeColor.alpha > 0.001f) {
-                        val strokeW = 1.dp.toPx()
-                        val inset = strokeW * 0.5f
-                        drawRoundRect(
-                            color = strokeColor,
-                            topLeft = Offset(inset, inset),
-                            size = Size((curW - strokeW).coerceAtLeast(0f), (curH - strokeW).coerceAtLeast(0f)),
-                            cornerRadius = CornerRadius((r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f)),
-                            style = Stroke(width = strokeW),
+                    if (fromSeed.topArtistMinutes > 0) {
+                        Text(
+                            text = VibraStatsAnalytics.formatCompactDuration(fromSeed.topArtistMinutes),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = FlightNoFontPadding,
+                                ),
+                            color = colors.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                },
-    ) {
-        // Outgoing Profile card content (uniform scale, crisp non-muddy fade out)
-        Box(
-            modifier =
-                Modifier
-                    .size(width = fromW, height = fromH)
-                    .graphicsLayer {
-                        val t = progress() ?: 0f
-                        val f = fromRect()
-                        val cur = StatsTransitionChoreography.kpiCardRect(f, toRect(), t)
-                        val a = StatsTransitionChoreography.fromCardContentAlpha(t)
-                        val s = lerpFloat(1f, 0.94f, 1f - a)
-                        transformOrigin = TransformOrigin.Center
-                        scaleX = s
-                        scaleY = s
-                        translationX = (cur.width - f.width) * 0.5f
-                        translationY = (cur.height - f.height) * 0.5f
-                        alpha = a
-                    },
-        ) {
-            fromContent()
-        }
+                }
+            }
 
-        // Incoming Stats card content (uniform scale, crisp non-muddy fade in)
-        Box(
-            modifier =
-                Modifier
-                    .size(width = toW, height = toH)
-                    .graphicsLayer {
-                        val t = progress() ?: 1f
-                        val dest = toRect()
-                        val cur = StatsTransitionChoreography.kpiCardRect(fromRect(), dest, t)
-                        val a = StatsTransitionChoreography.toCardContentAlpha(t)
-                        val s = lerpFloat(0.94f, 1f, a)
-                        transformOrigin = TransformOrigin.Center
-                        scaleX = s
-                        scaleY = s
-                        translationX = (cur.width - dest.width) * 0.5f
-                        translationY = (cur.height - dest.height) * 0.5f
-                        alpha = a
-                    },
-        ) {
-            toContent()
+            Box(
+                modifier =
+                    Modifier
+                        .size(width = toW, height = toH)
+                        .graphicsLayer {
+                            val t = progress() ?: 1f
+                            val dest = toRect()
+                            val cur = StatsTransitionChoreography.heroCardRect(fromRect(), dest, t)
+                            val a = StatsTransitionChoreography.toCardContentAlpha(t)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            val s = lerpFloat(0.96f, 1f, a)
+                            scaleX = s
+                            scaleY = s
+                            translationX = lerpFloat(-4.dp.toPx(), 0f, t)
+                            translationY = (cur.height - dest.height) * 0.5f
+                            alpha = a
+                        },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp + avatarSize + 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .drawBehind { drawRect(liveAccentColor()) },
+                        )
+                        Text(
+                            text = heroEyebrowLabel,
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                ),
+                            color = colors.muted,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = toSeed.topArtistName,
+                        style =
+                            if (isToPlaceholder) {
+                                MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 16.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                )
+                            } else {
+                                MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = VibraDisplay,
+                                    fontSize = 23.sp,
+                                    lineHeight = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontStyle = FontStyle.Normal,
+                                    platformStyle = FlightNoFontPadding,
+                                )
+                            },
+                        color = if (isToPlaceholder) colors.secondary else colors.accent,
+                        maxLines = if (isToPlaceholder) 2 else 1,
+                        softWrap = isToPlaceholder,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (toSeed.topArtistMinutes > 0) {
+                        Text(
+                            text = VibraStatsAnalytics.formatCompactDuration(toSeed.topArtistMinutes),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = FlightNoFontPadding,
+                                ),
+                            color = colors.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }

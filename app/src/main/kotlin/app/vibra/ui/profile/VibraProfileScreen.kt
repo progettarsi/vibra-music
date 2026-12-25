@@ -72,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -483,6 +484,23 @@ fun VibraProfileScreen(
     val editBlurMaxPx = with(density) { VibraRevealTokens.RevealBlur.toPx() }
     val editBlurBleed = if (realBlur) blurBleedFor(VibraRevealTokens.RevealBlur) else 0.dp
 
+    // On a StatsMorph return pop at top of Profile, the lower Library section is invisible
+    // (`profileLowerAlpha == 0f`) until exit < 0.38f (~115 ms). Deferring its inflation by 1 frame
+    // keeps Frame 0 of Close lightweight (< 8 ms) while finishing mount well before lower fade-in.
+    var librarySectionMounted by remember {
+        mutableStateOf(
+            statsFlight?.isFlying() != true ||
+                gridState.firstVisibleItemIndex > 0 ||
+                gridState.firstVisibleItemScrollOffset > 0,
+        )
+    }
+    LaunchedEffect(Unit) {
+        if (!librarySectionMounted) {
+            withFrameNanos { }
+            librarySectionMounted = true
+        }
+    }
+
     CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
         BoxWithConstraints(
             modifier =
@@ -610,6 +628,7 @@ fun VibraProfileScreen(
                                         streakDays = streakDays,
                                         enabled = !editing && !pinnedEditMode,
                                         windowSize = windowSize,
+                                        statsExitProgress = statsExitProgress,
                                         onClick = openStats,
                                         modifier =
                                             Modifier
@@ -625,42 +644,39 @@ fun VibraProfileScreen(
                                                     scaleX = s
                                                     scaleY = s
                                                     translationY = -10.dp.toPx() * (1f - reveal)
-                                                    alpha =
-                                                        if (statsFlight?.isFlying() == true) {
-                                                            0f
-                                                        } else {
-                                                            contentDimAlpha() * reveal
-                                                        }
+                                                    alpha = contentDimAlpha() * reveal
                                                 },
                                     )
                                 }
                             }
 
                             // 3. Full Filterable Personal Library (with headerless Pinned Shelf at the start)
-                            profileLibraryBrowserSection(
-                                library = library,
-                                shelf = shelf,
-                                hasQuickStats = showQuickStats,
-                                pinnedEditMode = pinnedEditMode,
-                                onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
-                                onExitPinnedEditMode = { pinnedEditMode = false },
-                                selectedFilter = selectedFilter,
-                                onSelectFilter = onSelectFilter,
-                                enabled = !editing && !pinnedEditMode,
-                                pinnedEnabled = !editing,
-                                headerSwapProgress = { libraryModeProgressState.value },
-                                contentDimAlpha = contentDimAlpha,
-                                lowerExitProgress = statsExitProgress,
-                                viewportWidth = viewportWidth,
-                                itemPlacementSpec = itemPlacementSpec,
-                                itemFadeSpec = itemFadeSpec,
-                                metaSizeSpec = metaSizeSpec,
-                                navController = navController,
-                                actions = actions,
-                                onCreatePlaylist = onCreatePlaylistAction,
-                                onOpenShelfTarget = openShelfTarget,
-                                onOpenShelfMenu = { item -> if (!editing) actions.showMenu(item) },
-                            )
+                            if (librarySectionMounted) {
+                                profileLibraryBrowserSection(
+                                    library = library,
+                                    shelf = shelf,
+                                    hasQuickStats = showQuickStats,
+                                    pinnedEditMode = pinnedEditMode,
+                                    onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
+                                    onExitPinnedEditMode = { pinnedEditMode = false },
+                                    selectedFilter = selectedFilter,
+                                    onSelectFilter = onSelectFilter,
+                                    enabled = !editing && !pinnedEditMode,
+                                    pinnedEnabled = !editing,
+                                    headerSwapProgress = { libraryModeProgressState.value },
+                                    contentDimAlpha = contentDimAlpha,
+                                    lowerExitProgress = statsExitProgress,
+                                    viewportWidth = viewportWidth,
+                                    itemPlacementSpec = itemPlacementSpec,
+                                    itemFadeSpec = itemFadeSpec,
+                                    metaSizeSpec = metaSizeSpec,
+                                    navController = navController,
+                                    actions = actions,
+                                    onCreatePlaylist = onCreatePlaylistAction,
+                                    onOpenShelfTarget = openShelfTarget,
+                                    onOpenShelfMenu = { item -> if (!editing) actions.showMenu(item) },
+                                )
+                            }
                         }
 
                         // Edit Profile overlay: phased unbounded fade+blur controlled by `editProgressState`.
@@ -1540,6 +1556,7 @@ private fun QuickStatisticsBento(
     streakDays: Int,
     enabled: Boolean,
     windowSize: IntSize,
+    statsExitProgress: () -> Float,
     onClick: (StatsCardBounds?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1591,7 +1608,7 @@ private fun QuickStatisticsBento(
                 .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Left wide card: Your #1 (shared organic avatar + hardware glass container)
+        // Left wide card: Your #1 (sole spatial protagonist handing off to StatsFlightOverlay)
         Box(
             modifier =
                 Modifier
@@ -1600,6 +1617,9 @@ private fun QuickStatisticsBento(
                     .onGloballyPositioned { coords ->
                         boundsHolder[0] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                         publishIfReady()
+                    }
+                    .graphicsLayer {
+                        alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                     }
                     .vibraGlassCard(shape = cardShape)
                     .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
@@ -1694,9 +1714,29 @@ private fun QuickStatisticsBento(
             }
         }
 
-        // Right stacked: Listening + Streak (reusing shared StatsKpiTile with generous 40% width)
+        // Right stacked: Listening + Streak (glide gently right & clear before Hero unfurls across)
         Column(
-            modifier = Modifier.weight(0.40f).fillMaxHeight(),
+            modifier =
+                Modifier
+                    .weight(0.40f)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val exit = statsExitProgress()
+                        if (exit <= 0.001f) {
+                            translationX = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        } else {
+                            val offset = StatsTransitionChoreography.profileKpiOffsetFraction(exit)
+                            transformOrigin = TransformOrigin.Center
+                            translationX = 24.dp.toPx() * offset
+                            val s = 1f - 0.07f * offset
+                            scaleX = s
+                            scaleY = s
+                            alpha = StatsTransitionChoreography.profileKpiAlpha(exit)
+                        }
+                    },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatsKpiTile(
