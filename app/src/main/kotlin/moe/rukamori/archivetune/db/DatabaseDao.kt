@@ -186,6 +186,14 @@ interface DatabaseDao {
     @Query("SELECT * FROM playlist_song_map WHERE playlistId = :id ORDER BY position")
     suspend fun playlistEntries(id: String): List<PlaylistSongMap>
 
+    // Vibra: identify device-local songs inside a playlist so remote YTM sync preserves them in-place.
+    @Query(
+        "SELECT DISTINCT psm.songId FROM playlist_song_map psm " +
+            "INNER JOIN song s ON s.id = psm.songId " +
+            "WHERE psm.playlistId = :playlistId AND s.isLocal = 1",
+    )
+    suspend fun playlistLocalSongIds(playlistId: String): List<String>
+
     @Insert
     suspend fun insertPlaylistEntry(map: PlaylistSongMap): Long
 
@@ -2128,6 +2136,15 @@ interface DatabaseDao {
     @Transaction
     @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId")
     fun clearPlaylist(playlistId: String)
+
+    // Vibra: clear only remote entries during YTM playlist sync, preserving device-local tracks (isLocal = 1).
+    @Transaction
+    @Query(
+        "DELETE FROM playlist_song_map " +
+            "WHERE playlistId = :playlistId " +
+            "AND NOT EXISTS (SELECT 1 FROM song WHERE song.id = playlist_song_map.songId AND song.isLocal = 1)",
+    )
+    fun clearRemotePlaylistEntries(playlistId: String)
 
     @Upsert
     fun upsert(alias: LocalMusicAlias)

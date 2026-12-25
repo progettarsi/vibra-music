@@ -44,6 +44,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.constants.SelectedYtmPlaylistsKey
 import moe.rukamori.archivetune.constants.YtmSyncKey
+import moe.rukamori.archivetune.db.DatabaseDao
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.ArtistEntity
 import moe.rukamori.archivetune.db.entities.Playlist
@@ -1130,16 +1131,18 @@ class SyncUtils
             }
 
         suspend fun syncAutoSyncPlaylists(propagateFailures: Boolean = false) =
-            coroutineScope {
+            // Vibra: serialize auto-sync playlists with syncSavedPlaylists/syncPlaylistNow via playlistSyncMutex,
+            // and keep network fetches outside dbWriteSemaphore (permits are acquired only around Room writes inside syncPlaylist).
+            playlistSyncMutex.withLock {
                 if (!isLoggedIn()) {
                     if (propagateFailures) throw LibraryLoginRequiredException()
                     Timber.w("Skipping syncAutoSyncPlaylists - user not logged in")
-                    return@coroutineScope
+                    return@withLock
                 }
                 if (!isYtmSyncEnabled()) {
                     if (propagateFailures) throw LibrarySyncDisabledException()
                     Timber.w("Skipping syncAutoSyncPlaylists - sync disabled")
-                    return@coroutineScope
+                    return@withLock
                 }
 
                 cleanupDuplicatePlaylists()
@@ -1157,34 +1160,33 @@ class SyncUtils
                         if (e is CancellationException) throw e
                         if (propagateFailures) throw e
                         Timber.e(e, "syncAutoSyncPlaylists: Failed to fetch auto-sync playlists")
-                        return@coroutineScope
+                        return@withLock
                     }
 
                 Timber.d("syncAutoSyncPlaylists: Found ${autoSyncPlaylists.size} playlists to sync")
 
-                autoSyncPlaylists.forEach { playlist ->
-                    launch {
-                        if (!isSyncStillEnabled(gen)) return@launch
-                        try {
-                            dbWriteSemaphore.withPermit {
-                                if (!isSyncStillEnabled(gen)) return@withPermit
-                                val browseId =
-                                    playlist.playlist.browseId ?: run {
-                                        Timber.w("syncAutoSyncPlaylists: browseId is null for playlist ${playlist.playlist.name}")
-                                        return@withPermit
-                                    }
-                                syncPlaylist(
-                                    browseId = browseId,
-                                    playlistId = playlist.playlist.id,
-                                    propagateFailures = propagateFailures,
-                                )
-                            }
-                        } catch (e: Exception) {
-                            if (e is CancellationException) throw e
-                            if (propagateFailures) throw e
-                            Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
+                var firstFailure: Exception? = null
+                for (playlist in autoSyncPlaylists) {
+                    if (!isSyncStillEnabled(gen)) return@withLock
+                    val browseId =
+                        playlist.playlist.browseId ?: run {
+                            Timber.w("syncAutoSyncPlaylists: browseId is null for playlist ${playlist.playlist.name}")
+                            continue
                         }
+                    try {
+                        syncPlaylist(
+                            browseId = browseId,
+                            playlistId = playlist.playlist.id,
+                            propagateFailures = propagateFailures,
+                        )
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (firstFailure == null) firstFailure = e
+                        Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
                     }
+                }
+                if (propagateFailures && firstFailure != null) {
+                    throw firstFailure
                 }
             }
 
@@ -1273,23 +1275,35 @@ class SyncUtils
             Timber.d("syncPlaylist: Fetched ${songs.size} songs from remote")
 
             if (songs.isEmpty()) {
-                val localCount = runCatching { database.playlistEntries(playlistId).size }.getOrDefault(0)
+                // Vibra: evaluate anti-wipe and clear strictly against remote entries so device-local tracks survive.
+                val localRemoteCount =
+                    try {
+                        val entries = database.playlistEntries(playlistId)
+                        val localSongIds = database.playlistLocalSongIds(playlistId).toHashSet()
+                        entries.count { it.songId !in localSongIds }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Timber.w("syncPlaylist: Failed to count remote entries for empty check", e)
+                        0
+                    }
                 val allowClear =
                     LibrarySyncAntiWipeGuard.shouldAllowPlaylistReplacement(
-                        localTrackCount = localCount,
+                        localTrackCount = localRemoteCount,
                         remoteTrackCount = 0,
                         authoritative = authoritative,
                         sessionVerified = authoritative,
                     )
-                if (allowClear) {
-                    database.withTransaction {
-                        if (!canApply()) return@withTransaction
-                        database.clearPlaylist(playlistId)
+                if (allowClear && localRemoteCount > 0) {
+                    dbWriteSemaphore.withPermit {
+                        database.withTransaction {
+                            if (!canApply()) return@withTransaction
+                            clearRemotePlaylistOnEmptyInTx(dao = this, playlistId = playlistId)
+                        }
                     }
-                } else if (localCount > 0) {
+                } else if (!allowClear && localRemoteCount > 0) {
                     VibraHealthLogger.warn(
                         "LIBRARY_SYNC",
-                        "syncPlaylist anti-wipe blocked empty clear for $playlistId (local=$localCount, authoritative=$authoritative)",
+                        "syncPlaylist anti-wipe blocked empty clear for $playlistId (localRemote=$localRemoteCount, authoritative=$authoritative)",
                     )
                 }
                 Timber.w("syncPlaylist: Remote playlist is empty, skipping sync")
@@ -1303,129 +1317,76 @@ class SyncUtils
             }
 
             val downloadSnapshot = downloadUtil.playlistDownloadSnapshot(playlistId)
-            val localIds =
+            // Vibra: exclude device-local tracks (isLocal == true) when comparing against remote YouTube IDs.
+            val localRemoteIds =
                 try {
-                    database
-                        .playlistSongs(playlistId)
-                        .first()
-                        .sortedBy { it.map.position }
-                        .map { it.song.id }
+                    val currentEntries = database.playlistEntries(playlistId)
+                    val localSongIds = database.playlistLocalSongIds(playlistId).toHashSet()
+                    currentEntries
+                        .sortedWith(compareBy<PlaylistSongMap>({ it.position }, { it.id }))
+                        .filterNot { it.songId in localSongIds }
+                        .map { it.songId }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.w("syncPlaylist: Failed to fetch local songs", e)
                     emptyList()
                 }
 
-            if (remoteIds == localIds) {
-                database.withTransaction {
-                    if (!canApply()) return@withTransaction
-                    val entries = playlistEntries(playlistId)
-                    if (entries.map { it.songId } != remoteIds) return@withTransaction
-                    entries.zip(songs).forEach { (entry, song) ->
-                        val setId = song.setVideoId
-                        if (setId != null && setId != entry.setVideoId) update(entry.copy(setVideoId = setId))
-                    }
-                    songs.forEach { song ->
-                        val existingSong = getSongByIdBlocking(song.id)
-                        if (existingSong == null) {
-                            insert(song)
-                        } else {
-                            update(existingSong, song)
+            if (remoteIds == localRemoteIds) {
+                val syncedInPlace =
+                    dbWriteSemaphore.withPermit {
+                        database.withTransaction {
+                            if (!canApply()) return@withTransaction false
+                            updateInSyncRemotePlaylistInTx(
+                                dao = this,
+                                playlistId = playlistId,
+                                remoteSongs = songs,
+                            )
                         }
                     }
+                if (syncedInPlace) {
+                    Timber.d("syncPlaylist: Local and remote are in sync, no changes needed")
+                    // Vibra: mark any pending LOCAL_CONTENTS mutation completed when local already matches remote.
+                    libraryActions.markPlaylistContentsCompleted(playlistId = playlistId, browseId = browseId)
+                    onProgress(remoteIds.size, remoteIds.size)
                 }
-                Timber.d("syncPlaylist: Local and remote are in sync, no changes needed")
-                // Vibra: mark any pending LOCAL_CONTENTS mutation completed when local already matches remote.
-                libraryActions.markPlaylistContentsCompleted(playlistId = playlistId, browseId = browseId)
-                onProgress(remoteIds.size, remoteIds.size)
                 return@coroutineScope
             }
 
-            Timber.d("syncPlaylist: Updating local playlist (remote: ${remoteIds.size}, local: ${localIds.size})")
+            Timber.d("syncPlaylist: Updating local playlist (remote: ${remoteIds.size}, localRemote: ${localRemoteIds.size})")
 
             try {
                 onProgress(0, remoteIds.size)
-                var enqueuedMoves = false
-                val applied = database.withTransaction {
-                    if (!canApply()) return@withTransaction false
-                    val playlistEntity = getPlaylistById(playlistId)?.playlist ?: return@withTransaction false
-                    val localEntries = playlistEntries(playlistId)
-                    val allowReplacement =
-                        LibrarySyncAntiWipeGuard.shouldAllowPlaylistReplacement(
-                            localTrackCount = localEntries.size,
-                            remoteTrackCount = songs.size,
-                            authoritative = authoritative,
-                            sessionVerified = authoritative,
-                        )
-                    if (!allowReplacement) {
-                        VibraHealthLogger.warn(
-                            "LIBRARY_SYNC",
-                            "syncPlaylist anti-wipe blocked suspicious truncation for $playlistId (local=${localEntries.size}, remote=${songs.size})",
-                        )
-                        return@withTransaction false
-                    }
-                    val reconciled = reconcileRemotePlaylistOrder(playlistEntity.isEditable, localEntries, songs)
-                    val orderedSongs = reconciled.orderedSongs
-
-                    database.clearPlaylist(playlistId)
-                    val insertedIds = IntArray(orderedSongs.size)
-                    var completedSongs = 0
-                    orderedSongs.forEachIndexed { idx, song ->
-                        val songId = song.id
-                        val existingSong = getSongByIdBlocking(songId)
-                        if (existingSong == null) {
-                            database.insert(song)
-                        } else {
-                            database.update(existingSong, song)
-                        }
-                        insertedIds[idx] =
-                            insertPlaylistEntry(
-                                PlaylistSongMap(
-                                    songId = songId,
+                val outcome =
+                    // Vibra: acquire dbWriteSemaphore strictly around the Room write transaction, never during the remote fetch.
+                    dbWriteSemaphore.withPermit {
+                        database.withTransaction {
+                            if (!canApply()) return@withTransaction RemotePlaylistSyncOutcome(applied = false, enqueuedMoves = false)
+                            val result =
+                                applyRemotePlaylistSyncInTx(
+                                    dao = this,
                                     playlistId = playlistId,
-                                    position = idx,
-                                    setVideoId = song.setVideoId,
-                                ),
-                            ).toInt()
-                        completedSongs += 1
-                        onProgress(completedSongs, orderedSongs.size)
-                    }
-
-                    val account = refresh.account
-                    val anchorIdx = reconciled.anchorIndex
-                    if (account != null && anchorIdx != null && reconciled.promotedIndices.isNotEmpty()) {
-                        val anchorSetId = orderedSongs[anchorIdx].setVideoId
-                        val anchorEntryId = insertedIds[anchorIdx]
-                        if (anchorSetId != null) {
-                            val remoteId = browseId.removePrefix("VL")
-                            reconciled.promotedIndices.forEach { promotedIdx ->
-                                val promotedSong = orderedSongs[promotedIdx]
-                                val promotedSetId = promotedSong.setVideoId ?: return@forEach
-                                enqueuePlaylistEdit(
-                                    PlaylistEdit(
-                                        account = account,
-                                        playlistId = playlistId,
-                                        kind = MOVE,
-                                        remoteId = remoteId,
-                                        videoId = promotedSong.id,
-                                        entryId = insertedIds[promotedIdx],
-                                        setId = promotedSetId,
-                                        afterId = anchorEntryId,
-                                        afterSetId = anchorSetId,
-                                        toEnd = false,
-                                    ),
+                                    browseId = browseId,
+                                    remoteSongs = songs,
+                                    authoritative = authoritative,
+                                    account = refresh.account,
+                                    onProgress = onProgress,
+                                    onAntiWipeBlocked = { localRemoteCount, remoteCount ->
+                                        VibraHealthLogger.warn(
+                                            "LIBRARY_SYNC",
+                                            "syncPlaylist anti-wipe blocked suspicious truncation for $playlistId (localRemote=$localRemoteCount, remote=$remoteCount)",
+                                        )
+                                    },
                                 )
-                                enqueuedMoves = true
+                            if (result.applied) {
+                                // Vibra: allow anonymous/sync-off on-demand sync to commit when sessionAllowed() holds.
+                                check(sessionAllowed())
                             }
+                            result
                         }
                     }
-
-                    // Vibra: allow anonymous/sync-off on-demand sync to commit when sessionAllowed() holds.
-                    check(sessionAllowed())
-                    true
-                }
-                if (enqueuedMoves) libraryActions.requestSync()
-                if (applied) {
+                if (outcome.enqueuedMoves) libraryActions.requestSync()
+                if (outcome.applied) {
                     // Vibra: clear any pending LOCAL_CONTENTS mutation once full sync succeeds so isRefreshing settles.
                     libraryActions.markPlaylistContentsCompleted(playlistId = playlistId, browseId = browseId)
                     downloadUtil.downloadPlaylistAdditions(downloadSnapshot, remoteIds)
@@ -1440,6 +1401,240 @@ class SyncUtils
             }
         }
     }
+
+// Vibra: pure helpers and transaction primitives preserving device-local tracks (isLocal == true) during YTM playlist sync.
+internal sealed interface MergedPlaylistItem {
+    data class LocalEntry(val entry: PlaylistSongMap) : MergedPlaylistItem
+
+    data class RemoteSong(val song: MediaMetadata, val remoteIndex: Int) : MergedPlaylistItem
+}
+
+internal data class RemotePlaylistSyncOutcome(
+    val applied: Boolean,
+    val enqueuedMoves: Boolean,
+)
+
+internal fun mergePreservedLocalEntries(
+    existingEntries: List<PlaylistSongMap>,
+    localSongIds: Set<String>,
+    reconciledRemoteSongs: List<MediaMetadata>,
+): List<MergedPlaylistItem> {
+    if (localSongIds.isEmpty() || existingEntries.isEmpty()) {
+        return reconciledRemoteSongs.mapIndexed { idx, song ->
+            MergedPlaylistItem.RemoteSong(song = song, remoteIndex = idx)
+        }
+    }
+
+    val sortedEntries = existingEntries.sortedWith(compareBy<PlaylistSongMap>({ it.position }, { it.id }))
+    val matchedRemoteIndexByEntryPos = IntArray(sortedEntries.size) { -1 }
+    val remoteUsed = BooleanArray(reconciledRemoteSongs.size)
+
+    // Pass 1: exact match by non-blank setVideoId (distinguishes duplicate remote tracks cleanly).
+    val remoteIndicesBySetId = HashMap<String, ArrayDeque<Int>>()
+    reconciledRemoteSongs.forEachIndexed { remoteIdx, song ->
+        val setId = song.setVideoId?.takeIf(String::isNotBlank) ?: return@forEachIndexed
+        remoteIndicesBySetId.getOrPut(setId) { ArrayDeque() }.addLast(remoteIdx)
+    }
+    sortedEntries.forEachIndexed { entryIdx, entry ->
+        if (entry.songId in localSongIds) return@forEachIndexed
+        val setId = entry.setVideoId?.takeIf(String::isNotBlank) ?: return@forEachIndexed
+        val remoteIdx = remoteIndicesBySetId[setId]?.removeFirstOrNull() ?: return@forEachIndexed
+        matchedRemoteIndexByEntryPos[entryIdx] = remoteIdx
+        remoteUsed[remoteIdx] = true
+    }
+
+    // Pass 2: fallback match by songId for remote entries without setVideoId or with rotated setVideoId.
+    val remainingRemoteIndicesBySongId = HashMap<String, ArrayDeque<Int>>()
+    reconciledRemoteSongs.forEachIndexed { remoteIdx, song ->
+        if (!remoteUsed[remoteIdx]) {
+            remainingRemoteIndicesBySongId.getOrPut(song.id) { ArrayDeque() }.addLast(remoteIdx)
+        }
+    }
+    sortedEntries.forEachIndexed { entryIdx, entry ->
+        if (entry.songId in localSongIds || matchedRemoteIndexByEntryPos[entryIdx] >= 0) return@forEachIndexed
+        val remoteIdx = remainingRemoteIndicesBySongId[entry.songId]?.removeFirstOrNull() ?: return@forEachIndexed
+        matchedRemoteIndexByEntryPos[entryIdx] = remoteIdx
+        remoteUsed[remoteIdx] = true
+    }
+
+    val leadingLocals = mutableListOf<PlaylistSongMap>()
+    val localsAfterRemote = Array(reconciledRemoteSongs.size) { mutableListOf<PlaylistSongMap>() }
+    var lastSurvivingRemoteIdx = -1
+
+    sortedEntries.forEachIndexed { entryIdx, entry ->
+        if (entry.songId in localSongIds) {
+            if (lastSurvivingRemoteIdx < 0) {
+                leadingLocals += entry
+            } else {
+                localsAfterRemote[lastSurvivingRemoteIdx] += entry
+            }
+        } else {
+            val matchedIdx = matchedRemoteIndexByEntryPos[entryIdx]
+            if (matchedIdx >= 0) {
+                lastSurvivingRemoteIdx = matchedIdx
+            }
+        }
+    }
+
+    val merged = ArrayList<MergedPlaylistItem>(leadingLocals.size + reconciledRemoteSongs.size + sortedEntries.size)
+    leadingLocals.forEach { merged += MergedPlaylistItem.LocalEntry(it) }
+    reconciledRemoteSongs.forEachIndexed { remoteIdx, song ->
+        merged += MergedPlaylistItem.RemoteSong(song = song, remoteIndex = remoteIdx)
+        localsAfterRemote[remoteIdx].forEach { merged += MergedPlaylistItem.LocalEntry(it) }
+    }
+    return merged
+}
+
+internal suspend fun clearRemotePlaylistOnEmptyInTx(
+    dao: DatabaseDao,
+    playlistId: String,
+) {
+    dao.clearRemotePlaylistEntries(playlistId)
+    val remainingLocal =
+        dao.playlistEntries(playlistId)
+            .sortedWith(compareBy<PlaylistSongMap>({ it.position }, { it.id }))
+    remainingLocal.forEachIndexed { idx, entry ->
+        if (entry.position != idx) {
+            dao.update(entry.copy(position = idx))
+        }
+    }
+}
+
+internal suspend fun updateInSyncRemotePlaylistInTx(
+    dao: DatabaseDao,
+    playlistId: String,
+    remoteSongs: List<MediaMetadata>,
+): Boolean {
+    val localSongIds = dao.playlistLocalSongIds(playlistId).toHashSet()
+    val remoteEntries =
+        dao.playlistEntries(playlistId)
+            .sortedWith(compareBy<PlaylistSongMap>({ it.position }, { it.id }))
+            .filterNot { it.songId in localSongIds }
+    val remoteIds = remoteSongs.map { it.id }
+    if (remoteEntries.map { it.songId } != remoteIds) return false
+    remoteEntries.zip(remoteSongs).forEach { (entry, song) ->
+        val setId = song.setVideoId
+        if (setId != null && setId != entry.setVideoId) {
+            dao.update(entry.copy(setVideoId = setId))
+        }
+    }
+    remoteSongs.forEach { song ->
+        val existingSong = dao.getSongByIdBlocking(song.id)
+        if (existingSong == null) {
+            dao.insert(song)
+        } else {
+            dao.update(existingSong, song)
+        }
+    }
+    return true
+}
+
+internal suspend fun applyRemotePlaylistSyncInTx(
+    dao: DatabaseDao,
+    playlistId: String,
+    browseId: String,
+    remoteSongs: List<MediaMetadata>,
+    authoritative: Boolean,
+    account: String?,
+    onProgress: (completedSongs: Int, totalSongs: Int) -> Unit = { _, _ -> },
+    onAntiWipeBlocked: (localRemoteCount: Int, remoteCount: Int) -> Unit = { _, _ -> },
+): RemotePlaylistSyncOutcome {
+    val playlistEntity = dao.getPlaylistById(playlistId)?.playlist ?: return RemotePlaylistSyncOutcome(false, false)
+    val allEntries =
+        dao.playlistEntries(playlistId)
+            .sortedWith(compareBy<PlaylistSongMap>({ it.position }, { it.id }))
+    val localSongIds = dao.playlistLocalSongIds(playlistId).toHashSet()
+    val remoteEntries = allEntries.filterNot { it.songId in localSongIds }
+    val effectiveRemoteSongs = remoteSongs.filterNot { it.id in localSongIds }
+
+    val allowReplacement =
+        LibrarySyncAntiWipeGuard.shouldAllowPlaylistReplacement(
+            localTrackCount = remoteEntries.size,
+            remoteTrackCount = effectiveRemoteSongs.size,
+            authoritative = authoritative,
+            sessionVerified = authoritative,
+        )
+    if (!allowReplacement) {
+        onAntiWipeBlocked(remoteEntries.size, effectiveRemoteSongs.size)
+        return RemotePlaylistSyncOutcome(false, false)
+    }
+
+    val reconciled = reconcileRemotePlaylistOrder(playlistEntity.isEditable, remoteEntries, effectiveRemoteSongs)
+    val orderedSongs = reconciled.orderedSongs
+    val mergedItems =
+        mergePreservedLocalEntries(
+            existingEntries = allEntries,
+            localSongIds = localSongIds,
+            reconciledRemoteSongs = orderedSongs,
+        )
+
+    // Vibra: delete only remote entries so device-local PlaylistSongMap rows keep their IDs and are never duplicated.
+    dao.clearRemotePlaylistEntries(playlistId)
+    val remoteInsertedIds = IntArray(orderedSongs.size)
+    var completedSongs = 0
+    mergedItems.forEachIndexed { idx, item ->
+        when (item) {
+            is MergedPlaylistItem.LocalEntry -> {
+                if (item.entry.position != idx) {
+                    dao.update(item.entry.copy(position = idx))
+                }
+            }
+
+            is MergedPlaylistItem.RemoteSong -> {
+                val song = item.song
+                val songId = song.id
+                val existingSong = dao.getSongByIdBlocking(songId)
+                if (existingSong == null) {
+                    dao.insert(song)
+                } else {
+                    dao.update(existingSong, song)
+                }
+                remoteInsertedIds[item.remoteIndex] =
+                    dao.insertPlaylistEntry(
+                        PlaylistSongMap(
+                            songId = songId,
+                            playlistId = playlistId,
+                            position = idx,
+                            setVideoId = song.setVideoId,
+                        ),
+                    ).toInt()
+                completedSongs += 1
+                onProgress(completedSongs, orderedSongs.size)
+            }
+        }
+    }
+
+    var enqueuedMoves = false
+    val anchorIdx = reconciled.anchorIndex
+    if (account != null && anchorIdx != null && reconciled.promotedIndices.isNotEmpty()) {
+        val anchorSetId = orderedSongs[anchorIdx].setVideoId
+        val anchorEntryId = remoteInsertedIds[anchorIdx]
+        if (anchorSetId != null) {
+            val remoteId = browseId.removePrefix("VL")
+            reconciled.promotedIndices.forEach { promotedIdx ->
+                val promotedSong = orderedSongs[promotedIdx]
+                val promotedSetId = promotedSong.setVideoId ?: return@forEach
+                dao.enqueuePlaylistEdit(
+                    PlaylistEdit(
+                        account = account,
+                        playlistId = playlistId,
+                        kind = MOVE,
+                        remoteId = remoteId,
+                        videoId = promotedSong.id,
+                        entryId = remoteInsertedIds[promotedIdx],
+                        setId = promotedSetId,
+                        afterId = anchorEntryId,
+                        afterSetId = anchorSetId,
+                        toEnd = false,
+                    ),
+                )
+                enqueuedMoves = true
+            }
+        }
+    }
+
+    return RemotePlaylistSyncOutcome(applied = true, enqueuedMoves = enqueuedMoves)
+}
 
 internal data class ReconciledRemotePlaylist(
     val orderedSongs: List<MediaMetadata>,
