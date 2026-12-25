@@ -61,6 +61,7 @@ internal class PlaybackLoadErrorPolicy(
                     is Cache.CacheException,
                     is YoutubeiException,
                     is PlaybackSourcesExhausted,
+                    is PlaybackStageTimeoutException,
                     is PublicStreamFailure,
                     is NativeStreamRejectedException,
                     is PoTokenException,

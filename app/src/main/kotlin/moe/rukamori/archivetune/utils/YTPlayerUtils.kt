@@ -9,11 +9,15 @@ package moe.rukamori.archivetune.utils
 
 import android.net.ConnectivityManager
 import androidx.media3.common.PlaybackException
+import io.ktor.client.call.NoTransformationFoundException
 import io.ktor.client.plugins.ClientRequestException
+import io.ktor.client.plugins.ResponseException
 import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.ContentConvertException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.PlayerStreamClient
 import moe.rukamori.archivetune.innertube.NewPipeUtils
@@ -35,8 +39,15 @@ import moe.rukamori.archivetune.utils.potoken.BotGuardTokenGenerator
 import moe.rukamori.archivetune.utils.potoken.PoTokenResult
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLException
 
 object YTPlayerUtils {
     private const val logTag = "YTPlayerUtils"
@@ -225,7 +236,10 @@ object YTPlayerUtils {
                 ?.takeIf { it.isNotBlank() }
 
         if (refreshedVisitorData != null) {
-            YouTube.visitorData = refreshedVisitorData
+            // Vibra: never mutate global logged-in auth state when resolving an isolated/anonymous request.
+            if (shouldPropagateAuthMutationToGlobal(authState, YouTube.currentPlaybackAuthState())) {
+                YouTube.visitorData = refreshedVisitorData
+            }
             return authState.copy(visitorData = refreshedVisitorData).normalized()
         }
 
@@ -306,8 +320,11 @@ object YTPlayerUtils {
         }
 
         if (repairedAuthState.fingerprint != authState.fingerprint) {
-            YouTube.authState = repairedAuthState
-            clearPlaybackAuthCaches()
+            // Vibra: only persist repaired auth back to global YouTube state when targeting the active session.
+            if (shouldPropagateAuthMutationToGlobal(authState, YouTube.currentPlaybackAuthState())) {
+                YouTube.authState = repairedAuthState
+                clearPlaybackAuthCaches()
+            }
         }
 
         return repairedAuthState
@@ -462,6 +479,11 @@ object YTPlayerUtils {
         }
         return updatedAuthState
     }
+
+    internal fun shouldPropagateAuthMutationToGlobal(
+        requestAuthState: PlaybackAuthState,
+        globalAuthState: PlaybackAuthState,
+    ): Boolean = requestAuthState.hasSamePlaybackSession(globalAuthState)
 
     private fun PlaybackAuthState.hasSamePlaybackSession(other: PlaybackAuthState): Boolean =
         cookie == other.cookie &&
@@ -676,25 +698,29 @@ object YTPlayerUtils {
         preferredStreamClient: PlayerStreamClient = PlayerStreamClient.WEB_REMIX,
         // if provided, this preference overrides ConnectivityManager.isActiveNetworkMetered
         networkMetered: Boolean? = null,
+        // Vibra: explicit auth override (e.g. PlaybackAuthState.EMPTY for ANONYMOUS stage) avoids reading global login state.
+        authState: PlaybackAuthState? = null,
     ): Result<PlaybackData> {
         val isMetered = networkMetered ?: connectivityManager.isActiveNetworkMetered
+        val initialAuth = authState ?: YouTube.currentPlaybackAuthState()
         val initialKey =
             buildPlaybackDataCacheKey(
                 videoId = videoId,
                 audioQuality = audioQuality,
                 networkMetered = isMetered,
-                authFingerprint = YouTube.currentPlaybackAuthState().streamCacheFingerprint,
+                authFingerprint = initialAuth.streamCacheFingerprint,
             )
         getCachedPlaybackData(initialKey)?.let { return Result.success(it) }
         val resolutionMutex =
             playbackDataResolutionMutexes[(initialKey.hashCode() and Int.MAX_VALUE) % playbackDataResolutionMutexes.size]
         return resolutionMutex.withLock {
+            val currentAuth = authState ?: YouTube.currentPlaybackAuthState()
             val currentKey =
                 buildPlaybackDataCacheKey(
                     videoId = videoId,
                     audioQuality = audioQuality,
                     networkMetered = isMetered,
-                    authFingerprint = YouTube.currentPlaybackAuthState().streamCacheFingerprint,
+                    authFingerprint = currentAuth.streamCacheFingerprint,
                 )
             getCachedPlaybackData(currentKey)?.let { return@withLock Result.success(it) }
             resolvePlaybackData(
@@ -704,6 +730,7 @@ object YTPlayerUtils {
                 connectivityManager = connectivityManager,
                 preferredStreamClient = preferredStreamClient,
                 networkMetered = isMetered,
+                explicitAuthState = authState,
             ).onSuccess { playbackData ->
                 cachePlaybackData(
                     key = currentKey.copy(authFingerprint = playbackData.authFingerprint),
@@ -723,6 +750,7 @@ object YTPlayerUtils {
         connectivityManager: ConnectivityManager,
         preferredStreamClient: PlayerStreamClient,
         networkMetered: Boolean,
+        explicitAuthState: PlaybackAuthState? = null,
     ): Result<PlaybackData> =
         runCatching {
             val attempts =
@@ -745,11 +773,23 @@ object YTPlayerUtils {
                             connectivityManager = connectivityManager,
                             preferredStreamClient = preferredStreamClient,
                             networkMetered = networkMetered,
+                            explicitAuthState = explicitAuthState,
                         )
                     }
                 if (attemptResult.isSuccess) return@runCatching attemptResult.getOrThrow()
                 lastError = attemptResult.exceptionOrNull()
                 if (lastError is CancellationException) throw lastError
+                // Vibra: do not loop across quality tiers on offline transport or auth gate failures.
+                if (
+                    lastError != null &&
+                    (
+                        lastError.isOfflineOrTransportFailure() ||
+                            lastError is LoginRequiredForPlaybackException ||
+                            lastError is InvalidPlaybackLoginContextException
+                    )
+                ) {
+                    break
+                }
             }
             throw lastError ?: IllegalStateException("Failed to resolve stream")
         }
@@ -849,12 +889,16 @@ object YTPlayerUtils {
         connectivityManager: ConnectivityManager,
         preferredStreamClient: PlayerStreamClient,
         networkMetered: Boolean?,
+        explicitAuthState: PlaybackAuthState? = null,
     ): PlaybackData {
         Timber.tag(logTag).i("Fetching player response for videoId: $videoId, playlistId: $playlistId")
         val signatureTimestamp = getSignatureTimestampOrNull(videoId)
         Timber.tag(logTag).v("Signature timestamp: $signatureTimestamp")
 
-        var authState = YouTube.currentPlaybackAuthState()
+        var authState = explicitAuthState ?: YouTube.currentPlaybackAuthState()
+        // Vibra: remember requested auth fingerprint before anonymous visitorData bootstrap
+        // so failed-client backoff stays consistent across retries with PlaybackAuthState.EMPTY.
+        val requestedAuthFingerprint = authState.streamCacheFingerprint
         val hasLoginCookie = authState.hasLoginCookie
         var canUseLoggedInPlayback = authState.hasPlaybackLoginContext
         if (!canUseLoggedInPlayback) {
@@ -922,6 +966,7 @@ object YTPlayerUtils {
                 authState = authState,
             )
         val metadataFailure = metadataResult.exceptionOrNull()
+        if (metadataFailure is CancellationException) throw metadataFailure
         if (metadataFailure != null && canUseLoggedInPlayback && metadataFailure.isInvalidPlaybackLoginContextFailure()) {
             Timber.tag(logTag).w(
                 metadataFailure,
@@ -962,15 +1007,42 @@ object YTPlayerUtils {
                     authState = authState,
                 )
         }
-        if (metadataResult.exceptionOrNull()?.isForbiddenPlayerRequest() == true) {
+        // Vibra: open metadata gate on any recoverable HTTP/payload error (not only 403),
+        // without masking cancellations or offline transport failures.
+        val resolvedMetadataFailure = metadataResult.exceptionOrNull()
+        if (resolvedMetadataFailure is CancellationException) throw resolvedMetadataFailure
+        if (resolvedMetadataFailure != null && resolvedMetadataFailure.shouldFallbackMetadataPlayerRequest()) {
+            failedPlayerClients += describeClient(metadataClient)
+            playerRequestFailures += resolvedMetadataFailure
+            var firstNonOkFallbackClient: YouTubeClient? = null
+            var firstNonOkFallbackResult: Result<PlayerResponse>? = null
             for (fallbackClient in buildStreamClientOrder(preferredStreamClient, authState)) {
                 if (fallbackClient == metadataClient) continue
+                val fallbackClientKey = StreamClientUtils.buildClientKey(fallbackClient)
+                if (
+                    isStreamClientTemporarilyBlocked(
+                        videoId = videoId,
+                        clientKey = fallbackClientKey,
+                        authFingerprint = authState.streamCacheFingerprint,
+                    ) ||
+                    (
+                        requestedAuthFingerprint != authState.streamCacheFingerprint &&
+                            isStreamClientTemporarilyBlocked(
+                                videoId = videoId,
+                                clientKey = fallbackClientKey,
+                                authFingerprint = requestedAuthFingerprint,
+                            )
+                    )
+                ) {
+                    continue
+                }
                 val useCookieAuthentication = canUseLoggedInPlayback && fallbackClient.supportsCookieAuthentication
                 if (fallbackClient.loginRequired && !useCookieAuthentication) continue
 
                 Timber.tag(logTag).i(
-                    "Metadata request was forbidden for %s; trying %s",
+                    "Metadata request failed for %s (%s); trying %s",
                     describeClient(metadataClient),
+                    resolvedMetadataFailure.javaClass.simpleName,
                     describeClient(fallbackClient),
                 )
                 val fallbackResult =
@@ -993,13 +1065,28 @@ object YTPlayerUtils {
                         videoId,
                         describeClient(fallbackClient),
                     )
+                    if (fallbackFailure.isOfflineOrTransportFailure()) {
+                        metadataResult = fallbackResult
+                        break
+                    }
+                    continue
                 }
                 val fallbackResponse = fallbackResult.getOrNull() ?: continue
-                if (fallbackResponse.playabilityStatus.status != "OK") continue
+                if (fallbackResponse.playabilityStatus.status != "OK") {
+                    if (firstNonOkFallbackResult == null) {
+                        firstNonOkFallbackClient = fallbackClient
+                        firstNonOkFallbackResult = fallbackResult
+                    }
+                    continue
+                }
 
                 metadataClient = fallbackClient
                 metadataResult = fallbackResult
                 break
+            }
+            if (metadataResult.isFailure && firstNonOkFallbackResult != null && firstNonOkFallbackClient != null) {
+                metadataClient = firstNonOkFallbackClient
+                metadataResult = firstNonOkFallbackResult
             }
         }
         var metadataPlayerResponse = metadataResult.getPlaybackPlayerResponseOrThrow(videoId, authState)
@@ -1012,12 +1099,21 @@ object YTPlayerUtils {
 
         val streamClients =
             buildStreamClientOrder(preferredStreamClient, authState).filterNot { client ->
+                val clientKey = StreamClientUtils.buildClientKey(client)
                 val blocked =
                     isStreamClientTemporarilyBlocked(
                         videoId = videoId,
-                        clientKey = StreamClientUtils.buildClientKey(client),
+                        clientKey = clientKey,
                         authFingerprint = authState.streamCacheFingerprint,
-                    )
+                    ) ||
+                        (
+                            requestedAuthFingerprint != authState.streamCacheFingerprint &&
+                                isStreamClientTemporarilyBlocked(
+                                    videoId = videoId,
+                                    clientKey = clientKey,
+                                    authFingerprint = requestedAuthFingerprint,
+                                )
+                        )
                 if (blocked) {
                     Timber.tag(logTag).w("Temporarily blocked stream client for $videoId: ${describeClient(client)}")
                 }
@@ -1361,9 +1457,9 @@ object YTPlayerUtils {
             )
 
         return PlaybackData(
-            metadataPlayerResponse.playerConfig?.audioConfig,
-            metadataPlayerResponse.videoDetails,
-            metadataPlayerResponse.playbackTracking,
+            metadataPlayerResponse.playerConfig?.audioConfig ?: streamPlayerResponse.playerConfig?.audioConfig,
+            metadataPlayerResponse.videoDetails ?: streamPlayerResponse.videoDetails,
+            metadataPlayerResponse.playbackTracking ?: streamPlayerResponse.playbackTracking,
             format,
             streamUrl,
             streamExpiresInSeconds,
@@ -1660,8 +1756,57 @@ object YTPlayerUtils {
             message.contains("invalid argument", ignoreCase = true)
     }
 
-    private fun Throwable.isForbiddenPlayerRequest(): Boolean =
-        (this as? ClientRequestException)?.response?.status == HttpStatusCode.Forbidden
+    // Vibra: distinguish offline/transport failures from server/client/payload rejections.
+    internal fun Throwable.isOfflineOrTransportFailure(): Boolean {
+        var current: Throwable? = this
+        val visited = HashSet<Throwable>(8)
+        while (current != null && visited.add(current)) {
+            when (current) {
+                is CancellationException -> return false
+                is ResponseException -> return false
+                is UnknownHostException,
+                is ConnectException,
+                is NoRouteToHostException,
+                is SocketException,
+                is SocketTimeoutException,
+                is SSLException,
+                is IOException,
+                -> return true
+            }
+            current = current.cause
+        }
+        return false
+    }
+
+    // Vibra: open metadata fallback for recoverable HTTP (3xx/4xx/5xx) and response-decoding failures,
+    // while never masking coroutine cancellations or offline/transport errors.
+    internal fun Throwable.shouldFallbackMetadataPlayerRequest(): Boolean {
+        if (hasCancellationInCauseChain()) return false
+        if (isOfflineOrTransportFailure()) return false
+        var current: Throwable? = this
+        val visited = HashSet<Throwable>(8)
+        while (current != null && visited.add(current)) {
+            when (current) {
+                is ResponseException,
+                is SerializationException,
+                is ContentConvertException,
+                is NoTransformationFoundException,
+                -> return true
+            }
+            current = current.cause
+        }
+        return false
+    }
+
+    private fun Throwable.hasCancellationInCauseChain(): Boolean {
+        var current: Throwable? = this
+        val visited = HashSet<Throwable>(8)
+        while (current != null && visited.add(current)) {
+            if (current is CancellationException) return true
+            current = current.cause
+        }
+        return false
+    }
 
     internal fun isBotDetectionError(reason: String): Boolean {
         val lower = reason.lowercase(Locale.US)
