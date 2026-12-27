@@ -114,6 +114,21 @@ class BotGuardHttpTest {
             assertEquals("BotGuard HTTP 429", failure.message)
         }
 
+    @Test
+    fun resolvesUserAgentDynamicallyPerRequest() =
+        runBlocking {
+            val google = FakeGoogle { request -> ok(request, "ok") }
+            var currentUa = "Mozilla/5.0 First"
+            val http = google.botGuardHttp { currentUa }
+
+            http.fetch(CHALLENGE_PAGE_URL)
+            currentUa = "Mozilla/5.0 Second"
+            http.fetch(INTERPRETER_URL)
+
+            assertEquals("Mozilla/5.0 First", google.requests[0].header("User-Agent"))
+            assertEquals("Mozilla/5.0 Second", google.requests[1].header("User-Agent"))
+        }
+
     private class FakeGoogle(
         private val respond: (Request) -> Response,
     ) {
@@ -130,6 +145,8 @@ class BotGuardHttpTest {
                 }.build()
 
         fun botGuardHttp() = BotGuardHttp(client, USER_AGENT)
+
+        fun botGuardHttp(userAgent: () -> String) = BotGuardHttp(client, userAgent)
 
         suspend fun fetchFailure(
             url: String,

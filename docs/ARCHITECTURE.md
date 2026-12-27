@@ -11,7 +11,7 @@ implementing its presentation layer and v2 feature subsystems under `app.vibra.*
 :app                  Android application (app.vibra.* + moe.rukamori.archivetune.*)
 :core                 InnerTube / streaming client, parsers, shared models
 :lyrics:*             Lyrics provider modules:
-                        kugou, lrclib, simpmusic, paxsenix, betterlyrics, unison, youlyplus
+                        kugou, lrclib, simpmusic, betterlyrics, unison, youlyplus
 :lastfm               Last.fm API integration
 :shazamkit            Audio recognition client
 :spotifycore          Spotify API & sync core

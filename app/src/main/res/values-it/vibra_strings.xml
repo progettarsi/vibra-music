@@ -831,4 +831,6 @@
         <item quantity="one">%d elemento</item>
         <item quantity="other">%d elementi</item>
     </plurals>
+    <string name="vibra_play_video_as_official_audio">Preferisci audio ufficiale</string>
+    <string name="vibra_play_video_as_official_audio_desc">Sostituisce automaticamente i videoclip in coda con la traccia audio ufficiale quando disponibile</string>
 </resources>

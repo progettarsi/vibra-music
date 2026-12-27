@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -32,19 +31,7 @@ import moe.rukamori.archivetune.aicontentfilter.RefreshAiContentFilterUseCase
 import moe.rukamori.archivetune.aicontentfilter.UpdateAiContentFilterSettingsUseCase
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.lyrics.LyricsHelper
-import moe.rukamori.archivetune.paxsenix.PaxsenixLyrics
-import moe.rukamori.archivetune.paxsenix.models.PaxsenixStats
 import javax.inject.Inject
-
-sealed interface PaxsenixStatsState {
-    data object Loading : PaxsenixStatsState
-
-    data class Success(
-        val stats: PaxsenixStats,
-    ) : PaxsenixStatsState
-
-    data object Error : PaxsenixStatsState
-}
 
 sealed interface AiContentFilterSettingsState {
     data object Loading : AiContentFilterSettingsState
@@ -90,8 +77,6 @@ class ContentSettingsViewModel
         private val updateAiContentFilterSettings: UpdateAiContentFilterSettingsUseCase,
         private val refreshAiContentFilterLists: RefreshAiContentFilterUseCase,
     ) : ViewModel() {
-        private val _paxsenixStatsState = MutableStateFlow<PaxsenixStatsState>(PaxsenixStatsState.Loading)
-        val paxsenixStatsState = _paxsenixStatsState.asStateFlow()
         private val refreshingAiContentFilter = MutableStateFlow(false)
         private val _aiContentFilterEffects = MutableSharedFlow<AiContentFilterSettingsEffect>(extraBufferCapacity = 1)
         val aiContentFilterEffects = _aiContentFilterEffects.asSharedFlow()
@@ -124,16 +109,6 @@ class ContentSettingsViewModel
 
         init {
             startAiContentFilterRefresh(force = false, showSuccess = false)
-        }
-
-        fun fetchPaxsenixStats() {
-            _paxsenixStatsState.value = PaxsenixStatsState.Loading
-            viewModelScope.launch(Dispatchers.IO) {
-                PaxsenixLyrics
-                    .getStats()
-                    .onSuccess { _paxsenixStatsState.value = PaxsenixStatsState.Success(it) }
-                    .onFailure { _paxsenixStatsState.value = PaxsenixStatsState.Error }
-            }
         }
 
         fun clearLyricsCache() {

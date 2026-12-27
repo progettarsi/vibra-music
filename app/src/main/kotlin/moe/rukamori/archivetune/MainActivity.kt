@@ -367,7 +367,7 @@ class MainActivity : ComponentActivity() {
         if (shouldStopOnTaskClear) {
             playerConnection
                 ?.takeUnless { it.isDisposed }
-                ?.let { conn -> runCatching { conn.service.stopAndClearPlayback(clearPersistentState = true) } }
+                ?.let { conn -> runCatching { conn.service.stopForTaskClear() } }
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }

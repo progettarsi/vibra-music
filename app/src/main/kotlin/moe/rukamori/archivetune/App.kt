@@ -50,7 +50,6 @@ import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.YouTubeLocale
 import moe.rukamori.archivetune.kugou.KuGou
 import moe.rukamori.archivetune.lastfm.LastFM
-import moe.rukamori.archivetune.paxsenix.PaxsenixLyrics
 import moe.rukamori.archivetune.playback.stream.YoutubeiStreamRepository
 import moe.rukamori.archivetune.scrobbling.LastFmServiceConfig
 import moe.rukamori.archivetune.storage.StorageFolderKind
@@ -260,8 +259,6 @@ class App :
     }
 
     private fun initializeCriticalSync() {
-        PaxsenixLyrics.setUserAgent("ArchiveTune", BuildConfig.VERSION_NAME)
-
         val locale = Locale.getDefault()
         val languageTag = locale.toLanguageTag().replace("-Hant", "")
         YouTube.locale =
@@ -336,7 +333,6 @@ class App :
                     YouTube.locale = YouTube.locale.copy(hl = lang)
                 }
 
-                PaxsenixLyrics.setApiKey(prefs[PaxsenixApiKeyKey].orEmpty())
                 val lastFmConfig = LastFmServiceConfig.fromPreferences(prefs)
                 lastFmConfig.apply(prefs[LastFMSessionKey])
                 if (lastFmConfig.initialized && !prefs[LastFMUsernameKey].isNullOrBlank()) {

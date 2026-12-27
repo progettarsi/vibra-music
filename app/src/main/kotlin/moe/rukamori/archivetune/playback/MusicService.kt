@@ -177,6 +177,7 @@ import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleShu
 import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleStartRadio
 import moe.rukamori.archivetune.constants.PauseListenHistoryKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
+import moe.rukamori.archivetune.constants.PlayVideoAsOfficialAudioKey
 import moe.rukamori.archivetune.constants.PlayerVolumeKey
 import moe.rukamori.archivetune.constants.RepeatModeKey
 import moe.rukamori.archivetune.constants.ScrobbleDelayPercentKey
@@ -325,6 +326,34 @@ class MusicService :
 
     @Inject
     lateinit var spotifyLibraryRepository: moe.rukamori.archivetune.spotify.SpotifyLibraryRepository
+
+    @Inject
+    lateinit var officialAudioResolver: OfficialAudioResolver
+
+    private var playVideoAsOfficialAudio = false
+    private var officialAudioSubstitutionJob: Job? = null
+    private var officialAudioSubstitutionPending = false
+    // Vibra: bounded LRU mapping official audio mediaId -> original music video MediaItem for playback error fallback.
+    private val officialAudioSources =
+        object : LinkedHashMap<String, MediaItem>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MediaItem>?): Boolean =
+                size > MAX_OFFICIAL_AUDIO_SOURCES
+        }
+
+    private var persistentQueueRestoreJob: Job? = null
+
+    @Volatile
+    private var shouldRestorePersistedQueueOnBind = false
+
+    @Volatile
+    private var isServiceDestroyed = false
+
+    private data class NotificationSongState(
+        val id: String,
+        val liked: Boolean,
+        val inLibrary: Boolean,
+        val isLocal: Boolean,
+    )
 
     private var playbackPreloadConfiguration: PlaybackPreloadConfiguration? = null
 
@@ -1566,6 +1595,13 @@ class MusicService :
                     removeMusicVideoItems()
                 }
             }
+        dataStore.data
+            .map { preferences -> preferences[PlayVideoAsOfficialAudioKey] ?: false }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                playVideoAsOfficialAudio = enabled
+                requestOfficialAudioSubstitution()
+            }
         // Vibra: mark playback service active for official 4x2 & 2x2 widgets.
         app.vibra.widget.VibraWidgetUpdater.onServiceStarted()
 
@@ -1776,8 +1812,27 @@ class MusicService :
             }
         }
 
-        currentSong.debounce(300).collect(scope) { song ->
+        combine(
+            currentMediaMetadata.map { it?.id to it?.isPodcast }.distinctUntilChanged(),
+            currentSong
+                .map { song ->
+                    song?.let {
+                        NotificationSongState(
+                            id = it.id,
+                            liked = it.song.liked,
+                            inLibrary = it.song.inLibrary != null,
+                            isLocal = it.song.isLocal,
+                        )
+                    }
+                }.distinctUntilChanged(),
+        ) { metadataState, songState ->
+            metadataState to songState
+        }.distinctUntilChanged()
+            .collect(scope) {
             updateNotification()
+            }
+
+        currentSong.debounce(300).collect(scope) { song ->
             // Vibra: if Room hydrated album metadata for the current track, re-evaluate widget best cover.
             if (song != null &&
                 song.id == player.currentMediaItem?.mediaId &&
@@ -1988,72 +2043,7 @@ class MusicService :
                 }
             }
 
-        val startupRestoreGeneration = queueLoadGeneration
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                playerInitialized.first { it }
-                val diskV2 = QueuePersistenceDisk(filesDir)
-                val savedV2 = diskV2.read()
-                if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
-                if (savedV2 != null) {
-                    isRestoringPersistentState = true
-                    val hideExplicit = dataStore.get(HideExplicitKey, false)
-                    val hideVideo = dataStore.get(HideVideoKey, false)
-                    val blocked = loadBlockedArtistIds()
-                    var retainedCurrent = true
-                    try {
-                        withContext(Dispatchers.Main) {
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
-                                savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
-                                (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
-                                    metadata.artists.none { it.id in blocked }
-                            }
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            currentQueue = savedV2.content.continuation.toContinuationQueue()
-                            queueTitle = savedV2.content.continuation.title
-                            currentMediaMetadata.value = player.currentMetadata
-                        }
-                        savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
-                    } finally {
-                        isRestoringPersistentState = false
-                        withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
-                    }
-                    return@launch
-                }
-                if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
-                val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
-                val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
-
-                if (persistedQueue != null || persistedPlayerState != null) {
-                    isRestoringPersistentState = true
-                }
-
-                var restoredQueue = false
-                try {
-                    persistedQueue?.let { queue ->
-                        restorePersistentQueue(queue, startupRestoreGeneration)
-                        restoredQueue = true
-                    }
-                    persistedPlayerState?.let { playerState ->
-                        restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
-                    }
-                } finally {
-                    isRestoringPersistentState = false
-                }
-
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
-                isRestoringPersistentState = false
-                cancelRestoredQueueHydration()
-                clearPersistedQueueFiles()
-            }
-            withContext(Dispatchers.Main) {
-                (player as ProgressivePlayer).awaitBackendUpdate()
-                queueRestoreCompleted.value = true
-            }
-        }
+        restorePersistedStateFromDisk()
 
         scope.launch {
             var lastSavedSignature: String? = null
@@ -2116,8 +2106,173 @@ class MusicService :
         removeQueueItems { metadata -> metadata.artists.any { it.id in updatedBlockedArtistIds } }
     }
 
+    // Vibra: extracted so task-clear rebind can restore persisted QueueContentV2 without recreating the service.
+    private fun restorePersistedStateFromDisk() {
+        persistentQueueRestoreJob?.cancel()
+        val startupRestoreGeneration = queueLoadGeneration
+        persistentQueueRestoreJob =
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                playerInitialized.first { it }
+                val diskV2 = QueuePersistenceDisk(filesDir)
+                val savedV2 = diskV2.read()
+                if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
+                if (savedV2 != null) {
+                    isRestoringPersistentState = true
+                    val hideExplicit = dataStore.get(HideExplicitKey, false)
+                    val hideVideo = dataStore.get(HideVideoKey, false)
+                    val blocked = loadBlockedArtistIds()
+                    var retainedCurrent = true
+                    try {
+                        withContext(Dispatchers.Main) {
+                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                            retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
+                                savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
+                                (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
+                                    metadata.artists.none { it.id in blocked }
+                            }
+                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                            currentQueue = savedV2.content.continuation.toContinuationQueue()
+                            queueTitle = savedV2.content.continuation.title
+                            currentMediaMetadata.value = player.currentMetadata
+                        }
+                        savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
+                    } finally {
+                        isRestoringPersistentState = false
+                        withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
+                    }
+                    return@launch
+                }
+                if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
+                val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
+                val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
+
+                if (persistedQueue != null || persistedPlayerState != null) {
+                    isRestoringPersistentState = true
+                }
+
+                var restoredQueue = false
+                try {
+                    persistedQueue?.let { queue ->
+                        restorePersistentQueue(queue, startupRestoreGeneration)
+                        restoredQueue = true
+                    }
+                    persistedPlayerState?.let { playerState ->
+                        restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
+                    }
+                } finally {
+                    isRestoringPersistentState = false
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
+                isRestoringPersistentState = false
+                cancelRestoredQueueHydration()
+                clearPersistedQueueFiles()
+            }
+            withContext(Dispatchers.Main) {
+                (player as ProgressivePlayer).awaitBackendUpdate()
+                queueRestoreCompleted.value = true
+            }
+        }
+    }
+
+    private fun hasPersistedQueueOnDisk(): Boolean {
+        val diskV2 = QueuePersistenceDisk(filesDir)
+        if (diskV2.exists()) return !diskV2.isCleared()
+        return java.io.File(filesDir, PERSISTENT_QUEUE_FILE).exists()
+                    }
+
     private fun removeMusicVideoItems() {
         removeQueueItems { it.isMusicVideo }
+    }
+
+    private fun canSubstituteOfficialAudio(): Boolean = playVideoAsOfficialAudio
+
+    private fun requestOfficialAudioSubstitution() {
+        if (!canSubstituteOfficialAudio()) return
+        officialAudioSubstitutionPending = true
+        if (officialAudioSubstitutionJob?.isActive == true) return
+        officialAudioSubstitutionJob =
+            scope.launch {
+                while (officialAudioSubstitutionPending) {
+                    officialAudioSubstitutionPending = false
+                    try {
+                        substituteUpcomingOfficialAudio()
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Exception) {
+                        Timber.tag("OfficialAudio").w(failure, "Failed to substitute official audio")
+                }
+            }
+        }
+    }
+
+    private suspend fun substituteUpcomingOfficialAudio() {
+        val indices =
+            listOf(player.currentMediaItemIndex, player.nextMediaItemIndex)
+                .filter { it in 0 until player.mediaItemCount }
+                .distinct()
+        for (hintIndex in indices) {
+            if (!canSubstituteOfficialAudio() || hintIndex !in 0 until player.mediaItemCount) return
+            val video = player.getMediaItemAt(hintIndex)
+            val substitute = officialAudioFor(video) ?: continue
+            val index = findQueueItemIndex(video, hintIndex) ?: continue
+            if (index == player.currentMediaItemIndex &&
+                player.currentPosition > OFFICIAL_AUDIO_CURRENT_ITEM_SWAP_WINDOW_MS
+            ) {
+                continue
+        }
+            player.replaceMediaItem(index, substitute)
+        }
+        }
+
+    private suspend fun officialAudioFor(video: MediaItem): MediaItem? {
+        if (!canSubstituteOfficialAudio()) return null
+        // Vibra: never re-substitute an already replaced official audio entry or external/local/podcast item.
+        if (video.mediaId in officialAudioSources) return null
+        val metadata = video.metadata?.takeIf { it.isMusicVideo && !it.isPodcast } ?: return null
+        if (video.mediaId.isLocalMediaId() ||
+            video.mediaId.startsWith(app.vibra.playback.ExternalAwareMediaSourceFactory.EXT_PREFIX)
+        ) {
+            return null
+    }
+        val uri = video.localConfiguration?.uri
+        if (uri == null || uri.shouldBypassYouTubeResolver()) return null
+        if (withContext(Dispatchers.IO) { downloadCache.isFullyCached(video.mediaId) }) return null
+        val song =
+            (officialAudioResolver.resolve(metadata) as? OfficialAudioResolver.Resolution.Available)?.song
+                ?: return null
+        if (!canSubstituteOfficialAudio()) return null
+        val substitute = song.toMediaItem()
+        officialAudioSources[substitute.mediaId] = video
+        return substitute
+    }
+
+    private fun findQueueItemIndex(
+        item: MediaItem,
+        hintIndex: Int,
+    ): Int? {
+        val targetId = item.mediaId
+        if (hintIndex in 0 until player.mediaItemCount && player.getMediaItemAt(hintIndex).mediaId == targetId) {
+            return hintIndex
+        }
+        return (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == targetId }
+    }
+
+    // Vibra: fall back to the original music video if a substituted official audio track fails to play.
+    private fun restoreOfficialAudioSource(): Boolean {
+        val current = player.currentMediaItem ?: return false
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex !in 0 until player.mediaItemCount) return false
+        val originalVideo = officialAudioSources.remove(current.mediaId) ?: return false
+        if (originalVideo.mediaId == current.mediaId) return false
+        officialAudioResolver.markUnavailable(originalVideo.mediaId)
+        Timber.tag("OfficialAudio").i("Falling back to %s after %s failed to play", originalVideo.mediaId, current.mediaId)
+        player.replaceMediaItem(currentIndex, originalVideo)
+        player.prepare()
+        player.play()
+        return true
     }
 
     private inline fun removeQueueItems(shouldRemove: (moe.rukamori.archivetune.models.MediaMetadata) -> Boolean) {
@@ -4590,6 +4745,7 @@ class MusicService :
                         applyCurrentFirstShuffleOrder()
                     }
                 }
+                requestOfficialAudioSubstitution()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -4914,6 +5070,13 @@ class MusicService :
     fun stopAndClearPlayback(clearPersistentState: Boolean = false) {
         playbackAttempts.cancel()
         playbackErrorRecoveryJob?.cancel()
+        transitionSaveQueueJob?.cancel()
+        transitionSaveQueueJob = null
+        persistentQueueRestoreJob?.cancel()
+        persistentQueueRestoreJob = null
+        officialAudioSubstitutionJob?.cancel()
+        officialAudioSubstitutionJob = null
+        officialAudioSubstitutionPending = false
         cancelRestoredQueueHydration()
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = true
@@ -6153,6 +6316,15 @@ class MusicService :
         ) {
             scheduleNextStreamPreload()
         }
+        if (events.containsAny(
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED,
+            )
+        ) {
+            requestOfficialAudioSubstitution()
+        }
         val currentMediaId = player.currentMediaItem?.mediaId
         if (currentMediaId == null && currentHistoryMediaId != null) {
             beginHistorySession(null, forceNew = true)
@@ -6443,6 +6615,9 @@ class MusicService :
                 return
             }
         }
+
+        // Vibra: if a substituted official audio track failed, fall back to the original music video before generic recovery.
+        if (restoreOfficialAudioSource()) return
 
         val local = mediaId.isLocalMediaId() ||
             player.currentMediaItem?.localConfiguration?.uri?.shouldBypassPlayerCache() == true
@@ -7422,6 +7597,7 @@ class MusicService :
     }
 
     private fun checkpointPlayback() {
+        if (app.vibra.playback.TaskClearQueueRestorePolicy.shouldSkipCheckpoint(shouldRestorePersistedQueueOnBind)) return
         if (!::player.isInitialized || !queueRestoreCompleted.value || isRestoringPersistentState || isHydratingRestoredQueue) return
         val logical = player as? ProgressivePlayer ?: return
         if (logical.isPreparingSource) return
@@ -7438,7 +7614,45 @@ class MusicService :
 
     private suspend fun saveQueueToDisk() = withContext(Dispatchers.Main.immediate) { checkpointPlayback() }
 
+    // Vibra: preserve QueueContentV2 across stop-on-task-clear and restore on rebind.
+    fun stopForTaskClear() {
+        if (isServiceDestroyed) return
+        val hadQueueOrRestore =
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldPreserveOnTaskClear(
+                alreadyPendingRestore = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = if (::player.isInitialized) player.mediaItemCount else 0,
+                isRestoreJobActive = persistentQueueRestoreJob?.isActive == true,
+                isRestoringPersistentState = isRestoringPersistentState,
+                isHydratingRestoredQueue = isHydratingRestoredQueue,
+                hasPersistedQueueOnDisk = hasPersistedQueueOnDisk(),
+            )
+        if (::player.isInitialized && player.mediaItemCount > 0) {
+            transitionSaveQueueJob?.cancel()
+            transitionSaveQueueJob = null
+            checkpointPlayback()
+        }
+        if (::sleepTimer.isInitialized) {
+            sleepTimer.clear()
+        }
+        shouldRestorePersistedQueueOnBind = hadQueueOrRestore
+        runCatching { stopAndClearPlayback(clearPersistentState = false) }
+        stopAfterSaveJob?.cancel()
+        stopAfterSaveJob =
+            scope.launch {
+                runCatching { QueuePersistenceWriter.get(filesDir).flush() }
+                stopForegroundAndSelfImmediately()
+            }
+    }
+
     override fun onDestroy() {
+        isServiceDestroyed = true
+        persistentQueueRestoreJob?.cancel()
+        persistentQueueRestoreJob = null
+        stopAfterSaveJob?.cancel()
+        stopAfterSaveJob = null
+        officialAudioSubstitutionJob?.cancel()
+        officialAudioSubstitutionJob = null
+        officialAudioSubstitutionPending = false
         runCatching { persistCurrentPodcastProgress(forceCompleted = false) }
         podcastProgressTickerJob?.cancel()
         podcastProgressTickerJob = null
@@ -7530,11 +7744,22 @@ class MusicService :
         cancelIdleStop()
         val result = super.onBind(intent) ?: binder
         if (player.mediaItemCount > 0 && player.currentMediaItem != null) {
+            shouldRestorePersistedQueueOnBind = false
             currentMediaMetadata.value = player.currentMetadata
             scope.launch {
                 delay(50)
                 updateNotification()
             }
+        } else if (
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldRestoreOnClientBind(
+                shouldRestorePersistedQueueOnBind = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = player.mediaItemCount,
+                hasCurrentMediaItem = player.currentMediaItem != null,
+                isAppClientBind = result === binder,
+            )
+        ) {
+            shouldRestorePersistedQueueOnBind = false
+            restorePersistedStateFromDisk()
         }
         return result
     }
@@ -7548,6 +7773,19 @@ class MusicService :
     override fun onRebind(intent: Intent?) {
         boundClientCount++
         cancelIdleStop()
+        if (player.mediaItemCount > 0 && player.currentMediaItem != null) {
+            shouldRestorePersistedQueueOnBind = false
+        } else if (
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldRestoreOnClientBind(
+                shouldRestorePersistedQueueOnBind = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = player.mediaItemCount,
+                hasCurrentMediaItem = player.currentMediaItem != null,
+                isAppClientBind = intent?.action == null,
+            )
+        ) {
+            shouldRestorePersistedQueueOnBind = false
+            restorePersistedStateFromDisk()
+        }
         super.onRebind(intent)
     }
 
@@ -7559,8 +7797,7 @@ class MusicService :
 
         try {
             if (stopMusicOnTaskClearEnabled) {
-                runCatching { stopAndClearPlayback(clearPersistentState = true) }
-                stopForegroundAndSelf()
+                stopForTaskClear()
                 return
             }
 
@@ -8012,6 +8249,8 @@ class MusicService :
         private const val AUDIO_EFFECT_INITIALIZATION_RETRY_DELAY_MS = 250L
         private const val INFINITE_QUEUE_MAX_BOOTSTRAP_PAGES = 3
         private const val DISCORD_HOLD_TIMEOUT_MS = 7_000L
+        private const val MAX_OFFICIAL_AUDIO_SOURCES = 64
+        private const val OFFICIAL_AUDIO_CURRENT_ITEM_SWAP_WINDOW_MS = 5_000L
         const val CHANNEL_ID = "music_channel_01"
         const val ACTION_MEDIA_NOTIFICATION_DISMISSED =
             "moe.rukamori.archivetune.action.MEDIA_NOTIFICATION_DISMISSED"

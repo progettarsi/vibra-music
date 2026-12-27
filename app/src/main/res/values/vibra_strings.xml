@@ -832,4 +832,6 @@
         <item quantity="one">%d item</item>
         <item quantity="other">%d items</item>
     </plurals>
+    <string name="vibra_play_video_as_official_audio">Play videos as official audio</string>
+    <string name="vibra_play_video_as_official_audio_desc">Automatically swap music videos in the queue for their official song version when available</string>
 </resources>

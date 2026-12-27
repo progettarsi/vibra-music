@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HISTORY_DURATION_DEFAULT
 import moe.rukamori.archivetune.constants.HistoryDuration
+import moe.rukamori.archivetune.constants.PlayVideoAsOfficialAudioKey
 import moe.rukamori.archivetune.constants.SeekExtraSeconds
 import moe.rukamori.archivetune.sponsorblock.DEFAULT_SPONSOR_BLOCK_API_URL
 import moe.rukamori.archivetune.utils.rememberPreference
@@ -56,6 +57,11 @@ fun VibraAdvancedPlaybackSettingsScreen(
     val (seekExtraSeconds, onSeekExtraSeconds) =
         rememberPreference(
             SeekExtraSeconds,
+            defaultValue = false,
+        )
+    val (playVideoAsOfficialAudio, onPlayVideoAsOfficialAudio) =
+        rememberPreference(
+            PlayVideoAsOfficialAudioKey,
             defaultValue = false,
         )
 
@@ -182,6 +188,14 @@ fun VibraAdvancedPlaybackSettingsScreen(
                         subtitle = stringResource(R.string.seek_seconds_addup_description),
                         checked = seekExtraSeconds,
                         onCheckedChange = onSeekExtraSeconds,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_play_video_as_official_audio),
+                        subtitle = stringResource(R.string.vibra_play_video_as_official_audio_desc),
+                        checked = playVideoAsOfficialAudio,
+                        onCheckedChange = onPlayVideoAsOfficialAudio,
                     )
                 }
             }

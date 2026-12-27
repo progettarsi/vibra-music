@@ -2511,47 +2511,25 @@ object YouTube {
                         endpoint.params,
                         continuation,
                     ).body<NextResponse>()
-            val playlistPanelRenderer =
-                response.continuationContents?.playlistPanelContinuation
-                    ?: response.contents.singleColumnMusicWatchNextResultsRenderer
-                        ?.tabbedRenderer
-                        ?.watchNextTabbedResultsRenderer
-                        ?.tabs
-                        ?.get(0)
-                        ?.tabRenderer
-                        ?.content
-                        ?.musicQueueRenderer
-                        ?.content
-                        ?.playlistPanelRenderer!!
-            val title =
+            val watchNextTabs =
                 response.contents.singleColumnMusicWatchNextResultsRenderer
                     ?.tabbedRenderer
                     ?.watchNextTabbedResultsRenderer
                     ?.tabs
-                    ?.get(0)
+            val queueRenderer =
+                watchNextTabs
+                    ?.firstOrNull()
                     ?.tabRenderer
                     ?.content
                     ?.musicQueueRenderer
+            val title =
+                queueRenderer
                     ?.header
                     ?.musicQueueHeaderRenderer
                     ?.subtitle
                     ?.runs
                     ?.firstOrNull()
                     ?.text
-            val items =
-                playlistPanelRenderer.contents.mapNotNull { content ->
-                    content.playlistPanelVideoRenderer
-                        ?.let(NextPage::fromPlaylistPanelVideoRenderer)
-                        ?.let { it to content.playlistPanelVideoRenderer.selected }
-                }
-            val songs = items.map { it.first }
-            val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
-
-            val watchNextTabs =
-                response.contents.singleColumnMusicWatchNextResultsRenderer
-                    ?.tabbedRenderer
-                    ?.watchNextTabbedResultsRenderer
-                    ?.tabs
             val lyricsEndpoint =
                 watchNextTabs
                     ?.mapNotNull { it.tabRenderer.endpoint?.browseEndpoint }
@@ -2562,6 +2540,34 @@ object YouTube {
                                 ?.pageType == MUSIC_PAGE_TYPE_TRACK_LYRICS
                     } ?: watchNextTabs?.getOrNull(1)?.tabRenderer?.endpoint?.browseEndpoint
             val relatedEndpoint = watchNextTabs?.getOrNull(2)?.tabRenderer?.endpoint?.browseEndpoint
+            val playlistPanelRenderer =
+                response.continuationContents?.playlistPanelContinuation
+                    ?: queueRenderer?.content?.playlistPanelRenderer
+            val radioSeedVideoId =
+                endpoint.videoId
+                    ?.takeIf { it.isNotBlank() }
+                    ?.takeIf { followAutomixPreview && continuation == null && endpoint.playlistId.isNullOrBlank() }
+            if (playlistPanelRenderer == null) {
+                if (radioSeedVideoId != null) {
+                    return@runCatchingCancellable nextSeedRadio(radioSeedVideoId, lyricsEndpoint, relatedEndpoint)
+                }
+                return@runCatchingCancellable NextResult(
+                    title = title,
+                    items = emptyList(),
+                    currentIndex = null,
+                    lyricsEndpoint = lyricsEndpoint,
+                    relatedEndpoint = relatedEndpoint,
+                    continuation = null,
+                    endpoint = endpoint,
+                )
+            }
+            val items =
+                playlistPanelRenderer.contents.mapNotNull { content ->
+                    val renderer = content.primaryVideoRenderer ?: return@mapNotNull null
+                    NextPage.fromPlaylistPanelVideoRenderer(renderer)?.let { it to renderer.selected }
+                }
+            val songs = items.map { it.first }
+            val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
 
             if (followAutomixPreview) {
                 // Keep automix opt-in so ordered playlist queues can page through their own continuation first.
@@ -2585,15 +2591,63 @@ object YouTube {
                         }
                     }
             }
+            val panelContinuation = playlistPanelRenderer.continuations?.getContinuation()
+            if (radioSeedVideoId != null && panelContinuation == null && songs.all { it.id == radioSeedVideoId }) {
+                return@runCatchingCancellable nextSeedRadio(radioSeedVideoId, lyricsEndpoint, relatedEndpoint)
+            }
             NextResult(
                 title = title,
                 items = songs,
                 currentIndex = currentIndex,
                 lyricsEndpoint = lyricsEndpoint,
                 relatedEndpoint = relatedEndpoint,
-                continuation = playlistPanelRenderer.continuations?.getContinuation(),
+                continuation = panelContinuation,
                 endpoint = endpoint,
             )
+        }
+
+    private suspend fun nextSeedRadio(
+        seedVideoId: String,
+        lyricsEndpoint: BrowseEndpoint?,
+        relatedEndpoint: BrowseEndpoint?,
+    ): NextResult =
+        next(
+            endpoint = WatchEndpoint(videoId = seedVideoId, playlistId = "RDAMVM$seedVideoId"),
+            followAutomixPreview = false,
+        ).getOrThrow().let { result ->
+            result.copy(
+                lyricsEndpoint = result.lyricsEndpoint ?: lyricsEndpoint,
+                relatedEndpoint = result.relatedEndpoint ?: relatedEndpoint,
+            )
+        }
+
+    suspend fun songCounterpart(videoId: String): Result<SongItem?> =
+        runCatchingCancellable {
+            val response =
+                innerTube
+                    .next(WEB_REMIX, videoId, null, null, null, null)
+                    .body<NextResponse>()
+            response.contents.singleColumnMusicWatchNextResultsRenderer
+                ?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs?.firstOrNull()
+                ?.tabRenderer?.content?.musicQueueRenderer?.content?.playlistPanelRenderer?.contents
+                .orEmpty()
+                .firstNotNullOfOrNull { content ->
+                    val wrapper = content.playlistPanelVideoWrapperRenderer ?: return@firstNotNullOfOrNull null
+                    val renderers =
+                        listOfNotNull(wrapper.primaryRenderer?.playlistPanelVideoRenderer) +
+                            wrapper.counterpart.orEmpty().mapNotNull { it.counterpartRenderer?.playlistPanelVideoRenderer }
+                    if (renderers.none { it.videoId == videoId }) return@firstNotNullOfOrNull null
+                    renderers
+                        .asSequence()
+                        .filter { it.videoId != videoId }
+                        .mapNotNull(NextPage::fromPlaylistPanelVideoRenderer)
+                        .firstOrNull { song ->
+                            song.endpoint
+                                ?.watchEndpointMusicSupportedConfigs
+                                ?.watchEndpointMusicConfig
+                                ?.musicVideoType == MUSIC_VIDEO_TYPE_ATV
+                        }
+                }
         }
 
     suspend fun lyrics(endpoint: BrowseEndpoint): Result<String?> =
@@ -2743,7 +2797,7 @@ object YouTube {
                 .body<GetQueueResponse>()
                 .queueDatas
                 .mapNotNull {
-                    it.content.playlistPanelVideoRenderer?.let { renderer ->
+                    it.content.primaryVideoRenderer?.let { renderer ->
                         NextPage.fromPlaylistPanelVideoRenderer(renderer)
                     }
                 }

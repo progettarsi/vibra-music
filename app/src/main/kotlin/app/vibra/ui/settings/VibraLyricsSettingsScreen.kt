@@ -26,7 +26,6 @@ import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.EnableBetterLyricsKey
 import moe.rukamori.archivetune.constants.EnableKugouKey
 import moe.rukamori.archivetune.constants.EnableLrcLibKey
-import moe.rukamori.archivetune.constants.EnablePaxsenixLyricsKey
 import moe.rukamori.archivetune.constants.EnableSimpMusicLyricsKey
 import moe.rukamori.archivetune.constants.EnableUnisonLyricsKey
 import moe.rukamori.archivetune.constants.EnableYouLyPlusLyricsKey
@@ -72,7 +71,6 @@ fun VibraLyricsSettingsScreen(
     val (enableSimpMusic, setEnableSimpMusic) = rememberPreference(EnableSimpMusicLyricsKey, true)
     val (enableKugou, setEnableKugou) = rememberPreference(EnableKugouKey, true)
     val (enableUnison, setEnableUnison) = rememberPreference(EnableUnisonLyricsKey, true)
-    val (enablePaxsenix, setEnablePaxsenix) = rememberPreference(EnablePaxsenixLyricsKey, true)
 
     var showRomanizeDialog by rememberSaveable { mutableStateOf(false) }
     var showProvidersDialog by rememberSaveable { mutableStateOf(false) }
@@ -140,7 +138,6 @@ fun VibraLyricsSettingsScreen(
                 row { VibraSettingsSwitchRow("SimpMusic", enableSimpMusic, setEnableSimpMusic) }
                 row { VibraSettingsSwitchRow("KuGou", enableKugou, setEnableKugou) }
                 row { VibraSettingsSwitchRow("Unison", enableUnison, setEnableUnison) }
-                row { VibraSettingsSwitchRow("Paxsenix", enablePaxsenix, setEnablePaxsenix) }
                 row(visible = providerOrderStr.isNotBlank()) {
                     VibraSettingsRow(
                         title = stringResource(R.string.vibra_settings_reset_provider_order),
