@@ -9,7 +9,6 @@ package app.vibra.ui.detail
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -1034,7 +1033,6 @@ private fun ArtistBehindHeroContent(
                                 shadowElevation = VibraElevation.Soft,
                                 surfaceTint = accentTint,
                                 onClick = onToggleFollow,
-                                modifier = Modifier.animateContentSize(Liquid.spatial()),
                             )
                         }
                     }
