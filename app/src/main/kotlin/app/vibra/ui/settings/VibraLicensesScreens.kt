@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -40,9 +41,12 @@ import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.viewmodels.AboutViewModel
 
+private const val LastWaveCreditsUrl = "https://clashgram.org"
+
 /** GPL-3.0, third-party libraries and fonts, behind "Open source licenses". */
 @Composable
 fun VibraOpenSourceLicensesScreen(navController: NavController) {
+    val uriHandler = LocalUriHandler.current
     VibraSettingsScaffold(
         title = stringResource(R.string.vibra_about_open_source),
         onBack = navController::navigateUp,
@@ -66,6 +70,13 @@ fun VibraOpenSourceLicensesScreen(navController: NavController) {
                         title = stringResource(R.string.about_font_licenses),
                         subtitle = "SIL Open Font License 1.1",
                         onClick = { navController.navigate("settings/about/fonts") },
+                    )
+                }
+                row {
+                    VibraSettingsRow(
+                        title = "LastWave Lyrics",
+                        subtitle = "clashgram.org",
+                        onClick = { uriHandler.openUri(LastWaveCreditsUrl) },
                     )
                 }
             }

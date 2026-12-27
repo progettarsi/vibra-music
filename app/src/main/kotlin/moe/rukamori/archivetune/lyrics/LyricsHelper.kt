@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.Preferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import moe.rukamori.archivetune.constants.EnableBetterLyricsKey
 import moe.rukamori.archivetune.constants.EnableBetterLyricsPortatoKey
 import moe.rukamori.archivetune.constants.EnableKugouKey
+import moe.rukamori.archivetune.constants.EnableLastWaveLyricsKey
 import moe.rukamori.archivetune.constants.EnableLrcLibKey
 import moe.rukamori.archivetune.constants.EnableMegalobizLyricsKey
 import moe.rukamori.archivetune.constants.EnableSimpMusicLyricsKey
@@ -69,6 +71,8 @@ class LyricsHelper
                 BetterLyricsProvider,
                 BetterLyricsPortatoProvider,
                 YouLyPlusLyricsProvider,
+                // Vibra: LastWave secondary word-sync provider.
+                app.vibra.lyrics.lastwave.LastWaveLyricsProvider,
                 LrcLibLyricsProvider,
                 KuGouLyricsProvider,
                 MegalobizLyricsProvider,
@@ -83,6 +87,7 @@ class LyricsHelper
                 BetterLyricsProvider to EnableBetterLyricsKey,
                 BetterLyricsPortatoProvider to EnableBetterLyricsPortatoKey,
                 YouLyPlusLyricsProvider to EnableYouLyPlusLyricsKey,
+                app.vibra.lyrics.lastwave.LastWaveLyricsProvider to EnableLastWaveLyricsKey,
                 LrcLibLyricsProvider to EnableLrcLibKey,
                 KuGouLyricsProvider to EnableKugouKey,
                 MegalobizLyricsProvider to EnableMegalobizLyricsKey,
@@ -286,72 +291,16 @@ class LyricsHelper
         private suspend fun fetchPriorityLyrics(
             providers: List<LyricsProvider>,
             request: RequestKey,
-        ): FetchedLyrics = supervisorScope {
-            if (providers.isEmpty()) return@supervisorScope FetchedLyrics.Unavailable
-            val anyProviderAnswered = AtomicBoolean(false)
-            val pending = providers.mapIndexed { index, provider ->
-                async(Dispatchers.IO) {
-                    providerPermits.withPermit {
-                        when (val outcome = fetchProviderLyrics(provider, request)) {
-                            is ProviderOutcome.Found -> {
-                                anyProviderAnswered.set(true)
-                                withContext(Dispatchers.Default) {
-                                    Candidate(index, outcome.lyrics, lyricsQuality(outcome.lyrics))
-                                }
-                            }
-
-                            ProviderOutcome.Missing -> {
-                                anyProviderAnswered.set(true)
-                                null
-                            }
-
-                            ProviderOutcome.Failed -> null
-                        }
-                    }
-                }
-            }.toMutableList()
-            val jobs = pending.toList()
-            val completed = BooleanArray(providers.size)
-            var best: Candidate? = null
-            var deadline = SystemClock.elapsedRealtime() + FETCH_TIMEOUT_MS
-            try {
-                while (pending.isNotEmpty()) {
-                    val remaining = deadline - SystemClock.elapsedRealtime()
-                    if (remaining <= 0L) break
-                    val (finished, result) = withTimeoutOrNull(remaining) {
-                        select<Pair<Deferred<Candidate?>, Candidate?>> {
-                            pending.forEach { deferred ->
-                                deferred.onAwait { deferred to it }
-                            }
-                        }
-                    } ?: break
-                    completed[jobs.indexOf(finished)] = true
-                    pending.remove(finished)
-                    if (result != null) {
-                        val previous = best
-                        if (previous == null || result.quality > previous.quality ||
-                            (result.quality == previous.quality && result.index < previous.index)
-                        ) {
-                            best = result
-                        }
-                        val grace = if (best.quality == WORD_SYNCED_QUALITY) {
-                            PROVIDER_PRIORITY_GRACE_MS
-                        } else {
-                            QUALITY_GRACE_MS
-                        }
-                        deadline = minOf(deadline, SystemClock.elapsedRealtime() + grace)
-                    }
-                    val selected = best
-                    if (selected?.quality == WORD_SYNCED_QUALITY &&
-                        (0 until selected.index).all { completed[it] }
-                    ) break
-                }
-                best?.let { FetchedLyrics(lyrics = it.lyrics, shouldPersist = true) }
-                    ?: if (anyProviderAnswered.get()) FetchedLyrics.NotFound else FetchedLyrics.Unavailable
-            } finally {
-                jobs.forEach { it.cancel() }
-            }
-        }
+        ): FetchedLyrics =
+            fetchPriorityLyricsCore(
+                providers = providers,
+                permits = providerPermits,
+                nowMs = SystemClock::elapsedRealtime,
+                ioDispatcher = Dispatchers.IO,
+                computeDispatcher = Dispatchers.Default,
+                fetchOutcome = { provider -> fetchProviderLyrics(provider, request) },
+                qualityOf = ::lyricsQuality,
+            )
 
         private suspend fun fetchProviderLyrics(
             provider: LyricsProvider,
@@ -439,6 +388,7 @@ class LyricsHelper
                     PreferredLyricsProvider.BETTER_LYRICS to BetterLyricsProvider,
                     PreferredLyricsProvider.BETTER_LYRICS_PORTATO to BetterLyricsPortatoProvider,
                     PreferredLyricsProvider.YOULY_PLUS to YouLyPlusLyricsProvider,
+                    PreferredLyricsProvider.LASTWAVE to app.vibra.lyrics.lastwave.LastWaveLyricsProvider,
                     PreferredLyricsProvider.SIMPMUSIC to SimpMusicLyricsProvider,
                     PreferredLyricsProvider.UNISON to UnisonLyricsProvider,
                 )
@@ -493,7 +443,7 @@ class LyricsHelper
             }
         }
 
-        private sealed interface ProviderOutcome {
+        internal sealed interface ProviderOutcome {
             data class Found(val lyrics: String) : ProviderOutcome
 
             data object Missing : ProviderOutcome
@@ -537,6 +487,114 @@ class LyricsHelper
             private const val SEARCH_CACHE_TTL_MS = 120_000L
             private const val WORD_SYNCED_QUALITY = 2
             private const val MAX_CAUSE_DEPTH = 10
+
+            // Vibra: extracted for deterministic JVM unit testing of fallback stagger, early-wake, and cancellation.
+            internal suspend fun fetchPriorityLyricsCore(
+                providers: List<LyricsProvider>,
+                permits: Semaphore = Semaphore(MAX_CONCURRENT_PROVIDERS),
+                nowMs: () -> Long,
+                ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+                computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+                fetchOutcome: suspend (LyricsProvider) -> ProviderOutcome,
+                qualityOf: (String) -> Int,
+            ): FetchedLyrics = supervisorScope {
+                if (providers.isEmpty()) return@supervisorScope FetchedLyrics.Unavailable
+                val anyProviderAnswered = AtomicBoolean(false)
+                val wakeSignals =
+                    buildMap<Int, CompletableDeferred<Unit>> {
+                        providers.forEachIndexed { index, provider ->
+                            if (index > 0 && provider.fallbackStaggerMs > 0L) {
+                                put(index, CompletableDeferred())
+                            }
+                        }
+                    }
+                val pending =
+                    providers.mapIndexed { index, provider ->
+                        async(ioDispatcher) {
+                            val wakeSignal = wakeSignals[index]
+                            if (wakeSignal != null) {
+                                withTimeoutOrNull(provider.fallbackStaggerMs) { wakeSignal.await() }
+                                currentCoroutineContext().ensureActive()
+                            }
+                            permits.withPermit {
+                                when (val outcome = fetchOutcome(provider)) {
+                                    is ProviderOutcome.Found -> {
+                                        anyProviderAnswered.set(true)
+                                        withContext(computeDispatcher) {
+                                            Candidate(index, outcome.lyrics, qualityOf(outcome.lyrics))
+                                        }
+                                    }
+
+                                    ProviderOutcome.Missing -> {
+                                        anyProviderAnswered.set(true)
+                                        null
+                                    }
+
+                                    ProviderOutcome.Failed -> null
+                                }
+                            }
+                        }
+                    }.toMutableList()
+                val jobs = pending.toList()
+                val completed = BooleanArray(providers.size)
+                var best: Candidate? = null
+                var deadline = nowMs() + FETCH_TIMEOUT_MS
+                try {
+                    while (pending.isNotEmpty()) {
+                        val remaining = deadline - nowMs()
+                        if (remaining <= 0L) break
+                        val (finished, result) = withTimeoutOrNull(remaining) {
+                            select<Pair<Deferred<Candidate?>, Candidate?>> {
+                                pending.forEach { deferred ->
+                                    deferred.onAwait { deferred to it }
+                                }
+                            }
+                        } ?: break
+                        completed[jobs.indexOf(finished)] = true
+                        pending.remove(finished)
+                        if (result != null) {
+                            val previous = best
+                            if (previous == null || result.quality > previous.quality ||
+                                (result.quality == previous.quality && result.index < previous.index)
+                            ) {
+                                best = result
+                            }
+                            val grace = if (best.quality == WORD_SYNCED_QUALITY) {
+                                PROVIDER_PRIORITY_GRACE_MS
+                            } else {
+                                QUALITY_GRACE_MS
+                            }
+                            deadline = minOf(deadline, nowMs() + grace)
+                        }
+                        val selected = best
+                        if (selected?.quality == WORD_SYNCED_QUALITY) {
+                            // Cancel lower-priority staggered fallbacks immediately so they never hit the network.
+                            wakeSignals.keys.forEach { staggeredIndex ->
+                                if (staggeredIndex > selected.index && !completed[staggeredIndex]) {
+                                    completed[staggeredIndex] = true
+                                    val staggeredJob = jobs[staggeredIndex]
+                                    pending.remove(staggeredJob)
+                                    staggeredJob.cancel()
+                                }
+                            }
+                            if ((0 until selected.index).all { completed[it] }) break
+                        } else {
+                            // Early-wake staggered fallbacks as soon as all higher-priority providers finish without word-sync.
+                            wakeSignals.forEach { (staggeredIndex, signal) ->
+                                if (!completed[staggeredIndex] && !signal.isCompleted &&
+                                    (0 until staggeredIndex).all { completed[it] }
+                                ) {
+                                    signal.complete(Unit)
+                                }
+                            }
+                        }
+                    }
+                    best?.let { FetchedLyrics(lyrics = it.lyrics, shouldPersist = true) }
+                        ?: if (anyProviderAnswered.get()) FetchedLyrics.NotFound else FetchedLyrics.Unavailable
+                } finally {
+                    jobs.forEach { it.cancel() }
+                }
+            }
         }
     }
 

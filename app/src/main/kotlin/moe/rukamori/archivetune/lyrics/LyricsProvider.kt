@@ -12,6 +12,10 @@ import android.content.Context
 interface LyricsProvider {
     val name: String
 
+    // Vibra: optional delay before querying fallback providers while higher-priority providers are in flight.
+    val fallbackStaggerMs: Long
+        get() = 0L
+
     fun isEnabled(context: Context): Boolean
 
     suspend fun getLyrics(

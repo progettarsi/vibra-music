@@ -25,6 +25,7 @@ import app.vibra.ui.components.VibraDialogButton
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.EnableBetterLyricsKey
 import moe.rukamori.archivetune.constants.EnableKugouKey
+import moe.rukamori.archivetune.constants.EnableLastWaveLyricsKey
 import moe.rukamori.archivetune.constants.EnableLrcLibKey
 import moe.rukamori.archivetune.constants.EnableSimpMusicLyricsKey
 import moe.rukamori.archivetune.constants.EnableUnisonLyricsKey
@@ -68,6 +69,7 @@ fun VibraLyricsSettingsScreen(
     val (enableLrclib, setEnableLrclib) = rememberPreference(EnableLrcLibKey, true)
     val (enableBetterLyrics, setEnableBetterLyrics) = rememberPreference(EnableBetterLyricsKey, true)
     val (enableYouLyPlus, setEnableYouLyPlus) = rememberPreference(EnableYouLyPlusLyricsKey, true)
+    val (enableLastWave, setEnableLastWave) = rememberPreference(EnableLastWaveLyricsKey, true)
     val (enableSimpMusic, setEnableSimpMusic) = rememberPreference(EnableSimpMusicLyricsKey, true)
     val (enableKugou, setEnableKugou) = rememberPreference(EnableKugouKey, true)
     val (enableUnison, setEnableUnison) = rememberPreference(EnableUnisonLyricsKey, true)
@@ -133,8 +135,16 @@ fun VibraLyricsSettingsScreen(
         ) {
             VibraSettingsCard {
                 row { VibraSettingsSwitchRow("Better Lyrics", enableBetterLyrics, setEnableBetterLyrics) }
-                row { VibraSettingsSwitchRow("LRCLIB", enableLrclib, setEnableLrclib) }
                 row { VibraSettingsSwitchRow("YouLy+", enableYouLyPlus, setEnableYouLyPlus) }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = "LastWave",
+                        subtitle = "clashgram.org",
+                        checked = enableLastWave,
+                        onCheckedChange = setEnableLastWave,
+                    )
+                }
+                row { VibraSettingsSwitchRow("LRCLIB", enableLrclib, setEnableLrclib) }
                 row { VibraSettingsSwitchRow("SimpMusic", enableSimpMusic, setEnableSimpMusic) }
                 row { VibraSettingsSwitchRow("KuGou", enableKugou, setEnableKugou) }
                 row { VibraSettingsSwitchRow("Unison", enableUnison, setEnableUnison) }
