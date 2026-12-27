@@ -12,6 +12,8 @@
 
 package moe.rukamori.archivetune.ui.menu
 
+import android.content.Intent
+import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -20,29 +22,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
@@ -51,15 +43,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.vibra.equalizer.VibraEqualizerPresets
 import app.vibra.ui.components.*
 import app.vibra.ui.components.VibraAlertDialog as AlertDialog
 import app.vibra.ui.components.VibraDialogButton
@@ -67,26 +63,52 @@ import app.vibra.ui.components.VibraFieldShape
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.vibraTextFieldColors
 import app.vibra.ui.motion.VibraIconButton as IconButton
-import app.vibra.ui.motion.VibraOutlinedButton as OutlinedButton
-import app.vibra.ui.motion.vibraControlFeedback
+import app.vibra.ui.theme.VibraTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.equalizer.EqualizerControlMode
-import moe.rukamori.archivetune.equalizer.EqualizerTone
 import moe.rukamori.archivetune.viewmodels.EqualizerEffect
 import moe.rukamori.archivetune.viewmodels.EqualizerProfileUiModel
 import moe.rukamori.archivetune.viewmodels.EqualizerScreenState
 import moe.rukamori.archivetune.viewmodels.EqualizerUiModel
 import moe.rukamori.archivetune.viewmodels.EqualizerViewModel
 
+// Vibra: returns a launcher lambda only when the device exposes a resolvable system EQ activity.
+@Composable
+fun rememberSystemEqualizerAction(
+  audioSessionId: Int,
+  launchIntent: ((Intent) -> Unit)? = null,
+): (() -> Unit)? {
+  val context = LocalContext.current
+  return remember(context, audioSessionId, launchIntent) {
+    val intent =
+      Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
+        putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+        putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+      }
+    if (intent.resolveActivity(context.packageManager) != null) {
+      {
+        if (launchIntent != null) {
+          launchIntent(intent)
+        } else {
+          runCatching { context.startActivity(intent) }
+        }
+      }
+    } else {
+      null
+    }
+  }
+}
+
 @Composable
 fun EqualizerDialog(
   onDismiss: () -> Unit,
-  openSystemEqualizer: () -> Unit,
+  openSystemEqualizer: (() -> Unit)? = null,
   viewModel: EqualizerViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
-  val context = LocalContext.current
+  val resources = LocalResources.current
   val snackbarHostState = remember { SnackbarHostState() }
   val importLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -98,13 +120,13 @@ fun EqualizerDialog(
       uri?.let(viewModel::exportProfile)
     }
 
-  LaunchedEffect(viewModel, context, importLauncher, exportLauncher) {
+  LaunchedEffect(viewModel, resources, importLauncher, exportLauncher) {
     viewModel.effects.collect { effect ->
       when (effect) {
         is EqualizerEffect.ShowMessage -> {
           val message =
-            effect.quantity?.let { context.getString(effect.messageResId, it) }
-              ?: context.getString(effect.messageResId)
+            effect.quantity?.let { resources.getString(effect.messageResId, it) }
+              ?: resources.getString(effect.messageResId)
           snackbarHostState.showSnackbar(message)
         }
 
@@ -127,20 +149,15 @@ fun EqualizerDialog(
         onDismiss = onDismiss,
         onOpenSystemEqualizer = openSystemEqualizer,
         onEnabledChange = viewModel::setEnabled,
-        onModeChange = viewModel::setControlMode,
         onPresetClick = viewModel::applyPreset,
-        onToneValueChange = viewModel::updateToneDraft,
-        onToneValueChangeFinished = viewModel::commitTone,
         onBandValueChange = viewModel::updateBandDraft,
         onBandValueChangeFinished = viewModel::commitBands,
-        onResetBands = viewModel::resetBands,
+        onResetAll = viewModel::resetAll,
         onOutputGainEnabledChange = viewModel::setOutputGainEnabled,
         onOutputGainValueChange = viewModel::updateOutputGainDraft,
         onOutputGainValueChangeFinished = viewModel::commitOutputGain,
-        onBassBoostEnabledChange = viewModel::setBassBoostEnabled,
         onBassBoostValueChange = viewModel::updateBassBoostDraft,
         onBassBoostValueChangeFinished = viewModel::commitBassBoost,
-        onVirtualizerEnabledChange = viewModel::setVirtualizerEnabled,
         onVirtualizerValueChange = viewModel::updateVirtualizerDraft,
         onVirtualizerValueChangeFinished = viewModel::commitVirtualizer,
         onAutoHeadroomEnabledChange = viewModel::setAutoHeadroomEnabled,
@@ -164,22 +181,17 @@ private fun EqualizerScreen(
   state: EqualizerScreenState,
   snackbarHostState: SnackbarHostState,
   onDismiss: () -> Unit,
-  onOpenSystemEqualizer: () -> Unit,
+  onOpenSystemEqualizer: (() -> Unit)?,
   onEnabledChange: (Boolean) -> Unit,
-  onModeChange: (EqualizerControlMode) -> Unit,
   onPresetClick: (String) -> Unit,
-  onToneValueChange: (EqualizerTone, Int) -> Unit,
-  onToneValueChangeFinished: (EqualizerTone) -> Unit,
   onBandValueChange: (Int, Int) -> Unit,
   onBandValueChangeFinished: () -> Unit,
-  onResetBands: () -> Unit,
+  onResetAll: () -> Unit,
   onOutputGainEnabledChange: (Boolean) -> Unit,
   onOutputGainValueChange: (Int) -> Unit,
   onOutputGainValueChangeFinished: () -> Unit,
-  onBassBoostEnabledChange: (Boolean) -> Unit,
   onBassBoostValueChange: (Int) -> Unit,
   onBassBoostValueChangeFinished: () -> Unit,
-  onVirtualizerEnabledChange: (Boolean) -> Unit,
   onVirtualizerValueChange: (Int) -> Unit,
   onVirtualizerValueChangeFinished: () -> Unit,
   onAutoHeadroomEnabledChange: (Boolean) -> Unit,
@@ -200,24 +212,18 @@ private fun EqualizerScreen(
         EqualizerContent(
           model = state.model,
           onApplyProfile = onApplyProfile,
-          contentPadding = PaddingValues(0.dp),
           onDismiss = onDismiss,
           onOpenSystemEqualizer = onOpenSystemEqualizer,
           onEnabledChange = onEnabledChange,
-          onModeChange = onModeChange,
           onPresetClick = onPresetClick,
-          onToneValueChange = onToneValueChange,
-          onToneValueChangeFinished = onToneValueChangeFinished,
           onBandValueChange = onBandValueChange,
           onBandValueChangeFinished = onBandValueChangeFinished,
-          onResetBands = onResetBands,
+          onResetAll = onResetAll,
           onOutputGainEnabledChange = onOutputGainEnabledChange,
           onOutputGainValueChange = onOutputGainValueChange,
           onOutputGainValueChangeFinished = onOutputGainValueChangeFinished,
-          onBassBoostEnabledChange = onBassBoostEnabledChange,
           onBassBoostValueChange = onBassBoostValueChange,
           onBassBoostValueChangeFinished = onBassBoostValueChangeFinished,
-          onVirtualizerEnabledChange = onVirtualizerEnabledChange,
           onVirtualizerValueChange = onVirtualizerValueChange,
           onVirtualizerValueChangeFinished = onVirtualizerValueChangeFinished,
           onAutoHeadroomEnabledChange = onAutoHeadroomEnabledChange,
@@ -231,18 +237,15 @@ private fun EqualizerScreen(
             VibraLoadingIndicator()
           }
         }
-      else ->
+      is EqualizerScreenState.Error ->
         MenuCard {
           Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(stringResource(R.string.equalizer), style = MaterialTheme.typography.titleLarge)
-            Text(
-              stringResource(
-                if (state is EqualizerScreenState.Error) state.messageResId
-                else R.string.eq_waiting_for_audio_session
-              )
-            )
-            VibraDialogButton(onClick = onOpenSystemEqualizer, primary = true) {
-              Text(stringResource(R.string.eq_open_system_equalizer))
+            Text(stringResource(state.messageResId))
+            if (onOpenSystemEqualizer != null) {
+              VibraDialogButton(onClick = onOpenSystemEqualizer, primary = true) {
+                Text(stringResource(R.string.eq_open_system_equalizer))
+              }
             }
             VibraDialogButton(onClick = onDismiss) {
               Text(stringResource(R.string.vibra_menu_done))
@@ -278,23 +281,17 @@ private fun EqualizerContent(
   model: EqualizerUiModel,
   onApplyProfile: (String) -> Unit,
   onDismiss: () -> Unit,
-  contentPadding: PaddingValues,
-  onOpenSystemEqualizer: () -> Unit,
+  onOpenSystemEqualizer: (() -> Unit)?,
   onEnabledChange: (Boolean) -> Unit,
-  onModeChange: (EqualizerControlMode) -> Unit,
   onPresetClick: (String) -> Unit,
-  onToneValueChange: (EqualizerTone, Int) -> Unit,
-  onToneValueChangeFinished: (EqualizerTone) -> Unit,
   onBandValueChange: (Int, Int) -> Unit,
   onBandValueChangeFinished: () -> Unit,
-  onResetBands: () -> Unit,
+  onResetAll: () -> Unit,
   onOutputGainEnabledChange: (Boolean) -> Unit,
   onOutputGainValueChange: (Int) -> Unit,
   onOutputGainValueChangeFinished: () -> Unit,
-  onBassBoostEnabledChange: (Boolean) -> Unit,
   onBassBoostValueChange: (Int) -> Unit,
   onBassBoostValueChangeFinished: () -> Unit,
-  onVirtualizerEnabledChange: (Boolean) -> Unit,
   onVirtualizerValueChange: (Int) -> Unit,
   onVirtualizerValueChangeFinished: () -> Unit,
   onAutoHeadroomEnabledChange: (Boolean) -> Unit,
@@ -306,12 +303,13 @@ private fun EqualizerContent(
     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    val selectedName =
+    val selectedProfileName =
       (0 until model.profiles.size).map { model.profiles[it] }.firstOrNull { it.isSelected }?.name
-        ?: (0 until model.presets.size)
-          .map { model.presets[it] }
-          .firstOrNull { it.isSelected }
-          ?.let { it.name ?: stringResource(R.string.eq_flat) }
+    val selectedPresetResId =
+      (0 until model.presets.size).map { model.presets[it] }.firstOrNull { it.isSelected }?.nameResId
+    val selectedName =
+      selectedProfileName
+        ?: selectedPresetResId?.let { stringResource(it) }
         ?: stringResource(R.string.eq_custom_profile)
     val equalizerLabel = stringResource(R.string.equalizer)
     ControlSheetHeader(
@@ -326,6 +324,16 @@ private fun EqualizerContent(
         )
       },
     )
+    if (model.isCastActive) {
+      MenuCard {
+        Text(
+          text = stringResource(R.string.vibra_eq_cast_unavailable),
+          style = MaterialTheme.typography.bodySmall,
+          color = app.vibra.ui.theme.VibraNoir.Secondary,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+      }
+    }
     MenuCard {
       Row(
         Modifier.fillMaxWidth()
@@ -334,17 +342,17 @@ private fun EqualizerContent(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        VibraChip(
+        EqualizerPresetPill(
           label = stringResource(R.string.eq_flat),
-          selected = model.selectedProfileId == "flat",
-          onClick = { if (model.enabled) onPresetClick("flat") },
+          selected = model.selectedProfileId == VibraEqualizerPresets.FLAT_ID,
+          onClick = { onPresetClick(VibraEqualizerPresets.FLAT_ID) },
         )
         repeat(model.profiles.size) { index ->
           val profile = model.profiles[index]
-          VibraChip(
+          EqualizerPresetPill(
             label = menuDisplayText(profile.name),
             selected = profile.isSelected,
-            onClick = { if (model.enabled) onApplyProfile(profile.id) },
+            onClick = { onApplyProfile(profile.id) },
           )
         }
         VibraDialogPillButton(
@@ -358,11 +366,11 @@ private fun EqualizerContent(
         }
         repeat(model.presets.size) { index ->
           val preset = model.presets[index]
-          if (preset.id != "flat") {
-            VibraChip(
-              label = menuDisplayText(preset.name.orEmpty()),
+          if (preset.id != VibraEqualizerPresets.FLAT_ID) {
+            EqualizerPresetPill(
+              label = menuDisplayText(stringResource(preset.nameResId)),
               selected = preset.isSelected,
-              onClick = { if (model.enabled) onPresetClick(preset.id) },
+              onClick = { onPresetClick(preset.id) },
             )
           }
         }
@@ -390,29 +398,27 @@ private fun EqualizerContent(
       }
     }
     MenuCard {
-      Column(Modifier.padding(20.dp)) {
+      Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         EqualizerStrengthRow(
-          stringResource(R.string.vibra_menu_bass),
-          model.bassBoostStrength,
-          model.bassBoostEnabled,
-          model.enabled,
-          onBassBoostEnabledChange,
-          onBassBoostValueChange,
-          onBassBoostValueChangeFinished,
+          title = stringResource(R.string.vibra_menu_bass),
+          value = model.bassBoostStrength,
+          effectEnabled = model.bassBoostEnabled,
+          enabled = model.enabled,
+          onValueChange = onBassBoostValueChange,
+          onFinished = onBassBoostValueChangeFinished,
         )
         EqualizerStrengthRow(
-          stringResource(R.string.eq_virtualizer),
-          model.virtualizerStrength,
-          model.virtualizerEnabled,
-          model.enabled,
-          onVirtualizerEnabledChange,
-          onVirtualizerValueChange,
-          onVirtualizerValueChangeFinished,
+          title = stringResource(R.string.eq_virtualizer),
+          value = model.virtualizerStrength,
+          effectEnabled = model.virtualizerEnabled,
+          enabled = model.enabled,
+          onValueChange = onVirtualizerValueChange,
+          onFinished = onVirtualizerValueChangeFinished,
         )
       }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      VibraDialogButton(onClick = onResetBands, modifier = Modifier.weight(1f)) {
+      VibraDialogButton(onClick = onResetAll, modifier = Modifier.weight(1f)) {
         Text(stringResource(R.string.reset))
       }
       VibraDialogButton(onClick = onDismiss, primary = true, modifier = Modifier.weight(1f)) {
@@ -420,7 +426,10 @@ private fun EqualizerContent(
       }
     }
     MenuCard {
-      Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
         ToggleSlider(
           title = stringResource(R.string.eq_output_gain),
           description = stringResource(R.string.vibra_menu_output_gain_description),
@@ -433,14 +442,16 @@ private fun EqualizerContent(
           onValueChange = onOutputGainValueChange,
           onValueChangeFinished = onOutputGainValueChangeFinished,
         )
-        SettingsToggle(
-          stringResource(R.string.vibra_menu_headroom_title),
-          stringResource(R.string.vibra_menu_headroom_description),
-          model.autoHeadroomEnabled,
-          model.enabled,
-          onAutoHeadroomEnabledChange,
-        )
       }
+      VibraDialogDivider()
+      SettingsToggle(
+        stringResource(R.string.vibra_menu_headroom_title),
+        stringResource(R.string.vibra_menu_headroom_description),
+        model.autoHeadroomEnabled,
+        model.enabled,
+        onAutoHeadroomEnabledChange,
+      )
+      VibraDialogDivider()
       MediaMenuRow(
         headlineContent = { Text(stringResource(R.string.eq_profiles)) },
         modifier = Modifier.clickable { onShowManageProfiles() },
@@ -449,11 +460,30 @@ private fun EqualizerContent(
         headlineContent = { Text(stringResource(R.string.eq_import)) },
         modifier = Modifier.clickable { onImportProfiles() },
       )
-      MediaMenuRow(
-        headlineContent = { Text(stringResource(R.string.vibra_menu_system_equalizer)) },
-        modifier = Modifier.clickable { onOpenSystemEqualizer() },
-      )
+      if (onOpenSystemEqualizer != null) {
+        MediaMenuRow(
+          headlineContent = { Text(stringResource(R.string.vibra_menu_system_equalizer)) },
+          modifier = Modifier.clickable { onOpenSystemEqualizer() },
+        )
+      }
     }
+  }
+}
+
+// Vibra: Layer-3 additive preset pill inside MenuCard (DESIGN.md §7), avoiding dark opaque cutouts.
+@Composable
+private fun EqualizerPresetPill(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  VibraDialogPillButton(
+    onClick = onClick,
+    primary = selected,
+    height = 40.dp,
+    modifier = Modifier.semantics { this.selected = selected },
+  ) {
+    Text(label, maxLines = 1)
   }
 }
 
@@ -463,28 +493,35 @@ private fun EqualizerStrengthRow(
   value: Int,
   effectEnabled: Boolean,
   enabled: Boolean,
-  onEnabledChange: (Boolean) -> Unit,
   onValueChange: (Int) -> Unit,
   onFinished: () -> Unit,
 ) {
-  Column {
+  val colors = VibraTheme.colors
+  val effectiveValue = if (effectEnabled) value else 0
+  val percentLabel = "${effectiveValue / 10}%"
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(title, modifier = Modifier.weight(1f))
       Text(
-        "${if (effectEnabled) value / 10 else 0}%",
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = if (enabled) colors.accent else colors.accent.copy(alpha = 0.45f),
+        modifier = Modifier.weight(1f),
+      )
+      Text(
+        text = percentLabel,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = if (enabled) colors.muted else colors.muted.copy(alpha = colors.muted.alpha * 0.55f),
       )
     }
     ReferenceSlider(
-      value = (if (effectEnabled) value else 0).toFloat(),
+      value = effectiveValue.toFloat(),
       label = title,
-      valueLabel = "${if (effectEnabled) value / 10 else 0}%",
+      valueLabel = percentLabel,
       valueRange = 0f..1000f,
       enabled = enabled,
-      onValueChange = {
-        if ((it > 0) != effectEnabled) onEnabledChange(it > 0)
-        onValueChange(it.roundToInt())
-      },
+      onValueChange = { onValueChange(it.roundToInt()) },
       onValueChangeFinished = onFinished,
     )
   }
@@ -503,18 +540,22 @@ private fun ToggleSlider(
   onValueChange: (Int) -> Unit,
   onValueChangeFinished: () -> Unit,
 ) {
+  val colors = VibraTheme.colors
+  val sliderEnabled = controlsEnabled && enabled
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = title,
           style = MaterialTheme.typography.titleMedium,
-          color = app.vibra.ui.theme.VibraNoir.Accent,
+          color = if (controlsEnabled) colors.accent else colors.accent.copy(alpha = 0.45f),
         )
         Text(
           text = description,
           style = MaterialTheme.typography.bodySmall,
-          color = app.vibra.ui.theme.VibraNoir.Secondary,
+          color =
+            if (controlsEnabled) colors.secondary
+            else colors.secondary.copy(alpha = colors.secondary.alpha * 0.6f),
         )
       }
       VibraSwitch(
@@ -533,11 +574,11 @@ private fun ToggleSlider(
         valueLabel = valueLabel,
         onValueChange = { onValueChange(it.roundToInt()) },
         onValueChangeFinished = onValueChangeFinished,
-        enabled = controlsEnabled && enabled,
+        enabled = sliderEnabled,
         valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
         modifier = Modifier.weight(1f),
       )
-      ValuePill(valueLabel)
+      ValuePill(valueLabel, enabled = sliderEnabled)
     }
   }
 }
@@ -562,8 +603,14 @@ private fun SettingsToggle(
 }
 
 @Composable
-private fun ValuePill(value: String) {
-  VibraDialogPillBadge(label = value)
+private fun ValuePill(
+  value: String,
+  enabled: Boolean = true,
+) {
+  VibraDialogPillBadge(
+    label = value,
+    modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+  )
 }
 
 @Composable
@@ -667,36 +714,21 @@ private fun ProfileRow(
 private fun formatDecibels(valueMb: Int): String =
   stringResource(R.string.eq_decibels, valueMb / 100f)
 
-@Composable
-private fun formatFrequency(frequencyHz: Int): String =
-  if (frequencyHz >= 1000) {
-    stringResource(R.string.eq_frequency_kilohertz, frequencyHz / 1000f)
-  } else {
-    stringResource(R.string.eq_frequency_hertz, frequencyHz)
-  }
+// Vibra: pure arithmetic formatting without per-composition DecimalFormat allocations.
+private fun shortDecibels(valueMb: Int): String {
+  val tenths = (valueMb / 10.0).roundToInt()
+  if (tenths == 0) return "0"
+  val sign = if (tenths > 0) "+" else "-"
+  val absTenths = abs(tenths)
+  val whole = absTenths / 10
+  val frac = absTenths % 10
+  return if (frac == 0) "$sign$whole" else "$sign$whole.$frac"
+}
 
-@Composable
-private fun shortDecibels(valueMb: Int): String =
-  if (valueMb == 0) "0"
-  else
-    java.text
-      .DecimalFormat(
-        "+0.#;-0.#",
-        java.text.DecimalFormatSymbols.getInstance(
-          androidx.compose.ui.platform.LocalResources.current.configuration.locales[0]
-        ),
-      )
-      .format(valueMb / 100.0)
-
-@Composable
-private fun shortFrequency(hz: Int): String =
-  if (hz < 1000) hz.toString()
-  else
-    java.text
-      .DecimalFormat(
-        "0.#",
-        java.text.DecimalFormatSymbols.getInstance(
-          androidx.compose.ui.platform.LocalResources.current.configuration.locales[0]
-        ),
-      )
-      .format(hz / 1000.0) + "k"
+private fun shortFrequency(hz: Int): String {
+  if (hz < 1000) return hz.toString()
+  val kTenths = (hz / 100.0).roundToInt()
+  val whole = kTenths / 10
+  val frac = kTenths % 10
+  return if (frac == 0) "${whole}k" else "$whole.${frac}k"
+}

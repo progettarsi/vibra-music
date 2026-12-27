@@ -181,17 +181,13 @@ fun VibraSettingsScreen(
     val shouldShowPermissionBanner = !isStorageGranted || !isNotificationGranted
 
     if (showEqualizerDialog) {
+        val openSystemEq =
+            moe.rukamori.archivetune.ui.menu.rememberSystemEqualizerAction(
+                playerConnection?.localPlayer?.audioSessionId ?: 0,
+            )
         EqualizerDialog(
             onDismiss = { showEqualizerDialog = false },
-            openSystemEqualizer = {
-                val intent =
-                    android.content.Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION, playerConnection?.localPlayer?.audioSessionId ?: 0)
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE, android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC)
-                    }
-                if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
-            },
+            openSystemEqualizer = openSystemEq,
         )
     }
 
@@ -314,7 +310,7 @@ fun VibraSettingsScreen(
                         onCheckedChange = setAudioNormalization,
                     )
                 }
-                row(visible = playerConnection != null) {
+                row {
                     VibraSettingsRow(
                         title = stringResource(R.string.equalizer),
                         iconRes = VibraIcons.Tuning,

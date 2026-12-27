@@ -291,19 +291,13 @@ fun PlayerMenu(
   var showEqualizerDialog by rememberSaveable { mutableStateOf(false) }
 
   if (showEqualizerDialog) {
+    val openSystemEq =
+      rememberSystemEqualizerAction(playerConnection.localPlayer.audioSessionId) { intent ->
+        activityResultLauncher.launch(intent)
+      }
     EqualizerDialog(
       onDismiss = { showEqualizerDialog = false },
-      openSystemEqualizer = {
-        val intent =
-          Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, playerConnection.localPlayer.audioSessionId)
-            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-          }
-        if (intent.resolveActivity(context.packageManager) != null) {
-          activityResultLauncher.launch(intent)
-        }
-      },
+      openSystemEqualizer = openSystemEq,
     )
   }
 

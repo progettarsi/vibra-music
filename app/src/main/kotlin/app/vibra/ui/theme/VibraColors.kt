@@ -378,16 +378,35 @@ val VibraDarkColorScheme: ColorScheme =
         surfaceContainerHighest = Color(0xFF2E2E34),
     )
 
-/** Retained for compatibility; the v2 Noir redesign is dark-first. */
+/** Retained for compatibility; the v2 Noir redesign is dark-first (strictly monochrome). */
 val VibraLightColorScheme: ColorScheme =
     lightColorScheme(
         primary = Color(0xFF171717),
         onPrimary = Color.White,
+        primaryContainer = Color(0xFFE4E4E7),
+        onPrimaryContainer = Color(0xFF171717),
+        secondary = Color(0xFF52525B),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFE4E4E7),
+        onSecondaryContainer = Color(0xFF171717),
+        tertiary = Color(0xFF3F3F46),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFE4E4E7),
+        onTertiaryContainer = Color(0xFF171717),
         background = Color(0xFFF6F6F6),
         onBackground = Color(0xFF171717),
         surface = Color(0xFFF6F6F6),
         onSurface = Color(0xFF171717),
+        surfaceVariant = Color(0xFFEAEAEF),
+        onSurfaceVariant = Color(0xFF52525B),
+        surfaceTint = Color.Transparent,
+        outline = Color(0x33171717),
+        outlineVariant = Color(0x1A171717),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF2F2F5),
         surfaceContainer = Color(0xFFECECEE),
+        surfaceContainerHigh = Color(0xFFE4E4E7),
+        surfaceContainerHighest = Color(0xFFDCDCE0),
     )
 
 fun vibraColorScheme(darkTheme: Boolean): ColorScheme = if (darkTheme) VibraDarkColorScheme else VibraLightColorScheme

@@ -165,6 +165,16 @@
     <string name="vibra_menu_show_translation">Mostra traduzione</string>
     <string name="vibra_menu_headroom_title">Headroom automatico</string>
     <string name="vibra_menu_system_equalizer">Apri equalizzatore di sistema</string>
+    <string name="vibra_eq_preset_bass_boost">Bassi potenziati</string>
+    <string name="vibra_eq_preset_vocal">Voce</string>
+    <string name="vibra_eq_preset_acoustic">Acustica</string>
+    <string name="vibra_eq_preset_rock">Rock</string>
+    <string name="vibra_eq_preset_pop">Pop</string>
+    <string name="vibra_eq_preset_electronic">Elettronica</string>
+    <string name="vibra_eq_preset_jazz">Jazz</string>
+    <string name="vibra_eq_preset_classical">Classica</string>
+    <string name="vibra_eq_preset_late_night">Notturna</string>
+    <string name="vibra_eq_cast_unavailable">L\'equalizzatore non è disponibile durante la riproduzione Cast</string>
     <string name="vibra_about_version">Versione %1$s</string>
     <string name="vibra_about_notes_title">Novità della %1$s</string>
     <string name="vibra_about_notes_failed">Impossibile caricare le note.</string>

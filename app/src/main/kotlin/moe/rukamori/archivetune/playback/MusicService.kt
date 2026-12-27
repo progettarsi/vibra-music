@@ -309,8 +309,9 @@ class MusicService :
     @Inject
     lateinit var androidAutoSettings: AndroidAutoSettingsUseCases
 
+    // Vibra: in-process 10-band EQ DSP state holder (processors are owned per-deck below).
     @Inject
-    lateinit var equalizerPlaybackController: EqualizerPlaybackController
+    lateinit var vibraEqualizerEngine: app.vibra.equalizer.VibraEqualizerEngine
 
     @Inject
     lateinit var resolveAudioStream: ResolveAudioStreamUseCase
@@ -605,6 +606,13 @@ class MusicService :
             app.vibra.dj.dsp.DjDeckDspProcessor(deckIndex = 0, bus = djTransitionBus),
             app.vibra.dj.dsp.DjDeckDspProcessor(deckIndex = 1, bus = djTransitionBus),
         )
+    // Vibra: per-deck in-process 10-band EQ DSP processors (placed after DjDeckDspProcessor).
+    private val deckEqProcessors by lazy {
+        arrayOf(
+            app.vibra.equalizer.dsp.VibraEqualizerAudioProcessor(vibraEqualizerEngine),
+            app.vibra.equalizer.dsp.VibraEqualizerAudioProcessor(vibraEqualizerEngine),
+        )
+    }
     private var djWindowDecoder: app.vibra.dj.AudioWindowDecoder? = null
     private var djCachePreWarmer: app.vibra.dj.CachePreWarmer? = null
     private var crossfadeDurationMs = 0L
@@ -1268,7 +1276,6 @@ class MusicService :
 
     private var isAudioEffectSessionOpened = false
     private var openedAudioSessionId: Int? = null
-    val eqCapabilities = MutableStateFlow<EqCapabilities?>(null)
     private val desiredEqSettings =
         MutableStateFlow(
             EqSettings(
@@ -1284,12 +1291,6 @@ class MusicService :
             ),
         )
 
-    private var audioEffectsInitializationJob: Job? = null
-    private val deckEffectPair =
-        app.vibra.dj.playback.DeckEffectPair { capabilities ->
-            eqCapabilities.value = capabilities
-            equalizerPlaybackController.updateCapabilities(capabilities)
-        }
     private val audioEffectPlayerListener =
         object : Player.Listener {
             override fun onEvents(
@@ -1452,7 +1453,6 @@ class MusicService :
     override fun onCreate() {
         super.onCreate()
         moe.rukamori.archivetune.utils.PreferenceStore.warmUpAsync(this)
-        equalizerPlaybackController.attach(this)
         ensureScopesActive()
 
         try {
@@ -1504,8 +1504,8 @@ class MusicService :
                 onActiveDeckChanged = { _, _ ->
                     reconcileAudioEffectSession()
                 },
-                onDeckAudioSessionChanged = { deckIdx, sessionId ->
-                    ensureDeckAudioEffects(deckIdx, sessionId)
+                onDeckAudioSessionChanged = { _, _ ->
+                    reconcileAudioEffectSession()
                 },
                 onStandbyError = { error ->
                     Timber.tag(TAG).w(error, "Standby transition deck failed")
@@ -1537,6 +1537,14 @@ class MusicService :
                 }
             }
         castPlaybackRepository = CastPlaybackRepositoryLocator.get(this)
+        // Vibra: mirror Cast session state into VibraEqualizerEngine for UI banner.
+        castPlaybackRepository.screenState
+            .map { state ->
+                (state as? moe.rukamori.archivetune.cast.CastScreenState.Success)?.uiState?.isConnected == true
+            }.distinctUntilChanged()
+            .collect(scope) { connected ->
+                vibraEqualizerEngine.setCastActive(connected)
+            }
         player =
             castPlaybackRepository
                 .createPlayer(
@@ -1829,7 +1837,7 @@ class MusicService :
             metadataState to songState
         }.distinctUntilChanged()
             .collect(scope) {
-            updateNotification()
+                updateNotification()
             }
 
         currentSong.debounce(300).collect(scope) { song ->
@@ -1953,7 +1961,11 @@ class MusicService :
             .flowOn(Dispatchers.Default)
             .collectLatest(scope) { settings ->
                 desiredEqSettings.value = settings
-                applyEqSettingsToEffects(settings)
+                // Vibra: push settings lock-free to in-process 10-band EQ DSP processors.
+                vibraEqualizerEngine.applyLiveSettings(settings)
+                if (::dualDeckPlayer.isInitialized) {
+                    reconcileAudioEffectSession()
+                }
             }
 
         combine(
@@ -2111,77 +2123,77 @@ class MusicService :
         persistentQueueRestoreJob?.cancel()
         val startupRestoreGeneration = queueLoadGeneration
         persistentQueueRestoreJob =
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                playerInitialized.first { it }
-                val diskV2 = QueuePersistenceDisk(filesDir)
-                val savedV2 = diskV2.read()
-                if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
-                if (savedV2 != null) {
-                    isRestoringPersistentState = true
-                    val hideExplicit = dataStore.get(HideExplicitKey, false)
-                    val hideVideo = dataStore.get(HideVideoKey, false)
-                    val blocked = loadBlockedArtistIds()
-                    var retainedCurrent = true
-                    try {
-                        withContext(Dispatchers.Main) {
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
-                                savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
-                                (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
-                                    metadata.artists.none { it.id in blocked }
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    playerInitialized.first { it }
+                    val diskV2 = QueuePersistenceDisk(filesDir)
+                    val savedV2 = diskV2.read()
+                    if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
+                    if (savedV2 != null) {
+                        isRestoringPersistentState = true
+                        val hideExplicit = dataStore.get(HideExplicitKey, false)
+                        val hideVideo = dataStore.get(HideVideoKey, false)
+                        val blocked = loadBlockedArtistIds()
+                        var retainedCurrent = true
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                                retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
+                                    savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
+                                    (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
+                                        metadata.artists.none { it.id in blocked }
+                                }
+                                if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                                currentQueue = savedV2.content.continuation.toContinuationQueue()
+                                queueTitle = savedV2.content.continuation.title
+                                currentMediaMetadata.value = player.currentMetadata
                             }
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            currentQueue = savedV2.content.continuation.toContinuationQueue()
-                            queueTitle = savedV2.content.continuation.title
-                            currentMediaMetadata.value = player.currentMetadata
+                            savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
+                        } finally {
+                            isRestoringPersistentState = false
+                            withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
                         }
-                        savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
+                        return@launch
+                    }
+                    if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
+                    val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
+                    val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
+
+                    if (persistedQueue != null || persistedPlayerState != null) {
+                        isRestoringPersistentState = true
+                    }
+
+                    var restoredQueue = false
+                    try {
+                        persistedQueue?.let { queue ->
+                            restorePersistentQueue(queue, startupRestoreGeneration)
+                            restoredQueue = true
+                        }
+                        persistedPlayerState?.let { playerState ->
+                            restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
+                        }
                     } finally {
                         isRestoringPersistentState = false
-                        withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
                     }
-                    return@launch
-                }
-                if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
-                val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
-                val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
-
-                if (persistedQueue != null || persistedPlayerState != null) {
-                    isRestoringPersistentState = true
-                }
-
-                var restoredQueue = false
-                try {
-                    persistedQueue?.let { queue ->
-                        restorePersistentQueue(queue, startupRestoreGeneration)
-                        restoredQueue = true
-                    }
-                    persistedPlayerState?.let { playerState ->
-                        restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
-                    }
-                } finally {
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
                     isRestoringPersistentState = false
+                    cancelRestoredQueueHydration()
+                    clearPersistedQueueFiles()
                 }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
-                isRestoringPersistentState = false
-                cancelRestoredQueueHydration()
-                clearPersistedQueueFiles()
+                withContext(Dispatchers.Main) {
+                    (player as ProgressivePlayer).awaitBackendUpdate()
+                    queueRestoreCompleted.value = true
+                }
             }
-            withContext(Dispatchers.Main) {
-                (player as ProgressivePlayer).awaitBackendUpdate()
-                queueRestoreCompleted.value = true
-            }
-        }
     }
 
     private fun hasPersistedQueueOnDisk(): Boolean {
         val diskV2 = QueuePersistenceDisk(filesDir)
         if (diskV2.exists()) return !diskV2.isCleared()
         return java.io.File(filesDir, PERSISTENT_QUEUE_FILE).exists()
-                    }
+    }
 
     private fun removeMusicVideoItems() {
         removeQueueItems { it.isMusicVideo }
@@ -2203,9 +2215,9 @@ class MusicService :
                         throw cancellation
                     } catch (failure: Exception) {
                         Timber.tag("OfficialAudio").w(failure, "Failed to substitute official audio")
+                    }
                 }
             }
-        }
     }
 
     private suspend fun substituteUpcomingOfficialAudio() {
@@ -2222,10 +2234,10 @@ class MusicService :
                 player.currentPosition > OFFICIAL_AUDIO_CURRENT_ITEM_SWAP_WINDOW_MS
             ) {
                 continue
-        }
+            }
             player.replaceMediaItem(index, substitute)
         }
-        }
+    }
 
     private suspend fun officialAudioFor(video: MediaItem): MediaItem? {
         if (!canSubstituteOfficialAudio()) return null
@@ -2236,7 +2248,7 @@ class MusicService :
             video.mediaId.startsWith(app.vibra.playback.ExternalAwareMediaSourceFactory.EXT_PREFIX)
         ) {
             return null
-    }
+        }
         val uri = video.localConfiguration?.uri
         if (uri == null || uri.shouldBypassYouTubeResolver()) return null
         if (withContext(Dispatchers.IO) { downloadCache.isFullyCached(video.mediaId) }) return null
@@ -2388,22 +2400,6 @@ class MusicService :
         if (isCrossfading) {
             cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
         }
-        if (desiredEqSettings.value.enabled && isAudioEffectSessionOpened) {
-            audioRouteRecoveryJob?.cancel()
-            audioRouteRecoveryJob =
-                scope.launch {
-                    delay(AUDIO_ROUTE_CHANGE_DEBOUNCE_MS)
-                    rebindAudioEffectsAfterRouteChange()
-                }
-        }
-    }
-
-    private suspend fun rebindAudioEffectsAfterRouteChange() {
-        if (!desiredEqSettings.value.enabled || !isAudioEffectSessionOpened) return
-        closeAudioEffectSession()
-        if (!player.playWhenReady) return
-        delay(AUDIO_EFFECT_ROUTE_REBIND_DELAY_MS)
-        openAudioEffectSession()
     }
 
     private fun playbackAudioAttributes(): AudioAttributes =
@@ -3095,7 +3091,7 @@ class MusicService :
         ExoPlayer
             .Builder(this)
             .setMediaSourceFactory(createMediaSourceFactory())
-            .setRenderersFactory(createRenderersFactory(deckDspProcessors[deckIndex]))
+            .setRenderersFactory(createRenderersFactory(deckIndex))
             .setLoadControl(createPrimaryLoadControl())
             .setTrackSelector(
                 DefaultTrackSelector(this, SafeTrackSelectionFactory()).apply {
@@ -5362,11 +5358,6 @@ class MusicService :
         return runCatching { EqualizerJson.json.decodeFromString<List<Int>>(raw) }.getOrNull() ?: emptyList()
     }
 
-    private fun encodeBandLevelsMb(levelsMb: List<Int>): String =
-        runCatching {
-            EqualizerJson.json.encodeToString(levelsMb)
-        }.getOrNull().orEmpty()
-
     private fun readEqSettingsFromPrefs(prefs: Preferences): EqSettings {
         val levels = decodeBandLevelsMb(prefs[EqualizerBandLevelsMbKey])
         return EqSettings(
@@ -5382,127 +5373,15 @@ class MusicService :
         )
     }
 
-    fun applyEqFlatPreset() {
-        ioScope.launch {
-            val caps = eqCapabilities.value
-            val bandCount =
-                caps?.bandCount ?: deckEffectPair.primaryEqualizer?.let { readAudioEffectValue("equalizer band count") { it.numberOfBands.toInt() } } ?: 0
-            val encoded = encodeBandLevelsMb(List(bandCount.coerceAtLeast(0)) { 0 })
-            dataStore.edit { prefs ->
-                prefs[EqualizerEnabledKey] = true
-                prefs[EqualizerBandLevelsMbKey] = encoded
-                prefs[EqualizerSelectedProfileIdKey] = "flat"
-            }
-        }
-    }
-
-    fun applySystemEqPreset(presetIndex: Int) {
-        scope.launch {
-            ensureDeckAudioEffects(dualDeckPlayer.activeDeckIndex, localPlayer.audioSessionId)
-            val eq = deckEffectPair.primaryEqualizer ?: return@launch
-            val maxPreset = readAudioEffectValue("equalizer preset count") { eq.numberOfPresets.toInt() } ?: 0
-            if (presetIndex !in 0 until maxPreset) return@launch
-
-            runCatching { eq.usePreset(presetIndex.toShort()) }.getOrNull() ?: return@launch
-
-            val bandCount = readAudioEffectValue("equalizer band count") { eq.numberOfBands.toInt() } ?: 0
-            val levels =
-                (0 until bandCount).map { band ->
-                    readAudioEffectValue("equalizer band level for band $band") {
-                        eq.getBandLevel(band.toShort()).toInt()
-                    } ?: 0
-                }
-
-            val encoded = encodeBandLevelsMb(levels)
-            if (encoded.isBlank()) return@launch
-
-            ioScope.launch {
-                dataStore.edit { prefs ->
-                    prefs[EqualizerEnabledKey] = true
-                    prefs[EqualizerBandLevelsMbKey] = encoded
-                    prefs[EqualizerSelectedProfileIdKey] = "system:$presetIndex"
-                }
-            }
-        }
-    }
-
-    private inline fun <T> readAudioEffectValue(
-        operation: String,
-        block: () -> T,
-    ): T? =
-        runCatching(block)
-            .onFailure { error ->
-                Timber.tag("MusicService").w(error, "Audio effect query failed: %s", operation)
-            }.getOrNull()
-
-    private fun releaseAudioEffects() {
-        audioEffectsInitializationJob?.cancel()
-        audioEffectsInitializationJob = null
-        deckEffectPair.releaseAll()
-    }
-
-    fun probeEqCapabilitiesIfNeeded() {
-        if (eqCapabilities.value != null || !::dualDeckPlayer.isInitialized) return
-        val sessionId = localPlayer.audioSessionId
-        if (sessionId > 0) {
-            deckEffectPair.probeCapabilities(sessionId)
-        }
-    }
-
-    private fun ensureDeckAudioEffects(deckIndex: Int, sessionId: Int) {
-        if (sessionId <= 0 || !desiredEqSettings.value.enabled) return
-        if (deckEffectPair.hasInitializedEffectsFor(deckIndex, sessionId)) return
-        deckEffectPair.initializeForDeck(deckIndex, sessionId, desiredEqSettings.value)
-    }
-
-    private fun ensureAudioEffects(sessionId: Int) {
-        if (sessionId <= 0 || !::dualDeckPlayer.isInitialized) return
-        if (!desiredEqSettings.value.enabled) {
-            audioEffectsInitializationJob?.cancel()
-            audioEffectsInitializationJob = null
-            deckEffectPair.releaseInstancesOnly()
-            return
-        }
-        val activeIdx = dualDeckPlayer.activeDeckIndex
-        val standbyIdx = dualDeckPlayer.standbyDeckIndex
-        val standbySessionId = dualDeckPlayer.standbyDeck.audioSessionId
-        if (standbySessionId > 0) {
-            ensureDeckAudioEffects(standbyIdx, standbySessionId)
-        }
-        if (deckEffectPair.hasInitializedEffectsFor(activeIdx, sessionId)) return
-
-        audioEffectsInitializationJob?.cancel()
-        audioEffectsInitializationJob = null
-        if (deckEffectPair.initializeForDeck(activeIdx, sessionId, desiredEqSettings.value)) return
-
-        audioEffectsInitializationJob =
-            scope.launch {
-                repeat(AUDIO_EFFECT_INITIALIZATION_MAX_ATTEMPTS - 1) {
-                    delay(AUDIO_EFFECT_INITIALIZATION_RETRY_DELAY_MS)
-                    if (localPlayer.audioSessionId != sessionId || !shouldKeepAudioEffectSessionOpen() || !desiredEqSettings.value.enabled) {
-                        return@launch
-                    }
-                    if (deckEffectPair.initializeForDeck(dualDeckPlayer.activeDeckIndex, sessionId, desiredEqSettings.value)) {
-                        return@launch
-                    }
-                }
-            }
-    }
-
-    private fun applyEqSettingsToEffects(settings: EqSettings) {
-        deckEffectPair.applySettings(settings)
-        if (::dualDeckPlayer.isInitialized) {
-            reconcileAudioEffectSession()
-        }
-    }
-
     private fun shouldKeepAudioEffectSessionOpen(): Boolean {
         val playbackState = localPlayer.playbackState
         return playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY
     }
 
     private fun reconcileAudioEffectSession() {
-        if (!shouldKeepAudioEffectSessionOpen() || !desiredEqSettings.value.enabled) {
+        // Vibra: expose external OEM/system audio effect session only when Vibra's internal EQ
+        // is disabled, preventing double equalization.
+        if (!shouldKeepAudioEffectSessionOpen() || desiredEqSettings.value.enabled) {
             closeAudioEffectSession()
             return
         }
@@ -5519,7 +5398,6 @@ class MusicService :
         if (sessionId <= 0) return
         isAudioEffectSessionOpened = true
         openedAudioSessionId = sessionId
-        ensureAudioEffects(sessionId)
         sendOpenAudioEffectSessionBroadcast(sessionId)
     }
 
@@ -5528,7 +5406,6 @@ class MusicService :
         isAudioEffectSessionOpened = false
         val sessionId = openedAudioSessionId ?: localPlayer.audioSessionId
         openedAudioSessionId = null
-        releaseAudioEffects()
         if (sessionId <= 0) return
         sendCloseAudioEffectSessionBroadcast(sessionId)
     }
@@ -5540,22 +5417,15 @@ class MusicService :
             openAudioEffectSession()
             return
         }
-        if (oldSessionId == newSessionId) {
-            ensureAudioEffects(newSessionId)
-            return
-        }
+        if (oldSessionId == newSessionId) return
         // Defer system AudioEffect control-session broadcasts until the dual-deck transition
         // finishes so OEM audio HALs (e.g. Samsung SoundAlive/Dolby) never duck/glitch mid-switch.
-        if (isCrossfading) {
-            ensureAudioEffects(newSessionId)
-            return
-        }
+        if (isCrossfading) return
 
         if (oldSessionId != null && oldSessionId > 0) {
             sendCloseAudioEffectSessionBroadcast(oldSessionId)
         }
         openedAudioSessionId = newSessionId
-        ensureAudioEffects(newSessionId)
         sendOpenAudioEffectSessionBroadcast(newSessionId)
     }
 
@@ -7278,7 +7148,7 @@ class MusicService :
     private fun createPrimaryLoadControl(): DefaultLoadControl = buildPrimaryLoadControl()
 
     private fun createRenderersFactory(
-        dspProcessor: app.vibra.dj.dsp.DjDeckDspProcessor = deckDspProcessors[0],
+        deckIndex: Int = 0,
     ) =
         object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -7299,7 +7169,8 @@ class MusicService :
                             150.toShort(),
                         ),
                         SonicAudioProcessor(),
-                        dspProcessor,
+                        deckDspProcessors[deckIndex],
+                        deckEqProcessors[deckIndex], // Vibra: in-process 10-band EQ DSP
                     ),
                 ).build()
         }
@@ -7662,7 +7533,7 @@ class MusicService :
         widgetObservedKey = null // Vibra
         app.vibra.widget.VibraWidgetUpdater.onServiceDestroyed(applicationContext) // Vibra
         binder.release()
-        equalizerPlaybackController.detach(this)
+        vibraEqualizerEngine.setCastActive(false) // Vibra
         sponsorBlockPlaybackController.detach()
 
         super.onDestroy()
@@ -7706,7 +7577,7 @@ class MusicService :
         }
         abandonAudioFocus()
         try {
-            releaseAudioEffects()
+            closeAudioEffectSession()
         } catch (_: Exception) {
         }
         try {
@@ -8245,8 +8116,6 @@ class MusicService :
         const val ONLINE_PLAYLIST = "online_playlist"
 
         private const val TAG = "MusicService"
-        private const val AUDIO_EFFECT_INITIALIZATION_MAX_ATTEMPTS = 4
-        private const val AUDIO_EFFECT_INITIALIZATION_RETRY_DELAY_MS = 250L
         private const val INFINITE_QUEUE_MAX_BOOTSTRAP_PAGES = 3
         private const val DISCORD_HOLD_TIMEOUT_MS = 7_000L
         private const val MAX_OFFICIAL_AUDIO_SOURCES = 64
@@ -8267,7 +8136,6 @@ class MusicService :
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
         const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
         const val AUDIO_ROUTE_CHANGE_DEBOUNCE_MS = 350L
-        const val AUDIO_EFFECT_ROUTE_REBIND_DELAY_MS = 200L
         const val AUDIO_ROUTE_RECOVERY_MIN_INTERVAL_MS = 1_500L
         const val AUDIO_ROUTE_RECOVERY_RESUME_DELAY_MS = 150L
         const val DEVICE_MUTE_PLAYBACK_NOTICE_INTERVAL_MS = 1_200L

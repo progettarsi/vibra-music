@@ -433,12 +433,15 @@ class DialogRedesignQaActivity : ComponentActivity() {
             }
             "tempo" -> TempoPitchDialog(dismiss)
             "equalizer" -> {
-              val capabilities by connection!!.service.eqCapabilities.collectAsState()
-              LaunchedEffect(capabilities) {
+              LaunchedEffect(Unit) {
                 File(filesDir, "dialog-eq-capabilities.json")
-                  .writeText(org.json.JSONArray(capabilities?.systemPresets.orEmpty()).toString())
+                  .writeText(
+                    org.json
+                      .JSONArray(app.vibra.equalizer.VibraEqualizerPresets.presets.map { it.id })
+                      .toString()
+                  )
               }
-              EqualizerDialog(dismiss, {})
+              EqualizerDialog(onDismiss = dismiss, openSystemEqualizer = null)
             }
             else ->
               VibraBottomSheet(onDismissRequest = dismiss) {

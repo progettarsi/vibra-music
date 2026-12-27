@@ -4,7 +4,6 @@ package app.vibra.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -14,6 +13,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import app.vibra.ui.theme.VibraTheme
 import kotlin.math.roundToInt
 
 /**
@@ -56,8 +56,9 @@ fun ReferenceSlider(
       change(next)
     }
   }
-  val primary = MaterialTheme.colorScheme.primary
-  val track = MaterialTheme.colorScheme.secondaryContainer
+  val colors = VibraTheme.colors
+  val activeColor = colors.accent
+  val trackColor = colors.badgeFill
   Canvas(
     modifier
       .fillMaxWidth()
@@ -106,7 +107,8 @@ fun ReferenceSlider(
           }
       }
   ) {
-    val alpha = if (enabled) 1f else 0.38f
+    val activeAlpha = if (enabled) 1f else 0.35f
+    val inactiveTrack = trackColor.copy(alpha = trackColor.alpha * if (enabled) 1f else 0.6f)
     val fraction = ((draft - minimum) / (maximum - minimum)).coerceIn(0f, 1f)
     val thumb = 4.dp.toPx()
     val x = thumb / 2 + (size.width - thumb) * fraction
@@ -115,20 +117,20 @@ fun ReferenceSlider(
     val y = (size.height - height) / 2
     if (x > gap)
       drawRoundRect(
-        primary.copy(alpha = alpha),
+        activeColor.copy(alpha = activeAlpha),
         Offset(0f, y),
         Size(x - gap, height),
         CornerRadius(height / 2),
       )
     if (x + gap < size.width)
       drawRoundRect(
-        track.copy(alpha = alpha),
+        inactiveTrack,
         Offset(x + gap, y),
         Size(size.width - x - gap, height),
         CornerRadius(height / 2),
       )
     drawRoundRect(
-      primary.copy(alpha = alpha),
+      activeColor.copy(alpha = activeAlpha),
       Offset(x - thumb / 2, (size.height - 32.dp.toPx()) / 2),
       Size(thumb, 32.dp.toPx()),
       CornerRadius(thumb / 2),
