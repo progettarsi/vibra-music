@@ -729,10 +729,12 @@ private fun StatsForNerdsCard(
     if (videoId.isBlank() || activeMediaId != videoId) return
 
     var snapshot by remember(videoId) { mutableStateOf<PlaybackStatsSnapshot?>(null) }
+    var canvasDiag by remember(videoId) { mutableStateOf(app.vibra.canvas.CanvasDiagnosticsStore.snapshot(videoId)) }
     LaunchedEffect(videoId, playerConnection, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 snapshot = playerConnection.capturePlaybackStatsSnapshot(videoId)
+                canvasDiag = app.vibra.canvas.CanvasDiagnosticsStore.snapshot(videoId)
                 delay(1_000L)
             }
         }
@@ -842,6 +844,48 @@ private fun StatsForNerdsCard(
             value = current.cacheKey,
             onCopy = onCopy,
         )
+        canvasDiag?.let { diag ->
+            val canvasMetrics =
+                listOf(
+                    R.string.vibra_stats_canvas_provider to diag.providerLabel,
+                    R.string.vibra_stats_canvas_asset to diag.assetTypeLabel,
+                    R.string.vibra_stats_canvas_cache to diag.cacheLabel,
+                    R.string.vibra_stats_canvas_latency to "${diag.resolutionTimeMs} ms",
+                )
+            InfoLabel(stringResource(R.string.vibra_stats_canvas_title), 12.sp)
+            InfoGrid(canvasMetrics) { (labelRes, value), modifier ->
+                val label = stringResource(labelRes)
+                Column(
+                    modifier
+                        .copyValue(label, value, onCopy)
+                        .infoTile()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    InfoLabel(label, 12.sp)
+                    Text(
+                        value,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VibraTheme.colors.accent,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val codecLine =
+                if (diag.isMeteredCapped && diag.codecSummary != "—") {
+                    "${diag.codecSummary} · Capped"
+                } else {
+                    diag.codecSummary
+                }
+            CopyableIdTile(
+                label = stringResource(R.string.vibra_stats_canvas_codec),
+                value = codecLine,
+                onCopy = onCopy,
+            )
+        }
     }
 }
 

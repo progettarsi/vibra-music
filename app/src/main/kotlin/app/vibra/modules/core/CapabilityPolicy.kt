@@ -39,6 +39,7 @@ object CapabilityPolicy {
         ModuleCapability.AUDIO_SOURCE,
         ModuleCapability.LYRICS,
         ModuleCapability.METADATA,
+        ModuleCapability.ANIMATED_ARTWORK,
     )
 
     sealed interface PolicyDecision {

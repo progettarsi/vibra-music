@@ -17,8 +17,8 @@ import app.vibra.cache.CachedAlbumDetail
 import app.vibra.cache.DetailPageCache
 import app.vibra.canvas.AlbumLogoRepository
 import app.vibra.canvas.AlbumMotionArtwork
+import app.vibra.canvas.AlbumMotionEnabledKey
 import app.vibra.canvas.AlbumMotionRepository
-import app.vibra.canvas.CanvasEnabledKey
 import app.vibra.canvas.TitleLogo
 import app.vibra.hybrid.HybridAlbumResolver
 import app.vibra.hybrid.isHybridAlbumId
@@ -314,19 +314,20 @@ class AlbumViewModel
                         Triple(isLocal, title, artists)
                     }.distinctUntilChanged(),
                     context.dataStore.data
-                        .map { preferences -> preferences[CanvasEnabledKey] ?: true }
+                        .map { preferences -> preferences[AlbumMotionEnabledKey] ?: true }
                         .distinctUntilChanged(),
-                ) { metadata, canvasEnabled ->
-                    metadata to canvasEnabled
-                }.collect { (metadata, canvasEnabled) ->
+                ) { metadata, albumMotionEnabled ->
+                    metadata to albumMotionEnabled
+                }.collect { (metadata, albumMotionEnabled) ->
                     val (isLocal, title, artists) = metadata
-                    if (!canvasEnabled) {
+                    if (!albumMotionEnabled) {
                         motionJob?.cancel()
                         lastMotionKey = null
                         secondaryCoalescer.commitImmediate { it.copy(albumMotion = null) }
                         return@collect
                     }
                     if (isLocal || title.isBlank() || artists.isEmpty()) return@collect
+                    AlbumMotionRepository.ensureDiskCache(context.cacheDir)
                     AlbumMotionRepository.shared.cached(albumId)?.let { cached ->
                         secondaryCoalescer.commitBackground { it.copy(albumMotion = cached) }
                     }

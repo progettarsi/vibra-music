@@ -173,6 +173,9 @@ import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.navigation.NavController
 import app.vibra.canvas.CanvasArtwork
 import app.vibra.canvas.CanvasEnabledKey
+import app.vibra.canvas.CanvasFormatPriority
+import app.vibra.canvas.CanvasFormatPriorityKey
+import app.vibra.canvas.CanvasRepository
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.hybrid.isHybridTrackId
@@ -936,6 +939,11 @@ fun VibraPlayerSheet(
             //   fall back silently to Canvas or Cover without interrupting audio.
             val ambient = ambientMotionAllowed
             val canvasSettingEnabled by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
+            val canvasPriorityRaw by rememberVibraSetting(
+                CanvasFormatPriorityKey,
+                defaultValue = CanvasFormatPriority.AUTO.storedValue,
+            )
+            val canvasFormatPriority = remember(canvasPriorityRaw) { CanvasFormatPriority.fromStoredValue(canvasPriorityRaw) }
             val playerArtworkVideoEnabled by rememberVibraSetting(PlayerArtworkVideoEnabledKey, defaultValue = true)
             val songsOnly by rememberVibraSetting(HideVideoKey, defaultValue = false)
             val videoArtworkAllowed = playerArtworkVideoEnabled && !songsOnly
@@ -943,6 +951,40 @@ fun VibraPlayerSheet(
             val rawVisualState by visualMachine.state.collectAsStateWithLifecycle()
             val canvasLookup = rememberCanvasLookup(metadata, enabled = !isDslSkinActive && sheet.isOpenOrOpening && ambient)
             val rawCanvasArtwork = canvasForSurface(canvas = canvasLookup.artwork, mediaId = metadata.id, ambientAllowed = ambient)
+            // Metadata-only prefetch for the next track in queue (zero video decoders started).
+            val lowDataActive = moe.rukamori.archivetune.utils.rememberLowDataModeActive()
+            LaunchedEffect(
+                connection,
+                metadata.id,
+                nowPlaying.shuffleEnabled,
+                nowPlaying.repeatMode,
+                sheet.isOpenOrOpening,
+                ambient,
+                canvasSettingEnabled,
+                canvasFormatPriority,
+                lowDataActive,
+            ) {
+                if (!sheet.isOpenOrOpening || !ambient || !canvasSettingEnabled || lowDataActive) {
+                    return@LaunchedEffect
+                }
+                kotlinx.coroutines.delay(1_500L)
+                val activePlayer = connection.activePlayerOrNull ?: return@LaunchedEffect
+                val nextIdx = activePlayer.nextMediaItemIndex
+                val nextMeta =
+                    if (nextIdx != androidx.media3.common.C.INDEX_UNSET && nextIdx < activePlayer.mediaItemCount) {
+                        activePlayer.getMediaItemAt(nextIdx).metadata
+                    } else {
+                        null
+                    }
+                if (nextMeta != null && nextMeta.id != metadata.id) {
+                    val prefetchJob = CanvasRepository.shared.prefetch(nextMeta, canvasFormatPriority)
+                    try {
+                        prefetchJob?.join()
+                    } finally {
+                        prefetchJob?.cancel()
+                    }
+                }
+            }
             val visualState =
                 if (rawVisualState.mediaId == metadata.id) {
                     rawVisualState
@@ -983,9 +1025,9 @@ fun VibraPlayerSheet(
             val canvasArtwork = rawCanvasArtwork?.takeIf { visualState.shouldPrepareCanvas && it.mediaId == metadata.id }
             val artworkVideo = rawArtworkVideo?.takeIf { visualState.shouldPrepareVideo && it.mediaId == metadata.id }
             val currentVideo = remember { CurrentArtworkVideo() }
-            // A vertical Canvas runs full screen behind the controls (portrait); every other one
-            // lives inside the cover.
-            val screenCanvas = canvasArtwork?.takeIf { it.portraitUrl != null && !landscape }
+            // A vertical Canvas runs full screen behind the controls (portrait) unless the user
+            // chose Square Cover mode; every other clip lives inside the 1:1 cover container.
+            val screenCanvas = canvasArtwork?.takeIf { it.shouldRenderFullScreen(canvasFormatPriority, landscape) }
             val coverCanvas = canvasArtwork?.takeIf { screenCanvas == null }
             val screenCanvasShowing = screenCanvas != null && visualState.displayedMode == PlayerVisualMode.CANVAS
             val lightCrop = rememberCoverCrop(visualBackdropUrl)

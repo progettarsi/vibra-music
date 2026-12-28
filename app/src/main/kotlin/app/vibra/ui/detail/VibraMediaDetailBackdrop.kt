@@ -426,6 +426,7 @@ fun VibraMediaDetailBackdrop(
                 fallbackVideoUrl = motionFallbackUrl,
                 isActive = { videoActive.value },
                 verticalBias = 0.5f,
+                settingKey = app.vibra.canvas.AlbumMotionEnabledKey,
                 modifier = Modifier.fillMaxSize(),
             )
         }

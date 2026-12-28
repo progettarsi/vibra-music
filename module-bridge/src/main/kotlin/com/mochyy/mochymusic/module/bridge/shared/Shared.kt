@@ -71,3 +71,17 @@ interface SurfaceBridge {
 
     fun surfaceLastError(): String
 }
+
+/**
+ * Optional animated-artwork/Canvas bridge contract for external modules.
+ * Additive interface so existing [ModuleBridge] / [HostBridge] binary ABI stays unchanged.
+ */
+interface AnimatedArtworkBridge {
+    /**
+     * Resolves an animated artwork / Canvas asset given JSON query metadata
+     * (`{"title","artists","album","durationSec","isrc","mediaId"}`) and returns a JSON object
+     * (`{"url","fallbackUrl","portraitUrl","portraitFallbackUrl","format","title","artist","album"}`)
+     * or empty/null when no asset is found.
+     */
+    fun resolveAnimatedArtwork(queryJson: String): String?
+}

@@ -190,10 +190,16 @@ class App :
             networkStateMonitor.reportRealTrafficSuccess()
         }
 
+        // Vibra: attach persistent 2-level Canvas & album motion caches (dedicated cacheDir files, never settings DataStore).
+        app.vibra.canvas.CanvasRepository.ensureDiskCache(cacheDir)
+        app.vibra.canvas.AlbumMotionRepository.ensureDiskCache(cacheDir)
+
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStop(owner: LifecycleOwner) {
                     lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+                    // Vibra: zero active Canvas video decoding while app is backgrounded or screen off.
+                    app.vibra.ui.player.CanvasVideoPool.releaseAll()
                     applicationScope.launch(Dispatchers.IO) {
                         BotGuardTokenGenerator.onAppBackgrounded()
                     }
@@ -252,6 +258,7 @@ class App :
         app.vibra.widget.VibraWidgetArtworkLoader.trimMemory() // Vibra
         if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
             app.vibra.ui.components.discardAllSharedBlurLayers()
+            app.vibra.ui.player.CanvasVideoPool.releaseAll() // Vibra
             applicationScope.launch(Dispatchers.IO) {
                 BotGuardTokenGenerator.onAppBackgrounded()
             }

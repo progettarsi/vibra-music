@@ -18,9 +18,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-class CanvasResponse(val code: Int, val body: String?) {
+class CanvasResponse(
+    val code: Int,
+    val body: String?,
+    val retryAfterSec: Long? = null,
+) {
     val isSuccessful: Boolean get() = code in 200..299
 }
+
+/** Structured HTTP/provider failure so the circuit breaker can classify 401/429/5xx accurately. */
+class CanvasHttpException(
+    val code: Int,
+    message: String,
+    val retryAfterSec: Long? = null,
+) : IOException(message)
 
 /** The only network surface of the lookups: cancellable, bounded, and replaceable in tests. */
 interface CanvasHttp {
@@ -75,7 +86,8 @@ internal object OkHttpCanvasHttp : CanvasHttp {
                 } else {
                     null
                 }
-            CanvasResponse(response.code, body)
+            val retryAfterSec = response.header("Retry-After")?.trim()?.toLongOrNull()
+            CanvasResponse(response.code, body, retryAfterSec)
         }
     }
 

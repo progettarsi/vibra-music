@@ -63,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.canvas.AlbumMotionEnabledKey
 import app.vibra.canvas.CanvasEnabledKey
+import app.vibra.canvas.CanvasFormatPriority
+import app.vibra.canvas.CanvasFormatPriorityKey
 import app.vibra.modules.core.PlayerSkinsEntryPoint
 import app.vibra.ui.player.PlayerPlayButtonStyle
 import app.vibra.ui.player.PlayerSeekBarStyle
@@ -165,6 +168,10 @@ fun VibraAppearanceSettingsScreen(
     val (disableAnimations, setDisableAnimations) = rememberPreference(DisableAnimationsKey, context.isLowRamDevice())
     val (enableHaptics, setEnableHaptics) = rememberPreference(EnableHapticFeedbackKey, true)
     val (canvasEnabled, setCanvasEnabled) = rememberPreference(CanvasEnabledKey, true)
+    val (albumMotionEnabled, setAlbumMotionEnabled) = rememberPreference(AlbumMotionEnabledKey, true)
+    val (canvasPriorityRaw, setCanvasPriorityRaw) =
+        rememberPreference(CanvasFormatPriorityKey, CanvasFormatPriority.AUTO.storedValue)
+    val canvasPriority = remember(canvasPriorityRaw) { CanvasFormatPriority.fromStoredValue(canvasPriorityRaw) }
     val (playerArtworkVideoEnabled, setPlayerArtworkVideoEnabled) =
         rememberPreference(PlayerArtworkVideoEnabledKey, true)
     val (hidePlayerStatusBar, setHidePlayerStatusBar) =
@@ -182,6 +189,15 @@ fun VibraAppearanceSettingsScreen(
 
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var showRoundingDialog by rememberSaveable { mutableStateOf(false) }
+    var showCanvasPriorityDialog by rememberSaveable { mutableStateOf(false) }
+
+    val canvasPriorityLabel =
+        when (canvasPriority) {
+            CanvasFormatPriority.AUTO -> stringResource(R.string.canvas_format_priority_auto)
+            CanvasFormatPriority.APPLE_TALL -> stringResource(R.string.canvas_format_priority_apple_tall)
+            CanvasFormatPriority.FULLSCREEN_CANVAS -> stringResource(R.string.canvas_format_priority_spotify)
+            CanvasFormatPriority.SQUARE_COVER -> stringResource(R.string.canvas_format_priority_square)
+        }
 
     val selectedLanguageCode = if (useSystemLanguage) "SYSTEM" else appLanguage.ifBlank { "en" }
     val languageLabel =
@@ -197,6 +213,25 @@ fun VibraAppearanceSettingsScreen(
             RoundingMode.AUTOMATIC -> stringResource(R.string.vibra_rounding_automatic)
             RoundingMode.CLASSIC -> stringResource(R.string.vibra_rounding_classic)
         }
+
+    if (showCanvasPriorityDialog) {
+        VibraSettingsSingleChoiceDialog(
+            title = stringResource(R.string.canvas_format_priority_title),
+            options =
+                listOf(
+                    VibraSettingsOption(CanvasFormatPriority.AUTO, stringResource(R.string.canvas_format_priority_auto)),
+                    VibraSettingsOption(CanvasFormatPriority.APPLE_TALL, stringResource(R.string.canvas_format_priority_apple_tall)),
+                    VibraSettingsOption(CanvasFormatPriority.FULLSCREEN_CANVAS, stringResource(R.string.canvas_format_priority_spotify)),
+                    VibraSettingsOption(CanvasFormatPriority.SQUARE_COVER, stringResource(R.string.canvas_format_priority_square)),
+                ),
+            selected = canvasPriority,
+            onSelect = { selected ->
+                setCanvasPriorityRaw(selected.storedValue)
+                showCanvasPriorityDialog = false
+            },
+            onDismiss = { showCanvasPriorityDialog = false },
+        )
+    }
 
     if (showLanguageDialog) {
         VibraSettingsSingleChoiceDialog(
@@ -405,6 +440,22 @@ fun VibraAppearanceSettingsScreen(
                         subtitle = stringResource(R.string.canvas_enabled_desc),
                         checked = canvasEnabled,
                         onCheckedChange = setCanvasEnabled,
+                    )
+                }
+                row(visible = canvasEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.canvas_format_priority_title),
+                        subtitle = stringResource(R.string.canvas_format_priority_desc),
+                        value = canvasPriorityLabel,
+                        onClick = { showCanvasPriorityDialog = true },
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.album_motion_enabled),
+                        subtitle = stringResource(R.string.album_motion_enabled_desc),
+                        checked = albumMotionEnabled,
+                        onCheckedChange = setAlbumMotionEnabled,
                     )
                 }
                 row {

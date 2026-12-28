@@ -815,6 +815,7 @@ private fun capabilityLabel(capability: ModuleCapability): String =
         ModuleCapability.AUDIO_SOURCE -> stringResource(R.string.vibra_modules_cap_audio)
         ModuleCapability.LYRICS -> stringResource(R.string.vibra_modules_cap_lyrics)
         ModuleCapability.METADATA -> stringResource(R.string.vibra_modules_cap_metadata)
+        ModuleCapability.ANIMATED_ARTWORK -> stringResource(R.string.canvas_section)
         ModuleCapability.PLAYER_SKIN -> stringResource(R.string.vibra_modules_cap_player_skin)
         ModuleCapability.UI_MODIFICATION,
         ModuleCapability.AUDIO_PROCESSOR -> capability.name

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -48,6 +49,7 @@ import app.vibra.canvas.CanvasClipCache
 import app.vibra.canvas.CanvasEnabledKey
 import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.player.resolveCanvasBandwidthPolicy
 import kotlin.math.roundToInt
 import app.vibra.ui.motion.rememberReducedMotion
 
@@ -70,11 +72,12 @@ fun ArtistHeroVideoSurface(
     modifier: Modifier = Modifier,
     fallbackVideoUrl: String? = null,
     verticalBias: Float = 0.32f,
+    settingKey: Preferences.Key<Boolean> = CanvasEnabledKey,
     onRenderedChanged: (Boolean) -> Unit = {},
 ) {
     val animationsDisabled = rememberReducedMotion()
-    val canvasEnabled by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
-    val allowed = !videoUrl.isNullOrBlank() && !animationsDisabled && canvasEnabled
+    val motionSettingEnabled by rememberVibraSetting(settingKey, defaultValue = true)
+    val allowed = !videoUrl.isNullOrBlank() && !animationsDisabled && motionSettingEnabled
 
     if (!allowed) {
         LaunchedEffect(Unit) { onRenderedChanged(false) }
@@ -89,16 +92,26 @@ fun ArtistHeroVideoSurface(
     val currentActive by rememberUpdatedState(isActive)
     val currentOnRendered by rememberUpdatedState(onRenderedChanged)
 
+    var started by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     var resumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     DisposableEffect(lifecycleOwner) {
         val observer =
             LifecycleEventObserver { _, _ ->
+                started = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                 resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Release decoder completely on ON_STOP / background so zero video decoding runs off-screen.
+    if (!started) {
+        LaunchedEffect(Unit) { currentOnRendered(false) }
+        return
     }
 
     var activeUrl by remember(videoUrl, fallbackVideoUrl) { mutableStateOf(videoUrl) }
@@ -112,6 +125,7 @@ fun ArtistHeroVideoSurface(
 
     val player =
         remember(currentUrl) {
+            val policy = resolveCanvasBandwidthPolicy(appContext)
             ExoPlayer
                 .Builder(appContext)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(CanvasClipCache.dataSourceFactory(appContext)))
@@ -123,10 +137,13 @@ fun ArtistHeroVideoSurface(
                 ).build()
                 .apply {
                     volume = 0f
+                    videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
                     trackSelectionParameters =
                         trackSelectionParameters
                             .buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                            .setMaxVideoSize(policy.maxWidth, policy.maxHeight)
+                            .setMaxVideoBitrate(policy.maxBitrateBps)
                             .build()
                     repeatMode = Player.REPEAT_MODE_ONE
                     playWhenReady = false

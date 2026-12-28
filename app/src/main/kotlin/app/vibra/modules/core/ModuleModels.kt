@@ -25,6 +25,7 @@ enum class ModuleCapability {
     AUDIO_SOURCE,
     LYRICS,
     METADATA,
+    ANIMATED_ARTWORK,
     PLAYER_SKIN,
     UI_MODIFICATION,
     AUDIO_PROCESSOR,
