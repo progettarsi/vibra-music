@@ -75,10 +75,18 @@ internal object VibraWidgetRenderer {
         config: VibraWidgetConfig,
         artworkBitmap: Bitmap?,
         options: Bundle?,
+        queueWidgetId: Int? = null,
+        queue: WidgetQueue = WidgetQueue(),
     ): RemoteViews {
         val (widthDp, heightDp) = resolveWidgetBoundsDp(context, options)
-        val spec = VibraWidgetLayoutSpec.resolve4x2(widthDp, heightDp)
-        val layoutRes = if (spec.isCompact) R.layout.vibra_widget_4x2_compact else R.layout.vibra_widget_4x2
+        val spec = if (queueWidgetId != null) QueueWidget.spec(widthDp, heightDp)
+            else VibraWidgetLayoutSpec.resolve4x2(widthDp, heightDp)
+        val layoutRes = when {
+            queueWidgetId == null -> if (spec.isCompact) R.layout.vibra_widget_4x2_compact else R.layout.vibra_widget_4x2
+            spec.widthDp >= 510 -> R.layout.vibra_widget_4x4_wide
+            spec.isCompact -> R.layout.vibra_widget_4x4_compact
+            else -> R.layout.vibra_widget_4x4
+        }
 
         val views = RemoteViews(context.packageName, layoutRes)
 
@@ -164,6 +172,7 @@ internal object VibraWidgetRenderer {
             views.setOnClickPendingIntent(R.id.widget_btn_next, openAppIntent)
         }
 
+        if (queueWidgetId != null) QueueWidget.bind(context, views, queueWidgetId, queue)
         return views
     }
 
@@ -261,7 +270,7 @@ internal object VibraWidgetRenderer {
         spec: Widget4x2LayoutSpec,
     ) {
         if (hasTrack && artworkBitmap != null && !artworkBitmap.isRecycled) {
-            val clipped = render4x2CoverBitmap(artworkBitmap, spec.coverSizeDp, spec.coverRadiusDp)
+            val clipped = renderCoverBitmap(artworkBitmap, spec.coverSizeDp, spec.coverRadiusDp)
             views.setImageViewBitmap(R.id.widget_cover_art, clipped)
             views.setViewVisibility(R.id.widget_cover_art, View.VISIBLE)
             views.setViewVisibility(R.id.widget_cover_placeholder, View.GONE)
@@ -423,12 +432,12 @@ internal object VibraWidgetRenderer {
     }
 
     /** Clips album artwork into a 1:1 iOS 60% corner-smoothing squircle with centerCrop scaling. */
-    private fun render4x2CoverBitmap(
+    internal fun renderCoverBitmap(
         artworkBitmap: Bitmap,
         coverSizeDp: Int,
         coverRadiusDp: Int,
+        sizePx: Int = COVER_4X2_PX,
     ): Bitmap {
-        val sizePx = COVER_4X2_PX
         val radiusPx = sizePx * (coverRadiusDp.toFloat() / coverSizeDp.coerceAtLeast(1).toFloat())
         val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)

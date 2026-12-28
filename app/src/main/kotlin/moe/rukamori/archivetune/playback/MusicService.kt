@@ -6349,6 +6349,15 @@ class MusicService :
             )
         ) {
             scheduleNextStreamPreload()
+            // Vibra: edits, shuffle and seeks can change the widget without a media transition.
+            if (events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                ) && app.vibra.widget.QueueWidget.ids(applicationContext).isNotEmpty()
+            ) {
+                updateWidget()
+            }
         }
         if (events.containsAny(
                 Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -8220,7 +8229,7 @@ class MusicService :
 
     // ── Widget Support ────────────────────────────────────────────────────────────
 
-    // Vibra: event-driven push to official 4x2 & 2x2 widgets (zero polling), resolving the app's best cover.
+    // Vibra: publish playback changes and the best available cover to the player widgets.
     fun updateWidget() {
         val mediaItem = player.currentMediaItem
         val exoMeta = mediaItem?.mediaMetadata
@@ -8256,6 +8265,7 @@ class MusicService :
             fallbackArtworkUri = fallbackUrl?.toUri(),
             isPlaying = player.isPlaying,
             hasTrack = mediaItem != null,
+            player = player, // Vibra: capture the live queue only for installed 4x4 widgets.
         )
         // Vibra: keep adaptive Quick Picks widget in sync with active track & recent listens.
         app.vibra.widget.VibraQuickPicksWidgetUpdater.onPlaybackTrackChanged(

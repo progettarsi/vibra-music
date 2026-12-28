@@ -28,6 +28,31 @@ import moe.rukamori.archivetune.MainActivity
 import moe.rukamori.archivetune.playback.MusicService
 import timber.log.Timber
 
+class VibraWidget4x4Provider : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        val result = goAsync()
+        val app = context.applicationContext
+        widgetReceiverScope.launch {
+            try {
+                withTimeoutOrNull(RECEIVER_ASYNC_TIMEOUT_MS) {
+                    VibraWidgetUpdater.refreshAllWidgets(app, intArrayOf(), intArrayOf(), appWidgetIds)
+                    requestLiveSyncIfServiceRunning(app)
+                }
+            } finally {
+                result.finish()
+            }
+        }
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
+        onUpdate(context, manager, intArrayOf(id))
+
+    override fun onDisabled(context: Context) {
+        QueueWidget.current = WidgetQueue()
+        VibraWidgetUpdater.stopProgress()
+    }
+}
+
 /** Official VIBRA 4x2 home screen widget provider (rectangular 2:1, configurable surface). */
 class VibraWidget4x2Provider : AppWidgetProvider() {
     override fun onUpdate(
@@ -216,6 +241,20 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
         intent: Intent?,
     ) {
         val action = intent?.action ?: return
+        if (action == QueueWidget.ACTION) {
+            val result = goAsync()
+            val app = context.applicationContext
+            widgetReceiverScope.launch {
+                try {
+                    requestLiveSyncIfServiceRunning(app) { service ->
+                        QueueWidget.select(service.player, intent.getIntExtra(QueueWidget.INDEX, -1), intent.getStringExtra(QueueWidget.ID))
+                    }
+                } finally {
+                    result.finish()
+                }
+            }
+            return
+        }
         if (action == ACTION_QUICK_PICKS_REFRESH) {
             val pendingResult = goAsync()
             val appContext = context.applicationContext
@@ -343,13 +382,16 @@ private val widgetReceiverScope =
  * Peeks at an already-running [MusicService] (bind flags = 0, never cold-starts the service)
  * to sync live playback state into freshly added/updated widgets.
  */
-private suspend fun requestLiveSyncIfServiceRunning(context: Context) {
+private suspend fun requestLiveSyncIfServiceRunning(
+    context: Context,
+    beforeSync: (MusicService) -> Unit = {},
+) {
     val serviceIntent = Intent(context, MusicService::class.java)
     requestLiveSyncWithService(
         isServiceActive = { VibraWidgetUpdater.isServiceActive },
         bind = { connection -> context.bindService(serviceIntent, connection, 0) },
         unbind = { connection -> context.unbindService(connection) },
-        onConnected = { binder -> (binder as? MusicService.MusicBinder)?.service?.updateWidget() },
+        onConnected = { binder -> (binder as? MusicService.MusicBinder)?.service?.apply { beforeSync(this); updateWidget() } },
     )
 }
 

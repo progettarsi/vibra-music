@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vibra (2026) — Queue widget. GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/vibra_widget_bg_fill"
+    android:backgroundTint="#111114"
+    android:orientation="vertical">
+    <include layout="@layout/vibra_widget_4x2_preview"
+        android:layout_width="match_parent"
+        android:layout_height="148dp" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:paddingHorizontal="16dp"
+        android:gravity="center_vertical"
+        android:text="@string/vibra_queue_next"
+        android:textColor="#FFFFFFFF"
+        android:textStyle="bold" />
+    <include layout="@layout/vibra_widget_queue_sample" />
+    <include layout="@layout/vibra_widget_queue_sample" />
+    <include layout="@layout/vibra_widget_queue_sample" />
+</LinearLayout>

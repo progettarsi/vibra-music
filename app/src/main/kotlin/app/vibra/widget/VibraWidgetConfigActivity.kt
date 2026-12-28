@@ -143,6 +143,11 @@ class VibraWidgetConfigActivity : ComponentActivity() {
                 surfaceStrokeEnabled = surfaceStrokeEnabled,
             ) {
                 VibraWidgetConfigScreen(
+                    showQueue = remember(appWidgetId) {
+                        appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID &&
+                            AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)?.provider?.className ==
+                            VibraWidget4x4Provider::class.java.name
+                    },
                     context = applicationContext,
                     onClose = { finish() },
                     onApply = { config ->
@@ -181,6 +186,7 @@ private enum class PreviewBackdrop {
 
 @Composable
 private fun VibraWidgetConfigScreen(
+    showQueue: Boolean,
     context: Context,
     onClose: () -> Unit,
     onApply: (VibraWidgetConfig) -> Unit,
@@ -355,7 +361,8 @@ private fun VibraWidgetConfigScreen(
                     }
                 }
 
-                Widget4x2LivePreviewStage(
+                WidgetLivePreviewStage(
+                    showQueue = showQueue,
                     config = currentConfig,
                     snapshot = previewSnapshot,
                     artworkBitmap = previewBitmap,
@@ -546,7 +553,8 @@ private fun PreviewBackdropDot(
 }
 
 @Composable
-private fun Widget4x2LivePreviewStage(
+private fun WidgetLivePreviewStage(
+    showQueue: Boolean,
     config: VibraWidgetConfig,
     snapshot: VibraWidgetSnapshot,
     artworkBitmap: Bitmap?,
@@ -625,145 +633,173 @@ private fun Widget4x2LivePreviewStage(
 
         val widgetCardShape = remember(outerRadius) { SmoothCornerShape(outerRadius) }
         val widgetCoverShape = remember(coverRadius) { SmoothCornerShape(coverRadius) }
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(cardHeight)
-                    .clip(widgetCardShape)
-                    .background(widgetFill, widgetCardShape)
-                    .border(1.dp, widgetBorder, widgetCardShape)
-                    .padding(start = padOuter, top = padOuter, bottom = padOuter, end = padEnd),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .clip(widgetCardShape)
+                .background(widgetFill, widgetCardShape)
+                .border(1.dp, widgetBorder, widgetCardShape),
         ) {
-            // Left: 1:1 square cover with concentric iOS 60% squircle corner
-            Box(
-                modifier =
-                    Modifier
-                        .size(coverSize)
-                        .clip(widgetCoverShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF5B21B6), Color(0xFF2E1065), Color(0xFF18181F)),
-                            ),
-                        ),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth().height(cardHeight)
+                    .padding(start = padOuter, top = padOuter, bottom = padOuter, end = padEnd),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (artworkBitmap != null && !artworkBitmap.isRecycled) {
-                    Image(
-                        bitmap = artworkBitmap.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_vibra_wave_logo),
-                        contentDescription = null,
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(40.dp * previewScale),
-                    )
+                // Left: 1:1 square cover with concentric iOS 60% squircle corner
+                Box(
+                    modifier =
+                        Modifier
+                            .size(coverSize)
+                            .clip(widgetCoverShape)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF5B21B6), Color(0xFF2E1065), Color(0xFF18181F)),
+                                ),
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artworkBitmap != null && !artworkBitmap.isRecycled) {
+                        Image(
+                            bitmap = artworkBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_vibra_wave_logo),
+                            contentDescription = null,
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(40.dp * previewScale),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(columnGap))
+
+                // Right column: vertically centered cohesive block with tight internal spacing
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp * previewScale),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp * previewScale)) {
+                        Text(
+                            text = displayTitle,
+                            style =
+                                TextStyle(
+                                    fontFamily = VibraDisplay,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = (16.5f * previewScale).sp,
+                                    lineHeight = (20f * previewScale).sp,
+                                ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = displayArtist,
+                            style =
+                                TextStyle(
+                                    fontFamily = VibraSans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = (13.5f * previewScale).sp,
+                                    lineHeight = (16f * previewScale).sp,
+                                ),
+                            color = Color(0xB8FFFFFF),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(btnGap),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(sideBtnSize)
+                                    .clip(CircleShape)
+                                    .background(Color(0x1AFFFFFF)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.RewindBack),
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(sideIconSize),
+                            )
+                        }
+
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(playBtnSize)
+                                    .clickable(onClick = onTogglePlay),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                if (isPlaying) {
+                                    drawPath(
+                                        path = buildScallopPreviewPath(size),
+                                        color = accentColor,
+                                    )
+                                } else {
+                                    drawCircle(
+                                        color = accentColor,
+                                        radius = size.minDimension * 0.46f,
+                                    )
+                                }
+                            }
+                            Icon(
+                                painter = painterResource(if (isPlaying) VibraIcons.Pause else VibraIcons.Play),
+                                contentDescription = null,
+                                tint = onAccentColor,
+                                modifier = Modifier.size(playIconSize),
+                            )
+                        }
+
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(sideBtnSize)
+                                    .clip(CircleShape)
+                                    .background(Color(0x1AFFFFFF)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.RewindForward),
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(sideIconSize),
+                            )
+                        }
+                    }
                 }
             }
-
-            Spacer(modifier = Modifier.width(columnGap))
-
-            // Right column: vertically centered cohesive block with tight internal spacing
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(12.dp * previewScale),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp * previewScale)) {
-                    Text(
-                        text = displayTitle,
-                        style =
-                            TextStyle(
-                                fontFamily = VibraDisplay,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = (16.5f * previewScale).sp,
-                                lineHeight = (20f * previewScale).sp,
-                            ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = displayArtist,
-                        style =
-                            TextStyle(
-                                fontFamily = VibraSans,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = (13.5f * previewScale).sp,
-                                lineHeight = (16f * previewScale).sp,
-                            ),
-                        color = Color(0xB8FFFFFF),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(btnGap),
+            if (showQueue) {
+                val queue = QueueWidget.current
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = padOuter).padding(bottom = padOuter),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(sideBtnSize)
-                                .clip(CircleShape)
-                                .background(Color(0x1AFFFFFF)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.RewindBack),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(sideIconSize),
-                        )
+                    Text(stringResource(R.string.vibra_queue_next), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    if (queue.upcoming.isEmpty()) {
+                        Text(stringResource(R.string.vibra_widget_queue_empty), color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
                     }
-
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(playBtnSize)
-                                .clickable(onClick = onTogglePlay),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            if (isPlaying) {
-                                drawPath(
-                                    path = buildScallopPreviewPath(size),
-                                    color = accentColor,
-                                )
+                    queue.upcoming.take(3).forEach { item ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val art = queue.covers[item.artwork]
+                            val coverModifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+                            if (art != null) {
+                                Image(art.asImageBitmap(), null, modifier = coverModifier)
                             } else {
-                                drawCircle(
-                                    color = accentColor,
-                                    radius = size.minDimension * 0.46f,
-                                )
+                                Icon(painterResource(R.drawable.ic_vibra_wave_logo), null, modifier = coverModifier, tint = Color.White)
+                            }
+                            Column {
+                                Text(item.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                                Text(item.artist, color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                             }
                         }
-                        Icon(
-                            painter = painterResource(if (isPlaying) VibraIcons.Pause else VibraIcons.Play),
-                            contentDescription = null,
-                            tint = onAccentColor,
-                            modifier = Modifier.size(playIconSize),
-                        )
-                    }
-
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(sideBtnSize)
-                                .clip(CircleShape)
-                                .background(Color(0x1AFFFFFF)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.RewindForward),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(sideIconSize),
-                        )
                     }
                 }
             }

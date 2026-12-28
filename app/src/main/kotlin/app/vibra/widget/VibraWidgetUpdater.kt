@@ -18,13 +18,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import moe.rukamori.archivetune.R
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 /**
- * Event-driven coordinator for both official VIBRA widgets (4x2 and 2x2).
- * - Zero polling / zero timers.
+ * Event-driven coordinator for VIBRA player widgets. Only the 4x4 progress bar ticks while playing with the screen on.
  * - Caches artwork + extracted Palette per [VibraWidgetSnapshot.trackKey] so Play/Pause toggles
  *   never re-decode images or recompute Palette.
  * - Automatically reloads artwork & recomputes Palette whenever the app resolves a better cover
@@ -66,6 +67,14 @@ object VibraWidgetUpdater {
 
     private var pendingServiceJob: Job? = null
 
+    @Volatile
+    private var progressJob: Job? = null
+
+    internal fun stopProgress() {
+        progressJob?.cancel()
+        progressJob = null
+    }
+
     fun onServiceStarted() {
         isServiceActive = true
     }
@@ -83,14 +92,21 @@ object VibraWidgetUpdater {
         isPlaying: Boolean,
         hasTrack: Boolean,
         fallbackArtworkUri: Uri? = null,
+        player: androidx.media3.common.Player? = null,
     ) {
         val appContext = context.applicationContext
         isServiceActive = true
+        stopProgress()
         pendingServiceJob?.cancel()
         pendingServiceJob =
             scope.launch {
                 delay(UPDATE_DEBOUNCE_MS)
+                val queueIds = if (hasTrack) QueueWidget.ids(appContext) else intArrayOf()
+                val queue = if (player != null && queueIds.isNotEmpty()) {
+                    withContext(Dispatchers.Main.immediate) { QueueWidget.capture(player) }
+                } else WidgetQueue()
                 pushPlaybackSnapshot(
+                    queue = queue,
                     context = appContext,
                     mediaId = mediaId,
                     title = title.orEmpty(),
@@ -100,6 +116,22 @@ object VibraWidgetUpdater {
                     isPlaying = isPlaying,
                     hasTrack = hasTrack,
                 )
+                if (queue.upcoming.isNotEmpty()) {
+                    val loaded = QueueWidget.loadCovers(appContext, queue)
+                    if (loaded.covers != QueueWidget.current.covers) {
+                        renderMutex.withLock {
+                            QueueWidget.current = loaded
+                            val snapshot = cachedSnapshot ?: return@withLock
+                            pushToAppWidgetManager(
+                                appContext, snapshot, VibraWidgetStore.getConfig(appContext),
+                                VibraWidgetArtworkLoader.decodeCachedPath(snapshot.artPath), intArrayOf(), intArrayOf(),
+                            )
+                        }
+                    }
+                }
+                if (isPlaying && player != null && queueIds.isNotEmpty()) {
+                    progressJob = launch { QueueWidget.followProgress(appContext, player, queueIds) }
+                }
             }
     }
 
@@ -109,6 +141,8 @@ object VibraWidgetUpdater {
     fun onServiceDestroyed(context: Context) {
         val appContext = context.applicationContext
         isServiceActive = false
+        QueueWidget.current = WidgetQueue()
+        stopProgress()
         pendingServiceJob?.cancel()
         scope.launch {
             renderMutex.withLock {
@@ -130,6 +164,7 @@ object VibraWidgetUpdater {
         context: Context,
         specific4x2Ids: IntArray? = null,
         specific2x2Ids: IntArray? = null,
+        specific4x4Ids: IntArray? = null,
     ) {
         val appContext = context.applicationContext
         renderMutex.withLock {
@@ -149,9 +184,10 @@ object VibraWidgetUpdater {
                 artworkBitmap = artwork,
                 specific4x2Ids = specific4x2Ids,
                 specific2x2Ids = specific2x2Ids,
+                specific4x4Ids = specific4x4Ids ?: if (specific4x2Ids != null || specific2x2Ids != null) intArrayOf() else null,
             )
         }
-        if (specific4x2Ids == null && specific2x2Ids == null) {
+        if (specific4x2Ids == null && specific2x2Ids == null && specific4x4Ids == null) {
             VibraQuickPicksWidgetUpdater.refreshWidgets(appContext)
         }
     }
@@ -161,7 +197,7 @@ object VibraWidgetUpdater {
         val ids4x2 = manager.getAppWidgetIds(ComponentName(context, VibraWidget4x2Provider::class.java))
         if (ids4x2.isNotEmpty()) return true
         val ids2x2 = manager.getAppWidgetIds(ComponentName(context, VibraWidget2x2Provider::class.java))
-        return ids2x2.isNotEmpty()
+        return ids2x2.isNotEmpty() || QueueWidget.ids(context).isNotEmpty()
     }
 
     internal fun decideArtworkUpdate(
@@ -252,6 +288,7 @@ object VibraWidgetUpdater {
     }
 
     private suspend fun pushPlaybackSnapshot(
+        queue: WidgetQueue,
         context: Context,
         mediaId: String?,
         title: String,
@@ -266,6 +303,7 @@ object VibraWidgetUpdater {
 
             val config = VibraWidgetStore.getConfig(context)
             if (!hasTrack) {
+                QueueWidget.current = WidgetQueue()
                 val idle = VibraWidgetSnapshot.Idle
                 cachedSnapshot = idle
                 VibraWidgetStore.saveSnapshot(context, idle)
@@ -311,6 +349,8 @@ object VibraWidgetUpdater {
                     artPath = resolved.artPath,
                     palette = resolved.palette,
                 )
+            val urls = queue.upcoming.mapNotNull { it.artwork }.toSet()
+            QueueWidget.current = queue.copy(covers = QueueWidget.current.covers.filterKeys { it in urls })
             cachedSnapshot = snapshot
             VibraWidgetStore.saveSnapshot(context, snapshot)
             pushToAppWidgetManager(context, snapshot, config, resolved.artwork)
@@ -324,6 +364,7 @@ object VibraWidgetUpdater {
         artworkBitmap: Bitmap?,
         specific4x2Ids: IntArray? = null,
         specific2x2Ids: IntArray? = null,
+        specific4x4Ids: IntArray? = null,
     ) {
         val manager = AppWidgetManager.getInstance(context) ?: return
 
@@ -343,6 +384,17 @@ object VibraWidgetUpdater {
             val options = manager.getAppWidgetOptions(id)
             val views2x2 = VibraWidgetRenderer.build2x2(context, snapshot, artworkBitmap, options)
             manager.updateAppWidget(id, views2x2)
+        }
+
+        for (id in specific4x4Ids ?: QueueWidget.ids(context)) {
+            val views = VibraWidgetRenderer.build4x2(
+                context, snapshot, config, artworkBitmap, manager.getAppWidgetOptions(id), id, QueueWidget.current,
+            )
+            manager.updateAppWidget(id, views)
+            if (android.os.Build.VERSION.SDK_INT < 31) {
+                @Suppress("DEPRECATION")
+                manager.notifyAppWidgetViewDataChanged(id, R.id.widget_queue)
+            }
         }
     }
 }
