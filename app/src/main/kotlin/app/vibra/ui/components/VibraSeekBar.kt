@@ -338,17 +338,19 @@ fun VibraSeekBar(
                 if (fillW > 0.5f) {
                     clipPath(capsulePath) {
                         if (activeBrush != null) {
-                            drawRect(
+                            drawRoundRect(
                                 brush = activeBrush,
                                 topLeft = Offset(0f, top),
                                 size = Size(fillW, h),
+                                cornerRadius = corner,
                                 alpha = fillAlpha,
                             )
                         } else {
-                            drawRect(
+                            drawRoundRect(
                                 color = fillColor.copy(alpha = fillColor.alpha * fillAlpha),
                                 topLeft = Offset(0f, top),
                                 size = Size(fillW, h),
+                                cornerRadius = corner,
                             )
                         }
                     }
