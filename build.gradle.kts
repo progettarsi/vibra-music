@@ -47,4 +47,8 @@ subprojects {
             cacheChangingModulesFor(0, "seconds")
         }
     }
+
+    tasks.withType<Test>().configureEach {
+        maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    }
 }
