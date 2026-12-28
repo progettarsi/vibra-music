@@ -1160,7 +1160,9 @@ fun VibraPlayerSheet(
                 val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
                 if (!backdropBaker.hasBaked(effectiveCoverUrl)) {
                     snapshotFlow { sheet.isDragging }.first { !it }
-                    delay(if (sheet.isOpenOrOpening) 70L else 250L)
+                    if (sheet.progress < 0.999f) {
+                        delay(if (sheet.isOpenOrOpening) 70L else 250L)
+                    }
                 }
                 backdropBaker.bake(slot = slot, size = size, urls = listOf(effectiveCoverUrl), titleY = titleY)
             }
@@ -1169,9 +1171,14 @@ fun VibraPlayerSheet(
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
                 val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
-                // Neighbours are needed only for a swipe, a moment after the player has settled open
-                // (each bake is a burst of GPU work: it must not land on a frame that moves).
-                snapshotFlow { sheet.progress >= 1f && !sheet.isDragging }.collectLatest { settled ->
+                // Pre-bake neighbours once the player is settled and no swipe/skip transition is
+                // actively animating so GPU blur bursts never land on a moving frame.
+                snapshotFlow {
+                    sheet.progress >= 1f &&
+                        !sheet.isDragging &&
+                        coverSwipe.offsetPx == 0f &&
+                        !coverCrossfade.isParallaxActive()
+                }.collectLatest { settled ->
                     if (!settled) return@collectLatest
                     delay(NeighbourBakeDelayMillis)
                     backdropBaker.bake(slot = slot, size = size, urls = listOf(effectiveCoverUrl, nextCover, previousCover), titleY = titleY)
@@ -1446,10 +1453,12 @@ fun VibraPlayerSheet(
                 ) {
                     val backdropVisibility = { if (unifiedSurface()) 1f else ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) }
                     val canSwipeParallax =
-                        !landscape &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            revealed != null &&
-                            backdropBaker.bitmap(revealed) != null
+                        remember(revealed, landscape) {
+                            !landscape &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                revealed != null &&
+                                backdropBaker.bitmap(revealed) != null
+                        }
                     val isButtonSkipParallax =
                         !landscape &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -4550,8 +4559,8 @@ private const val TitleCrossfadeStart = MiniPlayerGeometry.TitleCrossfadeStart
 /** How long after there is something to play the closed player is built (see VibraPlayerSheet). */
 private const val WarmUpDelayMillis = 1_200L
 
-/** How long the player rests open before the neighbouring tracks' backdrops are baked. */
-private const val NeighbourBakeDelayMillis = 600L
+/** How long the player rests open and idle before neighbouring tracks' backdrops are baked. */
+private const val NeighbourBakeDelayMillis = 180L
 
 private const val TitleCrossfadeEnd = 0.55f
 

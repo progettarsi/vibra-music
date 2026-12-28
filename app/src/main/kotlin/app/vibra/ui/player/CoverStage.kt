@@ -636,13 +636,14 @@ fun CoverExtension(
     val shouldDissolve = dissolveThisChange && dissolve()
     LaunchedEffect(baked, useSyncedClock, shouldDissolve) {
         if (baked == null || baked === to) return@LaunchedEffect
+        val isInitialReveal = to == null
         if (useSyncedClock) {
             from = null
             fromBlurred = null
             to = baked
             toBlurred = baker.blurredBitmap(url)
             mix.snapTo(1f)
-        } else if (to != null && shouldDissolve && !animationsDisabled) {
+        } else if (!animationsDisabled && (isInitialReveal || shouldDissolve)) {
             from = to
             fromBlurred = toBlurred
             mix.snapTo(0f)
@@ -685,7 +686,7 @@ fun CoverExtension(
                 if (outBlur != null) drawStretched(outBlur, alpha = over)
                 if (inBlur != null && inAlpha > 0.001f) drawStretched(inBlur, alpha = over * inAlpha)
             }
-        } else if (!shouldDissolve && baked != null) {
+        } else if (!shouldDissolve && to != null && baked != null) {
             // Direct handoff (swipe or button parallax skip): draw the incoming baked backdrop
             // on Frame 0 before LaunchedEffect updates `to`, avoiding a 1-frame flash of the old track.
             drawStretched(baked)
