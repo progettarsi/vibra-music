@@ -118,9 +118,29 @@ object VibraMotion {
     fun <T> dissolveSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = 300, easing = FastOutSlowInEasing)
 
-    /** Critically damped spring for button-triggered cover+backdrop parallax skip transitions. */
+    /** Critically damped spring shared by interactive swipe commits and button-triggered skip transitions. */
+    fun skipTransitionSpec(
+        reducedMotion: Boolean = false,
+        dampingRatio: Float = 0.94f,
+        stiffness: Float = 360f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+    /** Elastic bulge return spring for curved seam cover skip transitions. */
+    fun skipBulgeReturnSpec(
+        reducedMotion: Boolean = false,
+        dampingRatio: Float = 0.76f,
+        stiffness: Float = 250f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+    /** Critically damped zero-overshoot spring when cancelling a partial cover swipe. */
+    fun skipDragCancelSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)
+
+    /** Backward-compatible alias for [skipTransitionSpec]. */
     fun skipParallaxSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.94f, stiffness = 360f)
+        skipTransitionSpec(reducedMotion = reducedMotion)
 
     /** Unified list item enter fade spec for LazyColumn / LazyGrid `animateItem(...)`. */
     @Composable

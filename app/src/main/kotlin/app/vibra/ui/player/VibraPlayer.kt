@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -372,11 +373,26 @@ fun VibraPlayerSheet(
         if (sheet.isOpenOrOpening) LaunchedEffect(Unit) { sheet.collapse() }
         return
     }
+    val enrichmentRegistry = LocalMetadataEnrichment.current
+    val skipController = remember { PlayerSkipTransitionController() }
+    val skipAnimationPrefRaw by rememberVibraSetting(
+        PlayerSkipAnimationKey,
+        defaultValue = PlayerSkipAnimationMode.ELASTIC_SEAM.transitionId,
+    )
+    val preferredSkipTransition =
+        remember(skipAnimationPrefRaw) {
+            PlayerSkipTransitions.byId(PlayerSkipAnimationMode.fromStoredValue(skipAnimationPrefRaw).transitionId)
+        }
+    val skipScope = rememberCoroutineScope()
+    val coverHandoff = remember { CoverHandoff() }
     // Immediate optimistic skip target so tapping Next/Prev updates cover, bleed/backdrop,
     // title/artist, and accent atomically on Frame 0 before audio buffering completes.
     var optimisticSkip by remember { mutableStateOf<MediaMetadata?>(null) }
     LaunchedEffect(rawMetadata.id) {
-        optimisticSkip = null
+        val target = optimisticSkip
+        if (target != null && (rawMetadata.id == target.id || !skipController.tracksMediaId(rawMetadata.id))) {
+            optimisticSkip = null
+        }
     }
     LaunchedEffect(optimisticSkip?.id) {
         if (optimisticSkip != null) {
@@ -384,9 +400,6 @@ fun VibraPlayerSheet(
             optimisticSkip = null
         }
     }
-    val enrichmentRegistry = LocalMetadataEnrichment.current
-    val coverSwipe = remember { CoverSwipeState() }
-    val coverHandoff = remember { CoverHandoff() }
     val metadata = optimisticSkip ?: rawMetadata
     val resolveSkipMetadata: (MediaMetadata) -> MediaMetadata = { target ->
         val preferredCover = resolvePreferredCoverUrl(target, enrichmentRegistry, fallbackUrl = target.thumbnailUrl)
@@ -394,53 +407,6 @@ fun VibraPlayerSheet(
             target.copy(thumbnailUrl = preferredCover)
         } else {
             target
-        }
-    }
-    val onSkipNextAtomic: () -> Unit = {
-        if (!connection.isDisposed) {
-            val nextIdx = connection.player.nextMediaItemIndex
-            if (nextIdx != C.INDEX_UNSET && nextIdx < connection.player.mediaItemCount) {
-                connection.player.getMediaItemAt(nextIdx).metadata?.let { nextMeta ->
-                    if (nextMeta.id != metadata.id) {
-                        if (!coverSwipe.isCommitting) {
-                            coverSwipe.cancelSettle()
-                            coverHandoff.skipDirection = 1
-                        }
-                        optimisticSkip = resolveSkipMetadata(nextMeta)
-                    }
-                }
-            }
-            connection.seekToNext()
-        }
-    }
-    val onSkipPreviousAtomic: () -> Unit = {
-        if (!connection.isDisposed) {
-            val player = connection.player
-            val prevIdx = player.previousMediaItemIndex
-            val willJumpToPrevious = player.currentPosition <= player.maxSeekToPreviousPosition
-            if (willJumpToPrevious && prevIdx != C.INDEX_UNSET && prevIdx < player.mediaItemCount) {
-                player.getMediaItemAt(prevIdx).metadata?.let { prevMeta ->
-                    if (prevMeta.id != metadata.id) {
-                        if (!coverSwipe.isCommitting) {
-                            coverSwipe.cancelSettle()
-                            coverHandoff.skipDirection = -1
-                        }
-                        optimisticSkip = resolveSkipMetadata(prevMeta)
-                    }
-                }
-            }
-            connection.seekToPrevious()
-        }
-    }
-    val onOptimisticSwipe: (Boolean) -> Unit = { forward ->
-        if (!connection.isDisposed) {
-            val player = connection.player
-            val targetIdx = if (forward) player.nextMediaItemIndex else player.previousMediaItemIndex
-            if (targetIdx != C.INDEX_UNSET && targetIdx < player.mediaItemCount) {
-                player.getMediaItemAt(targetIdx).metadata?.let { targetMeta ->
-                    if (targetMeta.id != metadata.id) optimisticSkip = resolveSkipMetadata(targetMeta)
-                }
-            }
         }
     }
 
@@ -611,12 +577,22 @@ fun VibraPlayerSheet(
         )
     val coverCrossfade = crossfadeFrame.state
     val fadingUrl = crossfadeFrame.fadingUrl
-    val skipDirection = crossfadeFrame.skipDirection
-    val useFadingBackdrop by
-        remember(fadingUrl, coverCrossfade) {
-            derivedStateOf { fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f }
+    val pendingSkipOutgoingUrl by
+        remember(skipController) {
+            derivedStateOf { skipController.pendingOutgoingUrl }
         }
-    val visualBackdropUrl = if (useFadingBackdrop && fadingUrl != null) fadingUrl else effectiveCoverUrl
+    val useFadingBackdrop by
+        remember(fadingUrl, coverCrossfade, pendingSkipOutgoingUrl) {
+            derivedStateOf {
+                pendingSkipOutgoingUrl != null || (fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f)
+            }
+        }
+    val visualBackdropUrl =
+        when {
+            pendingSkipOutgoingUrl != null -> pendingSkipOutgoingUrl
+            useFadingBackdrop && fadingUrl != null -> fadingUrl
+            else -> effectiveCoverUrl
+        }
     val detailPalette = rememberMediaDetailPalette(visualBackdropUrl, tintStrength = 0.62f)
     val effectiveBackdropColor =
         rememberCoverCrop(visualBackdropUrl)?.plainBottom?.takeIf { it.weight > 0.35f }?.color
@@ -892,16 +868,167 @@ fun VibraPlayerSheet(
             // Where the cover lands, measured in the foreground's own space. The interface (which
             // holds the slots) is scaled while the queue is open, so it is measured only at rest.
             val geometry = remember { SlotGeometry() }
+            val animationsDisabled = rememberReducedMotion()
+            val isFullRenderMode =
+                app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
+            val skipStackEnabled =
+                !landscape &&
+                    !isDslSkinActive &&
+                    !autoDjController.isVisible
+            val activeSkipTransition =
+                remember(preferredSkipTransition, landscape, isFullRenderMode, animationsDisabled) {
+                    if (landscape) {
+                        PlayerSkipTransitions.FlatSlide
+                    } else {
+                        PlayerSkipTransitions.resolveForRuntime(
+                            preferred = preferredSkipTransition,
+                            sdkInt = Build.VERSION.SDK_INT,
+                            isFullRenderMode = isFullRenderMode,
+                            reducedMotion = animationsDisabled,
+                        )
+                    }
+                }
+            LaunchedEffect(skipStackEnabled, activeSkipTransition.id) {
+                if (!skipStackEnabled || skipController.isStackAnimating) skipController.clear()
+            }
+            LaunchedEffect(effectiveCoverUrl, metadata.id) {
+                if (skipController.isStackAnimating && !skipController.matchesInitiatedTrack(effectiveCoverUrl, metadata.id)) {
+                    skipController.clear()
+                }
+            }
+            val buttonSkipTouchYFraction: () -> Float = {
+                val rect = geometry.rectOf(geometry.cover)
+                if (rect != null && fullHeightPx > 1f) {
+                    (rect.center.y / fullHeightPx).coerceIn(0.15f, 0.85f)
+                } else {
+                    0.36f
+                }
+            }
+            val launchSkipTransition: (
+                outgoingUrl: String?,
+                outgoingMediaId: String?,
+                targetMeta: MediaMetadata,
+                direction: Int,
+                initialProgress: Float,
+                initialVelocity: Float,
+                touchYFraction: Float,
+                initialBulgeNorm: Float?,
+                awaitReady: Boolean,
+            ) -> Unit = { outgoingUrl, outgoingMediaId, targetMeta, direction, initialProgress, initialVelocity, touchYFraction, initialBulgeNorm, awaitReady ->
+                if (skipStackEnabled) {
+                    coverCrossfade.cancelActiveTransition()
+                    coverHandoff.fromSwipe = true
+                    skipController.beginSkip(
+                        scope = skipScope,
+                        outgoingUrl = outgoingUrl,
+                        outgoingMediaId = outgoingMediaId,
+                        incomingUrl = targetMeta.thumbnailUrl,
+                        incomingMediaId = targetMeta.id,
+                        direction = direction,
+                        initialProgress = initialProgress,
+                        initialVelocity = initialVelocity,
+                        touchYFraction = touchYFraction,
+                        initialBulgeNorm = initialBulgeNorm,
+                        awaitReady = awaitReady,
+                        reducedMotion = animationsDisabled,
+                        transition = activeSkipTransition,
+                        crossfade = coverCrossfade,
+                        backdropBaker = backdropBaker.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
+                    )
+                }
+            }
+            val onSkipNextAtomic: () -> Unit = {
+                if (!connection.isDisposed) {
+                    val nextMeta = connection.player.resolveSkipTargetMetadata(forward = true, activeMediaId = metadata.id)
+                    if (nextMeta != null && nextMeta.id != metadata.id) {
+                        val resolved = resolveSkipMetadata(nextMeta)
+                        launchSkipTransition(
+                            effectiveCoverUrl,
+                            metadata.id,
+                            resolved,
+                            1,
+                            0f,
+                            0f,
+                            buttonSkipTouchYFraction(),
+                            null,
+                            true,
+                        )
+                        optimisticSkip = resolved
+                    }
+                    connection.seekToNext()
+                }
+            }
+            val onSkipPreviousAtomic: () -> Unit = {
+                if (!connection.isDisposed) {
+                    val player = connection.player
+                    val willJumpToPrevious = player.currentPosition <= player.maxSeekToPreviousPosition || optimisticSkip != null
+                    if (willJumpToPrevious) {
+                        val prevMeta = player.resolveSkipTargetMetadata(forward = false, activeMediaId = metadata.id)
+                        if (prevMeta != null && prevMeta.id != metadata.id) {
+                            val resolved = resolveSkipMetadata(prevMeta)
+                            launchSkipTransition(
+                                effectiveCoverUrl,
+                                metadata.id,
+                                resolved,
+                                -1,
+                                0f,
+                                0f,
+                                buttonSkipTouchYFraction(),
+                                null,
+                                true,
+                            )
+                            optimisticSkip = resolved
+                        }
+                    }
+                    connection.seekToPrevious()
+                }
+            }
+            val onCommitSwipe: (
+                forward: Boolean,
+                initialProgress: Float,
+                normalizedVelocity: Float,
+                touchYFraction: Float,
+                initialBulgeNorm: Float,
+            ) -> Unit =
+                { forward, initialProgress, normalizedVelocity, touchYFraction, initialBulgeNorm ->
+                    if (!connection.isDisposed) {
+                        val targetMeta = connection.player.resolveSkipTargetMetadata(forward = forward, activeMediaId = metadata.id)
+                        if (targetMeta != null && targetMeta.id != metadata.id) {
+                            val resolved = resolveSkipMetadata(targetMeta)
+                            if (skipStackEnabled) {
+                                launchSkipTransition(
+                                    effectiveCoverUrl,
+                                    metadata.id,
+                                    resolved,
+                                    if (forward) 1 else -1,
+                                    initialProgress,
+                                    normalizedVelocity,
+                                    touchYFraction,
+                                    initialBulgeNorm,
+                                    false,
+                                )
+                            } else {
+                                skipController.cancelDrag()
+                                coverHandoff.fromSwipe = true
+                            }
+                            optimisticSkip = resolved
+                        } else {
+                            skipController.cancelDrag()
+                            coverHandoff.fromSwipe = true
+                        }
+                        connection.skipBySwipe(forward)
+                    }
+                }
             val coverSwipeGesture =
                 rememberCoverSwipeGesture(
-                    swipe = coverSwipe,
+                    controller = skipController,
                     nowPlaying = nowPlaying,
-                    currentTrackId = metadata.id,
-                    effectiveCoverUrl = effectiveCoverUrl,
                     connection = connection,
-                    handoff = coverHandoff,
                     crossfade = coverCrossfade,
-                    onOptimisticSwipe = onOptimisticSwipe,
+                    viewportHeightPx = fullHeightPx,
+                    gestureTopPx = { geometry.rectOf(geometry.video ?: geometry.cover)?.top ?: 0f },
+                    reducedMotion = animationsDisabled,
+                    onCommitSwipe = onCommitSwipe,
                 )
             // The pages a swipe reveals: the previous and next tracks' covers, prefetched.
             // Keyed on raw player state (rawMetadata.id, currentWindowIndex, queueRows, repeat/shuffle)
@@ -1063,10 +1190,17 @@ fun VibraPlayerSheet(
             val coverContent = rememberGraphicsLayer()
             val videoContent = rememberGraphicsLayer()
             // Hoisted before FlyingCover and UnifiedCoverField so both share the exact GraphicsLayer
-            // on Frame 0 without mutating a SnapshotStateMap during composition.
+            // on Frame 0 without mutating a SnapshotStateMap during composition. Including active
+            // skipController outgoing URLs keeps their sharp GraphicsLayers hot on Frame 0 (zero flash).
+            val skipOutgoingUrls =
+                if (!landscape) skipController.outgoingLayers.mapNotNull { it.url } else emptyList()
             val activeUrls =
-                remember(effectiveCoverUrl, fadingUrl) {
-                    listOfNotNull(effectiveCoverUrl, fadingUrl?.takeIf { it != effectiveCoverUrl })
+                remember(effectiveCoverUrl, fadingUrl, skipOutgoingUrls) {
+                    buildList {
+                        effectiveCoverUrl?.let { add(it) }
+                        fadingUrl?.takeIf { it != effectiveCoverUrl }?.let { add(it) }
+                        skipOutgoingUrls.forEach { if (it !in this) add(it) }
+                    }
                 }
             val activeLayerList =
                 activeUrls.map { layerUrl ->
@@ -1120,7 +1254,7 @@ fun VibraPlayerSheet(
             val videoActive = {
                 (if (unifiedFlight) videoVisibility() > 0.001f else sheet.progress >= 0.999f) && videoAllowed()
             }
-            val swipeSide by remember { derivedStateOf { kotlin.math.sign(coverSwipe.offsetPx) } }
+            val swipeSide by remember { derivedStateOf { kotlin.math.sign(skipController.dragOffsetPx) } }
             // Captured when the swipe starts: the neighbours change as soon as the swipe has
             // switched track, but the page on screen must stay the one that slid in.
             val revealed = remember(swipeSide) { if (swipeSide < 0f) nextCover else if (swipeSide > 0f) previousCover else null }
@@ -1223,7 +1357,7 @@ fun VibraPlayerSheet(
                 snapshotFlow {
                     sheet.progress >= 1f &&
                         !sheet.isDragging &&
-                        coverSwipe.offsetPx == 0f &&
+                        !skipController.isActive &&
                         !coverCrossfade.isParallaxActive()
                 }.collectLatest { settled ->
                     if (!settled) return@collectLatest
@@ -1267,7 +1401,6 @@ fun VibraPlayerSheet(
                 )
             }
             val suppressMotionMedia = !landscape && (autoDjMeta.approaching || autoDjController.isVisible)
-            val animationsDisabled = rememberReducedMotion()
             val canvasDjAlphaState =
                 animateFloatAsState(
                     targetValue = if (suppressMotionMedia) 0f else 1f,
@@ -1387,7 +1520,7 @@ fun VibraPlayerSheet(
                                 enabled = {
                                     sheet.isOpenOrOpening &&
                                         playerChromeBlurEnabled &&
-                                        coverSwipe.offsetPx == 0f &&
+                                        !skipController.isActive &&
                                         !coverCrossfade.isParallaxActive() &&
                                         (
                                             !isDslSkinActive ||
@@ -1499,33 +1632,37 @@ fun VibraPlayerSheet(
                     circularTarget = isMiniCircular,
                 ) {
                     val backdropVisibility = { if (unifiedSurface()) 1f else ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) }
-                    val canSwipeParallax =
-                        remember(revealed, landscape) {
-                            !landscape &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                                revealed != null &&
-                                backdropBaker.bitmap(revealed) != null
+                    val dragTowardAllowedNeighbour by
+                        remember(skipController, nowPlaying.canSkipNext, nowPlaying.canSkipPrevious, landscape) {
+                            derivedStateOf {
+                                !landscape &&
+                                    (
+                                        (skipController.dragOffsetPx < 0f && nowPlaying.canSkipNext) ||
+                                            (skipController.dragOffsetPx > 0f && nowPlaying.canSkipPrevious)
+                                    )
+                            }
                         }
-                    val isButtonSkipParallax =
-                        !landscape &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            skipDirection != 0 &&
-                            fadingUrl != null &&
-                            backdropBaker.bitmap(fadingUrl) != null &&
-                            backdropBaker.bitmap(effectiveCoverUrl) != null &&
-                            revealed == null
+                    val isSkipStackActive = !landscape && skipController.isStackAnimating
                     val outgoingSwipeOffset: () -> Float = {
-                        if (canSwipeParallax) {
-                            val (p, dir) = PlayerSkipParallaxMath.swipeProgressAndDirection(coverSwipe.offsetPx, fullWidthPx)
-                            PlayerSkipParallaxMath.outgoingPose(p, dir, fullWidthPx, animationsDisabled).translationX
+                        if (!landscape) {
+                            skipController
+                                .poseForCurrent(
+                                    viewportWidthPx = fullWidthPx,
+                                    dragTowardAllowedNeighbour = dragTowardAllowedNeighbour,
+                                    transition = activeSkipTransition,
+                                    density = density.density,
+                                    reducedMotion = animationsDisabled,
+                                ).containerTranslationX
                         } else {
-                            coverSwipe.offsetPx
+                            skipController.dragOffsetPx
                         }
                     }
 
                     // Until the slot is measured (first frame) the cover waits on the cookie itself.
                     // On portrait API 31+ (`unifiedSurface == true`), FlyingCover records `artworkLayers`
                     // and `contentLayer` at canonical 1:1 coordinates without drawing directly to screen.
+                    // On portrait API < 31 (`unifiedFlight == false`), zIndex(1.5f) keeps the incoming
+                    // cover above Slot 0 outgoing pages and Slot 1's backdrop, yet below Slot 2's preview.
                     FlyingCover(
                         url = effectiveCoverUrl,
                         from = cookieOrigin,
@@ -1577,6 +1714,7 @@ fun VibraPlayerSheet(
                         contentLayer = coverContent,
                         artworkLayers = artworkLayers,
                         artworkLayerReady = artworkLayerReady,
+                        retainedArtworkUrls = skipOutgoingUrls,
                         videoLayer = { video, current, pictureAspect ->
                             ArtworkVideoSurface(
                                 stream = video,
@@ -1608,160 +1746,130 @@ fun VibraPlayerSheet(
                         },
                         contentDescription = metadata.title,
                         rerecord = { timerBlurRadius() + canvasDjAlpha() },
+                        modifier = if (!landscape && !unifiedFlight) Modifier.zIndex(1.5f) else Modifier,
                     )
 
-                    // ── Slot 0 (underneath): Outgoing page during a button-triggered parallax skip ──
-                    val parallaxOutgoingUrl = fadingUrl?.takeIf { isButtonSkipParallax }
-                    if (parallaxOutgoingUrl != null) {
-                        key(parallaxOutgoingUrl) {
-                            SkipParallaxOutgoingPage(
-                                outgoingUrl = parallaxOutgoingUrl,
-                                skipDirection = skipDirection,
-                                fullWidthPx = fullWidthPx,
-                                animationsDisabled = animationsDisabled,
-                                backdropBaker = backdropBaker,
-                                backdropVisibility = backdropVisibility,
-                                overlayMode = overlayMode,
-                                coverSlot = coverSlot,
-                                titleTop = titleSlot?.top,
-                                artworkLayer = artworkLayers[parallaxOutgoingUrl],
-                                ready = { artworkLayerReady[parallaxOutgoingUrl]?.value != false },
-                                fadingAlpha = coverCrossfade::fadingAlpha,
-                                timerBlurRadius = timerBlurRadius,
-                            )
+                    // ── Slot 0 (underneath): Stacked outgoing pages (buttons + committed swipes) ──
+                    if (!landscape && skipController.outgoingLayers.isNotEmpty()) {
+                        skipController.outgoingLayers.forEachIndexed { outgoingIndex, outgoingLayer ->
+                            key(outgoingLayer.id) {
+                                SkipTransitionPageBox(
+                                    poseProvider = {
+                                        skipController.poseForOutgoing(
+                                            outgoingIndex = outgoingIndex,
+                                            viewportWidthPx = fullWidthPx,
+                                            dragTowardAllowedNeighbour = dragTowardAllowedNeighbour,
+                                            transition = activeSkipTransition,
+                                            density = density.density,
+                                            reducedMotion = animationsDisabled,
+                                        )
+                                    },
+                                    modifier = Modifier.zIndex(0f),
+                                ) {
+                                    SkipTransitionPageContent(
+                                        url = outgoingLayer.url,
+                                        backdropBaker = backdropBaker,
+                                        backdropVisibility = backdropVisibility,
+                                        overlayMode = overlayMode,
+                                        coverSlot = coverSlot,
+                                        titleTop = titleSlot?.top,
+                                        artworkLayer = outgoingLayer.url?.let { artworkLayers[it] },
+                                        ready = {
+                                            outgoingLayer.url?.let { artworkLayerReady[it]?.value != false } ?: true
+                                        },
+                                        timerBlurRadius = timerBlurRadius,
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // ── Slot 1 (middle): Current track page (stable composition across rest / swipe / skip) ──
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    when {
-                                        isButtonSkipParallax -> {
-                                            val p = (1f - coverCrossfade.fadingAlpha()).coerceIn(0f, 1f)
-                                            val pose =
-                                                PlayerSkipParallaxMath.incomingPose(
-                                                    progress = p,
-                                                    direction = skipDirection,
-                                                    viewportWidthPx = fullWidthPx,
-                                                    reducedMotion = animationsDisabled,
-                                                )
-                                            translationX = pose.containerTranslationX
-                                            clip = true
-                                        }
-                                        canSwipeParallax -> {
-                                            val (p, dir) =
-                                                PlayerSkipParallaxMath.swipeProgressAndDirection(
-                                                    offsetPx = coverSwipe.offsetPx,
-                                                    viewportWidthPx = fullWidthPx,
-                                                )
-                                            translationX =
-                                                PlayerSkipParallaxMath
-                                                    .outgoingPose(p, dir, fullWidthPx, animationsDisabled)
-                                                    .translationX
-                                            clip = false
-                                        }
-                                        else -> {
-                                            translationX = coverSwipe.offsetPx
-                                            clip = false
-                                        }
-                                    }
-                                },
+                    // ── Slot 1 (middle): Current track page (unified pose for rest / swipe / stacked skip) ──
+                    SkipTransitionPageBox(
+                        poseProvider = {
+                            if (landscape) {
+                                SkipPagePose.Identity
+                            } else {
+                                skipController.poseForCurrent(
+                                    viewportWidthPx = fullWidthPx,
+                                    dragTowardAllowedNeighbour = dragTowardAllowedNeighbour,
+                                    transition = activeSkipTransition,
+                                    density = density.density,
+                                    reducedMotion = animationsDisabled,
+                                )
+                            }
+                        },
+                        modifier = Modifier.zIndex(1f),
                     ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        if (isButtonSkipParallax) {
-                                            val p = (1f - coverCrossfade.fadingAlpha()).coerceIn(0f, 1f)
-                                            val pose =
-                                                PlayerSkipParallaxMath.incomingPose(
-                                                    progress = p,
-                                                    direction = skipDirection,
-                                                    viewportWidthPx = fullWidthPx,
-                                                    reducedMotion = animationsDisabled,
-                                                )
-                                            transformOrigin = TransformOrigin(0.5f, PlayerSkipParallaxMath.INCOMING_ZOOM_PIVOT_Y)
-                                            scaleX = pose.contentScale
-                                            scaleY = pose.contentScale
-                                        } else {
-                                            scaleX = 1f
-                                            scaleY = 1f
-                                        }
-                                    },
-                        ) {
-                            if (!landscape) {
-                                CoverExtension(
-                                    url = effectiveCoverUrl,
-                                    baker = backdropBaker,
-                                    visibility = backdropVisibility,
-                                    // After a completed swipe or button parallax skip the incoming page is already on screen.
-                                    dissolve = { fadingUrl != null && !isButtonSkipParallax },
-                                    overlay = overlayMode,
-                                    fadingUrl = if (isButtonSkipParallax) null else fadingUrl,
-                                    fadingAlpha = if (isButtonSkipParallax) null else coverCrossfade::fadingAlpha,
-                                )
-                                LiveCoverExtension(
-                                    video = currentVideo,
-                                    content = videoContent,
-                                    url = effectiveCoverUrl,
-                                    slot = videoSlot ?: coverSlot,
-                                    titleY = titleSlot?.top,
-                                    visibility = { backdropVisibility() * videoVisibility() * canvasDjAlpha() },
-                                    videoMix = { currentVideo.playback?.reveal?.value ?: 0f },
-                                    overlay = overlayMode,
-                                    videoOnlyContent = true,
-                                    mediaId = metadata.id,
-                                )
-                                // No artwork (often a local file): the backdrop has nothing to continue,
-                                // so the cover's place gets a music note instead of staying empty.
-                                if (effectiveCoverUrl == null) {
-                                    coverSlot?.let { slot ->
-                                        NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { 0f })
-                                    }
+                        if (!landscape) {
+                            CoverExtension(
+                                url = effectiveCoverUrl,
+                                baker = backdropBaker,
+                                visibility = backdropVisibility,
+                                // After a completed swipe or stacked skip transition the incoming page is already on screen.
+                                dissolve = { fadingUrl != null && !isSkipStackActive },
+                                overlay = overlayMode,
+                                fadingUrl = if (isSkipStackActive) null else fadingUrl,
+                                fadingAlpha = if (isSkipStackActive) null else coverCrossfade::fadingAlpha,
+                            )
+                            LiveCoverExtension(
+                                video = currentVideo,
+                                content = videoContent,
+                                url = effectiveCoverUrl,
+                                slot = videoSlot ?: coverSlot,
+                                titleY = titleSlot?.top,
+                                visibility = { backdropVisibility() * videoVisibility() * canvasDjAlpha() },
+                                videoMix = { currentVideo.playback?.reveal?.value ?: 0f },
+                                overlay = overlayMode,
+                                videoOnlyContent = true,
+                                mediaId = metadata.id,
+                            )
+                            // No artwork (often a local file): the backdrop has nothing to continue,
+                            // so the cover's place gets a music note instead of staying empty.
+                            if (effectiveCoverUrl == null) {
+                                coverSlot?.let { slot ->
+                                    NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { 0f })
                                 }
-                                val slot = coverSlot
-                                if (slot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    // Each image keeps its own warp while the complete fields dissolve.
-                                    activeUrls.forEach { layerUrl ->
-                                        if (isButtonSkipParallax && layerUrl != effectiveCoverUrl) return@forEach
-                                        key(layerUrl) {
-                                            artworkLayers[layerUrl]?.let { layer ->
-                                                val readyState = artworkLayerReady[layerUrl]
-                                                UnifiedCoverField(
-                                                    content = layer,
-                                                    slot = slot,
-                                                    titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
-                                                    crop = rememberCoverCrop(layerUrl),
-                                                    visibility = {
-                                                        val layerAlpha =
-                                                            if (isButtonSkipParallax) {
-                                                                1f
-                                                            } else if (layerUrl == effectiveCoverUrl) {
-                                                                if (fadingUrl != null && fadingUrl != effectiveCoverUrl) {
-                                                                    smootherstep(((1f - coverCrossfade.fadingAlpha()) / 0.12f).coerceIn(0f, 1f))
-                                                                } else {
-                                                                    1f
-                                                                }
+                            }
+                            val slot = coverSlot
+                            if (slot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                // Each image keeps its own warp while the complete fields dissolve.
+                                activeUrls.forEach { layerUrl ->
+                                    if (isSkipStackActive && layerUrl != effectiveCoverUrl) return@forEach
+                                    key(layerUrl) {
+                                        artworkLayers[layerUrl]?.let { layer ->
+                                            val readyState = artworkLayerReady[layerUrl]
+                                            UnifiedCoverField(
+                                                content = layer,
+                                                slot = slot,
+                                                titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
+                                                crop = rememberCoverCrop(layerUrl),
+                                                visibility = {
+                                                    val layerAlpha =
+                                                        if (isSkipStackActive) {
+                                                            1f
+                                                        } else if (layerUrl == effectiveCoverUrl) {
+                                                            if (fadingUrl != null && fadingUrl != effectiveCoverUrl) {
+                                                                smootherstep(((1f - coverCrossfade.fadingAlpha()) / 0.12f).coerceIn(0f, 1f))
                                                             } else {
-                                                                coverCrossfade.fadingAlpha()
+                                                                1f
                                                             }
-                                                        layerAlpha * (1f - overlayMode())
-                                                    },
-                                                    blurRadius = timerBlurRadius,
-                                                    ready = { readyState?.value != false },
-                                                )
-                                            }
+                                                        } else {
+                                                            coverCrossfade.fadingAlpha()
+                                                        }
+                                                    layerAlpha * (1f - overlayMode())
+                                                },
+                                                blurRadius = timerBlurRadius,
+                                                ready = { readyState?.value != false },
+                                            )
                                         }
                                     }
                                 }
-                                val portraitVideoRect = videoSlot ?: coverSlot
-                                if (artworkVideo != null && portraitVideoRect != null) {
-                                    key(artworkVideo.mediaId) {
-                                        PortraitArtworkVideoHost(
+                            }
+                            val portraitVideoRect = videoSlot ?: coverSlot
+                            if (artworkVideo != null && portraitVideoRect != null) {
+                                key(artworkVideo.mediaId) {
+                                    PortraitArtworkVideoHost(
                                             video = artworkVideo,
                                             slot = portraitVideoRect,
                                             videoContent = videoContent,
@@ -1829,25 +1937,35 @@ fun VibraPlayerSheet(
                                             },
                                     )
                                 }
-                            }
                         }
                     }
 
-                    // ── Slot 2 (on top): Incoming neighbour page during an interactive swipe ──
-                    if (!landscape && revealed != null) {
-                        key(revealed) {
-                            SkipParallaxSwipeIncomingPage(
-                                revealedUrl = revealed,
-                                parallaxEnabled = canSwipeParallax,
-                                offsetPxProvider = { coverSwipe.offsetPx },
-                                fullWidthPx = fullWidthPx,
-                                animationsDisabled = animationsDisabled,
-                                backdropBaker = backdropBaker,
-                                backdropVisibility = backdropVisibility,
-                                overlayMode = overlayMode,
-                                coverSlot = coverSlot,
-                                titleTop = titleSlot?.top,
-                            )
+                    // ── Slot 2 (on top): Live interactive swipe preview (promotes into Slot 1 on commit) ──
+                    if (!landscape && dragTowardAllowedNeighbour) {
+                        key(swipeSide, revealed) {
+                            SkipTransitionPageBox(
+                                poseProvider = {
+                                    skipController.poseForDragPreview(
+                                        viewportWidthPx = fullWidthPx,
+                                        transition = activeSkipTransition,
+                                        density = density.density,
+                                        reducedMotion = animationsDisabled,
+                                    )
+                                },
+                                modifier = Modifier.zIndex(2f),
+                            ) {
+                                SkipTransitionPageContent(
+                                    url = revealed,
+                                    backdropBaker = backdropBaker,
+                                    backdropVisibility = backdropVisibility,
+                                    overlayMode = overlayMode,
+                                    coverSlot = coverSlot,
+                                    titleTop = titleSlot?.top,
+                                    artworkLayer = null,
+                                    ready = { true },
+                                    timerBlurRadius = timerBlurRadius,
+                                )
+                            }
                         }
                     }
                 }
@@ -2326,10 +2444,12 @@ private fun FlyingCover(
     contentLayer: GraphicsLayer,
     artworkLayers: Map<String, GraphicsLayer>,
     artworkLayerReady: Map<String, androidx.compose.runtime.MutableState<Boolean>> = emptyMap(),
+    retainedArtworkUrls: List<String> = emptyList(),
     videoLayer: @Composable (video: ArtworkVideoStream, current: Boolean, pictureAspect: Float?) -> Unit,
     contentDescription: String,
     // Read while recording: the cover layers are recorded again while it changes (see timerBlurRadius).
     rerecord: () -> Float = { 0f },
+    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     // Remember each layer's video/canvas in SideEffect (retaining both current and fading URLs)
@@ -2376,7 +2496,7 @@ private fun FlyingCover(
 
     Box(
         modifier =
-            Modifier
+            modifier
                 .clearAndSetSemantics {}
                 .layout { measurable, _ ->
                     val rect = if (unifiedSurface()) to else lerp(from(), to, progress())
@@ -2469,16 +2589,26 @@ private fun FlyingCover(
             // an empty backdrop.
             val isFullRenderMode = app.vibra.ui.components.rememberVibraRenderMode() == app.vibra.ui.components.VibraRenderMode.FULL
             if (url == null) app.vibra.ui.components.ArtworkPlaceholder(VibraIcons.MusicNote)
-            listOfNotNull(url, fadingUrl?.takeIf { it != url }).forEach { layerUrl ->
+            val renderUrls =
+                remember(url, fadingUrl, retainedArtworkUrls) {
+                    buildList {
+                        url?.let { add(it) }
+                        fadingUrl?.takeIf { it != url }?.let { add(it) }
+                        retainedArtworkUrls.forEach { if (it !in this) add(it) }
+                    }
+                }
+            renderUrls.forEach { layerUrl ->
                 key(layerUrl) {
                     val sourceLayer = artworkLayers[layerUrl] ?: rememberGraphicsLayer()
                     val readyState = artworkLayerReady[layerUrl]
-                    val isFading = layerUrl != url
+                    val isCurrent = layerUrl == url
+                    val isFading = !isCurrent && layerUrl == fadingUrl
+                    val isRetainedOnly = !isCurrent && !isFading
                     val layerCrop = rememberCoverCrop(layerUrl)
                     val zoom = remember(layerUrl, layerCrop) { cachedCoverZoom(layerUrl) }
                     var imageLoaded by remember { mutableStateOf(false) }
-                    LaunchedEffect(imageLoaded, layerCrop, isFading) {
-                        if (imageLoaded && layerCrop != null && !isFading) onCoverDrawn(layerUrl)
+                    LaunchedEffect(imageLoaded, layerCrop, isCurrent) {
+                        if (imageLoaded && layerCrop != null && isCurrent) onCoverDrawn(layerUrl)
                     }
                     Box(
                         Modifier
@@ -2499,7 +2629,9 @@ private fun FlyingCover(
                         Box(Modifier.fillMaxSize().drawWithContent {
                             rerecord()
                             sourceLayer.record { this@drawWithContent.drawContent() }
-                            drawLayer(sourceLayer)
+                            if (!isRetainedOnly) {
+                                drawLayer(sourceLayer)
+                            }
                             if (readyState != null && !readyState.value && sourceLayer.size.width > 0 && sourceLayer.size.height > 0) {
                                 readyState.value = true
                             }
@@ -2510,7 +2642,7 @@ private fun FlyingCover(
                             sizePx = PlayerArtworkPx,
                             placeholderSizePx = SmallArtworkPx,
                             entityKey = layerUrl,
-                            contentDescription = if (isFading) null else contentDescription,
+                            contentDescription = if (isCurrent) contentDescription else null,
                             onLoaded = { imageLoaded = true },
                             modifier =
                                 Modifier.fillMaxSize().graphicsLayer {
@@ -2524,8 +2656,10 @@ private fun FlyingCover(
                                     translationY = zoom.shiftY * size.height * (1f - original)
                                 },
                         )
-                        canvasFor(layerUrl)?.let { layerCanvas -> key(layerCanvas.mediaId) { canvasLayer(layerCanvas, !isFading) } }
-                        videoFor(layerUrl)?.let { layerVideo -> key(layerVideo.mediaId) { videoLayer(layerVideo, !isFading, cachedCoverCrop(layerUrl)?.contentAspectRatio) } }
+                        if (!isRetainedOnly) {
+                            canvasFor(layerUrl)?.let { layerCanvas -> key(layerCanvas.mediaId) { canvasLayer(layerCanvas, isCurrent) } }
+                            videoFor(layerUrl)?.let { layerVideo -> key(layerVideo.mediaId) { videoLayer(layerVideo, isCurrent, cachedCoverCrop(layerUrl)?.contentAspectRatio) } }
+                        }
                         }
                     }
                 }
@@ -2972,114 +3106,49 @@ private fun PlayerContent(
 }
 
 /**
- * Horizontal swipe state for the full-screen cover. Writes [offsetPx] synchronously during drag
- * (zero coroutines per pointer event) and separates interruptible settle animations from the
- * non-interruptible track-change handoff so the cover never gets stuck off-screen.
- */
-@Stable
-private class CoverSwipeState {
-    var offsetPx by mutableFloatStateOf(0f)
-        private set
-
-    private val anim = Animatable(0f)
-    private var settleJob: Job? = null
-    private var commitJob: Job? = null
-
-    val isCommitting: Boolean get() = commitJob?.isActive == true
-
-    fun startDrag(): Boolean {
-        if (isCommitting) return false
-        settleJob?.cancel()
-        settleJob = null
-        return true
-    }
-
-    fun cancelSettle() {
-        if (isCommitting) return
-        settleJob?.cancel()
-        settleJob = null
-        offsetPx = 0f
-    }
-
-    fun dragTo(value: Float) {
-        if (isCommitting) return
-        offsetPx = value
-    }
-
-    fun settleToRest(
-        scope: CoroutineScope,
-        spec: FiniteAnimationSpec<Float>,
-        initialVelocity: Float = 0f,
-    ) {
-        if (isCommitting) return
-        settleJob?.cancel()
-        settleJob =
-            scope.launch {
-                anim.snapTo(offsetPx)
-                anim.animateTo(0f, spec, initialVelocity = initialVelocity) {
-                    offsetPx = value
-                }
-            }
-    }
-
-    fun commitSwipe(
-        scope: CoroutineScope,
-        targetOffset: Float,
-        leaveSpec: FiniteAnimationSpec<Float>,
-        initialVelocity: Float,
-        onCommitted: suspend () -> Unit,
-    ) {
-        if (isCommitting) return
-        settleJob?.cancel()
-        settleJob = null
-        commitJob =
-            scope.launch {
-                try {
-                    anim.snapTo(offsetPx)
-                    anim.animateTo(targetOffset, leaveSpec, initialVelocity = initialVelocity) {
-                        offsetPx = value
-                    }
-                    onCommitted()
-                } finally {
-                    offsetPx = 0f
-                }
-            }
-    }
-}
-
-/**
  * Swipe the cover sideways to change track: it follows the finger, and past a third of
- * its width (or with a fling) it leaves on that side while the next one slides in from
- * the other. With nothing to skip to it only stretches a little and returns.
+ * its width (or with a fling) promotes directly into [PlayerSkipTransitionController] with the
+ * finger's current progress & velocity — sharing the exact same stack and spring as Next/Previous
+ * buttons and allowing consecutive overlapping swipes with zero input lockout.
  */
 @Composable
 private fun rememberCoverSwipeGesture(
-    swipe: CoverSwipeState,
+    controller: PlayerSkipTransitionController,
     nowPlaying: NowPlaying,
-    currentTrackId: String?,
-    effectiveCoverUrl: String?,
     connection: PlaybackFacade,
-    handoff: CoverHandoff,
     crossfade: CoverCrossfade,
-    onOptimisticSwipe: (forward: Boolean) -> Unit,
+    viewportHeightPx: Float,
+    gestureTopPx: () -> Float,
+    reducedMotion: Boolean,
+    onCommitSwipe: (
+        forward: Boolean,
+        initialProgress: Float,
+        normalizedVelocity: Float,
+        touchYFraction: Float,
+        initialBulgeNorm: Float,
+    ) -> Unit,
 ): Modifier {
     val haptics = rememberVibraHaptics()
     val scope = rememberCoroutineScope()
-    val settle = Liquid.spatial<Float>(LiquidSpeed.Default)
-    val leave = Liquid.effects<Float>(LiquidSpeed.Fast)
+    val density = LocalDensity.current
+    val dragBulgeRefPx = ElasticSeamTokens.DRAG_BULGE_REF_DP * density.density
     val canNext by rememberUpdatedState(nowPlaying.canSkipNext)
     val canPrevious by rememberUpdatedState(nowPlaying.canSkipPrevious)
-    val trackId by rememberUpdatedState(currentTrackId)
-    val cover by rememberUpdatedState(effectiveCoverUrl)
-    val latestOnOptimisticSwipe by rememberUpdatedState(onOptimisticSwipe)
-    val currentCover = { cover }
-    return Modifier.pointerInput(connection) {
+    val latestViewportHeightPx by rememberUpdatedState(viewportHeightPx)
+    val latestGestureTopPx by rememberUpdatedState(gestureTopPx)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
+    val latestOnCommitSwipe by rememberUpdatedState(onCommitSwipe)
+    return Modifier.pointerInput(connection, dragBulgeRefPx) {
         val tracker = VelocityTracker()
         var crossed = false
         var activeDrag = false
+        fun toTouchYFraction(localY: Float): Float {
+            val h = latestViewportHeightPx.coerceAtLeast(1f)
+            return ((latestGestureTopPx() + localY) / h).coerceIn(0f, 1f)
+        }
         detectOwnedHorizontalDragGestures(
-            onDragStart = {
-                activeDrag = swipe.startDrag()
+            onDragStart = { startPos ->
+                activeDrag = controller.startDrag(touchYFraction = toTouchYFraction(startPos.y))
                 if (activeDrag) {
                     crossfade.cancelActiveTransition()
                     tracker.resetTracking()
@@ -3089,176 +3158,110 @@ private fun rememberCoverSwipeGesture(
             onDragEnd = {
                 if (!activeDrag) return@detectOwnedHorizontalDragGestures
                 activeDrag = false
-                val width = size.width.toFloat()
+                val width = size.width.toFloat().coerceAtLeast(1f)
                 val velocity = tracker.calculateVelocity().x
-                val forward = swipe.offsetPx < 0f
+                val offset = controller.dragOffsetPx
+                val forward = offset < 0f
                 val allowed = if (forward) canNext else canPrevious
-                val committed = allowed && (crossed || abs(velocity) > SwipeFlingVelocity && abs(swipe.offsetPx) > width * 0.1f)
+                val committed =
+                    SkipTransitionStackMath.shouldCommitSwipe(
+                        offsetPx = offset,
+                        velocityPxPerSec = velocity,
+                        viewportWidthPx = width,
+                        crossedThreshold = crossed,
+                        allowed = allowed,
+                        flingVelocityThreshold = SwipeFlingVelocity,
+                    )
                 if (!committed) {
-                    swipe.settleToRest(scope, settle, initialVelocity = velocity)
+                    controller.settleDragToRest(
+                        scope = scope,
+                        spec = VibraMotion.skipDragCancelSpec(reducedMotion = latestReducedMotion),
+                        initialVelocity = velocity,
+                        reducedMotion = latestReducedMotion,
+                    )
                 } else {
                     haptics.gestureEnd()
-                    // The neighbour's page slides fully in; then that track starts and the
-                    // page simply stays (no second slide, no cross-fade).
-                    swipe.commitSwipe(
-                        scope = scope,
-                        targetOffset = if (forward) -width else width,
-                        leaveSpec = leave,
-                        initialVelocity = velocity,
-                    ) {
-                        if (connection.isDisposed) return@commitSwipe
-                        val leaving = trackId
-                        handoff.fromSwipe = true
-                        latestOnOptimisticSwipe(forward)
-                        connection.skipBySwipe(forward)
-                        withTimeoutOrNull(TrackChangeWaitMillis) { snapshotFlow { trackId }.first { it != leaving } }
-                        // The incoming page stays in place until the new track's cover is drawn
-                        // underneath it, so taking it away never shows an empty frame.
-                        crossfade.awaitDrawn(currentCover())
-                    }
+                    val startProgress = (abs(offset) / width).coerceIn(0f, 1f)
+                    val velocityInSkipDirection = if (forward) -velocity else velocity
+                    val normalizedVelocity = (velocityInSkipDirection / width).coerceAtLeast(0f)
+                    latestOnCommitSwipe(
+                        forward,
+                        startProgress,
+                        normalizedVelocity,
+                        controller.dragTouchYFraction,
+                        controller.dragBulgeNorm,
+                    )
                 }
             },
             onDragCancel = {
                 if (!activeDrag) return@detectOwnedHorizontalDragGestures
                 activeDrag = false
-                swipe.settleToRest(scope, settle)
+                controller.settleDragToRest(
+                    scope = scope,
+                    spec = VibraMotion.skipDragCancelSpec(reducedMotion = latestReducedMotion),
+                    reducedMotion = latestReducedMotion,
+                )
             },
         ) { change, dragAmount ->
             if (!activeDrag) return@detectOwnedHorizontalDragGestures
             change.consume()
             tracker.addPosition(change.uptimeMillis, change.position)
-            val forward = swipe.offsetPx + dragAmount < 0f
+            val forward = controller.dragOffsetPx + dragAmount < 0f
             val resistance = if (if (forward) canNext else canPrevious) 1f else 0.25f
-            val next = swipe.offsetPx + dragAmount * resistance
+            val next = controller.dragOffsetPx + dragAmount * resistance
             val beyond = abs(next) > size.width * SwipeCommitFraction && resistance == 1f
             if (beyond != crossed) {
                 crossed = beyond
                 if (beyond) haptics.threshold()
             }
-            swipe.dragTo(next)
+            val yFrac = toTouchYFraction(change.position.y)
+            val bulgeNorm =
+                if (resistance == 1f) {
+                    SkipTransitionStackMath.rubberBandBulgeNorm(
+                        rawDeltaPx = next,
+                        referenceSpanPx = dragBulgeRefPx,
+                    )
+                } else {
+                    0f
+                }
+            controller.dragTo(
+                value = next,
+                touchYFraction = yFrac,
+                bulgeNorm = bulgeNorm,
+            )
         }
     }
 }
 
-/** Outgoing cover + backdrop page (underneath) during a button-triggered parallax skip. */
+/**
+ * Shared layer-phase wrapper applying any [SkipPagePose] (translation, scale, pivot, alpha, clip,
+ * optional clamped global blur, optional API 33+ curved seam AGSL shader, and dim scrim)
+ * identically to stacked outgoing pages, the current page, and live swipe previews.
+ */
 @Composable
-private fun SkipParallaxOutgoingPage(
-    outgoingUrl: String,
-    skipDirection: Int,
-    fullWidthPx: Float,
-    animationsDisabled: Boolean,
-    backdropBaker: BackdropBaker,
-    backdropVisibility: () -> Float,
-    overlayMode: () -> Float,
-    coverSlot: Rect?,
-    titleTop: Float?,
-    artworkLayer: GraphicsLayer?,
-    ready: () -> Boolean,
-    fadingAlpha: () -> Float,
-    timerBlurRadius: () -> Float,
+private fun SkipTransitionPageBox(
+    poseProvider: () -> SkipPagePose,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
 ) {
+    val seamHolder = remember { SkipSeamRenderEffectHolder() }
     Box(
         modifier =
-            Modifier
+            modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val p = (1f - fadingAlpha()).coerceIn(0f, 1f)
-                    translationX =
-                        PlayerSkipParallaxMath
-                            .outgoingPose(p, skipDirection, fullWidthPx, animationsDisabled)
-                            .translationX
-                },
-    ) {
-        CoverExtension(
-            url = outgoingUrl,
-            baker = backdropBaker,
-            visibility = backdropVisibility,
-            dissolve = { false },
-            overlay = overlayMode,
-        )
-        if (coverSlot != null && artworkLayer != null) {
-            key(outgoingUrl) {
-                UnifiedCoverField(
-                    content = artworkLayer,
-                    slot = coverSlot,
-                    titleY = titleTop ?: (coverSlot.bottom + coverSlot.height * 0.06f),
-                    crop = rememberCoverCrop(outgoingUrl),
-                    visibility = { 1f - overlayMode() },
-                    blurRadius = timerBlurRadius,
-                    ready = ready,
-                )
-            }
-        }
-    }
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .clearAndSetSemantics {}
-                .drawBehind {
-                    val p = (1f - fadingAlpha()).coerceIn(0f, 1f)
-                    val dim =
-                        PlayerSkipParallaxMath
-                            .outgoingPose(p, skipDirection, fullWidthPx, animationsDisabled)
-                            .dimAlpha
-                    if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
-                },
-    )
-}
-
-/** Incoming neighbour cover + backdrop page (on top) during an interactive horizontal swipe. */
-@Composable
-private fun SkipParallaxSwipeIncomingPage(
-    revealedUrl: String,
-    parallaxEnabled: Boolean,
-    offsetPxProvider: () -> Float,
-    fullWidthPx: Float,
-    animationsDisabled: Boolean,
-    backdropBaker: BackdropBaker,
-    backdropVisibility: () -> Float,
-    overlayMode: () -> Float,
-    coverSlot: Rect?,
-    titleTop: Float?,
-) {
-    if (parallaxEnabled) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .clearAndSetSemantics {}
-                    .drawBehind {
-                        val (p, dir) =
-                            PlayerSkipParallaxMath.swipeProgressAndDirection(
-                                offsetPx = offsetPxProvider(),
-                                viewportWidthPx = fullWidthPx,
-                            )
-                        val dim =
-                            PlayerSkipParallaxMath
-                                .outgoingPose(p, dir, fullWidthPx, animationsDisabled)
-                                .dimAlpha
-                        if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
-                    },
-        )
-    }
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val (p, dir) =
-                        PlayerSkipParallaxMath.swipeProgressAndDirection(
-                            offsetPx = offsetPxProvider(),
-                            viewportWidthPx = fullWidthPx,
-                        )
-                    translationX =
-                        if (parallaxEnabled) {
-                            PlayerSkipParallaxMath
-                                .incomingPose(p, dir, fullWidthPx, animationsDisabled)
-                                .containerTranslationX
+                    val pose = poseProvider()
+                    translationX = pose.containerTranslationX
+                    translationY = pose.containerTranslationY
+                    alpha = pose.alpha
+                    clip = pose.clipContainer
+                    val seam = pose.seamEffect
+                    renderEffect =
+                        if (seam != null) {
+                            seamHolder.buildEffect(seam, size.width, size.height)
                         } else {
-                            offsetPxProvider() + if (offsetPxProvider() < 0f) fullWidthPx else -fullWidthPx
+                            null
                         }
-                    clip = parallaxEnabled
                 },
     ) {
         Box(
@@ -3266,43 +3269,82 @@ private fun SkipParallaxSwipeIncomingPage(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        if (parallaxEnabled) {
-                            val (p, dir) =
-                                PlayerSkipParallaxMath.swipeProgressAndDirection(
-                                    offsetPx = offsetPxProvider(),
-                                    viewportWidthPx = fullWidthPx,
-                                )
-                            val pose =
-                                PlayerSkipParallaxMath.incomingPose(
-                                    progress = p,
-                                    direction = dir,
-                                    viewportWidthPx = fullWidthPx,
-                                    reducedMotion = animationsDisabled,
-                                )
-                            transformOrigin = TransformOrigin(0.5f, PlayerSkipParallaxMath.INCOMING_ZOOM_PIVOT_Y)
-                            scaleX = pose.contentScale
-                            scaleY = pose.contentScale
+                        val pose = poseProvider()
+                        translationX = pose.contentTranslationX
+                        if (pose.contentScaleX != 1f || pose.contentScaleY != 1f) {
+                            transformOrigin = TransformOrigin(pose.pivotX, pose.pivotY)
+                            scaleX = pose.contentScaleX
+                            scaleY = pose.contentScaleY
                         } else {
                             scaleX = 1f
                             scaleY = 1f
                         }
+                        renderEffect =
+                            if (pose.contentBlurRadiusPx > 0.5f) {
+                                cachedClampedBlurEffect(pose.contentBlurRadiusPx)
+                            } else {
+                                null
+                            }
                     },
-        ) {
-            CoverExtension(
-                url = revealedUrl,
-                baker = backdropBaker,
-                visibility = backdropVisibility,
-                dissolve = { false },
-                overlay = overlayMode,
-            )
-            if (coverSlot != null) {
-                NeighbourCover(
-                    url = revealedUrl,
+            content = content,
+        )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {}
+                    .drawBehind {
+                        val dim = poseProvider().dimAlpha
+                        if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
+                    },
+        )
+    }
+}
+
+/** Shared cover + backdrop content for any stacked outgoing or swipe-preview page. */
+@Composable
+private fun SkipTransitionPageContent(
+    url: String?,
+    backdropBaker: BackdropBaker,
+    backdropVisibility: () -> Float,
+    overlayMode: () -> Float,
+    coverSlot: Rect?,
+    titleTop: Float?,
+    artworkLayer: GraphicsLayer?,
+    ready: () -> Boolean,
+    timerBlurRadius: () -> Float,
+) {
+    CoverExtension(
+        url = url,
+        baker = backdropBaker,
+        visibility = backdropVisibility,
+        dissolve = { false },
+        overlay = overlayMode,
+    )
+    if (url == null) {
+        coverSlot?.let { slot ->
+            NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { 0f })
+        }
+    } else if (coverSlot != null) {
+        if (artworkLayer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            key(url) {
+                UnifiedCoverField(
+                    content = artworkLayer,
                     slot = coverSlot,
-                    offsetX = { 0f },
-                    titleY = titleTop,
+                    titleY = titleTop ?: (coverSlot.bottom + coverSlot.height * 0.06f),
+                    crop = rememberCoverCrop(url),
+                    visibility = { 1f - overlayMode() },
+                    blurRadius = timerBlurRadius,
+                    ready = ready,
                 )
             }
+        } else {
+            NeighbourCover(
+                url = url,
+                slot = coverSlot,
+                offsetX = { 0f },
+                titleY = titleTop,
+            )
         }
     }
 }
@@ -4624,7 +4666,6 @@ private val SkipLean = 7.dp
 /** Cover swipe: share of the cover's width that commits a skip, and fling speed (px/s). */
 private const val SwipeCommitFraction = 0.33f
 private const val SwipeFlingVelocity = 1_200f
-private const val TrackChangeWaitMillis = 1_500L
 
 /*
  * Player → Lyrics / Queue:

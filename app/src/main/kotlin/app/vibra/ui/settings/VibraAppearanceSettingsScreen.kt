@@ -8,6 +8,7 @@ package app.vibra.ui.settings
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -70,6 +71,8 @@ import app.vibra.canvas.CanvasFormatPriorityKey
 import app.vibra.modules.core.PlayerSkinsEntryPoint
 import app.vibra.ui.player.PlayerPlayButtonStyle
 import app.vibra.ui.player.PlayerSeekBarStyle
+import app.vibra.ui.player.PlayerSkipAnimationKey
+import app.vibra.ui.player.PlayerSkipAnimationMode
 import app.vibra.ui.player.PlayerSkinList
 import app.vibra.ui.player.PlayerStyleSpec
 import app.vibra.ui.player.PlayerTransportButtonStyle
@@ -174,6 +177,12 @@ fun VibraAppearanceSettingsScreen(
     val canvasPriority = remember(canvasPriorityRaw) { CanvasFormatPriority.fromStoredValue(canvasPriorityRaw) }
     val (playerArtworkVideoEnabled, setPlayerArtworkVideoEnabled) =
         rememberPreference(PlayerArtworkVideoEnabledKey, true)
+    val (playerSkipAnimationRaw, setPlayerSkipAnimationRaw) =
+        rememberPreference(PlayerSkipAnimationKey, PlayerSkipAnimationMode.ELASTIC_SEAM.transitionId)
+    val playerSkipAnimationMode =
+        remember(playerSkipAnimationRaw) {
+            PlayerSkipAnimationMode.fromStoredValue(playerSkipAnimationRaw)
+        }
     val (hidePlayerStatusBar, setHidePlayerStatusBar) =
         rememberPreference(HidePlayerStatusBarKey, false)
     val (hideVideo, setHideVideo) = rememberPreference(HideVideoKey, false)
@@ -433,6 +442,51 @@ fun VibraAppearanceSettingsScreen(
                             },
                         onClick = { navController.navigate("settings/modules") },
                     )
+                }
+                row {
+                    val skipElasticLabel = stringResource(R.string.vibra_settings_player_skip_anim_elastic)
+                    val skipParallaxLabel = stringResource(R.string.vibra_settings_player_skip_anim_parallax)
+                    val skipAnimationOptions =
+                        remember(skipElasticLabel, skipParallaxLabel) {
+                            listOf(
+                                PlayerSkipAnimationMode.ELASTIC_SEAM to skipElasticLabel,
+                                PlayerSkipAnimationMode.PARALLAX to skipParallaxLabel,
+                            )
+                        }
+                    val elasticSupported =
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            renderMode == VibraRenderMode.FULL
+                    val skipAnimationDesc =
+                        when {
+                            playerSkipAnimationMode == PlayerSkipAnimationMode.PARALLAX ->
+                                stringResource(R.string.vibra_settings_player_skip_anim_parallax_desc)
+                            !elasticSupported ->
+                                stringResource(R.string.vibra_settings_player_skip_anim_elastic_fallback_desc)
+                            else ->
+                                stringResource(R.string.vibra_settings_player_skip_anim_elastic_desc)
+                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(R.string.vibra_settings_player_skip_anim_title),
+                            style = VibraSettingsTokens.RowTitleStyle,
+                            color = VibraTheme.colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier.padding(
+                                    start = VibraSettingsTokens.RowPaddingStart,
+                                    end = VibraSettingsTokens.RowPaddingEnd,
+                                    top = VibraSettingsTokens.RowPaddingVertical,
+                                    bottom = 6.dp,
+                                ),
+                        )
+                        VibraSettingsSegmentedRow(
+                            options = skipAnimationOptions,
+                            selected = playerSkipAnimationMode,
+                            onSelect = { mode -> setPlayerSkipAnimationRaw(mode.transitionId) },
+                            description = skipAnimationDesc,
+                        )
+                    }
                 }
                 row {
                     VibraSettingsSwitchRow(

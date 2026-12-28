@@ -905,6 +905,12 @@
     <string name="vibra_play_video_as_official_audio_desc">Automatically swap music videos in the queue with their official audio track when available</string>
     <string name="vibra_settings_player_artwork_video_title">Play video in player</string>
     <string name="vibra_settings_player_artwork_video_desc">Show the track\u2019s music video in the player artwork independently from animated covers</string>
+    <string name="vibra_settings_player_skip_anim_title">Cover skip animation</string>
+    <string name="vibra_settings_player_skip_anim_elastic">Elastic</string>
+    <string name="vibra_settings_player_skip_anim_parallax">Parallax</string>
+    <string name="vibra_settings_player_skip_anim_elastic_desc">Curved elastic seam wipe with subtle blur on cover swipes and track skips</string>
+    <string name="vibra_settings_player_skip_anim_elastic_fallback_desc">Requires Android 13+ and Full render mode; currently using Parallax</string>
+    <string name="vibra_settings_player_skip_anim_parallax_desc">Horizontal parallax slide with subtle incoming zoom and dimming</string>
     <string name="vibra_settings_hide_player_status_bar_title">Hide status bar in player</string>
     <string name="vibra_settings_hide_player_status_bar_desc">Hide system status bar icons while the player is open while keeping the same top spacing</string>
     <string name="vibra_settings_prefer_local_files_title">Prefer local audio files</string>

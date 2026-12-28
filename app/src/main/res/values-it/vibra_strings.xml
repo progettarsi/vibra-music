@@ -904,6 +904,12 @@
     <string name="vibra_play_video_as_official_audio_desc">Sostituisce automaticamente i videoclip in coda con la traccia audio ufficiale quando disponibile</string>
     <string name="vibra_settings_player_artwork_video_title">Riproduci video nel player</string>
     <string name="vibra_settings_player_artwork_video_desc">Mostra il video del brano nella copertina del player separatamente dalle copertine animate</string>
+    <string name="vibra_settings_player_skip_anim_title">Animazione cambio copertina</string>
+    <string name="vibra_settings_player_skip_anim_elastic">Elastica</string>
+    <string name="vibra_settings_player_skip_anim_parallax">Parallasse</string>
+    <string name="vibra_settings_player_skip_anim_elastic_desc">Transizione elastica curva lungo il bordo con leggera sfocatura su swipe e cambio brano</string>
+    <string name="vibra_settings_player_skip_anim_elastic_fallback_desc">Richiede Android 13+ e modalità rendering Full; attualmente usa Parallasse</string>
+    <string name="vibra_settings_player_skip_anim_parallax_desc">Scorrimento orizzontale con parallasse, leggero zoom e attenuazione</string>
     <string name="vibra_settings_hide_player_status_bar_title">Nascondi barra di stato nel player</string>
     <string name="vibra_settings_hide_player_status_bar_desc">Nasconde le icone della barra di stato a player aperto mantenendo lo spacing invariato</string>
     <string name="vibra_settings_prefer_local_files_title">Preferisci file audio locali</string>
