@@ -120,7 +120,7 @@ class SearchPresentationTest {
     }
 
     @Test
-    fun `resolveSearchPresentationMode covers idle, typing without top result, and classic results`() {
+    fun `resolveSearchPresentationMode stays in typing while editing and enters classic results on submit or filter`() {
         assertEquals(
             SearchPresentationMode.Idle,
             resolveSearchPresentationMode(query = "", isSubmitted = false, hasActiveCategoryFilter = false, liveTopResult = null),
@@ -130,7 +130,7 @@ class SearchPresentationTest {
             resolveSearchPresentationMode(query = "bre", isSubmitted = false, hasActiveCategoryFilter = false, liveTopResult = null),
         )
         assertEquals(
-            SearchPresentationMode.ClassicResults,
+            SearchPresentationMode.TypingWithoutTopResult,
             resolveSearchPresentationMode(query = "bresh", isSubmitted = false, hasActiveCategoryFilter = false, liveTopResult = breshArtist),
         )
         assertEquals(
@@ -184,7 +184,7 @@ class SearchPresentationTest {
     }
 
     @Test
-    fun `buildTypingQuickMatches prioritizes top result from summaryItems ahead of recommendedItems`() {
+    fun `buildTypingQuickMatches keeps recommendedItems ahead of late summaryItems and deduplicates`() {
         val rec1 = SongItem("r1", "Rec 1", emptyList(), thumbnail = "https://img/r1.jpg")
         val rec2 = SongItem("r2", "Rec 2", emptyList(), thumbnail = "https://img/r2.jpg")
         val rec3 = SongItem("r3", "Rec 3", emptyList(), thumbnail = "https://img/r3.jpg")
@@ -196,7 +196,7 @@ class SearchPresentationTest {
                 summaryItems = listOf(breshArtist, forzaGenova),
                 limit = 4,
             )
-        assertEquals(listOf(breshArtist, rec1, rec2, rec3), matches)
+        assertEquals(listOf(rec1, rec2, rec3, rec4), matches)
 
         val dedupedMatches =
             buildTypingQuickMatches(
@@ -204,7 +204,135 @@ class SearchPresentationTest {
                 summaryItems = listOf(breshArtist, forzaGenova, ledZeppelinAlbum, playlist),
                 limit = 4,
             )
-        assertEquals(listOf(breshArtist, guastoDamore, forzaGenova, ledZeppelinAlbum), dedupedMatches)
+        assertEquals(listOf(guastoDamore, breshArtist, forzaGenova, ledZeppelinAlbum), dedupedMatches)
+    }
+
+    @Test
+    fun `buildSearchOverview preserves recommendedItems and local affinity promotes listened artist track without dropping global top result`() {
+        val tokyoGlobal =
+            SongItem(
+                id = "vid_teriyaki",
+                title = "Tokyo Drift (Fast & Furious)",
+                artists = listOf(Artist("Teriyaki Boyz", "UC_teriyaki")),
+                duration = 255,
+                thumbnail = "https://img/teriyaki.jpg",
+                explicit = false,
+            )
+        val tokyoDissGacha =
+            SongItem(
+                id = "vid_diss",
+                title = "Tokyo Drift",
+                artists = listOf(Artist("Diss Gacha", null)),
+                duration = 178,
+                thumbnail = "https://img/diss.jpg",
+                explicit = true,
+            )
+        val unrelatedDissGacha =
+            SongItem(
+                id = "vid_unrelated",
+                title = "Captains",
+                artists = listOf(Artist("Diss Gacha", "UC_diss")),
+                duration = 160,
+                thumbnail = "https://img/cap.jpg",
+                explicit = false,
+            )
+        val summary =
+            SearchSummaryPage(
+                summaries =
+                    listOf(
+                        SearchSummary(title = "Top results", items = listOf(tokyoGlobal)),
+                        SearchSummary(title = "Songs", items = listOf(tokyoGlobal, unrelatedDissGacha)),
+                    ),
+            )
+
+        // Without local affinity: recommendedItem stays at the top of Songs even after submit.
+        val anonymousOverview =
+            buildSearchOverview(
+                topResult = tokyoGlobal,
+                summaryPage = summary,
+                recommendedItems = listOf(tokyoDissGacha),
+                query = "Tokyo Drift",
+                affinity = SearchLocalAffinity.EMPTY,
+            )
+        assertEquals(tokyoGlobal, anonymousOverview.topResult)
+        assertEquals(tokyoDissGacha, anonymousOverview.songs.first())
+
+        // With local affinity for Diss Gacha (matched by artist name even when artist.id is null):
+        // Tokyo Drift - Diss Gacha promotes to Top Result, Teriyaki Boyz stays right below in Songs,
+        // and an unrelated Diss Gacha track is NOT promoted above Teriyaki Boyz.
+        val affinity =
+            SearchLocalAffinity.fromRows(
+                songs = emptyList(),
+                artists =
+                    listOf(
+                        SearchArtistAffinityRow(
+                            id = "UC_diss",
+                            name = "Diss Gacha",
+                            bookmarked = false,
+                            totalPlayTime = 1_200_000L,
+                            likedSongs = 3,
+                        ),
+                    ),
+                albums = emptyList(),
+            )
+        val personalizedOverview =
+            buildSearchOverview(
+                topResult = tokyoGlobal,
+                summaryPage = summary,
+                recommendedItems = listOf(tokyoDissGacha),
+                query = "Tokyo Drift",
+                affinity = affinity,
+            )
+        assertEquals(tokyoDissGacha, personalizedOverview.topResult)
+        assertEquals(listOf(tokyoGlobal, unrelatedDissGacha), personalizedOverview.songs)
+    }
+
+    @Test
+    fun `local affinity never demotes exact artist top result, ignores symbol queries, and rejects mid-word matches`() {
+        val breshLikedAffinity =
+            SearchLocalAffinity.fromRows(
+                songs = listOf(SearchSongAffinityRow(id = guastoDamore.id, liked = true, inLibrary = true, totalPlayTime = 120_000L)),
+                artists = listOf(SearchArtistAffinityRow(id = breshArtist.id, name = "Bresh", bookmarked = false, totalPlayTime = 120_000L, likedSongs = 1)),
+                albums = emptyList(),
+            )
+        // Searching exact artist "Bresh" must keep ArtistItem("Bresh") as Top Result (not Guasto d'amore).
+        val artistTop =
+            resolvePersonalizedTopResult(
+                query = "Bresh",
+                nativeTopResult = breshArtist,
+                candidates = listOf(guastoDamore),
+                affinity = breshLikedAffinity,
+            )
+        assertEquals(breshArtist, artistTop)
+
+        // Symbol-only or empty queries must never boost unrelated liked items.
+        val otherSong = SongItem("vid_other", "Something Else", listOf(Artist("Other", "UC_o")), thumbnail = "https://img/o.jpg")
+        assertEquals(listOf(otherSong, guastoDamore), boostByLocalAffinity("???", listOf(otherSong, guastoDamore), breshLikedAffinity))
+        assertEquals(listOf(otherSong, guastoDamore), boostByLocalAffinity("", listOf(otherSong, guastoDamore), breshLikedAffinity))
+
+        // Mid-word substrings ("to" in "guasto") must NOT trigger local affinity boost.
+        assertEquals(listOf(otherSong, guastoDamore), boostByLocalAffinity("to", listOf(otherSong, guastoDamore), breshLikedAffinity))
+        // Word-prefix ("gua") DOES trigger local affinity boost.
+        assertEquals(listOf(guastoDamore, otherSong), boostByLocalAffinity("gua", listOf(otherSong, guastoDamore), breshLikedAffinity))
+    }
+
+    @Test
+    fun `SearchStabilityCoordinator preserves incoming promoted topResult when initial topResult is already committed`() {
+        val tokyoGlobal = SongItem("vid_teriyaki", "Tokyo Drift (Fast & Furious)", listOf(Artist("Teriyaki Boyz", null)), thumbnail = "https://img/t.jpg")
+        val tokyoDiss = SongItem("vid_diss", "Tokyo Drift", listOf(Artist("Diss Gacha", null)), thumbnail = "https://img/d.jpg")
+        val coordinator = SearchStabilityCoordinator()
+        coordinator.commitInitial(
+            "Tokyo Drift",
+            ResolvedSearchOverview(topResult = tokyoGlobal, songs = emptyList(), artists = emptyList(), albums = emptyList(), playlists = emptyList()),
+        )
+        val merged =
+            coordinator.mergeLateUpdate(
+                query = "Tokyo Drift",
+                incoming = ResolvedSearchOverview(topResult = tokyoDiss, songs = listOf(tokyoGlobal), artists = emptyList(), albums = emptyList(), playlists = emptyList()),
+                userInteractingOrScrolled = false,
+            )
+        assertEquals(tokyoGlobal, merged.overview.topResult)
+        assertEquals(listOf(tokyoDiss), merged.overview.songs)
     }
 
     @Test

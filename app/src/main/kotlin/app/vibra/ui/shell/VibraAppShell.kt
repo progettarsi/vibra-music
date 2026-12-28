@@ -64,6 +64,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
@@ -127,9 +129,12 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
@@ -145,7 +150,10 @@ import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
 import moe.rukamori.archivetune.ui.screens.LOGIN_ROUTE
 import moe.rukamori.archivetune.ui.screens.navigationBuilder
 import moe.rukamori.archivetune.ui.screens.search.onlineSearchResultRoute
+import androidx.lifecycle.viewModelScope
 import moe.rukamori.archivetune.ui.utils.appBarScrollBehavior
+import moe.rukamori.archivetune.ui.utils.navigateToAlbum
+import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /** Routes added by Vibra on top of the engine's navigation graph. */
@@ -160,8 +168,9 @@ object VibraRoutes {
 /**
  * Hoistable requests the hosting activity can make (deep links / shortcuts).
  */
-class VibraShellController {
-    internal val dock = VibraDockState()
+class VibraShellController(
+    internal val dock: VibraDockState = VibraDockState(),
+) {
     private val _openPlayerSignal = kotlinx.coroutines.flow.MutableStateFlow(0L)
     internal val openPlayerSignal: kotlinx.coroutines.flow.StateFlow<Long> = _openPlayerSignal
 
@@ -329,13 +338,79 @@ fun VibraAppShell(
     // Folding the search away on navigation (back closes it from inside the overlay).
     LaunchedEffect(route) { if (dock.mode == DockMode.Search && route?.startsWith("search/") == true) dock.closeSearch() }
 
+    val searchUrlActions =
+        app.vibra.ui.navigation.rememberVibraItemActions(
+            navController = navController,
+            scope = liveSearch.viewModelScope,
+        )
     val submitSearch: (String) -> Unit = { raw ->
         liveSearch.cancel()
         val query = app.vibra.search.normalizeSearchWhitespace(raw)
         if (query.isNotEmpty()) {
-            if (!pauseSearchHistory) library.recordSearchQuery(query)
-            playerSheet.collapse()
-            dock.submitSearch(query)
+            val urlTarget = app.vibra.search.parseSearchUrl(query)
+            val handledUrl =
+                when (urlTarget) {
+                    is app.vibra.search.SearchUrlTarget.Video -> {
+                        if (connection != null) {
+                            searchUrlActions.playWatchEndpoint(
+                                moe.rukamori.archivetune.innertube.models.WatchEndpoint(
+                                    videoId = urlTarget.videoId,
+                                    playlistId = urlTarget.playlistId,
+                                ),
+                            )
+                            playerSheet.collapse()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Playlist -> {
+                        if (urlTarget.playlistId.startsWith("OLAK5uy_")) {
+                            liveSearch.viewModelScope.launch {
+                                val albumBrowseId =
+                                    withContext(Dispatchers.IO) {
+                                        moe.rukamori.archivetune.innertube.YouTube
+                                            .albumSongs(urlTarget.playlistId)
+                                            .getOrNull()
+                                            ?.firstOrNull()
+                                            ?.album
+                                            ?.id
+                                    }
+                                if (!albumBrowseId.isNullOrBlank()) {
+                                    navController.navigateToAlbum(albumBrowseId)
+                                } else {
+                                    navController.navigate("online_playlist/${android.net.Uri.encode(urlTarget.playlistId)}")
+                                }
+                            }
+                        } else {
+                            navController.navigate("online_playlist/${android.net.Uri.encode(urlTarget.playlistId)}")
+                        }
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Browse -> {
+                        searchUrlActions.openBrowseEndpoint(urlTarget.browseId)
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Channel -> {
+                        navController.navigateToArtist(urlTarget.channelId)
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    null -> false
+                }
+            if (handledUrl) {
+                dock.closeSearch()
+            } else {
+                if (!pauseSearchHistory) library.recordSearchQuery(query)
+                playerSheet.collapse()
+                dock.submitSearch(query)
+            }
         }
     }
 
@@ -441,7 +516,13 @@ fun VibraAppShell(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .then(if (!chromeBlurEnabled) Modifier.clearAndSetSemantics {} else Modifier)
+                            .then(
+                                if (!chromeBlurEnabled || dock.mode == DockMode.Search) {
+                                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .graphicsLayer {
                                 val p = playerSheet.progress
                                 if (p >= 0.999f) {

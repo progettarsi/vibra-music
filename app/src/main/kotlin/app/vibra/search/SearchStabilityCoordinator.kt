@@ -158,10 +158,23 @@ class SearchStabilityCoordinator {
         fun matchesTop(item: YTItem): Boolean =
             resolvedTop != null && item::class == resolvedTop::class && item.id == resolvedTop.id
 
-        val mergedSongs = upgradeUnique(current.overview.songs, incoming.songs, ::matchesTop)
-        val mergedArtists = upgradeUnique(current.overview.artists, incoming.artists, ::matchesTop)
-        val mergedAlbums = upgradeUnique(current.overview.albums, incoming.albums, ::matchesTop)
-        val mergedPlaylists = upgradeUnique(current.overview.playlists, incoming.playlists, ::matchesTop)
+        // If incoming promoted a different topResult than the already-committed topResult,
+        // fold incoming.topResult into the head of its category so it is never silently dropped.
+        val displacedIncomingTop =
+            incoming.topResult?.takeIf { !matchesTop(it) }
+        val incomingSongs =
+            if (displacedIncomingTop is SongItem) listOf(displacedIncomingTop) + incoming.songs else incoming.songs
+        val incomingArtists =
+            if (displacedIncomingTop is ArtistItem) listOf(displacedIncomingTop) + incoming.artists else incoming.artists
+        val incomingAlbums =
+            if (displacedIncomingTop is AlbumItem) listOf(displacedIncomingTop) + incoming.albums else incoming.albums
+        val incomingPlaylists =
+            if (displacedIncomingTop is PlaylistItem) listOf(displacedIncomingTop) + incoming.playlists else incoming.playlists
+
+        val mergedSongs = upgradeUnique(current.overview.songs, incomingSongs, ::matchesTop)
+        val mergedArtists = upgradeUnique(current.overview.artists, incomingArtists, ::matchesTop)
+        val mergedAlbums = upgradeUnique(current.overview.albums, incomingAlbums, ::matchesTop)
+        val mergedPlaylists = upgradeUnique(current.overview.playlists, incomingPlaylists, ::matchesTop)
 
         val upgradedOverview =
             ResolvedSearchOverview(
@@ -187,11 +200,23 @@ class SearchStabilityCoordinator {
         fun YTItem.matchesLockedTop(): Boolean =
             lockedTop != null && this::class == lockedTop::class && this.id == lockedTop.id
 
+        // Preserve any incoming topResult that differs from lockedTop in its category tail.
+        val displacedIncomingTop =
+            incoming.topResult?.takeIf { !it.matchesLockedTop() }
+        val incomingSongs =
+            if (displacedIncomingTop is SongItem) listOf(displacedIncomingTop) + incoming.songs else incoming.songs
+        val incomingArtists =
+            if (displacedIncomingTop is ArtistItem) listOf(displacedIncomingTop) + incoming.artists else incoming.artists
+        val incomingAlbums =
+            if (displacedIncomingTop is AlbumItem) listOf(displacedIncomingTop) + incoming.albums else incoming.albums
+        val incomingPlaylists =
+            if (displacedIncomingTop is PlaylistItem) listOf(displacedIncomingTop) + incoming.playlists else incoming.playlists
+
         // 2. Append-only per section: indices 0..n-1 stay bit-for-bit identical.
-        val mergedSongs = appendUnique(current.overview.songs, incoming.songs.filterNot { it.matchesLockedTop() })
-        val mergedArtists = appendUnique(current.overview.artists, incoming.artists.filterNot { it.matchesLockedTop() })
-        val mergedAlbums = appendUnique(current.overview.albums, incoming.albums.filterNot { it.matchesLockedTop() })
-        val mergedPlaylists = appendUnique(current.overview.playlists, incoming.playlists.filterNot { it.matchesLockedTop() })
+        val mergedSongs = appendUnique(current.overview.songs, incomingSongs.filterNot { it.matchesLockedTop() })
+        val mergedArtists = appendUnique(current.overview.artists, incomingArtists.filterNot { it.matchesLockedTop() })
+        val mergedAlbums = appendUnique(current.overview.albums, incomingAlbums.filterNot { it.matchesLockedTop() })
+        val mergedPlaylists = appendUnique(current.overview.playlists, incomingPlaylists.filterNot { it.matchesLockedTop() })
 
         // 3. Append-only section order: existing sections never move; brand-new sections append strictly at the bottom.
         val updatedOrder = current.sectionOrder.toMutableList()

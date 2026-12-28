@@ -18,8 +18,11 @@ import kotlinx.coroutines.launch
 import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.LiveSearchController
 import app.vibra.search.RecentSearchItemsStore
+import app.vibra.search.SearchLocalAffinity
 import app.vibra.search.TimedLruCache
 import app.vibra.search.normalizeSearchWhitespace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
@@ -57,6 +60,10 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
     private var activeNormalizedQuery: String? = null
     private val mutableExtras = MutableStateFlow(LiveSearchExtras())
     val extras: StateFlow<LiveSearchExtras> = mutableExtras.asStateFlow()
+    private val mutableLocalAffinity = MutableStateFlow(SearchLocalAffinity.EMPTY)
+    val localAffinity: StateFlow<SearchLocalAffinity> = mutableLocalAffinity.asStateFlow()
+    private var localAffinityLoadedAtMs: Long = 0L
+    private var localAffinityLoading: Boolean = false
 
     private val search = LiveSearchController<SearchHistory, LocalItem, YTItem>(
         scope = viewModelScope,
@@ -140,6 +147,9 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
         // after TTL expiry never wipe already-rendered live extras without triggering a refetch.
         if (activeNormalizedQuery == normalized) return
         activeNormalizedQuery = normalized
+        if (normalized.isNotEmpty()) {
+            refreshLocalAffinityIfStale()
+        }
         val cachedSummary = summaryCache.get(normalized)
         val cachedRecommended = recommendedCache.get(normalized).orEmpty()
         mutableExtras.value =
@@ -149,6 +159,34 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
                 summaryPage = cachedSummary,
             )
         search.updateQuery(query)
+    }
+
+    private fun refreshLocalAffinityIfStale() {
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (localAffinityLoading || (localAffinityLoadedAtMs > 0L && nowMs - localAffinityLoadedAtMs < LOCAL_AFFINITY_TTL_MS)) {
+            return
+        }
+        localAffinityLoading = true
+        viewModelScope.launch {
+            try {
+                val loaded =
+                    withContext(Dispatchers.IO) {
+                        SearchLocalAffinity.fromRows(
+                            songs = database.searchSongAffinityRows(),
+                            artists = database.searchArtistAffinityRows(),
+                            albums = database.searchAlbumAffinityRows(),
+                        )
+                    }
+                mutableLocalAffinity.value = loaded
+                localAffinityLoadedAtMs = System.nanoTime() / 1_000_000L
+            } finally {
+                localAffinityLoading = false
+            }
+        }
+    }
+
+    companion object {
+        private const val LOCAL_AFFINITY_TTL_MS = 30_000L
     }
     fun retry() {
         val current = mutableExtras.value.query

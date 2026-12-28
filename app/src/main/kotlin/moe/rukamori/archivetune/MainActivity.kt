@@ -937,7 +937,8 @@ class MainActivity : ComponentActivity() {
                     onDispose {}
                 }
                 val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
-                val shellController = remember { VibraShellController() }
+                val dockState = app.vibra.ui.dock.rememberVibraDockState()
+                val shellController = remember(dockState) { VibraShellController(dock = dockState) }
                 DisposableEffect(shellController) {
                     shellControllerRef = shellController
                     onDispose {
@@ -954,6 +955,7 @@ class MainActivity : ComponentActivity() {
                 // Deep links, shared links, voice search, launcher shortcuts, and Opzione B
                 // Signature Cold-Start Flight (runs once per process/activity lifecycle — never
                 // re-triggered on rotation/config changes, ACTION_SEARCH, deep links, or backup URIs).
+                var launchSearchActionHandled by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
@@ -970,7 +972,11 @@ class MainActivity : ComponentActivity() {
                                     initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
                             )
                     handleIntent(initialIntent, navController)
-                    if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
+                    if (initialIntent?.action == ACTION_SEARCH && !launchSearchActionHandled) {
+                        launchSearchActionHandled = true
+                        initialIntent.action = null
+                        shellController.openSearch()
+                    }
 
                     if (!coldStartBrandLoaderHandled) {
                         coldStartBrandLoaderHandled = true

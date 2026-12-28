@@ -68,6 +68,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -276,7 +279,65 @@ class VibraDockState {
     internal fun clearConfirmation(id: Int) {
         if (confirmation?.id == id) confirmation = null
     }
+
+    internal fun restorePersistedState(
+        mode: DockMode,
+        queryText: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        submittedQuery: String,
+        searchPhase: SearchPhase,
+    ) {
+        val clampedStart = selectionStart.coerceIn(0, queryText.length)
+        val clampedEnd = selectionEnd.coerceIn(0, queryText.length)
+        this.mode = mode
+        this.query = TextFieldValue(queryText, TextRange(clampedStart, clampedEnd))
+        this.submittedQuery = submittedQuery
+        this.searchPhase = searchPhase
+    }
+
+    companion object {
+        val Saver: Saver<VibraDockState, Any> =
+            listSaver(
+                save = { state ->
+                    listOf(
+                        state.mode.name,
+                        state.query.text,
+                        state.query.selection.start,
+                        state.query.selection.end,
+                        state.submittedQuery,
+                        state.searchPhase.name,
+                    )
+                },
+                restore = { saved ->
+                    val modeName = saved.getOrNull(0) as? String
+                    val queryText = (saved.getOrNull(1) as? String).orEmpty()
+                    val selStart = (saved.getOrNull(2) as? Int) ?: queryText.length
+                    val selEnd = (saved.getOrNull(3) as? Int) ?: queryText.length
+                    val submitted = (saved.getOrNull(4) as? String).orEmpty()
+                    val phaseName = saved.getOrNull(5) as? String
+                    val restoredMode =
+                        DockMode.entries.firstOrNull { it.name == modeName } ?: DockMode.Browse
+                    val restoredPhase =
+                        SearchPhase.entries.firstOrNull { it.name == phaseName } ?: SearchPhase.Idle
+                    VibraDockState().apply {
+                        restorePersistedState(
+                            mode = restoredMode,
+                            queryText = queryText,
+                            selectionStart = selStart,
+                            selectionEnd = selEnd,
+                            submittedQuery = submitted,
+                            searchPhase = restoredPhase,
+                        )
+                    }
+                },
+            )
+    }
 }
+
+@Composable
+fun rememberVibraDockState(): VibraDockState =
+    rememberSaveable(saver = VibraDockState.Saver) { VibraDockState() }
 
 val LocalVibraDockState = androidx.compose.runtime.staticCompositionLocalOf<VibraDockState?> { null }
 
@@ -1542,7 +1603,7 @@ private fun DockSearch(
     }
 
     LaunchedEffect(searching) {
-        if (searching) {
+        if (searching && state.searchPhase != SearchPhase.Results) {
             if (!reducedMotion) {
                 withTimeoutOrNull(260L) {
                     snapshotFlow { searchProgress() }.first { it >= KeyboardAfterReveal }
@@ -1551,7 +1612,7 @@ private fun DockSearch(
             withFrameNanos {}
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
-        } else {
+        } else if (!searching) {
             focusManager.clearFocus(force = true)
             keyboard?.hide()
         }
@@ -1578,7 +1639,7 @@ private fun DockSearch(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .padding(start = 20.dp, end = 4.dp)
+                        .padding(start = 16.dp, end = 0.dp)
                         .graphicsLayer {
                             alpha =
                                 if (reducedMotion) {
@@ -1613,7 +1674,7 @@ private fun DockSearch(
             Box(
                 modifier =
                     Modifier
-                        .size(width = 48.dp, height = VibraDimens.DockHeight)
+                        .size(48.dp)
                         .graphicsLayer {
                             alpha =
                                 if (reducedMotion) {
@@ -1637,7 +1698,7 @@ private fun DockSearch(
                     painter = painterResource(VibraIcons.Close),
                     contentDescription = null,
                     tint = VibraNoir.Secondary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
@@ -1647,8 +1708,9 @@ private fun DockSearch(
             icon = VibraIcons.Search,
             description = actionDesc,
             haptics = haptics,
-            width = if (searching) 58.dp else VibraDimens.DockHeight,
-            height = VibraDimens.DockHeight,
+            width = if (searching) 48.dp else VibraDimens.DockHeight,
+            height = if (searching) 48.dp else VibraDimens.DockHeight,
+            modifier = Modifier.padding(end = if (searching) 6.dp else 0.dp),
             enabled = enabled,
             onClick = {
                 when {

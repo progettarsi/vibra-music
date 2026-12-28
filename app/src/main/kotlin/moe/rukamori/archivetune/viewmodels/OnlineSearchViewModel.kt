@@ -18,7 +18,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.SearchAllSnapshot
+import app.vibra.search.SearchLocalAffinity
 import app.vibra.search.SearchStabilityCoordinator
+import app.vibra.search.boostByLocalAffinity
 import app.vibra.search.buildSearchOverview
 import app.vibra.search.normalizeSearchWhitespace
 import app.vibra.search.resolveTopResult
@@ -29,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -46,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.aicontentfilter.AiContentFilterPolicy
@@ -98,6 +102,7 @@ internal class OnlineSearchGateway(
     val hasExternalModules: () -> Boolean = { false },
     val searchExternalCatalogs: suspend (String) -> List<app.vibra.modules.core.ExternalCatalogTrack> = { emptyList() },
     val findMissingSearchAlbums: suspend (String) -> List<AlbumItem> = { emptyList() },
+    val loadLocalAffinity: suspend () -> SearchLocalAffinity = { SearchLocalAffinity.EMPTY },
     val preferencesInvalidationFlow: Flow<Any> = emptyFlow(),
     val logFailure: (String, Throwable) -> Unit = { key, error ->
         val classified = error.classifyInnerTubeError()
@@ -129,6 +134,7 @@ class OnlineSearchViewModel internal constructor(
         constructor(
             @ApplicationContext context: Context,
             savedStateHandle: SavedStateHandle,
+            database: moe.rukamori.archivetune.db.MusicDatabase,
             loadAiContentFilterPolicy: LoadAiContentFilterPolicyUseCase,
             filterAiContent: FilterAiContentUseCase,
             // Vibra: external module catalog search.
@@ -158,6 +164,15 @@ class OnlineSearchViewModel internal constructor(
                             query = currentQuery,
                             existingYtmAlbums = emptyList(),
                         )
+                    },
+                    loadLocalAffinity = {
+                        withContext(Dispatchers.IO) {
+                            SearchLocalAffinity.fromRows(
+                                songs = database.searchSongAffinityRows(),
+                                artists = database.searchArtistAffinityRows(),
+                                albums = database.searchAlbumAffinityRows(),
+                            )
+                        }
                     },
                     preferencesInvalidationFlow =
                         context.dataStore.data
@@ -246,6 +261,21 @@ class OnlineSearchViewModel internal constructor(
         // Vibra: nonce-bound loading guards so cancelling an obsolete query never clears a newer query's flags.
         private var summaryLoadingNonce: Long = -1L
         private val loadingFilters = mutableSetOf<Pair<Long, String>>()
+        // Vibra: preserve autocomplete recommendedItems across submit and cache local DB affinity (30s TTL).
+        private var seededRecommendedItems: List<YTItem> = emptyList()
+        @Volatile private var cachedLocalAffinity: SearchLocalAffinity = SearchLocalAffinity.EMPTY
+        @Volatile private var cachedLocalAffinityAtMs: Long = 0L
+
+        private suspend fun currentLocalAffinity(): SearchLocalAffinity {
+            val nowMs = System.nanoTime() / 1_000_000L
+            if (cachedLocalAffinityAtMs > 0L && nowMs - cachedLocalAffinityAtMs < LOCAL_AFFINITY_TTL_MS) {
+                return cachedLocalAffinity
+            }
+            val loaded = gateway.loadLocalAffinity()
+            cachedLocalAffinity = loaded
+            cachedLocalAffinityAtMs = System.nanoTime() / 1_000_000L
+            return loaded
+        }
 
         init {
             scope.launch {
@@ -281,6 +311,7 @@ class OnlineSearchViewModel internal constructor(
             val activeQuery = query
             cancelLoadMore()
             summaryPage = null
+            seededRecommendedItems = emptyList()
             viewStateMap.clear()
             failedLoads.clear()
             externalTracks = emptyList()
@@ -318,6 +349,7 @@ class OnlineSearchViewModel internal constructor(
             loadRequests.value = null
             query = ""
             summaryPage = null
+            seededRecommendedItems = emptyList()
             viewStateMap.clear()
             failedLoads.clear()
             externalTracks = emptyList()
@@ -335,18 +367,35 @@ class OnlineSearchViewModel internal constructor(
         fun submitQuery(
             rawQuery: String,
             seedSummary: SearchSummaryPage? = null,
+            seedRecommended: List<YTItem> = emptyList(),
+            seedAffinity: SearchLocalAffinity? = null,
             debounceMs: Long = 0L,
             includeMediaTypeFilters: Boolean = false,
         ) {
             val normalized = normalizeSearchWhitespace(rawQuery)
             if (normalized.isEmpty()) return
             includeMediaTypeFiltersInAllMode = includeMediaTypeFilters
+            val affinityChanged =
+                seedAffinity != null && !seedAffinity.isEmpty && seedAffinity != cachedLocalAffinity
+            if (seedAffinity != null && !seedAffinity.isEmpty) {
+                cachedLocalAffinity = seedAffinity
+                cachedLocalAffinityAtMs = System.nanoTime() / 1_000_000L
+            }
             if (normalized == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
+                val recommendedChanged =
+                    seedRecommended.isNotEmpty() && seedRecommended != seededRecommendedItems
+                if (recommendedChanged) {
+                    seededRecommendedItems = seedRecommended
+                }
+                if (recommendedChanged || affinityChanged) {
+                    publishOverviewSnapshot(normalized, isInitialCommit = !_allSnapshot.value.hasInitialCommit)
+                }
                 return
             }
             cancelLoadMore()
             query = normalized
             summaryPage = seedSummary
+            seededRecommendedItems = seedRecommended
             viewStateMap.clear()
             failedLoads.clear()
             externalTracks = emptyList()
@@ -355,10 +404,21 @@ class OnlineSearchViewModel internal constructor(
             summaryLoadingNonce = -1L
             loadingFilters.clear()
 
-            if (seedSummary != null) {
+            if (seedSummary != null || seedRecommended.isNotEmpty()) {
                 val top = resolveTopResult(normalized, seedSummary, requireLiveConfidence = false)
-                val initialOverview = buildSearchOverview(topResult = top, summaryPage = seedSummary)
-                _allSnapshot.value = stabilityCoordinator.commitInitial(normalized, initialOverview)
+                val initialOverview =
+                    buildSearchOverview(
+                        topResult = top,
+                        summaryPage = seedSummary,
+                        recommendedItems = seedRecommended,
+                        query = normalized,
+                        affinity = cachedLocalAffinity,
+                    )
+                if (initialOverview.hasAnyResult) {
+                    _allSnapshot.value = stabilityCoordinator.commitInitial(normalized, initialOverview)
+                } else {
+                    _allSnapshot.value = stabilityCoordinator.reset(normalized)
+                }
             } else {
                 _allSnapshot.value = stabilityCoordinator.reset(normalized)
             }
@@ -448,6 +508,7 @@ class OnlineSearchViewModel internal constructor(
                 val primaryFilters = listOf(FILTER_SONG, FILTER_ARTIST, FILTER_ALBUM)
                 val secondaryFilters = activeAllModeFilters.filterNot { it in primaryFilters }
 
+                val affinityDeferred = async { currentLocalAffinity() }
                 val summaryDeferred =
                     async {
                         concurrencyGate.withPermit {
@@ -474,9 +535,10 @@ class OnlineSearchViewModel internal constructor(
                     }
                 val filterJobs = primaryJobs + secondaryJobs
 
-                // Wait for searchSummary first (bounded timeout) so Top Result is decided BEFORE
-                // emitting the first visible "All" snapshot.
+                // Wait for local affinity & searchSummary first (bounded timeout) so Top Result
+                // and local listening preferences are decided BEFORE emitting the first snapshot.
                 withTimeoutOrNull(SUMMARY_ATOMIC_WAIT_MS) {
+                    affinityDeferred.await()
                     summaryDeferred.await()
                 }
                 if (query != targetQuery || requestNonce != nonce) return@supervisorScope
@@ -534,6 +596,9 @@ class OnlineSearchViewModel internal constructor(
                     artistsFromFilter = artists,
                     albumsFromFilter = albums,
                     playlistsFromFilter = playlists,
+                    recommendedItems = seededRecommendedItems,
+                    query = targetQuery,
+                    affinity = cachedLocalAffinity,
                 )
             if (!incoming.hasAnyResult) return
             _allSnapshot.value =
@@ -612,6 +677,7 @@ class OnlineSearchViewModel internal constructor(
             private const val SUMMARY_ATOMIC_WAIT_MS = 1_400L
             private const val FILTER_COALESCE_WINDOW_MS = 120L
             private const val MAX_CONCURRENT_SEARCH_REQUESTS = 3
+            private const val LOCAL_AFFINITY_TTL_MS = 30_000L
             const val LIVE_DEBOUNCE_MS = 260L
         }
 
@@ -725,8 +791,16 @@ class OnlineSearchViewModel internal constructor(
                                     baseItems
                                 }
 
+                            val localAffinity = currentLocalAffinity()
+                            val personalizedInitial =
+                                if (filter == FILTER_SONG || filter == FILTER_ARTIST || filter == FILTER_ALBUM) {
+                                    boostByLocalAffinity(currentQuery, mergedInitial, localAffinity)
+                                } else {
+                                    mergedInitial
+                                }
+
                             if (query != currentQuery || requestNonce != nonce) return@onSuccess
-                            viewStateMap[filterKey] = ItemsPage(mergedInitial, result.continuation)
+                            viewStateMap[filterKey] = ItemsPage(personalizedInitial, result.continuation)
 
                             // Late hybrid arrival after 150ms coalesce window: strictly APPEND at bottom (zero layout shift).
                             if (hybridDeferred != null && coalescedHybrid == null) {

@@ -229,6 +229,10 @@
     <string name="vibra_search_no_results_body">Controlla come è scritto, oppure prova con il nome di un artista o di un album.</string>
     <string name="vibra_search_complete">Completa: %1$s</string>
     <string name="vibra_search_for_query">Cerca \"%1$s\"</string>
+    <plurals name="vibra_search_results_count">
+        <item quantity="one">%1$d risultato trovato</item>
+        <item quantity="other">%1$d risultati trovati</item>
+    </plurals>
     <string name="vibra_show_all">Mostra tutto (%1$d)</string>
     <string name="vibra_show_less">Mostra meno</string>
     <string name="vibra_radio_loading">Carico la radio…</string>

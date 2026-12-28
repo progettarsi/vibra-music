@@ -1821,60 +1821,137 @@ interface DatabaseDao {
     }
 
     @Transaction
-    @Query("SELECT * FROM song WHERE title LIKE '%' || :query || '%' AND (inLibrary IS NOT NULL OR isLocal = 1) LIMIT :previewSize")
+    @Query("SELECT * FROM song WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND (inLibrary IS NOT NULL OR isLocal = 1) LIMIT :previewSize")
+    fun searchSongsRaw(
+        escapedQuery: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Song>>
+
+    // Vibra: single-escape wrapper so LIKE wildcards (%, _, \) match literally across all callers.
     fun searchSongs(
         query: String,
         previewSize: Int = Int.MAX_VALUE,
-    ): Flow<List<Song>>
+    ): Flow<List<Song>> = searchSongsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
 
     @Transaction
     @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL OR isLocal ORDER BY rowId")
     fun importSongCandidates(): Flow<List<Song>>
 
-    @Query("SELECT COUNT(1) FROM song WHERE title LIKE '%' || :query || '%' AND (inLibrary IS NOT NULL OR isLocal = 1)")
-    suspend fun searchSongsCount(query: String): Int
+    @Query("SELECT COUNT(1) FROM song WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND (inLibrary IS NOT NULL OR isLocal = 1)")
+    suspend fun searchSongsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchSongsCount(query: String): Int =
+        searchSongsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE name LIKE '%' || :query || '%' AND songCount > 0 LIMIT :previewSize",
+        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND songCount > 0 LIMIT :previewSize",
     )
-    fun searchArtists(
-        query: String,
+    fun searchArtistsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Artist>>
 
+    fun searchArtists(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Artist>> = searchArtistsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
     @Query(
-        "SELECT COUNT(1) FROM artist WHERE name LIKE '%' || :query || '%' AND EXISTS(SELECT 1 FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
+        "SELECT COUNT(1) FROM artist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT 1 FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
     )
-    suspend fun searchArtistsCount(query: String): Int
+    suspend fun searchArtistsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchArtistsCount(query: String): Int =
+        searchArtistsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT * FROM album WHERE title LIKE '%' || :query || '%' AND EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) LIMIT :previewSize",
+        "SELECT * FROM album WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) LIMIT :previewSize",
     )
-    fun searchAlbums(
-        query: String,
+    fun searchAlbumsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Album>>
 
+    fun searchAlbums(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Album>> = searchAlbumsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
     @Query(
-        "SELECT COUNT(1) FROM album WHERE title LIKE '%' || :query || '%' AND EXISTS(SELECT 1 FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
+        "SELECT COUNT(1) FROM album WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT 1 FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
     )
-    suspend fun searchAlbumsCount(query: String): Int
+    suspend fun searchAlbumsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchAlbumsCount(query: String): Int =
+        searchAlbumsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE name LIKE '%' || :query || '%' LIMIT :previewSize",
+        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' LIMIT :previewSize",
     )
-    fun searchPlaylists(
-        query: String,
+    fun searchPlaylistsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Playlist>>
 
-    @Query("SELECT COUNT(1) FROM playlist WHERE name LIKE '%' || :query || '%'")
-    suspend fun searchPlaylistsCount(query: String): Int
+    fun searchPlaylists(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Playlist>> = searchPlaylistsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
+    @Query("SELECT COUNT(1) FROM playlist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\'")
+    suspend fun searchPlaylistsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchPlaylistsCount(query: String): Int =
+        searchPlaylistsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
+
+    // Vibra: lightweight local listening/library affinity queries for client-side search personalization
+    // (zero YouTube account history impact).
+    @Query(
+        """
+        SELECT id, liked, (inLibrary IS NOT NULL) AS inLibrary, totalPlayTime
+        FROM song
+        WHERE liked = 1 OR inLibrary IS NOT NULL OR totalPlayTime > 0
+        ORDER BY liked DESC, totalPlayTime DESC
+        LIMIT 500
+        """,
+    )
+    suspend fun searchSongAffinityRows(): List<app.vibra.search.SearchSongAffinityRow>
+
+    @Query(
+        """
+        SELECT artist.id AS id,
+               artist.name AS name,
+               (artist.bookmarkedAt IS NOT NULL) AS bookmarked,
+               COALESCE(SUM(song.totalPlayTime), 0) AS totalPlayTime,
+               COALESCE(SUM(CASE WHEN song.liked = 1 THEN 1 ELSE 0 END), 0) AS likedSongs
+        FROM artist
+        LEFT JOIN song_artist_map ON artist.id = song_artist_map.artistId
+        LEFT JOIN song ON song_artist_map.songId = song.id
+        WHERE artist.bookmarkedAt IS NOT NULL
+           OR song.liked = 1
+           OR song.inLibrary IS NOT NULL
+           OR song.totalPlayTime > 0
+        GROUP BY artist.id
+        ORDER BY bookmarked DESC, likedSongs DESC, totalPlayTime DESC
+        LIMIT 300
+        """,
+    )
+    suspend fun searchArtistAffinityRows(): List<app.vibra.search.SearchArtistAffinityRow>
+
+    @Query(
+        """
+        SELECT id, (bookmarkedAt IS NOT NULL OR inLibrary IS NOT NULL) AS saved
+        FROM album
+        WHERE bookmarkedAt IS NOT NULL OR inLibrary IS NOT NULL
+        LIMIT 300
+        """,
+    )
+    suspend fun searchAlbumAffinityRows(): List<app.vibra.search.SearchAlbumAffinityRow>
 
     @Transaction
     @Query("SELECT * FROM event ORDER BY rowId DESC LIMIT :limit OFFSET :offset")
@@ -2043,8 +2120,12 @@ interface DatabaseDao {
     fun deleteEventsByIds(eventIds: List<Long>)
 
     @Transaction
-    @Query("SELECT * FROM search_history WHERE `query` LIKE :query || '%' ORDER BY id DESC")
-    fun searchHistory(query: String = ""): Flow<List<SearchHistory>>
+    @Query("SELECT * FROM search_history WHERE `query` LIKE :escapedQuery || '%' ESCAPE '\\' ORDER BY id DESC")
+    fun searchHistoryRaw(escapedQuery: String = ""): Flow<List<SearchHistory>>
+
+    // Vibra: single-escape wrapper so search history prefix matching treats %, _, \ literally.
+    fun searchHistory(query: String = ""): Flow<List<SearchHistory>> =
+        searchHistoryRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     // Vibra: atomic case-insensitive search history upsert (prevents "Bresh" vs "bresh" duplicates without schema migration).
     @Query("DELETE FROM search_history WHERE LOWER(`query`) = LOWER(:query)")

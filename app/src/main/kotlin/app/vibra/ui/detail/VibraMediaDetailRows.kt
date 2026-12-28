@@ -228,12 +228,19 @@ fun VibraDetailTrackRowContent(
     ) {
         when (leading) {
             is DetailTrackLeading.Thumbnail -> {
+                val hairlineStroke = app.vibra.ui.theme.VibraTheme.colors.cardHairlineStroke
                 Box(
                     modifier =
                         Modifier
                             .size(44.dp)
                             .clip(thumbShape)
-                            .border(0.75.dp, VibraNoir.SurfaceStroke, thumbShape),
+                            .then(
+                                if (hairlineStroke.alpha > 0f) {
+                                    Modifier.border(0.75.dp, hairlineStroke, thumbShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     contentAlignment = Alignment.Center,
                 ) {
                     VibraArtwork(
