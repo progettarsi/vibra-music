@@ -5,22 +5,38 @@
 
 package app.vibra.ui.player
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.ComposeShader
+import android.graphics.LinearGradient
+import android.graphics.PorterDuff
 import android.graphics.RenderEffect as FrameworkRenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlin.math.abs
 import kotlin.math.cbrt
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
@@ -51,6 +67,15 @@ internal const val StudioAVeilEndFraction = 0.80f
 internal const val StudioAVeilDarkDelta = 0.15f
 internal const val StudioAVeilChroma = 0.85f
 internal const val StudioAVeilCurve = 0.85f
+
+/**
+ * Calibrated peak opacity for the native-resolution bipolar TPDF micro-grain layered over the
+ * player's lower scrimming zone (subtle tactile film texture that knits the cover's bottom
+ * dissolve into the Studio A+ backdrop on both dark and light covers without lifting OLED blacks).
+ */
+internal const val PlayerScrimGrainAlpha = 0.036f
+private const val PlayerScrimGrainCoverGuardOffset = 0.06f
+private const val PlayerScrimGrainMaskSteps = 12
 
 /** Exact OKLab coordinates of a colour. */
 internal data class OkLab(
@@ -424,6 +449,143 @@ internal fun studioAVeilAlphaAt(
     val raw = ((y - y0) / (y1 - y0).coerceAtLeast(1f)).coerceIn(0f, 1f)
     val eased = smootherstep(raw)
     return if (eased <= 0f) 0f else StudioAVeilAlpha * eased.toDouble().pow(StudioAVeilCurve.toDouble()).toFloat()
+}
+
+/**
+ * Vertical ramp bounds `(startY, endY)` for the player's lower scrim micro-grain.
+ * Anchors just above [EdgeFadeBottom] when [slot] is known so the sharp upper artwork stays
+ * completely untouched on every aspect ratio, while rising smoothly across the cover dissolve
+ * into the Studio A+ bottom scrim.
+ */
+internal fun playerScrimGrainRange(
+    height: Float,
+    slot: Rect?,
+): Pair<Float, Float> {
+    if (height <= 0f) return 0f to 0f
+    val defaultStart = height * StudioAVeilStartFraction
+    val startY =
+        if (slot != null && slot.height > 0f) {
+            max(defaultStart, slot.top + slot.height * (EdgeFadeBottom - PlayerScrimGrainCoverGuardOffset))
+                .coerceIn(0f, height)
+        } else {
+            defaultStart.coerceIn(0f, height)
+        }
+    val endY = max(height * StudioAVeilEndFraction, startY + 1f).coerceAtMost(height)
+    return startY to endY
+}
+
+/** Normalized `[0f, 1f]` vertical mask opacity for the player bottom scrim micro-grain at [y]. */
+internal fun playerScrimGrainMaskAt(
+    y: Float,
+    height: Float,
+    slot: Rect? = null,
+): Float {
+    if (height <= 0f) return 0f
+    val (startY, endY) = playerScrimGrainRange(height, slot)
+    if (y <= startY || endY <= startY) return 0f
+    val raw = ((y - startY) / (endY - startY)).coerceIn(0f, 1f)
+    val eased = smootherstep(raw)
+    return if (eased <= 0f) 0f else eased.toDouble().pow(StudioAVeilCurve.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+/**
+ * Pre-baked 128x128 tileable bipolar TPDF monochrome micro-grain shader (64 KB VRAM, 0 AGSL,
+ * 1:1 physical pixel crispness). Positive samples store white with triangular alpha; negative
+ * samples store black with triangular alpha, so hardware `SrcOver` adds subtle analog texture
+ * over both dark and light covers with negligible mean luminance shift.
+ */
+private object PlayerScrimGrainTexture {
+    private const val TILE_SIZE = 128
+
+    val shader: BitmapShader by lazy {
+        val pixels = IntArray(TILE_SIZE * TILE_SIZE)
+        var state = 0x56494252_5343524DL
+        fun nextByte(): Int {
+            state += 0x9E3779B97F4A7C15UL.toLong()
+            var z = state
+            z = (z xor (z ushr 30)) * 0xBF58476D1CE4E5B9UL.toLong()
+            z = (z xor (z ushr 27)) * 0x94D049BB133111EBUL.toLong()
+            z = z xor (z ushr 31)
+            return (z ushr 56).toInt() and 0xFF
+        }
+        for (i in pixels.indices) {
+            val tri = nextByte() + nextByte() - 255 // [-255..+255], zero-mean triangular PDF
+            val mag = abs(tri).coerceIn(0, 255)
+            val rgb = if (tri >= 0) 0xFF else 0x00
+            pixels[i] = (mag shl 24) or (rgb shl 16) or (rgb shl 8) or rgb
+        }
+        val bitmap = Bitmap.createBitmap(TILE_SIZE, TILE_SIZE, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
+        BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    }
+}
+
+/**
+ * Native-resolution micro-grain overlay scoped strictly to the player's lower scrimming zone.
+ * Uses a single cached GPU [ComposeShader] (`BitmapShader` × vertical `LinearGradient` via
+ * `DST_IN`) with zero offscreen layers and zero per-frame allocations.
+ */
+@Composable
+internal fun PlayerBottomScrimGrain(
+    slot: Rect?,
+    visibility: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .clearAndSetSemantics {}
+                .drawWithCache {
+                    val h = size.height
+                    val (startY, endY) = playerScrimGrainRange(h, slot)
+                    val span = endY - startY
+                    if (size.width <= 0f || h <= 0f || startY >= h - 1f || span <= 0.5f) {
+                        return@drawWithCache onDrawBehind {}
+                    }
+                    val stopCount = PlayerScrimGrainMaskSteps + 1
+                    val maskColors = IntArray(stopCount)
+                    val maskPositions = FloatArray(stopCount)
+                    for (i in 0 until stopCount) {
+                        val f = i / PlayerScrimGrainMaskSteps.toFloat()
+                        val y = startY + span * f
+                        val alphaInt = (playerScrimGrainMaskAt(y, h, slot) * 255f).roundToInt().coerceIn(0, 255)
+                        maskColors[i] = alphaInt shl 24
+                        maskPositions[i] = f
+                    }
+                    val maskGradient =
+                        LinearGradient(
+                            0f,
+                            startY,
+                            0f,
+                            endY,
+                            maskColors,
+                            maskPositions,
+                            Shader.TileMode.CLAMP,
+                        )
+                    val maskedBrush =
+                        ShaderBrush(
+                            ComposeShader(
+                                PlayerScrimGrainTexture.shader,
+                                maskGradient,
+                                PorterDuff.Mode.DST_IN,
+                            ),
+                        )
+                    val drawTopLeft = Offset(0f, startY)
+                    val drawSize = Size(size.width, (h - startY).coerceAtLeast(0f))
+                    onDrawBehind {
+                        val alpha = PlayerScrimGrainAlpha * visibility().coerceIn(0f, 1f)
+                        if (alpha > 0.001f) {
+                            drawRect(
+                                brush = maskedBrush,
+                                topLeft = drawTopLeft,
+                                size = drawSize,
+                                alpha = alpha,
+                            )
+                        }
+                    }
+                },
+    )
 }
 
 /**
