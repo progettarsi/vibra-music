@@ -27,6 +27,8 @@ internal data class SkipSeamEffect(
     val seamBlurWidthPx: Float,
     val seamBlurRadiusPx: Float,
     val applyMask: Boolean,
+    val motionBlurRadiusPx: Float = 0f,
+    val cullOccludedOutgoing: Boolean = false,
 )
 
 /**
@@ -66,9 +68,18 @@ internal data class SkipPagePose(
             dimAlpha = (1f - (1f - dimAlpha) * (1f - outgoing.dimAlpha)).coerceIn(0f, 1f),
             contentBlurRadiusPx = maxOf(contentBlurRadiusPx, outgoing.contentBlurRadiusPx),
             clipContainer = clipContainer || outgoing.clipContainer,
-            // Preserve an active incoming mask (or nearest seam above a base layer) so overlapping
-            // transitions never pop unmasked when another skip stacks on top.
-            seamEffect = seamEffect ?: outgoing.seamEffect,
+            // Preserve an active incoming mask while merging peak fused motion blur from any newer
+            // outgoing transition stacked above so crossing p=0.999f never snaps blur (C0 continuous).
+            seamEffect =
+                when {
+                    seamEffect == null -> outgoing.seamEffect
+                    outgoing.seamEffect == null -> seamEffect
+                    else ->
+                        seamEffect.copy(
+                            motionBlurRadiusPx =
+                                maxOf(seamEffect.motionBlurRadiusPx, outgoing.seamEffect.motionBlurRadiusPx),
+                        )
+                },
         )
     }
 
@@ -96,6 +107,9 @@ internal interface PlayerSkipTransition {
 
     /** True when this transition requires API 33+ AGSL `RuntimeShader` support. */
     val requiresAgslShader: Boolean get() = false
+
+    /** True when this transition emits a non-zero `dimAlpha` scrim on outgoing pages. */
+    val usesDimScrim: Boolean get() = false
 
     /** Spring damping ratio used for button skips and committed swipe settle animations. */
     val settleDampingRatio: Float get() = 0.94f
@@ -178,6 +192,7 @@ internal object PlayerSkipTransitions {
     val Parallax: PlayerSkipTransition =
         object : PlayerSkipTransition {
             override val id: String = "parallax"
+            override val usesDimScrim: Boolean = true
 
             override fun outgoingPose(
                 progress: Float,
@@ -260,7 +275,7 @@ internal object PlayerSkipTransitions {
                 val sinePeak = sin(p * PI).toFloat().coerceIn(0f, 1f)
                 val parallaxPx = ElasticSeamTokens.PARALLAX_SHIFT_DP * safeDensity
                 val scale = 1f + ElasticSeamTokens.MAX_OVERSCAN_DELTA * sinePeak
-                val globalBlurPx = ElasticSeamTokens.GLOBAL_BLUR_DP * safeDensity * sinePeak
+                val motionBlurPx = ElasticSeamTokens.GLOBAL_BLUR_DP * safeDensity * sinePeak
                 val seam =
                     if (p < 0.999f) {
                         buildSeamEffect(
@@ -271,6 +286,7 @@ internal object PlayerSkipTransitions {
                             bulgeNorm = bulgeNorm,
                             sinePeak = sinePeak,
                             applyMask = false,
+                            motionBlurRadiusPx = motionBlurPx,
                         )
                     } else {
                         null
@@ -279,7 +295,6 @@ internal object PlayerSkipTransitions {
                     contentTranslationX = -dir * p * parallaxPx,
                     contentScaleX = scale,
                     contentScaleY = scale,
-                    contentBlurRadiusPx = globalBlurPx,
                     clipContainer = true,
                     seamEffect = seam,
                 )
@@ -306,12 +321,11 @@ internal object PlayerSkipTransitions {
                 val sinePeak = sin(p * PI).toFloat().coerceIn(0f, 1f)
                 val parallaxPx = ElasticSeamTokens.PARALLAX_SHIFT_DP * safeDensity
                 val scale = 1f + ElasticSeamTokens.MAX_OVERSCAN_DELTA * sinePeak
-                val globalBlurPx = ElasticSeamTokens.GLOBAL_BLUR_DP * safeDensity * sinePeak
+                val motionBlurPx = ElasticSeamTokens.GLOBAL_BLUR_DP * safeDensity * sinePeak
                 return SkipPagePose(
                     contentTranslationX = dir * (1f - p) * parallaxPx,
                     contentScaleX = scale,
                     contentScaleY = scale,
-                    contentBlurRadiusPx = globalBlurPx,
                     clipContainer = true,
                     seamEffect =
                         buildSeamEffect(
@@ -322,6 +336,7 @@ internal object PlayerSkipTransitions {
                             bulgeNorm = bulgeNorm,
                             sinePeak = sinePeak,
                             applyMask = true,
+                            motionBlurRadiusPx = motionBlurPx,
                         ),
                 )
             }
@@ -334,6 +349,7 @@ internal object PlayerSkipTransitions {
                 bulgeNorm: Float,
                 sinePeak: Float,
                 applyMask: Boolean,
+                motionBlurRadiusPx: Float,
             ): SkipSeamEffect {
                 val featherPx = ElasticSeamTokens.SEAM_FEATHER_DP * density
                 val seamBlurRadiusPx = ElasticSeamTokens.SEAM_BLUR_RADIUS_PX
@@ -349,6 +365,7 @@ internal object PlayerSkipTransitions {
                     seamBlurWidthPx = seamBlurWidthPx,
                     seamBlurRadiusPx = seamBlurRadiusPx,
                     applyMask = applyMask,
+                    motionBlurRadiusPx = motionBlurRadiusPx,
                 )
             }
         }
@@ -478,6 +495,7 @@ internal object SkipTransitionStackMath {
         directionAt: (Int) -> Int,
         touchYFractionAt: (Int) -> Float = { 0.5f },
         bulgeNormAt: (Int) -> Float = { 0f },
+        isOpaqueAt: (Int) -> Boolean = { false },
         transition: PlayerSkipTransition,
         viewportWidthPx: Float,
         density: Float = 1f,
@@ -503,19 +521,31 @@ internal object SkipTransitionStackMath {
             val aboveDir = directionAt(above)
             val aboveProgress = progressAt(above)
             if (aboveDir != 0 && aboveProgress > 0f) {
-                pose =
-                    pose.composeWithOutgoing(
-                        transition.outgoingPose(
-                            progress = aboveProgress,
-                            direction = aboveDir,
-                            viewportWidthPx = viewportWidthPx,
-                            reducedMotion = reducedMotion,
-                            density = density,
-                            touchYFraction = touchYFractionAt(above),
-                            bulgeNorm = bulgeNormAt(above),
-                        ),
+                val rawOutgoing =
+                    transition.outgoingPose(
+                        progress = aboveProgress,
+                        direction = aboveDir,
+                        viewportWidthPx = viewportWidthPx,
+                        reducedMotion = reducedMotion,
+                        density = density,
+                        touchYFraction = touchYFractionAt(above),
+                        bulgeNorm = bulgeNormAt(above),
                     )
+                val outSeam = rawOutgoing.seamEffect
+                val outgoing =
+                    if (outSeam != null && !outSeam.applyMask && isOpaqueAt(above)) {
+                        rawOutgoing.copy(seamEffect = outSeam.copy(cullOccludedOutgoing = true))
+                    } else {
+                        rawOutgoing
+                    }
+                pose = pose.composeWithOutgoing(outgoing)
             }
+        }
+        // Deeply buried layers in rapid 3+ overlapping skips skip fused motion blur to bound GPU fillrate
+        // while keeping their seam mask intact for C0 continuity.
+        val seam = pose.seamEffect
+        if (layerIndex < layerCount - 2 && seam != null && seam.motionBlurRadiusPx > 0f) {
+            return pose.copy(seamEffect = seam.copy(motionBlurRadiusPx = 0f))
         }
         return pose
     }

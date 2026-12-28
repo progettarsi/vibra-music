@@ -623,6 +623,8 @@ internal class PlayerSkipTransitionController {
         transition: PlayerSkipTransition,
         density: Float = 1f,
         reducedMotion: Boolean = false,
+        isUrlOpaque: (String?) -> Boolean = { false },
+        dragPreviewUrl: String? = null,
     ): SkipPagePose =
         evaluateVirtualStack(
             targetIndex = outgoingIndex,
@@ -631,6 +633,8 @@ internal class PlayerSkipTransitionController {
             transition = transition,
             density = density,
             reducedMotion = reducedMotion,
+            isUrlOpaque = isUrlOpaque,
+            dragPreviewUrl = dragPreviewUrl,
         )
 
     fun poseForCurrent(
@@ -639,6 +643,8 @@ internal class PlayerSkipTransitionController {
         transition: PlayerSkipTransition,
         density: Float = 1f,
         reducedMotion: Boolean = false,
+        isUrlOpaque: (String?) -> Boolean = { false },
+        dragPreviewUrl: String? = null,
     ): SkipPagePose =
         evaluateVirtualStack(
             targetIndex = outgoingLayers.size,
@@ -647,6 +653,8 @@ internal class PlayerSkipTransitionController {
             transition = transition,
             density = density,
             reducedMotion = reducedMotion,
+            isUrlOpaque = isUrlOpaque,
+            dragPreviewUrl = dragPreviewUrl,
         )
 
     fun poseForDragPreview(
@@ -675,6 +683,8 @@ internal class PlayerSkipTransitionController {
         transition: PlayerSkipTransition,
         density: Float,
         reducedMotion: Boolean,
+        isUrlOpaque: (String?) -> Boolean,
+        dragPreviewUrl: String?,
     ): SkipPagePose {
         val outCount = outgoingLayers.size
         val hasDrag = dragOffsetPx != 0f
@@ -718,6 +728,15 @@ internal class PlayerSkipTransitionController {
                         idx == outCount -> activeCurrent?.bulgeNorm ?: 0f
                         else -> dragBulgeNorm
                     }
+                },
+                isOpaqueAt = { idx ->
+                    val layerUrl =
+                        when {
+                            idx < outCount -> outgoingLayers[idx].url
+                            idx == outCount -> activeCurrent?.url
+                            else -> dragPreviewUrl
+                        }
+                    isUrlOpaque(layerUrl)
                 },
                 transition = transition,
                 viewportWidthPx = viewportWidthPx,
@@ -1975,6 +1994,7 @@ internal fun trimCoverImages() {
     BlurMaskBrushCache.evictAll()
     TopScrimBrushCache.evictAll()
     PlainSideBrushCache.evictAll()
+    SkipSeamShaderPool.trim()
     synchronized(ToneRenderEffectCache) { ToneRenderEffectCache.clear() }
 }
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -124,41 +125,49 @@ internal fun UnifiedCoverField(
         translationX = offsetX()
     }) {
         if (!ready() || visibility() <= 0.001f || content.size.width <= 0 || content.size.height <= 0) return@Canvas
+        if (slot.width <= 0f || slot.height <= 0f) return@Canvas
         val canvas = size
+        val slotWidthPx = slot.width.roundToInt().coerceAtLeast(1)
+        val slotHeightPx = slot.height.roundToInt().coerceAtLeast(1)
         val maskBrush = maskCache.brushFor(slot)
+        // Size the offscreen DstIn FBO strictly to `slot` (~46% of viewport) instead of full screen.
         focused.compositingStrategy = CompositingStrategy.Offscreen
-        focused.record(IntSize(canvas.width.roundToInt(), canvas.height.roundToInt())) {
-            clipRect(slot.left, slot.top, slot.right, slot.bottom) {
-                drawCoverContent(
-                    content,
-                    slot,
-                    Rect(0f, 0f, 1f, 1f),
-                    IntSize(slot.width.roundToInt(), slot.height.roundToInt()),
-                )
-                if (slot.top > 0f) {
-                    val topColor = if (crop?.lightTop == true) lightScrimColor(crop.plainTop) else Color.Black
-                    drawBackdropScrims(
-                        slot = slot,
-                        canvas = canvas,
-                        top = crop?.topScrim ?: MinTopScrim,
-                        bottom = 0f,
-                        titleY = titleY,
-                        lightTop = crop?.lightTop == true,
-                        lightBottom = false,
-                        topColor = topColor,
+        focused.record(IntSize(slotWidthPx, slotHeightPx)) {
+            translate(left = -slot.left, top = -slot.top) {
+                clipRect(slot.left, slot.top, slot.right, slot.bottom) {
+                    drawCoverContent(
+                        content,
+                        slot,
+                        Rect(0f, 0f, 1f, 1f),
+                        IntSize(slotWidthPx, slotHeightPx),
+                    )
+                    if (slot.top > 0f) {
+                        val topColor = if (crop?.lightTop == true) lightScrimColor(crop.plainTop) else Color.Black
+                        drawBackdropScrims(
+                            slot = slot,
+                            canvas = canvas,
+                            top = crop?.topScrim ?: MinTopScrim,
+                            bottom = 0f,
+                            titleY = titleY,
+                            lightTop = crop?.lightTop == true,
+                            lightBottom = false,
+                            topColor = topColor,
+                        )
+                    }
+                    drawRect(
+                        brush = maskBrush,
+                        topLeft = slot.topLeft,
+                        size = slot.size,
+                        blendMode = BlendMode.DstIn,
                     )
                 }
-                drawRect(
-                    brush = maskBrush,
-                    topLeft = slot.topLeft,
-                    size = slot.size,
-                    blendMode = BlendMode.DstIn,
-                )
             }
         }
         // The blur goes on this layer itself: on a parent of the layers the cover is recorded
         // into, the cover and its field would not be drawn at all.
         focused.renderEffect = timerBlurEffect(blurRadius())
-        drawLayer(focused)
+        translate(left = slot.left, top = slot.top) {
+            drawLayer(focused)
+        }
     }
 }

@@ -33,14 +33,15 @@ enum class PlayerSkipAnimationMode(
 }
 
 /**
- * Curved elastic transition seam shader with localized 11-tap IGN-jittered Gaussian micro-blur
- * along `seamX(y)` and zero geometric distortion of the cover art.
+ * Single-pass curved elastic transition seam shader with localized 7-tap IGN-jittered Gaussian
+ * seam blur + fused 5-tap horizontal motion blur (eliminates a second full-screen blur FBO).
  *
  * - Supports both forward (`uDirection >= 0`, right -> left) and backward (`uDirection < 0`,
  *   left -> right) skips in identical viewport coordinates.
- * - On outgoing layers (`uApplyMask = 0.0`): softens only along `seamX(y)`.
- * - On incoming layers (`uApplyMask = 1.0`): softens along `seamX(y)` and outputs premultiplied
- *   `color * mask` with early-out for transparent pixels.
+ * - On outgoing layers (`uApplyMask = 0.0`): early-outs pixels completely occluded by the opaque
+ *   incoming layer above (`dist > halfFeather + 2.0`), cutting outgoing GPU fillrate ~50%.
+ * - On incoming layers (`uApplyMask = 1.0`): early-outs transparent pixels behind the seam and
+ *   outputs premultiplied `color * mask`.
  */
 private const val CURVED_SEAM_WIPE_AGSL = """
 uniform shader content;
@@ -53,7 +54,9 @@ uniform float uCurveSpread;
 uniform float uFeather;
 uniform float uSeamBlurWidth;
 uniform float uSeamBlurRadius;
+uniform float uMotionBlurRadius;
 uniform float uApplyMask;
+uniform float uCullOccluded;
 
 half4 main(float2 coord) {
     float2 safeRes = max(uResolution, float2(2.0, 2.0));
@@ -70,6 +73,14 @@ half4 main(float2 coord) {
     float dist = (coord.x - seamX) * (uDirection >= 0.0 ? 1.0 : -1.0);
 
     float halfFeather = max(uFeather * 0.5, 1.0);
+
+    if (uApplyMask < 0.5 && dist > halfFeather + 2.0) {
+        if (uCullOccluded > 0.5) {
+            return half4(0.0, 0.0, 0.0, 0.0);
+        }
+        return content.eval(clamp(coord, float2(0.0, 0.0), maxCoord));
+    }
+
     float mask = smoothstep(-halfFeather, halfFeather, dist);
 
     if (uApplyMask > 0.5 && mask <= 0.0005) {
@@ -77,10 +88,11 @@ half4 main(float2 coord) {
     }
 
     float seamWeight = 1.0 - smoothstep(0.0, max(uSeamBlurWidth, 1.0), abs(dist));
-    float localRadius = uSeamBlurRadius * seamWeight;
+    float seamRadius = uSeamBlurRadius * seamWeight;
 
     half4 result;
-    if (seamWeight > 0.005 && localRadius > 0.5) {
+    if (seamWeight > 0.005 && seamRadius > 0.5) {
+        float localRadius = max(seamRadius, uMotionBlurRadius);
         float ign = fract(52.9829189 * fract(dot(coord, float2(0.06711056, 0.00583715)))) - 0.5;
         float ignCross = fract(52.9829189 * fract(dot(coord + float2(17.0, 31.0), float2(0.06711056, 0.00583715)))) - 0.5;
 
@@ -88,17 +100,36 @@ half4 main(float2 coord) {
         float2 blurDir = normalize(float2(1.0, clamp(-dSeamDy * 0.45, -0.55, 0.55)));
         float2 orthoDir = float2(-blurDir.y, blurDir.x);
 
-        float stepPx = localRadius / 5.0;
+        float stepPx = localRadius / 3.0;
         float4 acc = float4(0.0, 0.0, 0.0, 0.0);
         float wSum = 0.0;
 
-        for (int i = -5; i <= 5; i++) {
+        for (int i = -3; i <= 3; i++) {
             float fi = float(i) + ign * 0.85;
-            float t = fi / 5.0;
-            float gw = exp(-0.5 * (t * 2.2) * (t * 2.2));
+            float t = fi / 3.0;
+            float gw = exp(-0.5 * (t * 2.15) * (t * 2.15));
             float crossOffset = (ignCross * 0.42 * localRadius) * (1.0 - abs(t) * 0.5);
             float2 sampleCoord = clamp(
                 coord + blurDir * (fi * stepPx) + orthoDir * crossOffset,
+                float2(0.0, 0.0),
+                maxCoord
+            );
+            acc += float4(content.eval(sampleCoord)) * gw;
+            wSum += gw;
+        }
+        result = half4(acc / max(wSum, 0.0001));
+    } else if (uMotionBlurRadius > 0.6) {
+        float ign = fract(52.9829189 * fract(dot(coord, float2(0.06711056, 0.00583715)))) - 0.5;
+        float stepPx = uMotionBlurRadius * 0.5;
+        float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+        float wSum = 0.0;
+
+        for (int i = -2; i <= 2; i++) {
+            float fi = float(i) + ign * 0.75;
+            float t = fi * 0.5;
+            float gw = exp(-0.5 * (t * 2.0) * (t * 2.0));
+            float2 sampleCoord = clamp(
+                coord + float2(fi * stepPx, 0.0),
                 float2(0.0, 0.0),
                 maxCoord
             );
@@ -118,8 +149,45 @@ half4 main(float2 coord) {
 """
 
 /**
- * Per-layer reusable AGSL [RuntimeShader] holder for [SkipSeamEffect].
- * Compiled lazily once on first active seam frame (API 33+) and bypassed (`null`) at rest.
+ * Bounded pool of pre-compiled [RuntimeShader] instances so mounting Slot 0 / Slot 2 on Frame 0
+ * of a skip or swipe never pays SkSL parse/compile cost on the main thread.
+ */
+internal object SkipSeamShaderPool {
+    private const val MAX_POOLED = 4
+    private val pool = ArrayDeque<RuntimeShader>(MAX_POOLED)
+
+    @Synchronized
+    fun warmUp(count: Int = 2) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val target = count.coerceIn(0, MAX_POOLED)
+        while (pool.size < target) {
+            pool.addLast(RuntimeShader(CURVED_SEAM_WIPE_AGSL))
+        }
+    }
+
+    @Synchronized
+    fun acquire(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return pool.removeLastOrNull() ?: RuntimeShader(CURVED_SEAM_WIPE_AGSL)
+    }
+
+    @Synchronized
+    fun release(shader: RuntimeShader) {
+        if (pool.size < MAX_POOLED) {
+            pool.addLast(shader)
+        }
+    }
+
+    @Synchronized
+    fun trim() {
+        pool.clear()
+    }
+}
+
+/**
+ * Per-layer reusable AGSL [RuntimeShader] holder backed by [SkipSeamShaderPool].
+ * Acquired lazily on first active seam frame (API 33+), bypassed (`null`) at rest, and recycled
+ * back into the pool when the layer leaves composition.
  */
 @Stable
 internal class SkipSeamRenderEffectHolder {
@@ -132,7 +200,7 @@ internal class SkipSeamRenderEffectHolder {
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         if (widthPx <= 2f || heightPx <= 2f) return null
-        val runtimeShader = shader ?: RuntimeShader(CURVED_SEAM_WIPE_AGSL).also { shader = it }
+        val runtimeShader = shader ?: SkipSeamShaderPool.acquire()?.also { shader = it } ?: return null
         runtimeShader.setFloatUniform("uResolution", widthPx, heightPx)
         runtimeShader.setFloatUniform("uFrac", effect.progress.coerceIn(0f, 1f))
         runtimeShader.setFloatUniform("uDirection", if (effect.direction >= 0) 1f else -1f)
@@ -142,9 +210,17 @@ internal class SkipSeamRenderEffectHolder {
         runtimeShader.setFloatUniform("uFeather", effect.featherPx.coerceAtLeast(1f))
         runtimeShader.setFloatUniform("uSeamBlurWidth", effect.seamBlurWidthPx.coerceAtLeast(1f))
         runtimeShader.setFloatUniform("uSeamBlurRadius", effect.seamBlurRadiusPx.coerceAtLeast(0f))
+        runtimeShader.setFloatUniform("uMotionBlurRadius", effect.motionBlurRadiusPx.coerceAtLeast(0f))
         runtimeShader.setFloatUniform("uApplyMask", if (effect.applyMask) 1f else 0f)
+        runtimeShader.setFloatUniform("uCullOccluded", if (effect.cullOccludedOutgoing) 1f else 0f)
         return AndroidRenderEffect
             .createRuntimeShaderEffect(runtimeShader, "content")
             .asComposeRenderEffect()
+    }
+
+    fun recycle() {
+        val current = shader ?: return
+        shader = null
+        SkipSeamShaderPool.release(current)
     }
 }

@@ -891,6 +891,11 @@ fun VibraPlayerSheet(
             LaunchedEffect(skipStackEnabled, activeSkipTransition.id) {
                 if (!skipStackEnabled || skipController.isStackAnimating) skipController.clear()
             }
+            LaunchedEffect(sheet.isOpenOrOpening, activeSkipTransition.requiresAgslShader) {
+                if (sheet.isOpenOrOpening && activeSkipTransition.requiresAgslShader) {
+                    SkipSeamShaderPool.warmUp(count = 2)
+                }
+            }
             LaunchedEffect(effectiveCoverUrl, metadata.id) {
                 if (skipController.isStackAnimating && !skipController.matchesInitiatedTrack(effectiveCoverUrl, metadata.id)) {
                     skipController.clear()
@@ -1750,6 +1755,11 @@ fun VibraPlayerSheet(
                     )
 
                     // ── Slot 0 (underneath): Stacked outgoing pages (buttons + committed swipes) ──
+                    val isSkipLayerOpaque: (String?) -> Boolean = { layerUrl ->
+                        layerUrl != null &&
+                            backdropVisibility() >= 0.999f &&
+                            backdropBaker.bitmap(layerUrl) != null
+                    }
                     if (!landscape && skipController.outgoingLayers.isNotEmpty()) {
                         skipController.outgoingLayers.forEachIndexed { outgoingIndex, outgoingLayer ->
                             key(outgoingLayer.id) {
@@ -1762,8 +1772,11 @@ fun VibraPlayerSheet(
                                             transition = activeSkipTransition,
                                             density = density.density,
                                             reducedMotion = animationsDisabled,
+                                            isUrlOpaque = isSkipLayerOpaque,
+                                            dragPreviewUrl = revealed,
                                         )
                                     },
+                                    hasDimScrim = activeSkipTransition.usesDimScrim,
                                     modifier = Modifier.zIndex(0f),
                                 ) {
                                     SkipTransitionPageContent(
@@ -1796,9 +1809,12 @@ fun VibraPlayerSheet(
                                     transition = activeSkipTransition,
                                     density = density.density,
                                     reducedMotion = animationsDisabled,
+                                    isUrlOpaque = isSkipLayerOpaque,
+                                    dragPreviewUrl = revealed,
                                 )
                             }
                         },
+                        hasDimScrim = activeSkipTransition.usesDimScrim,
                         modifier = Modifier.zIndex(1f),
                     ) {
                         if (!landscape) {
@@ -1952,6 +1968,7 @@ fun VibraPlayerSheet(
                                         reducedMotion = animationsDisabled,
                                     )
                                 },
+                                hasDimScrim = false,
                                 modifier = Modifier.zIndex(2f),
                             ) {
                                 SkipTransitionPageContent(
@@ -3242,9 +3259,13 @@ private fun rememberCoverSwipeGesture(
 private fun SkipTransitionPageBox(
     poseProvider: () -> SkipPagePose,
     modifier: Modifier = Modifier,
+    hasDimScrim: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val seamHolder = remember { SkipSeamRenderEffectHolder() }
+    androidx.compose.runtime.DisposableEffect(seamHolder) {
+        onDispose { seamHolder.recycle() }
+    }
     Box(
         modifier =
             modifier
@@ -3288,16 +3309,18 @@ private fun SkipTransitionPageBox(
                     },
             content = content,
         )
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .clearAndSetSemantics {}
-                    .drawBehind {
-                        val dim = poseProvider().dimAlpha
-                        if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
-                    },
-        )
+        if (hasDimScrim) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .clearAndSetSemantics {}
+                        .drawBehind {
+                            val dim = poseProvider().dimAlpha
+                            if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
+                        },
+            )
+        }
     }
 }
 

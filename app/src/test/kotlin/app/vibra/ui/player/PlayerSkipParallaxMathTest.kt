@@ -383,8 +383,11 @@ class PlayerSkipParallaxMathTest {
         assertEquals(ElasticSeamTokens.PARALLAX_SHIFT_DP * density * 0.5f, inMid.contentTranslationX, 1e-2f)
         assertEquals(1f + ElasticSeamTokens.MAX_OVERSCAN_DELTA, outMid.contentScaleX, 1e-4f)
         assertEquals(1f + ElasticSeamTokens.MAX_OVERSCAN_DELTA, inMid.contentScaleX, 1e-4f)
-        assertEquals(ElasticSeamTokens.GLOBAL_BLUR_DP * density, outMid.contentBlurRadiusPx, 1e-2f)
-        assertEquals(ElasticSeamTokens.GLOBAL_BLUR_DP * density, inMid.contentBlurRadiusPx, 1e-2f)
+        // Motion blur is fused into the single AGSL pass (zero separate inner blur FBO).
+        assertEquals(0f, outMid.contentBlurRadiusPx, 1e-4f)
+        assertEquals(0f, inMid.contentBlurRadiusPx, 1e-4f)
+        assertFalse(transition.usesDimScrim)
+        assertTrue(PlayerSkipTransitions.Parallax.usesDimScrim)
 
         val outSeam = outMid.seamEffect
         val inSeam = inMid.seamEffect
@@ -392,6 +395,8 @@ class PlayerSkipParallaxMathTest {
         assertNotNull(inSeam)
         assertFalse(outSeam!!.applyMask)
         assertTrue(inSeam!!.applyMask)
+        assertEquals(ElasticSeamTokens.GLOBAL_BLUR_DP * density, outSeam.motionBlurRadiusPx, 1e-2f)
+        assertEquals(ElasticSeamTokens.GLOBAL_BLUR_DP * density, inSeam.motionBlurRadiusPx, 1e-2f)
         assertEquals(1, inSeam.direction)
         assertEquals(0.35f, inSeam.touchYFraction, 1e-4f)
         assertTrue("Negative bulgeNorm must bow seam leftward (bulgePx < 0)", inSeam.bulgePx < 0f)
@@ -494,13 +499,57 @@ class PlayerSkipParallaxMathTest {
             twoLayers + SkipStackLayerSnapshot(id = 3L, direction = 1, progress = 0f, touchYFraction = 0.6f, bulgeNorm = -0.8f)
 
         assertEquals(
-            SkipTransitionStackMath.evaluateLayerPose(0, twoLayers, transition, width, density = density),
-            SkipTransitionStackMath.evaluateLayerPose(0, threeLayersAtPush, transition, width, density = density),
-        )
-        assertEquals(
             SkipTransitionStackMath.evaluateLayerPose(1, twoLayers, transition, width, density = density),
             SkipTransitionStackMath.evaluateLayerPose(1, threeLayersAtPush, transition, width, density = density),
         )
+        // Buried base layer (index 0 of 3) drops fused motion blur to bound GPU fillrate while
+        // preserving its exact seam geometry.
+        val poseAAtPush = SkipTransitionStackMath.evaluateLayerPose(0, threeLayersAtPush, transition, width, density = density)
+        val poseABefore = SkipTransitionStackMath.evaluateLayerPose(0, twoLayers, transition, width, density = density)
+        val seamAAtPush = requireNotNull(poseAAtPush.seamEffect)
+        val seamABefore = requireNotNull(poseABefore.seamEffect)
+        assertEquals(seamABefore.progress, seamAAtPush.progress, 1e-4f)
+        assertEquals(0f, seamAAtPush.motionBlurRadiusPx, 1e-4f)
+        assertFalse("Opaque culling must stay off unless caller confirms upper layer is opaque", seamAAtPush.cullOccludedOutgoing)
+
+        // Crossing B.progress 0.998f -> 0.999f while C is mid-wipe must preserve C's fused motion
+        // blur on B without a C0 pop.
+        val bBeforeSettle =
+            listOf(
+                SkipStackLayerSnapshot(id = 1L, direction = 0, progress = 1f),
+                SkipStackLayerSnapshot(id = 2L, direction = 1, progress = 0.998f),
+                SkipStackLayerSnapshot(id = 3L, direction = 1, progress = 0.5f),
+            )
+        val bAfterSettle =
+            listOf(
+                SkipStackLayerSnapshot(id = 1L, direction = 0, progress = 1f),
+                SkipStackLayerSnapshot(id = 2L, direction = 1, progress = 0.9995f),
+                SkipStackLayerSnapshot(id = 3L, direction = 1, progress = 0.5f),
+            )
+        val blurBefore =
+            requireNotNull(
+                SkipTransitionStackMath.evaluateLayerPose(1, bBeforeSettle, transition, width, density = density).seamEffect,
+            ).motionBlurRadiusPx
+        val blurAfter =
+            requireNotNull(
+                SkipTransitionStackMath.evaluateLayerPose(1, bAfterSettle, transition, width, density = density).seamEffect,
+            ).motionBlurRadiusPx
+        assertEquals(ElasticSeamTokens.GLOBAL_BLUR_DP * density, blurBefore, 1e-2f)
+        assertEquals(blurBefore, blurAfter, 1e-2f)
+
+        // Opaque upper layer enables outgoing culling; non-opaque upper layer keeps culling off.
+        val culledOut =
+            SkipTransitionStackMath.evaluateLayerPoseIndexed(
+                layerIndex = 0,
+                layerCount = 2,
+                progressAt = { if (it == 0) 1f else 0.5f },
+                directionAt = { if (it == 0) 0 else 1 },
+                isOpaqueAt = { it == 1 },
+                transition = transition,
+                viewportWidthPx = width,
+                density = density,
+            )
+        assertTrue(requireNotNull(culledOut.seamEffect).cullOccludedOutgoing)
 
         val midOverlap =
             listOf(
@@ -516,9 +565,12 @@ class PlayerSkipParallaxMathTest {
         val seamB = requireNotNull(poseB.seamEffect)
         val seamC = requireNotNull(poseC.seamEffect)
         assertFalse("Base layer A must remain unmasked", seamA.applyMask)
+        assertEquals("Buried layer A must disable fused motion blur", 0f, seamA.motionBlurRadiusPx, 1e-4f)
         assertTrue("Middle layer B must keep its incoming mask while receding under C", seamB.applyMask)
+        assertTrue("Top two layers keep fused motion blur", seamB.motionBlurRadiusPx > 0f)
         assertEquals(0.65f, seamB.progress, 1e-4f)
         assertTrue("Top layer C must be masked at its own seam progress", seamC.applyMask)
+        assertTrue("Top layer C keeps fused motion blur", seamC.motionBlurRadiusPx > 0f)
         assertEquals(0.25f, seamC.progress, 1e-4f)
     }
 
