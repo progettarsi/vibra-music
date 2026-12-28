@@ -127,6 +127,7 @@ import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
+import moe.rukamori.archivetune.constants.HidePlayerStatusBarKey
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
@@ -193,6 +194,7 @@ fun VibraAppShell(
     disableAnimations: Boolean,
     pureBlack: Boolean,
     modifier: Modifier = Modifier,
+    onPlayerStatusBarHiddenChanged: (Boolean) -> Unit = {},
 ) {
     val liveSearch: moe.rukamori.archivetune.viewmodels.OnlineSearchSuggestionViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
     val dock = controller.dock
@@ -272,7 +274,12 @@ fun VibraAppShell(
                 ),
             )
 
-    SystemBarsForPlayer(playerSheet, playerSystemBars)
+    SystemBarsForPlayer(
+        sheet = playerSheet,
+        playerBars = playerSystemBars,
+        hasPlayer = connection != null && hasActiveMedia,
+        onStatusBarHiddenChanged = onPlayerStatusBarHiddenChanged,
+    )
 
     val openPlayerSignal by controller.openPlayerSignal.collectAsStateWithLifecycle()
     var lastHandledOpenPlayerSignal by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
@@ -1051,13 +1058,27 @@ private fun VibraNavHost(
 private fun SystemBarsForPlayer(
     sheet: LiquidSheetState,
     playerBars: PlayerSystemBarState,
+    hasPlayer: Boolean,
+    onStatusBarHiddenChanged: (Boolean) -> Unit,
 ) {
-    // Read here, not in the shell: the switch then recomposes only this.
-    val expanded = sheet.isExpanded
+    // Read here, not in the shell: the switch then recomposes only this leaf composable.
+    val expanded = hasPlayer && sheet.isExpanded
+    val playerCoversStatusBar by
+        remember(sheet, hasPlayer) {
+            derivedStateOf { hasPlayer && sheet.isExpanded && sheet.progress >= 0.85f }
+        }
+    val hidePlayerStatusBar by rememberVibraSetting(HidePlayerStatusBarKey, defaultValue = false)
     val lightStatus = playerBars.lightStatusBar
     val lightNav = playerBars.lightNavigationBar
     val view = LocalView.current
     val darkTheme = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminanceIsDark()
+    val latestOnStatusBarHiddenChanged by androidx.compose.runtime.rememberUpdatedState(onStatusBarHiddenChanged)
+    LaunchedEffect(playerCoversStatusBar, hidePlayerStatusBar) {
+        latestOnStatusBarHiddenChanged(playerCoversStatusBar && hidePlayerStatusBar)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnStatusBarHiddenChanged(false) }
+    }
     if (view.isInEditMode) return
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect

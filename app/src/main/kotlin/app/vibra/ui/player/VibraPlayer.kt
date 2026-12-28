@@ -164,6 +164,7 @@ import app.vibra.playback.ExternalAwareMediaSourceFactory
 import app.vibra.player.resolvePreferredCoverUrl
 import app.vibra.ui.motion.LocalAmbientMotion
 import moe.rukamori.archivetune.constants.HideVideoKey
+import moe.rukamori.archivetune.constants.PlayerArtworkVideoEnabledKey
 import app.vibra.ui.motion.ambientMotionAllowed
 import app.vibra.ui.components.ArtworkAccent
 import app.vibra.ui.components.ArtworkAtmosphere
@@ -673,7 +674,7 @@ fun VibraPlayerSheet(
             val pillCorner = VibraDimens.DockHeight / 2
             val pillCornerPx = with(density) { pillCorner.toPx() }
             val strokeWidthPx = with(density) { 1.dp.toPx() }
-            val statusTopPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }
+            val statusTopPx = rememberStableStatusBarTopPx().toFloat()
             val containerBounds: () -> Rect = {
                 playerContainerRect(origin(), Rect(0f, 0f, fullWidthPx, fullHeightPx), sheet.progress)
             }
@@ -826,7 +827,9 @@ fun VibraPlayerSheet(
             //   fall back silently to Canvas or Cover without interrupting audio.
             val ambient = ambientMotionAllowed
             val canvasSettingEnabled by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
+            val playerArtworkVideoEnabled by rememberVibraSetting(PlayerArtworkVideoEnabledKey, defaultValue = true)
             val songsOnly by rememberVibraSetting(HideVideoKey, defaultValue = false)
+            val videoArtworkAllowed = playerArtworkVideoEnabled && !songsOnly
             val visualMachine = remember { PlayerVisualStateMachine() }
             val rawVisualState by visualMachine.state.collectAsStateWithLifecycle()
             val canvasLookup = rememberCanvasLookup(metadata, enabled = sheet.isOpenOrOpening && ambient)
@@ -839,13 +842,13 @@ fun VibraPlayerSheet(
                         mediaId = metadata.id,
                         ambientAllowed = ambient,
                         canvasEnabled = canvasSettingEnabled,
-                        videoEnabled = !songsOnly,
+                        videoEnabled = videoArtworkAllowed,
                     )
                 }
             val rawArtworkVideo =
                 rememberArtworkVideoStream(
                     metadata = metadata,
-                    enabled = sheet.isOpenOrOpening && ambient && !songsOnly,
+                    enabled = sheet.isOpenOrOpening && ambient && videoArtworkAllowed,
                     request = connection::requestArtworkVideo,
                     allowFallbackRequest =
                         canvasLookup.settled &&
@@ -856,7 +859,7 @@ fun VibraPlayerSheet(
                 visualMachine.onPolicyChanged(
                     ambientAllowed = ambient,
                     canvasEnabled = canvasSettingEnabled,
-                    videoEnabled = !songsOnly,
+                    videoEnabled = videoArtworkAllowed,
                 )
                 visualMachine.onCanvasAvailability(
                     mediaId = metadata.id,
@@ -2091,7 +2094,7 @@ private fun PlayerContent(
     val layoutDirection = LocalLayoutDirection.current
     val motionAllowed = ambientMotionAllowed
     val title: @Composable () -> Unit = {
-        val statusTopPx = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat() }
+        val statusTopPx = rememberStableStatusBarTopPx().toFloat()
         val baseTitleModifier =
             Modifier
                 .onPlaced(onTitleSlot)
@@ -2350,7 +2353,7 @@ private fun PlayerContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .stableStatusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = VibraDimens.Gutter),
         ) {

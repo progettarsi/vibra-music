@@ -62,6 +62,7 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.utils.dataStore
+import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.utils.toPlaybackAuthState
 import timber.log.Timber
 import java.io.File
@@ -397,15 +398,22 @@ class LibraryActions internal constructor(
             val edit = playlistEditFor(playlist, REMOVE)
             val entries = playlistEntries(id)
             val (removed, kept) = entries.partition { it.id in entryIds || it.songId in songIds }
+            val remoteRemovedSongIds = mutableListOf<String>()
             removed.forEach { entry ->
-                edit?.let { enqueueEdit(it.forEntry(entry)) }
+                val isLocalSong =
+                    entry.songId.isLocalMediaId() || getSongById(entry.songId)?.song?.isLocal == true
+                // Vibra: never enqueue YouTube Music or Spotify remote edits for device-local tracks.
+                if (!isLocalSong) {
+                    edit?.let { enqueueEdit(it.forEntry(entry)) }
+                    remoteRemovedSongIds += entry.songId
+                }
                 delete(entry)
             }
             kept.forEachIndexed { index, entry -> if (entry.position != index) update(entry.copy(position = index)) }
             if (removed.isNotEmpty()) {
                 update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
-                if (!suppressSpotifyHook) {
-                    spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistSongsRemovedInTx(database, playlist.id, removed.map { it.songId }) == true)
+                if (!suppressSpotifyHook && remoteRemovedSongIds.isNotEmpty()) {
+                    spotifyQueued = spotifyQueued || (spotifyHook?.onPlaylistSongsRemovedInTx(database, playlist.id, remoteRemovedSongIds) == true)
                 }
             }
         }
@@ -429,25 +437,47 @@ class LibraryActions internal constructor(
                 }
                 entries.add(index, entry)
                 entries.forEachIndexed { position, item -> if (item.position != position) update(item.copy(position = position)) }
-                playlistEditFor(playlist, MOVE)?.let {
-                    enqueueEdit(it.forEntry(entry).copy(
-                        beforeId = before?.id, beforeSetId = before?.setVideoId,
-                        afterId = after?.id, afterSetId = after?.setVideoId, toEnd = toEnd,
-                    ))
+                val isLocalSong =
+                    entry.songId.isLocalMediaId() || getSongById(entry.songId)?.song?.isLocal == true
+                // Vibra: keep device-local reordering local-only; for remote tracks anchor against nearest remote neighbor.
+                if (!isLocalSong) {
+                    var remoteBefore: PlaylistSongMap? = null
+                    for (pos in (index - 1) downTo 0) {
+                        val candidate = entries[pos]
+                        if (!candidate.songId.isLocalMediaId() && getSongById(candidate.songId)?.song?.isLocal != true) {
+                            remoteBefore = candidate
+                            break
+                        }
+                    }
+                    var remoteAfter: PlaylistSongMap? = null
+                    for (pos in (index + 1) until entries.size) {
+                        val candidate = entries[pos]
+                        if (!candidate.songId.isLocalMediaId() && getSongById(candidate.songId)?.song?.isLocal != true) {
+                            remoteAfter = candidate
+                            break
+                        }
+                    }
+                    val remoteToEnd = remoteAfter == null
+                    playlistEditFor(playlist, MOVE)?.let {
+                        enqueueEdit(it.forEntry(entry).copy(
+                            beforeId = remoteBefore?.id, beforeSetId = remoteBefore?.setVideoId,
+                            afterId = remoteAfter?.id, afterSetId = remoteAfter?.setVideoId, toEnd = remoteToEnd,
+                        ))
+                    }
+                    spotifyQueued = spotifyQueued || (
+                        spotifyHook?.onPlaylistSongMovedInTx(
+                            database = database,
+                            playlistId = playlist.id,
+                            songId = entry.songId,
+                            entryId = entry.id,
+                            beforeEntryId = remoteBefore?.id,
+                            afterEntryId = remoteAfter?.id,
+                            beforeSongId = remoteBefore?.songId,
+                            afterSongId = remoteAfter?.songId,
+                            toEnd = remoteToEnd,
+                        ) == true
+                    )
                 }
-                spotifyQueued = spotifyQueued || (
-                    spotifyHook?.onPlaylistSongMovedInTx(
-                        database = database,
-                        playlistId = playlist.id,
-                        songId = entry.songId,
-                        entryId = entry.id,
-                        beforeEntryId = before?.id,
-                        afterEntryId = after?.id,
-                        beforeSongId = before?.songId,
-                        afterSongId = after?.songId,
-                        toEnd = toEnd,
-                    ) == true
-                )
                 update(playlist.copy(lastUpdateTime = LocalDateTime.now()))
             }
         }

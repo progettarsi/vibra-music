@@ -333,7 +333,8 @@ fun LyricsScreen(
     BackHandler(enabled = showLiveSyncOffset) { showLiveSyncOffset = false }
     BackHandler(enabled = backHandlerEnabled && !showLiveSyncOffset, onBack = onBackClick)
 
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // Vibra: preserve top inset when the player hides the system status bar.
+    val statusTop = app.vibra.ui.player.rememberStableStatusBarTopDp()
     val topBarInset = statusTop + PlayerTopBarTotalHeight
 
     androidx.compose.runtime.CompositionLocalProvider(

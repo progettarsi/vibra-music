@@ -539,11 +539,21 @@ data class ActivePlaybackQualityState(
             mediaId: String,
             format: FormatEntity?,
             isDownloadedLocal: Boolean,
+            sourceLabelOverride: String? = null,
+            decodedBitDepth: Int? = null,
+            decodedSampleRateHz: Int? = null,
+            decodedBitrateBps: Int? = null,
         ): ActivePlaybackQualityState {
-            val profile = AudioQualityProfile.fromFormatEntity(format)
+            val profile =
+                AudioQualityProfile.fromFormatEntity(
+                    format = format,
+                    decodedBitDepth = decodedBitDepth,
+                    decodedSampleRateHz = decodedSampleRateHz,
+                    decodedBitrateBps = decodedBitrateBps,
+                )
             return ActivePlaybackQualityState(
                 mediaId = mediaId,
-                sourceLabel = if (isDownloadedLocal) "Offline" else "YouTube Music",
+                sourceLabel = sourceLabelOverride ?: if (isDownloadedLocal) "Offline" else "YouTube Music",
                 qualityLabel = profile.qualityLabel,
                 codec = profile.codec,
                 bitrateKbps = profile.bitrateKbps,

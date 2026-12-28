@@ -33,17 +33,24 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.graphics.Insets as CoreInsets
+import androidx.core.view.ViewCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -236,7 +243,27 @@ class MainActivity : ComponentActivity() {
     private var activeMusicBinder: MusicBinder? = null
     private var activeBinderDestroyListener: (() -> Unit)? = null
     private var isMusicServiceBound = false
+    // Vibra: coordinate status bar hiding between Year in Music (full-bleed) and full Player (spacing-preserving).
+    private var hideStatusBarForYearInMusic = false
+    private var hideStatusBarForPlayer = false
     private var immersiveStatusBarsHidden = false
+    private var preserveStatusBarSpacing = false
+    private var pendingStatusBarRestore = false
+    private var lastNonZeroStatusBarInsets: CoreInsets = CoreInsets.NONE
+    private var lastGeometryOrientation = Configuration.ORIENTATION_UNDEFINED
+    private var lastGeometryWidthDp = Configuration.SCREEN_WIDTH_DP_UNDEFINED
+    private var lastGeometryHeightDp = Configuration.SCREEN_HEIGHT_DP_UNDEFINED
+    private var lastGeometryDensityDpi = Configuration.DENSITY_DPI_UNDEFINED
+    private val activeStatusBarAnimations = HashSet<Any>()
+    private var stableInsetsContainer: StableStatusBarInsetsContainer? = null
+    private val clearPendingStatusBarRestoreRunnable =
+        Runnable {
+            if (!hideStatusBarForPlayer && !hideStatusBarForYearInMusic && activeStatusBarAnimations.isEmpty()) {
+                pendingStatusBarRestore = false
+                preserveStatusBarSpacing = false
+                stableInsetsContainer?.let(ViewCompat::requestApplyInsets)
+            }
+        }
     private var initialRouteResolved = false
 
     private fun clearBinderDestroyListener() {
@@ -375,14 +402,33 @@ class MainActivity : ComponentActivity() {
         playerConnection?.release()
         safeUnbindMusicService()
         playerConnection = null
+        stableInsetsContainer?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        activeStatusBarAnimations.clear()
 
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Vibra: only reset pre-R fallback insets when window geometry/density changes (not on uiMode dark/light toggles).
+        val geometryChanged =
+            newConfig.orientation != lastGeometryOrientation ||
+                newConfig.screenWidthDp != lastGeometryWidthDp ||
+                newConfig.screenHeightDp != lastGeometryHeightDp ||
+                newConfig.densityDpi != lastGeometryDensityDpi
+        if (geometryChanged) {
+            lastGeometryOrientation = newConfig.orientation
+            lastGeometryWidthDp = newConfig.screenWidthDp
+            lastGeometryHeightDp = newConfig.screenHeightDp
+            lastGeometryDensityDpi = newConfig.densityDpi
+            lastNonZeroStatusBarInsets = CoreInsets.NONE
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && immersiveStatusBarsHidden) {
-            setStatusBarsHidden(true)
+            updateImmersiveStatusBar()
         }
     }
 
@@ -407,6 +453,27 @@ class MainActivity : ComponentActivity() {
         app.vibra.startup.SplashExit.install(this, isReady = { initialRouteResolved })
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // Vibra: keep edge-to-edge cutout overlap permanent on API 28-34 so hiding the status bar
+        // in the player never shrinks the window frame below the notch/punch-hole.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes =
+                window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes =
+                window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+        }
+        resources.configuration.let { cfg ->
+            lastGeometryOrientation = cfg.orientation
+            lastGeometryWidthDp = cfg.screenWidthDp
+            lastGeometryHeightDp = cfg.screenHeightDp
+            lastGeometryDensityDpi = cfg.densityDpi
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -449,7 +516,8 @@ class MainActivity : ComponentActivity() {
                 }
         }
 
-        setContent {
+        val composeView = ComposeView(this).apply {
+            setContent {
             LaunchedEffect(Unit) {
                 androidx.compose.runtime.withFrameNanos { }
                 androidx.compose.runtime.withFrameNanos { }
@@ -999,8 +1067,11 @@ class MainActivity : ComponentActivity() {
                             modifier =
                                 Modifier
                                     .align(Alignment.TopCenter)
-                                    .statusBarsPadding()
-                                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                                    .padding(
+                                        top = app.vibra.ui.player.rememberStableStatusBarTopDp() + 8.dp,
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                    )
                                     .zIndex(10f),
                         )
 
@@ -1028,6 +1099,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
+        val container =
+            StableStatusBarInsetsContainer(this).apply {
+                addView(
+                    composeView,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+        stableInsetsContainer = container
+        setContentView(container)
     }
 
     /**
@@ -1050,7 +1134,7 @@ class MainActivity : ComponentActivity() {
         // Year in Music is an immersive story: hide the status bar there.
         val isYearInMusicScreen = currentRoute?.startsWith("year_in_music") == true
         LaunchedEffect(isYearInMusicScreen) {
-            setStatusBarsHidden(isYearInMusicScreen)
+            setYearInMusicStatusBarHidden(isYearInMusicScreen)
         }
 
         // Engine screens request the search UI through their saved state.
@@ -1075,6 +1159,7 @@ class MainActivity : ComponentActivity() {
             startDestination = startDestination,
             disableAnimations = disableAnimations,
             pureBlack = pureBlack,
+            onPlayerStatusBarHiddenChanged = ::setPlayerStatusBarHidden,
         )
     }
 
@@ -1448,28 +1533,145 @@ class MainActivity : ComponentActivity() {
             .onFailure { reportException(it) }
     }
 
-    private fun setStatusBarsHidden(hidden: Boolean) {
+    // Vibra: intercepts window insets & API 30+ inset animations before Compose's WindowInsetsHolder
+    // so hiding/showing the status bar for the full player never collapses or snaps top spacing.
+    private inner class StableStatusBarInsetsContainer(context: Context) : FrameLayout(context) {
+        override fun dispatchApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            val adjusted = stabilizeStatusBarInsetsIfNeeded(compat)
+            return super.dispatchApplyWindowInsets(adjusted.toWindowInsets() ?: insets)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationPrepare(animation: WindowInsetsAnimation) {
+            if ((animation.typeMask and android.view.WindowInsets.Type.statusBars()) != 0) {
+                activeStatusBarAnimations.add(animation)
+                removeCallbacks(clearPendingStatusBarRestoreRunnable)
+            }
+            super.dispatchWindowInsetsAnimationPrepare(animation)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationProgress(
+            insets: android.view.WindowInsets,
+            runningAnimations: MutableList<WindowInsetsAnimation>,
+        ): android.view.WindowInsets {
+            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            val adjusted = stabilizeStatusBarInsetsIfNeeded(compat)
+            return super.dispatchWindowInsetsAnimationProgress(
+                adjusted.toWindowInsets() ?: insets,
+                runningAnimations,
+            )
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationEnd(animation: WindowInsetsAnimation) {
+            super.dispatchWindowInsetsAnimationEnd(animation)
+            if (activeStatusBarAnimations.remove(animation) &&
+                activeStatusBarAnimations.isEmpty() &&
+                pendingStatusBarRestore &&
+                !hideStatusBarForPlayer &&
+                !hideStatusBarForYearInMusic
+            ) {
+                removeCallbacks(clearPendingStatusBarRestoreRunnable)
+                pendingStatusBarRestore = false
+                preserveStatusBarSpacing = false
+                ViewCompat.requestApplyInsets(this)
+            }
+        }
+    }
+
+    private fun stabilizeStatusBarInsetsIfNeeded(compat: WindowInsetsCompat): WindowInsetsCompat {
+        val visibleStatus = compat.getInsets(WindowInsetsCompat.Type.statusBars())
+        val ignoringVisStatus = compat.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
+        val isApi30Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val referenceStatus =
+            when {
+                visibleStatus.top > 0 && visibleStatus.top >= ignoringVisStatus.top -> visibleStatus
+                ignoringVisStatus.top > 0 -> ignoringVisStatus
+                !isApi30Plus && lastNonZeroStatusBarInsets.top > 0 -> lastNonZeroStatusBarInsets
+                else -> visibleStatus
+            }
+        if (visibleStatus.top > 0 && visibleStatus.top >= ignoringVisStatus.top) {
+            lastNonZeroStatusBarInsets = visibleStatus
+        }
+        // Keep spacing locked while hidden AND throughout the entire restore animation (never clear
+        // during the pre-animation dispatchApplyWindowInsets target pass on API 30+).
+        if (!preserveStatusBarSpacing || hideStatusBarForYearInMusic) return compat
+        if (referenceStatus.top <= visibleStatus.top) return compat
+
+        // Setting Type.statusBars() alone preserves navigationBars/ime untouched while
+        // automatically keeping Type.systemBars() top inset at full status bar height.
+        return WindowInsetsCompat.Builder(compat)
+            .setInsets(WindowInsetsCompat.Type.statusBars(), referenceStatus)
+            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+            .build()
+    }
+
+    // Vibra: combine Year in Music and Player hide-status-bar requests so closing one never overrides the other.
+    private fun setYearInMusicStatusBarHidden(hidden: Boolean) {
+        if (hideStatusBarForYearInMusic == hidden) return
+        hideStatusBarForYearInMusic = hidden
+        stableInsetsContainer?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        if (hidden) {
+            pendingStatusBarRestore = false
+            preserveStatusBarSpacing = false
+        } else if (hideStatusBarForPlayer) {
+            pendingStatusBarRestore = false
+            preserveStatusBarSpacing = true
+        }
+        updateImmersiveStatusBar()
+        stableInsetsContainer?.let(ViewCompat::requestApplyInsets)
+    }
+
+    private fun setPlayerStatusBarHidden(hidden: Boolean) {
+        if (hideStatusBarForPlayer == hidden) return
+        hideStatusBarForPlayer = hidden
+        val container = stableInsetsContainer
+        container?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        if (hidden) {
+            pendingStatusBarRestore = false
+            if (!hideStatusBarForYearInMusic) {
+                // Lock spacing BEFORE hiding the bar so neither the player nor the underlying screen ever drops to 0.
+                preserveStatusBarSpacing = true
+            }
+        } else if (preserveStatusBarSpacing && !hideStatusBarForYearInMusic) {
+            // Keep spacing locked until dispatchWindowInsetsAnimationEnd finishes restoring the status bar,
+            // with a bounded fallback timeout for API < 30, animator_duration_scale = 0, or freeform windows.
+            pendingStatusBarRestore = true
+            container?.postDelayed(clearPendingStatusBarRestoreRunnable, STATUS_BAR_RESTORE_FALLBACK_MS)
+        }
+        updateImmersiveStatusBar()
+    }
+
+    private fun updateImmersiveStatusBar() {
+        val shouldHide = hideStatusBarForYearInMusic || hideStatusBarForPlayer
+        setStatusBarsHidden(
+            hidden = shouldHide,
+            extendIntoCutout = hideStatusBarForYearInMusic,
+        )
+    }
+
+    private fun setStatusBarsHidden(
+        hidden: Boolean,
+        extendIntoCutout: Boolean = true,
+    ) {
         immersiveStatusBarsHidden = hidden
         val controller = WindowCompat.getInsetsController(window, window.decorView)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes =
-                window.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        if (hidden) {
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                        } else {
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                        }
-                }
-        }
-
         if (hidden) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (extendIntoCutout || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            } else {
+                @Suppress("DEPRECATION")
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.statusBars())
         } else {
+            @Suppress("DEPRECATION")
             window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.statusBars())
@@ -1477,6 +1679,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATUS_BAR_RESTORE_FALLBACK_MS = 450L
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
         const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"

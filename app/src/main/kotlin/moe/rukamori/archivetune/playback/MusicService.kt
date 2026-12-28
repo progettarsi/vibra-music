@@ -178,7 +178,9 @@ import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleSta
 import moe.rukamori.archivetune.constants.PauseListenHistoryKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
 import moe.rukamori.archivetune.constants.PlayVideoAsOfficialAudioKey
+import moe.rukamori.archivetune.constants.PlayerArtworkVideoEnabledKey
 import moe.rukamori.archivetune.constants.PlayerVolumeKey
+import moe.rukamori.archivetune.constants.PreferLocalFilesForPlaybackKey
 import moe.rukamori.archivetune.constants.RepeatModeKey
 import moe.rukamori.archivetune.constants.ScrobbleDelayPercentKey
 import moe.rukamori.archivetune.constants.ScrobbleDelaySecondsKey
@@ -330,6 +332,13 @@ class MusicService :
 
     @Inject
     lateinit var officialAudioResolver: OfficialAudioResolver
+
+    // Vibra: quality-prioritized local library matcher override store and active-match tracker.
+    @Inject
+    lateinit var localPlaybackOverrideStore: app.vibra.playback.LocalPlaybackOverrideStore
+
+    @Inject
+    lateinit var localPlaybackMatchTracker: app.vibra.playback.LocalPlaybackMatchTracker
 
     private var playVideoAsOfficialAudio = false
     private var officialAudioSubstitutionJob: Job? = null
@@ -495,6 +504,9 @@ class MusicService :
     @Volatile private var autoLoadMoreCached = true
     @Volatile private var hideExplicitCached = false
     @Volatile private var hideVideoCached = false
+    // Vibra: independent player artwork video toggle & local library playback preference.
+    @Volatile private var playerArtworkVideoEnabledCached = true
+    @Volatile private var preferLocalFilesCached = false
     private var transitionSaveQueueJob: Job? = null
     private var infiniteQueueJob: Job? = null
     private var infiniteQueueGeneration = 0L
@@ -854,8 +866,9 @@ class MusicService :
         // Vibra: cancel any stale IO quality lookup before applying external or local/native state.
         activePlaybackQualityRefreshJob?.cancel()
         activePlaybackQualityRefreshJob = null
+        val activeLocalMatch = localPlaybackMatchTracker.activeFor(mediaId)
         val activeExt = externalSourceRouter.activeStreamInfo.value[mediaId]
-        if (activeExt != null) {
+        if (activeLocalMatch == null && activeExt != null) {
             val upgraded = externalUpgradeSession.activeUpgradeFor(mediaId) != null
             val profile =
                 app.vibra.playback.AudioQualityProfile.fromExternalStream(
@@ -890,6 +903,16 @@ class MusicService :
                 )
             return
         }
+        val decodedBitDepth = if (lastDecodedMediaId == mediaId) lastDecodedBitDepth else null
+        val decodedSampleRateHz = if (lastDecodedMediaId == mediaId) lastDecodedSampleRateHz else null
+        val decodedBitrateBps = if (lastDecodedMediaId == mediaId) lastDecodedBitrateBps else null
+        val isNativeLocal = mediaId.isLocalMediaId()
+        val localSourceLabel =
+            if (activeLocalMatch != null || isNativeLocal) {
+                getString(R.string.vibra_local_match_source_label)
+            } else {
+                null
+            }
         // Vibra: run Room/cache reads on Dispatchers.IO, then read player.currentMediaItem strictly on Main.
         activePlaybackQualityRefreshJob =
             scope.launch {
@@ -897,14 +920,23 @@ class MusicService :
                     mediaId = mediaId,
                     ioDispatcher = Dispatchers.IO,
                     loadFormatAndDownloaded = {
-                        val format = runCatching { database.getFormatByIdBlocking(mediaId) }.getOrNull()
-                        val downloaded = runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
+                        val formatLookupId = activeLocalMatch?.localSongId ?: mediaId
+                        val format = runCatching { database.getFormatByIdBlocking(formatLookupId) }.getOrNull()
+                        val downloaded =
+                            activeLocalMatch != null ||
+                                isNativeLocal ||
+                                runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
                         format to downloaded
                     },
                     isStillCurrentAndNotExternal = {
                         player.currentMediaItem?.mediaId == mediaId &&
-                            mediaId !in externalSourceRouter.activeStreamInfo.value
+                            (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+                                mediaId !in externalSourceRouter.activeStreamInfo.value)
                     },
+                    sourceLabelOverride = localSourceLabel,
+                    decodedBitDepth = decodedBitDepth,
+                    decodedSampleRateHz = decodedSampleRateHz,
+                    decodedBitrateBps = decodedBitrateBps,
                     onResolved = { baseState ->
                         _activePlaybackQuality.value = baseState
                     },
@@ -969,6 +1001,12 @@ class MusicService :
             if (instanceId != externalUpgradeSession.currentInstanceId()) return@launch
             val currentItem = player.currentMediaItem ?: return@launch
             if (currentItem.mediaId != mediaId) return@launch
+            // Vibra: never hot-swap away from a matched or manually overridden local audio file.
+            if (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+                localPlaybackOverrideStore.hasManualLocalOverride(mediaId)
+            ) {
+                return@launch
+            }
             if (isCrossfading || isCastConnected()) {
                 externalSourceRouter.cacheExternalStream(mediaId, stream)
                 return@launch
@@ -1220,6 +1258,12 @@ class MusicService :
      */
     private fun maybeScheduleDownloadedWifiUpgrade(mediaId: String) {
         if (mediaId.isLocalMediaId() || isCrossfading || isCastConnected()) return
+        // Vibra: never replace a matched or manually overridden local audio file with a remote plugin stream.
+        if (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+            localPlaybackOverrideStore.hasManualLocalOverride(mediaId)
+        ) {
+            return
+        }
         if (!externalSourceRouter.hasActiveAudioSources()) return
         if (externalUpgradeSession.isBlockedForCurrentInstance(mediaId)) return
         if (externalUpgradeSession.activeUpgradeFor(mediaId) != null) return
@@ -1610,6 +1654,20 @@ class MusicService :
                 playVideoAsOfficialAudio = enabled
                 requestOfficialAudioSubstitution()
             }
+        dataStore.data
+            .map { preferences -> preferences[PlayerArtworkVideoEnabledKey] ?: true }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                playerArtworkVideoEnabledCached = enabled
+            }
+        dataStore.data
+            .map { preferences -> preferences[PreferLocalFilesForPlaybackKey] ?: false }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                preferLocalFilesCached = enabled
+            }
+        // Vibra: pre-warm per-track local playback overrides off the Main Thread.
+        ioScope.launch { localPlaybackOverrideStore.ensureLoaded() }
         // Vibra: mark playback service active for official 4x2 & 2x2 widgets.
         app.vibra.widget.VibraWidgetUpdater.onServiceStarted()
 
@@ -5774,7 +5832,11 @@ class MusicService :
         lastDecodedBitDepth = bitDepth
         lastDecodedSampleRateHz = audioFormat.sampleRate.takeIf { it > 0 }
         lastDecodedBitrateBps = audioFormat.bitrate.takeIf { it > 0 }
-        if (mediaId in externalSourceRouter.activeStreamInfo.value) {
+        if (mediaId.isLocalMediaId() || localPlaybackMatchTracker.activeFor(mediaId) != null) {
+            // Vibra: local playback takes precedence; never pollute stale external stream info with local decoded metrics.
+            externalSourceRouter.clearStreamInfo(mediaId)
+            refreshActivePlaybackQualityAsync(mediaId)
+        } else if (mediaId in externalSourceRouter.activeStreamInfo.value) {
             externalSourceRouter.updateDecodedFormat(
                 mediaId = mediaId,
                 mimeType = audioFormat.sampleMimeType ?: audioFormat.containerMimeType,
@@ -6158,9 +6220,11 @@ class MusicService :
                     pinnedFormatId = null,
                     // Vibra: the upcoming song must retain its exact video ID as well.
                     allowCatalogReplacement = false,
-                    // Vibra: skips the video request in battery saver, keeping the audio preload.
+                    // Vibra: skips the video request in battery saver or when player artwork video is disabled.
                     artworkVideo =
-                        PowerSave.level.value == PowerSaveLevel.OFF &&
+                        playerArtworkVideoEnabledCached &&
+                            !hideVideoCached &&
+                            PowerSave.level.value == PowerSaveLevel.OFF &&
                             (nextMediaItem.metadata?.isMusicVideo == true || nextMediaItem.metadata?.isPodcast == true) &&
                             !isLowDataModeActive(),
                 ),
@@ -6754,8 +6818,8 @@ class MusicService :
      * resolution has (audio served from the cache needs none). Low priority, best effort.
      */
     fun requestArtworkVideo(mediaId: String) {
-        // Vibra: no decorative video streams while the battery saver is on.
-        if (isLowDataModeActive() || PowerSave.level.value != PowerSaveLevel.OFF) return
+        // Vibra: no decorative video streams while disabled, in low-data mode, or in battery saver.
+        if (!playerArtworkVideoEnabledCached || hideVideoCached || isLowDataModeActive() || PowerSave.level.value != PowerSaveLevel.OFF) return
         ioScope.launch {
             runCatching {
                 resolveAudioStream.preload(
@@ -6765,11 +6829,163 @@ class MusicService :
                         networkMetered = false,
                         purpose = StreamPurpose.PLAYBACK,
                         authState = YouTube.currentPlaybackAuthState(),
-                        artworkVideo = PowerSave.level.value == PowerSaveLevel.OFF,
+                        artworkVideo = playerArtworkVideoEnabledCached && !hideVideoCached && PowerSave.level.value == PowerSaveLevel.OFF,
                     ),
                 )
             }.onFailure { if (it is CancellationException) throw it }
         }
+    }
+
+    /**
+     * Vibra: reloads the current queue item at the same position when the user overrides
+     * its local-file match in the song dialog so the change takes effect immediately.
+     */
+    fun reprepareTrackIfCurrent(mediaId: String) {
+        scope.launch {
+            val currentItem = player.currentMediaItem ?: return@launch
+            if (currentItem.mediaId != mediaId) return@launch
+            if (isCastConnected() || !::dualDeckPlayer.isInitialized) return@launch
+            val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = player.playWhenReady
+            resetExternalUpgradeScopeForTrack(mediaId)
+            if (dualDeckPlayer.phase == app.vibra.dj.playback.DualDeckPhase.IDLE_SINGLE) {
+                dualDeckPlayer.abortPreBufferedQualityHotSwap()
+            }
+            externalSourceRouter.consumeHotSwapStream(mediaId)
+            externalSourceRouter.clearStreamInfo(mediaId)
+            localPlaybackMatchTracker.clear(mediaId)
+            dualDeckPlayer.hotSwapCurrentItemAt(
+                positionMs = resumePositionMs,
+                playWhenReady = wasPlaying,
+            )
+            refreshActivePlaybackQualityAsync(mediaId)
+        }
+    }
+
+    /**
+     * Vibra: captures a live runtime telemetry snapshot for the Stats for nerds card inside Details.
+     * Reads player state on Main and cache stats on Dispatchers.IO.
+     */
+    suspend fun capturePlaybackStatsSnapshot(mediaId: String): app.vibra.playback.PlaybackStatsSnapshot? {
+        val currentItem = player.currentMediaItem ?: return null
+        if (currentItem.mediaId != mediaId) return null
+
+        val activeAudioFormat =
+            player.currentTracks.groups
+                .asSequence()
+                .filter { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                .flatMap { group ->
+                    (0 until group.length).asSequence()
+                        .filter { group.isTrackSelected(it) }
+                        .map { group.getTrackFormat(it) }
+                }
+                .firstOrNull()
+        val bitDepth =
+            when (activeAudioFormat?.pcmEncoding) {
+                C.ENCODING_PCM_16BIT -> 16
+                C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+                else -> if (lastDecodedMediaId == mediaId) lastDecodedBitDepth else null
+            }
+        val sampleRateHz =
+            activeAudioFormat?.sampleRate?.takeIf { it > 0 }
+                ?: if (lastDecodedMediaId == mediaId) lastDecodedSampleRateHz else null
+        val bitrateKbps =
+            (activeAudioFormat?.bitrate?.takeIf { it > 0 }
+                ?: if (lastDecodedMediaId == mediaId) lastDecodedBitrateBps else null)?.div(1_000)
+        val channelCount = activeAudioFormat?.channelCount?.takeIf { it > 0 }
+        val decoderCodec = activeAudioFormat?.codecs?.takeIf { it.isNotBlank() }
+        val decoderMime = activeAudioFormat?.sampleMimeType ?: activeAudioFormat?.containerMimeType
+
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val bufferedPositionMs = player.bufferedPosition.coerceAtLeast(positionMs)
+        val bufferedPercentage = player.bufferedPercentage.coerceIn(0, 100)
+        val playbackParams = player.playbackParameters
+        val audioSessionId = localPlayer.audioSessionId
+        val playbackStateLabel =
+            when (player.playbackState) {
+                Player.STATE_IDLE -> "IDLE"
+                Player.STATE_BUFFERING -> "BUFFERING"
+                Player.STATE_READY -> "READY"
+                Player.STATE_ENDED -> "ENDED"
+                else -> "UNKNOWN"
+            }
+        val playWhenReady = player.playWhenReady
+        val attempt = playbackAttempts.state.value
+        val activeLocalMatch = localPlaybackMatchTracker.activeFor(mediaId)
+        val activeExt = externalSourceRouter.activeStreamInfo.value[mediaId]
+        val uriScheme =
+            if (activeLocalMatch != null) {
+                "content"
+            } else {
+                currentItem.localConfiguration?.uri?.scheme
+            }
+        val cacheKey = currentItem.localConfiguration?.customCacheKey?.takeIf { it.isNotBlank() } ?: mediaId
+        val normEnabled = audioNormalizationEnabled
+        val normFactor = if (normEnabled) (audioNormalizationFactorCache[mediaId] ?: normalizeFactor.value) else 1f
+        val qualityState = _activePlaybackQuality.value?.takeIf { it.mediaId == mediaId }
+
+        val (route, cachedBytes) =
+            withContext(Dispatchers.IO) {
+                val selectedRoute =
+                    app.vibra.playback.LocalFirstDataSourceRouter.select(
+                        uriScheme = uriScheme,
+                        mediaId = cacheKey,
+                        isDownloadComplete = { id -> runCatching { downloadCache.isFullyCached(id) }.getOrDefault(false) },
+                        isPlayerCacheComplete = { id -> runCatching { playerCache.isFullyCached(id) }.getOrDefault(false) },
+                        isCacheBypassed = { id -> id in cacheBypassMediaIds },
+                    )
+                val bytes =
+                    when (selectedRoute) {
+                        app.vibra.playback.LocalFirstSourceRoute.LOCAL_URI -> 0L
+                        app.vibra.playback.LocalFirstSourceRoute.COMPLETE_DOWNLOAD ->
+                            runCatching { downloadCache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
+                        else ->
+                            runCatching { playerCache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
+                    }
+                selectedRoute to bytes.coerceAtLeast(0L)
+            }
+
+        val sourceLabel =
+            when {
+                activeLocalMatch != null -> getString(R.string.vibra_local_match_source_label)
+                activeExt != null -> activeExt.sourceLabel
+                mediaId.isLocalMediaId() -> getString(R.string.vibra_local_match_source_label)
+                qualityState != null -> qualityState.sourceLabel
+                route == app.vibra.playback.LocalFirstSourceRoute.COMPLETE_DOWNLOAD -> "Offline"
+                else -> "YouTube Music"
+            }
+
+        return app.vibra.playback.PlaybackStatsSnapshot(
+            mediaId = mediaId,
+            sourceLabel = sourceLabel,
+            deliveryRouteLabel = route.name,
+            decoderCodec = decoderCodec ?: qualityState?.codec,
+            decoderMimeType = decoderMime,
+            sampleRateHz = sampleRateHz ?: qualityState?.sampleRateHz,
+            bitDepth = bitDepth ?: qualityState?.bitDepth,
+            channelCount = channelCount,
+            bitrateKbps = bitrateKbps ?: qualityState?.bitrateKbps,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            bufferedPositionMs = bufferedPositionMs,
+            bufferedPercentage = bufferedPercentage,
+            cachedBytes = cachedBytes,
+            cacheKey = cacheKey,
+            audioSessionId = audioSessionId,
+            speed = playbackParams.speed,
+            pitch = playbackParams.pitch,
+            normalizationEnabled = normEnabled,
+            normalizationFactor = normFactor,
+            playbackStateLabel = playbackStateLabel,
+            playWhenReady = playWhenReady,
+            attemptStageLabel = attempt.stage.name,
+            attemptCount = attempt.id.toInt().coerceAtLeast(0),
+            lastErrorSummary = player.playerError?.errorCodeName,
+            matchedLocalTitle = activeLocalMatch?.localTitle,
+            matchedLocalManual = activeLocalMatch?.isManual,
+        )
     }
 
     // Vibra: whether [mediaId] is a music video or YouTube podcast episode whose picture the player can show.
@@ -6857,8 +7073,13 @@ class MusicService :
                             authState = YouTube.currentPlaybackAuthState(),
                             pinnedFormatId = pinnedFormatId,
                             allowCatalogReplacement = false,
-                            // Vibra: also skips the video resolution on the normal audio path.
-                            artworkVideo = PowerSave.level.value == PowerSaveLevel.OFF && !lowDataModeActive && supportsArtworkVideo(mediaId),
+                            // Vibra: also skips the video resolution when player artwork video is disabled.
+                            artworkVideo =
+                                playerArtworkVideoEnabledCached &&
+                                    !hideVideoCached &&
+                                    PowerSave.level.value == PowerSaveLevel.OFF &&
+                                    !lowDataModeActive &&
+                                    supportsArtworkVideo(mediaId),
                         ),
                     ).also { resolved ->
                         resolvedRequestHeaders = resolved.requestHeaders
@@ -7076,6 +7297,16 @@ class MusicService :
                 scope.launch(Dispatchers.Main) {
                     if (currentMediaMetadata.value?.id == hybridTrackId && currentHistoryMediaId == null) {
                         beginHistorySession(resolvedVideoId, forceNew = false)
+                    }
+                }
+            },
+            localPlaybackOverrideStore = localPlaybackOverrideStore,
+            localPlaybackMatchTracker = localPlaybackMatchTracker,
+            isPreferLocalFilesEnabled = { preferLocalFilesCached },
+            onLocalFileMatched = { matchedMediaId ->
+                scope.launch(Dispatchers.Main) {
+                    if (player.currentMediaItem?.mediaId == matchedMediaId) {
+                        refreshActivePlaybackQualityAsync(matchedMediaId)
                     }
                 }
             },
@@ -8215,6 +8446,10 @@ internal suspend fun resolveLocalOrNativePlaybackQuality(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     loadFormatAndDownloaded: () -> Pair<FormatEntity?, Boolean>,
     isStillCurrentAndNotExternal: () -> Boolean,
+    sourceLabelOverride: String? = null,
+    decodedBitDepth: Int? = null,
+    decodedSampleRateHz: Int? = null,
+    decodedBitrateBps: Int? = null,
     onResolved: (app.vibra.playback.ActivePlaybackQualityState) -> Unit,
 ) {
     val (format, downloaded) = withContext(ioDispatcher) { loadFormatAndDownloaded() }
@@ -8224,6 +8459,10 @@ internal suspend fun resolveLocalOrNativePlaybackQuality(
                 mediaId = mediaId,
                 format = format,
                 isDownloadedLocal = downloaded,
+                sourceLabelOverride = sourceLabelOverride,
+                decodedBitDepth = decodedBitDepth,
+                decodedSampleRateHz = decodedSampleRateHz,
+                decodedBitrateBps = decodedBitrateBps,
             )
         onResolved(baseState)
     }

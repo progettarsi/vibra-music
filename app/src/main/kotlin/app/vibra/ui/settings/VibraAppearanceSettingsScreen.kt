@@ -70,7 +70,9 @@ import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppLanguageKey
 import moe.rukamori.archivetune.constants.DisableAnimationsKey
 import moe.rukamori.archivetune.constants.EnableHapticFeedbackKey
+import moe.rukamori.archivetune.constants.HidePlayerStatusBarKey
 import moe.rukamori.archivetune.constants.HideVideoKey
+import moe.rukamori.archivetune.constants.PlayerArtworkVideoEnabledKey
 import moe.rukamori.archivetune.constants.HomeShowSectionTitlesKey
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
@@ -107,6 +109,10 @@ fun VibraAppearanceSettingsScreen(
     val (disableAnimations, setDisableAnimations) = rememberPreference(DisableAnimationsKey, context.isLowRamDevice())
     val (enableHaptics, setEnableHaptics) = rememberPreference(EnableHapticFeedbackKey, true)
     val (canvasEnabled, setCanvasEnabled) = rememberPreference(CanvasEnabledKey, true)
+    val (playerArtworkVideoEnabled, setPlayerArtworkVideoEnabled) =
+        rememberPreference(PlayerArtworkVideoEnabledKey, true)
+    val (hidePlayerStatusBar, setHidePlayerStatusBar) =
+        rememberPreference(HidePlayerStatusBarKey, false)
     val (hideVideo, setHideVideo) = rememberPreference(HideVideoKey, false)
     val widgetConfig by
         remember(context) { VibraWidgetStore.observeConfig(context) }
@@ -276,6 +282,22 @@ fun VibraAppearanceSettingsScreen(
                         subtitle = stringResource(R.string.canvas_enabled_desc),
                         checked = canvasEnabled,
                         onCheckedChange = setCanvasEnabled,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_player_artwork_video_title),
+                        subtitle = stringResource(R.string.vibra_settings_player_artwork_video_desc),
+                        checked = playerArtworkVideoEnabled,
+                        onCheckedChange = setPlayerArtworkVideoEnabled,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_hide_player_status_bar_title),
+                        subtitle = stringResource(R.string.vibra_settings_hide_player_status_bar_desc),
+                        checked = hidePlayerStatusBar,
+                        onCheckedChange = setHidePlayerStatusBar,
                     )
                 }
                 row {

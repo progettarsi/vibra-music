@@ -166,6 +166,17 @@ fun SongMenu(
     }
 
   var showEditDialog by rememberSaveable { mutableStateOf(false) }
+  var showLocalFileMatchDialog by rememberSaveable { mutableStateOf(false) }
+
+  if (showLocalFileMatchDialog && !song.song.isLocal) {
+    app.vibra.ui.player.LocalFileMatchDialog(
+      mediaId = song.id,
+      trackTitle = song.song.title,
+      trackArtists = song.artists.map { it.name },
+      thumbnailUrl = song.song.thumbnailUrl,
+      onDismiss = { showLocalFileMatchDialog = false },
+    )
+  }
 
   val TextFieldValueSaver: Saver<TextFieldValue, *> =
     Saver(save = { it.text }, restore = { text -> TextFieldValue(text, TextRange(text.length)) })
@@ -735,6 +746,28 @@ fun SongMenu(
                 }
               }
             },
+          colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+      }
+
+      if (!isLocalSong) {
+        val localMatchStatus = app.vibra.ui.player.rememberLocalMatchStatusSummary(song.id)
+        MediaMenuRow(
+          headlineContent = { Text(text = stringResource(R.string.vibra_local_match_title)) },
+          supportingContent = {
+            Text(
+              text = localMatchStatus,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          },
+          leadingContent = {
+            Icon(
+              painter = painterResource(app.vibra.ui.theme.VibraIcons.Folder),
+              contentDescription = null,
+            )
+          },
+          modifier = Modifier.clickable { showLocalFileMatchDialog = true },
           colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )
       }

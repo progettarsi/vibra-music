@@ -222,6 +222,14 @@ class PlayerConnection(
     val queueRestoreCompleted = service.queueRestoreCompleted
     val activePlaybackQuality = service.activePlaybackQuality
 
+    // Vibra: live telemetry & local-file override helpers for Details and SongMenu.
+    suspend fun capturePlaybackStatsSnapshot(mediaId: String): app.vibra.playback.PlaybackStatsSnapshot? =
+        if (isDisposed) null else service.capturePlaybackStatsSnapshot(mediaId)
+
+    fun reprepareTrackIfCurrent(mediaId: String) {
+        session.runIfActive { service.reprepareTrackIfCurrent(mediaId) }
+    }
+
     private val _isResolvingOrBuffering =
         MutableStateFlow(
             computeResolvingOrBuffering(

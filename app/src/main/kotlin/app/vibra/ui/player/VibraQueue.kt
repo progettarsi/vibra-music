@@ -267,7 +267,7 @@ fun VibraQueuePanel(
     }
 
     val density = LocalDensity.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = rememberStableStatusBarTopDp()
     val topBarInset = statusTop + PlayerTopBarTotalHeight
     val topFadeEnd = topBarInset + QueueTopFadeExtra
     val topZeroEnd = maxOf(statusTop + 14.dp, 18.dp)

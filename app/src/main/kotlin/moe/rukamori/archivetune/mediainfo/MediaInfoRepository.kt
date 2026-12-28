@@ -10,6 +10,7 @@ package moe.rukamori.archivetune.mediainfo
 import app.vibra.mediainfo.TrackDetailsExtras
 import app.vibra.mediainfo.TrackDetailsMapper
 import app.vibra.modules.core.ExternalSourceRouter
+import app.vibra.playback.LocalPlaybackMatchTracker
 import app.vibra.spotify.db.SpotifyMatchCache
 import app.vibra.spotify.db.SpotifyRemoteState
 import javax.inject.Inject
@@ -27,6 +28,7 @@ import moe.rukamori.archivetune.utils.isLocalMediaId
 class MediaInfoRepository @Inject constructor(
     private val database: MusicDatabase,
     private val externalSourceRouter: ExternalSourceRouter,
+    private val localPlaybackMatchTracker: LocalPlaybackMatchTracker,
 ) {
     // Vibra: enrich local track details with provenance, AutoDJ/Algo audio analysis, and personal listening stats.
     private data class TrackEnrichmentSnapshot(
@@ -77,33 +79,54 @@ class MediaInfoRepository @Inject constructor(
             database.song(videoId),
             database.format(videoId),
             externalSourceRouter.activeStreamInfo,
-            database.observeSongListeningStats(videoId),
-            loadEnrichment(videoId),
-        ) { song, format, activeStreams, listeningStats, enrichment ->
-            val ext = activeStreams[videoId]
-            val resolvedFormat = if (ext != null) {
-                MediaInfoFormat(
-                    itag = 0,
-                    mimeType = ext.mimeType ?: ext.qualityLabel,
-                    codecs = ext.codec ?: ext.qualityLabel,
-                    bitrate = ext.bitrateBps ?: 0,
-                    sampleRate = ext.sampleRateHz,
-                    loudnessDb = format?.loudnessDb ?: format?.perceptualLoudnessDb,
-                    contentLength = 0L,
-                    sourceLabel = ext.sourceLabel,
-                    bitDepth = ext.bitDepth,
-                )
-            } else {
-                format?.let {
+            localPlaybackMatchTracker.activeMatches,
+            combine(database.observeSongListeningStats(videoId), loadEnrichment(videoId)) { stats, enrich -> stats to enrich },
+        ) { song, format, activeStreams, activeLocalMatches, (listeningStats, enrichment) ->
+            val matchedLocal = activeLocalMatches[videoId]
+            val matchedLocalFormat =
+                matchedLocal?.let { match ->
+                    queryOrNull { database.getFormatByIdBlocking(match.localSongId) }
+                }
+            val ext = if (matchedLocal == null) activeStreams[videoId] else null
+            val resolvedFormat = when {
+                matchedLocal != null -> {
+                    val fmt = matchedLocalFormat
                     MediaInfoFormat(
-                        itag = it.itag,
-                        mimeType = it.mimeType,
-                        codecs = it.codecs,
-                        bitrate = it.bitrate,
-                        sampleRate = it.sampleRate,
-                        loudnessDb = it.loudnessDb ?: it.perceptualLoudnessDb,
-                        contentLength = it.contentLength,
+                        itag = 0,
+                        mimeType = fmt?.mimeType?.takeIf(String::isNotBlank) ?: matchedLocal.qualityBadge,
+                        codecs = fmt?.codecs?.takeIf(String::isNotBlank) ?: matchedLocal.qualityBadge,
+                        bitrate = fmt?.bitrate ?: 0,
+                        sampleRate = fmt?.sampleRate,
+                        loudnessDb = fmt?.loudnessDb ?: format?.loudnessDb ?: format?.perceptualLoudnessDb,
+                        contentLength = fmt?.contentLength ?: 0L,
+                        sourceLabel = "Local (${matchedLocal.qualityBadge})",
                     )
+                }
+                ext != null -> {
+                    MediaInfoFormat(
+                        itag = 0,
+                        mimeType = ext.mimeType ?: ext.qualityLabel,
+                        codecs = ext.codec ?: ext.qualityLabel,
+                        bitrate = ext.bitrateBps ?: 0,
+                        sampleRate = ext.sampleRateHz,
+                        loudnessDb = format?.loudnessDb ?: format?.perceptualLoudnessDb,
+                        contentLength = 0L,
+                        sourceLabel = ext.sourceLabel,
+                        bitDepth = ext.bitDepth,
+                    )
+                }
+                else -> {
+                    format?.let {
+                        MediaInfoFormat(
+                            itag = it.itag,
+                            mimeType = it.mimeType,
+                            codecs = it.codecs,
+                            bitrate = it.bitrate,
+                            sampleRate = it.sampleRate,
+                            loudnessDb = it.loudnessDb ?: it.perceptualLoudnessDb,
+                            contentLength = it.contentLength,
+                        )
+                    }
                 }
             }
             val isLocal = song?.song?.isLocal == true || videoId.isLocalMediaId()
@@ -114,7 +137,7 @@ class MediaInfoRepository @Inject constructor(
                     spotifyTrackId = enrichment.spotifyTrackId,
                     isMusicVideo = song?.song?.isMusicVideo == true,
                     isPodcast = song?.song?.isPodcast == true,
-                    externalAudioSource = ext?.sourceLabel,
+                    externalAudioSource = matchedLocal?.let { "Local (${it.qualityBadge})" } ?: ext?.sourceLabel,
                 ),
                 analysis = TrackDetailsMapper.resolveAudioAnalysis(
                     feature = enrichment.algoFeature,

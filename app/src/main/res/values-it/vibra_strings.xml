@@ -843,4 +843,37 @@
     </plurals>
     <string name="vibra_play_video_as_official_audio">Preferisci audio ufficiale</string>
     <string name="vibra_play_video_as_official_audio_desc">Sostituisce automaticamente i videoclip in coda con la traccia audio ufficiale quando disponibile</string>
+    <string name="vibra_settings_player_artwork_video_title">Riproduci video nel player</string>
+    <string name="vibra_settings_player_artwork_video_desc">Mostra il video del brano nella copertina del player separatamente dalle copertine animate</string>
+    <string name="vibra_settings_hide_player_status_bar_title">Nascondi barra di stato nel player</string>
+    <string name="vibra_settings_hide_player_status_bar_desc">Nasconde le icone della barra di stato a player aperto mantenendo lo spacing invariato</string>
+    <string name="vibra_settings_prefer_local_files_title">Preferisci file audio locali</string>
+    <string name="vibra_settings_prefer_local_files_desc">Riproduce i brani corrispondenti dalla libreria locale nelle playlist YouTube, dando priorità alla qualità più alta</string>
+    <string name="vibra_stats_for_nerds_title">Statistiche per nerd</string>
+    <string name="vibra_stats_for_nerds_copy_all">Copia tutto</string>
+    <string name="vibra_stats_for_nerds_source">Sorgente attiva</string>
+    <string name="vibra_stats_for_nerds_route">Percorso stream</string>
+    <string name="vibra_stats_for_nerds_decoder">Formato decoder</string>
+    <string name="vibra_stats_for_nerds_buffer">Buffer avanti</string>
+    <string name="vibra_stats_for_nerds_cache">Cache</string>
+    <string name="vibra_stats_for_nerds_session">Sessione audio</string>
+    <string name="vibra_stats_for_nerds_tempo_pitch">Velocità / tono</string>
+    <string name="vibra_stats_for_nerds_normalization">Normalizzazione</string>
+    <string name="vibra_stats_for_nerds_state">Stato playback</string>
+    <string name="vibra_stats_for_nerds_attempt">Tentativo stream</string>
+    <string name="vibra_stats_for_nerds_local_match">File locale abbinato</string>
+    <string name="vibra_stats_for_nerds_cache_key">Chiave cache</string>
+    <string name="vibra_stats_for_nerds_off">Disattiva</string>
+    <string name="vibra_local_match_title">File audio locale</string>
+    <string name="vibra_local_match_desc">Scegli quale file locale riprodurre per questo brano</string>
+    <string name="vibra_local_match_search_hint">Cerca nella libreria locale</string>
+    <string name="vibra_local_match_auto">Auto (qualità migliore)</string>
+    <string name="vibra_local_match_force_remote">Sempre YouTube</string>
+    <string name="vibra_local_match_status_manual">Manuale: %1$s</string>
+    <string name="vibra_local_match_status_auto">Auto: %1$s</string>
+    <string name="vibra_local_match_status_forced_remote">Stream YouTube forzato</string>
+    <string name="vibra_local_match_status_default">Abbinamento automatico</string>
+    <string name="vibra_local_match_empty">Nessun file locale trovato</string>
+    <string name="vibra_local_match_source_label">Libreria locale</string>
+    <string name="vibra_local_match_saved_toast">Abbinamento file locale aggiornato</string>
 </resources>

@@ -357,7 +357,7 @@ internal fun PlayerUnifiedTopBar(
         modifier =
             modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(horizontal = VibraDimens.Gutter, vertical = PlayerTopBarVerticalPadding)
                 .height(PlayerTopBarHeight)
                 .graphicsLayer { alpha = contentAlpha().coerceIn(0f, 1f) },
@@ -585,7 +585,7 @@ internal fun PlayerSubScreenTopBar(
         modifier =
             modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(horizontal = VibraDimens.Gutter, vertical = 10.dp)
                 .height(46.dp),
         content = {

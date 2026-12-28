@@ -44,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.metadata
@@ -76,6 +77,10 @@ class ExternalAwareMediaSourceFactory(
     private val onLateExternalStreamReady: (mediaId: String, stream: ExternalAudioStream) -> Unit = { _, _ -> },
     private val hybridTrackResolver: HybridTrackPlaybackResolver? = null,
     private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit = { _, _ -> },
+    private val localPlaybackOverrideStore: LocalPlaybackOverrideStore? = null,
+    private val localPlaybackMatchTracker: LocalPlaybackMatchTracker? = null,
+    private val isPreferLocalFilesEnabled: () -> Boolean = { false },
+    private val onLocalFileMatched: (mediaId: String) -> Unit = {},
 ) : MediaSource.Factory {
 
     private val appContext: android.content.Context = context.applicationContext
@@ -95,33 +100,59 @@ class ExternalAwareMediaSourceFactory(
         val isPinnedExternal = mediaItem.mediaId.startsWith(EXT_PREFIX)
         val isHybridTrack = mediaItem.mediaId.isHybridTrackId()
         if (isLocal) {
+            if (cacheKey.isNotBlank()) {
+                localPlaybackMatchTracker?.clear(cacheKey)
+                router.clearStreamInfo(cacheKey)
+            }
             return baseFactory.createMediaSource(mediaItem)
         }
+        val storeLoaded = localPlaybackOverrideStore?.isLoaded == true
+        val localOverride = if (cacheKey.isNotBlank() && storeLoaded) localPlaybackOverrideStore?.peekOverride(cacheKey) else null
+        val shouldCheckLocalMatch =
+            !isPinnedExternal &&
+                localOverride !is LocalPlaybackOverride.ForceRemote &&
+                (
+                    (localPlaybackOverrideStore != null && !storeLoaded) ||
+                        localOverride is LocalPlaybackOverride.UseLocal ||
+                        isPreferLocalFilesEnabled()
+                )
         // Seamless hot-swap: if MusicService staged a validated higher-quality external stream, use it directly.
         if (cacheKey.isNotBlank()) {
             router.consumeHotSwapStream(cacheKey)?.let { staged ->
+                localPlaybackMatchTracker?.clear(cacheKey)
                 return buildDirectExternalMediaSource(mediaItem, cacheKey, staged)
             }
         }
         // Rollback or local-first fast path: 0ms network wait for downloaded/cached or rolled-back tracks.
-        // Hybrid tracks (`hybridtrk:`) MUST always pass through ExternalResolvingMediaSource for lazy resolution.
+        // Hybrid tracks (`hybridtrk:`) and tracks eligible for local-library matching pass through ExternalResolvingMediaSource.
         if (!isHybridTrack &&
+            !shouldCheckLocalMatch &&
             ((!isPinnedExternal && cacheKey.isNotBlank() && (router.isRollbackBlocked(cacheKey) || isLocallyAvailable(cacheKey))) ||
                 (!isPinnedExternal && !router.hasActiveAudioSources()))
         ) {
+            if (cacheKey.isNotBlank()) {
+                localPlaybackMatchTracker?.clear(cacheKey)
+                router.clearStreamInfo(cacheKey)
+            }
             return baseFactory.createMediaSource(mediaItem)
         }
         return ExternalResolvingMediaSource(
+            appContext = appContext,
             originalMediaItem = mediaItem,
             baseFactory = baseFactory,
             externalFactoryProvider = ::buildExternalFactory,
             router = router,
             database = database,
             isMetered = isMetered,
+            isLocallyAvailable = isLocallyAvailable,
             backgroundUpgradeScope = backgroundUpgradeScope,
             onLateExternalStreamReady = onLateExternalStreamReady,
             hybridTrackResolver = hybridTrackResolver,
             onHybridTrackResolved = onHybridTrackResolved,
+            localPlaybackOverrideStore = localPlaybackOverrideStore,
+            localPlaybackMatchTracker = localPlaybackMatchTracker,
+            isPreferLocalFilesEnabled = isPreferLocalFilesEnabled,
+            onLocalFileMatched = onLocalFileMatched,
         )
     }
 
@@ -169,16 +200,22 @@ class ExternalAwareMediaSourceFactory(
 
 @UnstableApi
 private class ExternalResolvingMediaSource(
+    private val appContext: android.content.Context,
     private val originalMediaItem: MediaItem,
     private val baseFactory: MediaSource.Factory,
     private val externalFactoryProvider: (Map<String, String>, DrmSessionManager?) -> MediaSource.Factory,
     private val router: ExternalSourceRouter,
     private val database: MusicDatabase,
     private val isMetered: () -> Boolean,
+    private val isLocallyAvailable: (String) -> Boolean,
     private val backgroundUpgradeScope: (mediaId: String) -> CoroutineScope,
     private val onLateExternalStreamReady: (mediaId: String, stream: ExternalAudioStream) -> Unit,
     private val hybridTrackResolver: HybridTrackPlaybackResolver?,
     private val onHybridTrackResolved: (hybridTrackId: String, resolvedVideoId: String) -> Unit,
+    private val localPlaybackOverrideStore: LocalPlaybackOverrideStore?,
+    private val localPlaybackMatchTracker: LocalPlaybackMatchTracker?,
+    private val isPreferLocalFilesEnabled: () -> Boolean,
+    private val onLocalFileMatched: (mediaId: String) -> Unit,
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
@@ -199,11 +236,49 @@ private class ExternalResolvingMediaSource(
         fetchScope.launch {
             val mediaId = originalMediaItem.mediaId
             if (mediaId.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)) {
+                localPlaybackMatchTracker?.clear(mediaId)
                 resolvePinned(gen, mediaId)
                 return@launch
             }
+
+            // Vibra: check user override or quality-prioritized local library match before any network/remote resolution.
+            val localMatch = resolveLocalLibraryMatch(mediaId)
+            if (localMatch != null) {
+                router.clearStreamInfo(mediaId)
+                localPlaybackMatchTracker?.markActive(
+                    ActiveLocalPlaybackMatch(
+                        mediaId = mediaId,
+                        localSongId = localMatch.localSong.id,
+                        localTitle = localMatch.localSong.title,
+                        localArtist = localMatch.localSong.artists.joinToString { it.name }.takeIf { it.isNotBlank() },
+                        qualityBadge = localMatch.qualityRank.badgeLabel,
+                        isManual = localMatch.isManual,
+                    ),
+                )
+                onLocalFileMatched(mediaId)
+                val localItem =
+                    originalMediaItem
+                        .buildUpon()
+                        .setUri(Uri.parse(localMatch.localSong.id))
+                        .setCustomCacheKey(null)
+                        .build()
+                prepareInner(gen, baseFactory, localItem)
+                return@launch
+            } else {
+                localPlaybackMatchTracker?.clear(mediaId)
+            }
+
             if (mediaId.isHybridTrackId()) {
                 resolveHybridTrack(gen, mediaId)
+                return@launch
+            }
+
+            val cacheKey = originalMediaItem.localConfiguration?.customCacheKey ?: mediaId
+            if ((cacheKey.isNotBlank() && (router.isRollbackBlocked(cacheKey) || isLocallyAvailable(cacheKey))) ||
+                !router.hasActiveAudioSources()
+            ) {
+                if (cacheKey.isNotBlank()) router.clearStreamInfo(cacheKey)
+                prepareInner(gen, baseFactory, originalMediaItem)
                 return@launch
             }
 
@@ -243,6 +318,54 @@ private class ExternalResolvingMediaSource(
             }
         }
     }
+
+    private suspend fun resolveLocalLibraryMatch(mediaId: String): LocalMatchResult? {
+        if (mediaId.isBlank()) return null
+        val override = localPlaybackOverrideStore?.getOverride(mediaId)
+        if (override is LocalPlaybackOverride.ForceRemote) return null
+        val autoEnabled = isPreferLocalFilesEnabled()
+        if (override == null && !autoEnabled) return null
+
+        if (override is LocalPlaybackOverride.UseLocal) {
+            val manualSong =
+                runCatching { database.getSongByIdBlocking(override.localSongId) }
+                    .getOrNull()
+                    ?.takeIf { it.song.isLocal }
+                    ?: return null
+            if (!isReadableLocalUri(manualSong.id)) return null
+            return LocalMatchResult(
+                localSong = manualSong,
+                isManual = true,
+                score = 1.0,
+                qualityRank = LocalLibraryPlaybackMatcher.rankLocalSongQuality(manualSong),
+            )
+        }
+
+        val query = buildQuery(mediaId) ?: return null
+        val localSongs = runCatching { database.localSongs().first() }.getOrDefault(emptyList())
+        if (localSongs.isEmpty()) return null
+        val match =
+            LocalLibraryPlaybackMatcher.findMatch(
+                targetMediaId = mediaId,
+                title = query.title,
+                artists = query.artists,
+                durationSeconds = query.durationMs?.div(1_000L)?.toInt(),
+                localSongs = localSongs,
+                autoMatchEnabled = autoEnabled,
+                override = null,
+            ) ?: return null
+        return match.takeIf { isReadableLocalUri(it.localSong.id) }
+    }
+
+    private fun isReadableLocalUri(rawUri: String): Boolean =
+        runCatching {
+            val uri = Uri.parse(rawUri)
+            when (uri.scheme?.lowercase(Locale.US)) {
+                "content" -> appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                "file" -> uri.path?.let { java.io.File(it).canRead() } ?: false
+                else -> false
+            }
+        }.getOrDefault(false)
 
     private suspend fun resolveHybridTrack(gen: Int, mediaId: String) {
         val meta = originalMediaItem.metadata

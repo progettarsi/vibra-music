@@ -13,6 +13,7 @@ import app.vibra.ui.components.VibraLoadingIndicator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -86,6 +87,8 @@ import app.vibra.mediainfo.TrackEnergyLevel
 import app.vibra.mediainfo.TrackPersonalStats
 import app.vibra.mediainfo.TrackSourceInfo
 import app.vibra.mediainfo.TrackSourceKind
+import app.vibra.playback.PlaybackStatsFormatter
+import app.vibra.playback.PlaybackStatsSnapshot
 import app.vibra.ui.components.MenuCard
 import app.vibra.ui.components.MenuTokens
 import app.vibra.ui.components.VibraArtwork
@@ -94,9 +97,16 @@ import app.vibra.ui.components.vibraDialogNaturalMaxHeight
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.clickable
+import app.vibra.ui.player.LocalFileMatchDialog
+import app.vibra.ui.player.rememberLocalMatchStatusSummary
 import app.vibra.ui.theme.VibraDisplay
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.mediainfo.MediaInfoDetail
@@ -175,6 +185,23 @@ private fun MediaInfoContent(
         hasSpotifyLink = false,
         spotifyTrackId = null,
     )
+    var showLocalMatchDialog by rememberSaveable(videoId) { mutableStateOf(false) }
+    val resolvedTitle = model?.title?.takeUnless { it == videoId } ?: knownTrack?.title ?: videoId
+    val resolvedArtistNames =
+        remember(model?.subtitle, knownTrack?.artists) {
+            knownTrack?.artists?.map { it.name }?.filter { it.isNotBlank() }
+                ?: model?.subtitle?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+        }
+    val resolvedArtwork = model?.artwork ?: knownTrack?.thumbnailUrl
+    if (showLocalMatchDialog && !isLocal && videoId.isNotBlank()) {
+        LocalFileMatchDialog(
+            mediaId = videoId,
+            trackTitle = resolvedTitle,
+            trackArtists = resolvedArtistNames,
+            thumbnailUrl = resolvedArtwork,
+            onDismiss = { showLocalMatchDialog = false },
+        )
+    }
     // BottomSheetPage already provides MenuTokens.Gutter on each side.
     Column(
         modifier = Modifier
@@ -187,9 +214,9 @@ private fun MediaInfoContent(
     ) {
         if (videoId.isNotBlank()) {
             TrackCard(
-                title = model?.title?.takeUnless { it == videoId } ?: knownTrack?.title ?: videoId,
+                title = resolvedTitle,
                 artist = model?.subtitle ?: knownTrack?.artists?.joinToString { it.name },
-                artwork = model?.artwork ?: knownTrack?.thumbnailUrl,
+                artwork = resolvedArtwork,
                 overview = model?.overview?.takeIf { it.isNotEmpty() }
                     ?: mediaInfoOverview(knownTrack?.album?.title, knownTrack?.duration?.takeIf { it > 0 }),
                 source = sourceInfo,
@@ -210,7 +237,16 @@ private fun MediaInfoContent(
                 model.extras?.analysis?.let { analysis ->
                     AudioAnalysisCard(analysis, copyValue)
                 }
-                AudioCard(model.technicalDetails, sourceInfo, copyValue)
+                AudioCard(
+                    state = model.technicalDetails,
+                    source = sourceInfo,
+                    videoId = videoId,
+                    isLocal = isLocal,
+                    onOpenLocalMatch = { showLocalMatchDialog = true },
+                    onCopy = copyValue,
+                )
+                // Vibra: live Stats for nerds card (polls strictly while Details is open for the active track).
+                StatsForNerdsCard(videoId = videoId, onCopy = copyValue)
                 if (!isLocal) NumbersCard(model.statistics, model.metrics, copyValue)
                 if (isLocal) LocalTrackNotice() else DescriptionCard(model.descriptionState)
                 Text(
@@ -575,6 +611,9 @@ private fun SkeletonLine(width: Dp, height: Dp) {
 private fun AudioCard(
     state: MediaInfoState<List<MediaInfoDetail>>,
     source: TrackSourceInfo,
+    videoId: String,
+    isLocal: Boolean,
+    onOpenLocalMatch: () -> Unit,
     onCopy: (String) -> Unit,
 ) {
     val fields = (state as? MediaInfoState.Success)?.data.orEmpty().mapNotNull { detail ->
@@ -591,7 +630,7 @@ private fun AudioCard(
     InfoCard(
         title = stringResource(R.string.vibra_media_info_audio),
         headerIcon = R.drawable.ic_solar_soundwave,
-        grouped = state !is MediaInfoState.Success || fields.size > 1 || source.spotifyTrackId != null,
+        grouped = state !is MediaInfoState.Success || fields.size > 1 || source.spotifyTrackId != null || !isLocal,
         trailing = badgeText?.let { value ->
             {
                 val colors = VibraTheme.colors
@@ -617,6 +656,43 @@ private fun AudioCard(
                     Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = VibraTheme.colors.accent)
                 }
             }
+            if (!isLocal && videoId.isNotBlank()) {
+                val matchStatus = rememberLocalMatchStatusSummary(videoId)
+                val colors = VibraTheme.colors
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .infoTile()
+                        .clickable(role = Role.Button, onClick = onOpenLocalMatch)
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painterResource(VibraIcons.Folder),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = colors.accent,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        InfoLabel(stringResource(R.string.vibra_local_match_title), 12.5.sp)
+                        Text(
+                            matchStatus,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        painterResource(VibraIcons.ChevronRight),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = colors.muted,
+                    )
+                }
+            }
             source.spotifyTrackId?.let { spotifyId ->
                 CopyableIdTile(
                     label = stringResource(R.string.vibra_media_info_spotify_id),
@@ -634,6 +710,138 @@ private fun AudioCard(
         } else {
             MediaInfoStatus(state)
         }
+    }
+}
+
+@Composable
+private fun StatsForNerdsCard(
+    videoId: String,
+    onCopy: (String) -> Unit,
+) {
+    val playerConnection = LocalPlayerConnection.current ?: return
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val activeMediaId by
+        remember(playerConnection) {
+            playerConnection.mediaMetadata.map { it?.id }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = playerConnection.mediaMetadata.value?.id)
+
+    if (videoId.isBlank() || activeMediaId != videoId) return
+
+    var snapshot by remember(videoId) { mutableStateOf<PlaybackStatsSnapshot?>(null) }
+    LaunchedEffect(videoId, playerConnection, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                snapshot = playerConnection.capturePlaybackStatsSnapshot(videoId)
+                delay(1_000L)
+            }
+        }
+    }
+    val current = snapshot ?: return
+    val offLabel = stringResource(R.string.vibra_stats_for_nerds_off)
+    val cachedText =
+        if (current.cachedBytes > 0L) {
+            Formatter.formatShortFileSize(context, current.cachedBytes)
+        } else {
+            "0 B"
+        }
+    val bufferText = PlaybackStatsFormatter.formatBufferAhead(current.bufferAheadMs, current.bufferedPercentage)
+    val decoderText = PlaybackStatsFormatter.formatDecoderSummary(current) ?: "—"
+    val tempoPitchText = PlaybackStatsFormatter.formatSpeedPitch(current.speed, current.pitch)
+    val normText =
+        PlaybackStatsFormatter.formatNormalization(
+            enabled = current.normalizationEnabled,
+            factor = current.normalizationFactor,
+            offLabel = offLabel,
+        )
+    val stateText = if (current.playWhenReady) "${current.playbackStateLabel} · Play" else "${current.playbackStateLabel} · Pause"
+    val attemptText = "${current.attemptStageLabel} #${current.attemptCount}"
+    val fullReport =
+        remember(current, cachedText, offLabel) {
+            PlaybackStatsFormatter.formatPlainTextReport(current, cachedText, offLabel)
+        }
+    val copyAllLabel = stringResource(R.string.vibra_stats_for_nerds_copy_all)
+
+    InfoCard(
+        title = stringResource(R.string.vibra_stats_for_nerds_title),
+        headerIcon = VibraIcons.Tuning,
+        trailing = {
+            val colors = VibraTheme.colors
+            InfoPill(
+                text = copyAllLabel,
+                color = colors.badgeFill,
+                textColor = colors.accent,
+                icon = VibraIcons.Copy,
+                iconTint = colors.accent,
+                strokeColor = colors.cardHairlineStroke,
+                height = 26.dp,
+                modifier = Modifier.copyValue(copyAllLabel, fullReport, onCopy),
+            )
+        },
+    ) {
+        val metrics =
+            listOf(
+                R.string.vibra_stats_for_nerds_source to current.sourceLabel,
+                R.string.vibra_stats_for_nerds_route to current.deliveryRouteLabel,
+                R.string.vibra_stats_for_nerds_buffer to bufferText,
+                R.string.vibra_stats_for_nerds_state to stateText,
+                R.string.vibra_stats_for_nerds_cache to cachedText,
+                R.string.vibra_stats_for_nerds_session to "#${current.audioSessionId}",
+                R.string.vibra_stats_for_nerds_tempo_pitch to tempoPitchText,
+                R.string.vibra_stats_for_nerds_normalization to normText,
+                R.string.vibra_stats_for_nerds_attempt to attemptText,
+            )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .copyValue(stringResource(R.string.vibra_stats_for_nerds_decoder), decoderText, onCopy)
+                .infoTile()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            InfoLabel(stringResource(R.string.vibra_stats_for_nerds_decoder), 12.sp)
+            Text(
+                decoderText,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = VibraTheme.colors.accent,
+            )
+        }
+        InfoGrid(metrics) { (labelRes, value), modifier ->
+            val label = stringResource(labelRes)
+            Column(
+                modifier
+                    .copyValue(label, value, onCopy)
+                    .infoTile()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                InfoLabel(label, 12.sp)
+                Text(
+                    value,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VibraTheme.colors.accent,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        current.matchedLocalTitle?.let { localTitle ->
+            val modeTag = if (current.matchedLocalManual == true) "Manual" else "Auto"
+            CopyableIdTile(
+                label = "${stringResource(R.string.vibra_stats_for_nerds_local_match)} ($modeTag)",
+                value = localTitle,
+                onCopy = onCopy,
+            )
+        }
+        CopyableIdTile(
+            label = stringResource(R.string.vibra_stats_for_nerds_cache_key),
+            value = current.cacheKey,
+            onCopy = onCopy,
+        )
     }
 }
 

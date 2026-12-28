@@ -844,4 +844,37 @@
     </plurals>
     <string name="vibra_play_video_as_official_audio">Play videos as official audio</string>
     <string name="vibra_play_video_as_official_audio_desc">Automatically swap music videos in the queue for their official song version when available</string>
+    <string name="vibra_settings_player_artwork_video_title">Play video in player</string>
+    <string name="vibra_settings_player_artwork_video_desc">Show the track\u2019s music video in the player artwork independently from animated covers</string>
+    <string name="vibra_settings_hide_player_status_bar_title">Hide status bar in player</string>
+    <string name="vibra_settings_hide_player_status_bar_desc">Hide system status bar icons while the player is open while keeping the same top spacing</string>
+    <string name="vibra_settings_prefer_local_files_title">Prefer local audio files</string>
+    <string name="vibra_settings_prefer_local_files_desc">Play matching songs from your local library inside YouTube playlists, prioritizing higher quality</string>
+    <string name="vibra_stats_for_nerds_title">Stats for nerds</string>
+    <string name="vibra_stats_for_nerds_copy_all">Copy all</string>
+    <string name="vibra_stats_for_nerds_source">Active source</string>
+    <string name="vibra_stats_for_nerds_route">Delivery route</string>
+    <string name="vibra_stats_for_nerds_decoder">Decoder format</string>
+    <string name="vibra_stats_for_nerds_buffer">Buffer ahead</string>
+    <string name="vibra_stats_for_nerds_cache">Cache</string>
+    <string name="vibra_stats_for_nerds_session">Audio session</string>
+    <string name="vibra_stats_for_nerds_tempo_pitch">Speed / pitch</string>
+    <string name="vibra_stats_for_nerds_normalization">Normalization</string>
+    <string name="vibra_stats_for_nerds_state">Playback state</string>
+    <string name="vibra_stats_for_nerds_attempt">Stream attempt</string>
+    <string name="vibra_stats_for_nerds_local_match">Matched local file</string>
+    <string name="vibra_stats_for_nerds_cache_key">Cache key</string>
+    <string name="vibra_stats_for_nerds_off">Off</string>
+    <string name="vibra_local_match_title">Local audio file</string>
+    <string name="vibra_local_match_desc">Override which local file plays for this track</string>
+    <string name="vibra_local_match_search_hint">Search local library</string>
+    <string name="vibra_local_match_auto">Auto (best quality)</string>
+    <string name="vibra_local_match_force_remote">Always YouTube</string>
+    <string name="vibra_local_match_status_manual">Manual: %1$s</string>
+    <string name="vibra_local_match_status_auto">Auto: %1$s</string>
+    <string name="vibra_local_match_status_forced_remote">Forced YouTube stream</string>
+    <string name="vibra_local_match_status_default">Automatic matching</string>
+    <string name="vibra_local_match_empty">No scanned local files found</string>
+    <string name="vibra_local_match_source_label">Local library</string>
+    <string name="vibra_local_match_saved_toast">Local file match updated</string>
 </resources>

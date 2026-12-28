@@ -42,6 +42,7 @@ import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
 import moe.rukamori.archivetune.constants.DeviceMutePlaybackRecoveryVolumeKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
+import moe.rukamori.archivetune.constants.PreferLocalFilesForPlaybackKey
 import moe.rukamori.archivetune.constants.SkipSilenceKey
 import moe.rukamori.archivetune.constants.StopMusicOnTaskClearKey
 import moe.rukamori.archivetune.constants.TransitionSectionsKey
@@ -67,6 +68,7 @@ fun VibraPlaybackSettingsScreen(
     val lowDataMode = (perfState as? PlaybackPerformanceSettingsUiState.Success)?.data?.lowDataModeEnabled ?: false
 
     val (audioQuality) = rememberEnumPreference(AudioQualityKey, AudioQuality.AUTO)
+    val (preferLocalFiles, setPreferLocalFiles) = rememberPreference(PreferLocalFilesForPlaybackKey, false)
     val (autoDjEnabled, setAutoDjEnabled) = rememberPreference(AutoDjEnabledKey, false)
     val (crossfadeEnabled, setCrossfadeEnabled) = rememberPreference(CrossfadeEnabledKey, false)
     val (crossfadeDuration, setCrossfadeDuration) = rememberPreference(CrossfadeDurationKey, 6f)
@@ -145,6 +147,14 @@ fun VibraPlaybackSettingsScreen(
                         subtitle = stringResource(R.string.low_data_mode_description),
                         checked = lowDataMode,
                         onCheckedChange = playbackPerformanceViewModel::onLowDataModeChange,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_prefer_local_files_title),
+                        subtitle = stringResource(R.string.vibra_settings_prefer_local_files_desc),
+                        checked = preferLocalFiles,
+                        onCheckedChange = setPreferLocalFiles,
                     )
                 }
             }
