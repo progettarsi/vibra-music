@@ -254,6 +254,17 @@ class HomeViewModel
         private val homeLoadMutex = Mutex()
         private val homeLoads = app.vibra.home.HomeLoadCoordinator(kotlinx.coroutines.CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO))
         private val activeLoadGeneration = AtomicLong(0L)
+
+        // Vibra: these jobs can still change For You after the main feed is usable.
+        private val pendingForYouSources = MutableStateFlow(0)
+        val forYouSourcesInFlight = pendingForYouSources.asStateFlow()
+
+        private fun Job.trackForYouSource(): Job {
+            pendingForYouSources.update { it + 1 }
+            invokeOnCompletion { pendingForYouSources.update { it - 1 } }
+            return this
+        }
+
         private val chipLoadGeneration = AtomicLong(0L)
         private val refreshGeneration = AtomicLong(0L)
         @Volatile private var activeHomeContext: String? = null
@@ -847,7 +858,7 @@ class HomeViewModel
                         } else {
                             viewModelScope.launch(Dispatchers.IO) {
                                 app.vibra.startup.StartupWork.trace("personalized_picks") { loadPersonalizedQuickPicks(requestKey) }
-                            }
+                            }.trackForYouSource()
                             null
                         }
                     launch {
@@ -1031,7 +1042,7 @@ class HomeViewModel
                     if (app.vibra.startup.StartupOptions.deferred) {
                         app.vibra.startup.StartupWork.optional("similar_recommendations") { loadSimilarRecommendations(requestKey) }
                     } else loadSimilarRecommendations(requestKey)
-                }
+                }.trackForYouSource()
 
                 updateAllYtItems()
 
@@ -1314,7 +1325,7 @@ class HomeViewModel
                             }
                         if (!advanced) return@launch
                     }
-                }
+                }.trackForYouSource()
         }
 
         private fun loadMoreYouTubeItems(continuation: String?) {

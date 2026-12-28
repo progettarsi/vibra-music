@@ -82,14 +82,8 @@ internal object HeaderGridShuffleSpec {
     const val LandingStepDurationMs: Float = 420f
     const val LandingLaneStaggerMs: Float = 40f
 
-    /** Grace window (ms) after refresh completes to let newly fetched covers finish decoding before landing. */
-    const val PendingCoverGraceMs: Float = 340f
-
-    /** Early-phase fraction within which an active step can smoothly promote into the final landing step. */
-    const val EarlyLandingPromotionFraction: Float = 0.14f
-
-    /** Once landing passes this fraction, lock its target generation so tiles never pop near rest. */
-    const val LandingTargetLockFraction: Float = 0.55f
+    /** Keep sliding for one quiet phase after the last feed, preview or bitmap update. */
+    const val StableCoverWindowMs: Float = ActiveStepDurationMs
 
     /** Maximum directional motion-blur half-span relative to grid width (at peak lane speed). */
     const val MaxMotionBlurFraction: Float = 0.062f
@@ -187,11 +181,10 @@ internal class HeaderGridShuffleEngine(
 
     private var active: Boolean = false
     private var isLandingStep: Boolean = false
-    private var promotedLanding: Boolean = false
     private var completedSteps: Int = 0
     private var stepIndex: Int = 0
     private var stepElapsedMs: Float = 0f
-    private var postRefreshWaitMs: Float = 0f
+    private var stableMs: Float = 0f
     private var incomingCursor: Int = 0
     private var axis: HeaderShuffleAxis = HeaderShuffleAxis.COLUMNS
     private val laneDirections = IntArray(HeaderGridShuffleSpec.GridDim)
@@ -229,12 +222,14 @@ internal class HeaderGridShuffleEngine(
             fillGridWithGeneration(generation)
             syncFrame()
         } else {
-            val stepDur = currentStepDurationMs()
-            val canUpdateLandingTarget =
-                !isLandingStep || stepElapsedMs <= stepDur * HeaderGridShuffleSpec.LandingTargetLockFraction
-            if (canUpdateLandingTarget) {
-                landingTargetGeneration = generation
-                fillLandingTargets(landingTargetGeneration)
+            // Keep already visible tiles (including an in-flight landing) intact.
+            stableMs = 0f
+            if (!isLandingStep) {
+                for (lane in incomingTiles.indices) {
+                    if (frame.laneProgress[lane] == 0f) {
+                        incomingTiles[lane] = HeaderTileRef.pack(generation, HeaderTileRef.slot(incomingTiles[lane]))
+                    }
+                }
             }
         }
     }
@@ -249,18 +244,8 @@ internal class HeaderGridShuffleEngine(
             if (active) snapToRestTarget()
             return false
         }
-        if (isRefreshing) {
-            postRefreshWaitMs = 0f
-            if (!active) {
-                startShuffleSession()
-            } else if (isLandingStep) {
-                // User re-triggered refresh mid-landing: finish this step cleanly and keep shuffling.
-                isLandingStep = false
-                promotedLanding = false
-            }
-        } else if (active && !isLandingStep && !pendingCoverLoad) {
-            maybePromoteActiveStepToLanding()
-        }
+        if (refreshing || pendingCoverLoad) stableMs = 0f
+        if (refreshing && !active) startShuffleSession()
         return active
     }
 
@@ -276,14 +261,7 @@ internal class HeaderGridShuffleEngine(
         }
 
         val dt = deltaMs.coerceIn(0f, HeaderGridShuffleSpec.MaxFrameDeltaMs)
-        if (!refreshing) {
-            postRefreshWaitMs += dt
-            if (!isLandingStep && !pendingCoverLoad) {
-                maybePromoteActiveStepToLanding()
-            }
-        } else {
-            postRefreshWaitMs = 0f
-        }
+        if (!refreshing && !pendingCoverLoad) stableMs += dt
 
         stepElapsedMs += dt
         val stepDuration = currentStepDurationMs()
@@ -293,11 +271,10 @@ internal class HeaderGridShuffleEngine(
             commitCurrentStep()
             completedSteps++
 
-            if (isLandingStep && !refreshing) {
+            if (isLandingStep && readyToLand() && landingTargetGeneration == targetGeneration) {
                 // Exact pixel-identical landing completed: return to zero-cost cached rest state.
                 active = false
                 isLandingStep = false
-                promotedLanding = false
                 stepElapsedMs = 0f
                 lastSettledGeneration = landingTargetGeneration
                 fillGridWithGeneration(landingTargetGeneration)
@@ -307,10 +284,7 @@ internal class HeaderGridShuffleEngine(
 
             // Decide whether the next phase should be active or the final settling landing phase.
             stepIndex++
-            val readyToLand =
-                !refreshing &&
-                    completedSteps >= HeaderGridShuffleSpec.MinPhasesPerRefresh - 1 &&
-                    (!pendingCoverLoad || postRefreshWaitMs >= HeaderGridShuffleSpec.PendingCoverGraceMs)
+            val readyToLand = readyToLand()
             beginStep(
                 landing = readyToLand,
                 initialElapsedMs = if (readyToLand) 0f else overflow * 0.25f,
@@ -321,24 +295,16 @@ internal class HeaderGridShuffleEngine(
         return active
     }
 
-    private fun maybePromoteActiveStepToLanding() {
-        // Only promote early enough that landingTileBlend is still 0.0 on all 3 lanes (zero visual jump)
-        // and only after at least one full previous phase so both COLUMNS and ROWS always play.
-        if (completedSteps < HeaderGridShuffleSpec.MinPhasesPerRefresh - 1) return
-        val maxPromoteMs = HeaderGridShuffleSpec.ActiveStepDurationMs * HeaderGridShuffleSpec.EarlyLandingPromotionFraction
-        if (stepElapsedMs <= maxPromoteMs) {
-            isLandingStep = true
-            promotedLanding = true
-            landingTargetGeneration = targetGeneration
-            fillLandingTargets(landingTargetGeneration)
-        }
-    }
+    private fun readyToLand(): Boolean =
+        !refreshing && !pendingCoverLoad &&
+            stableMs >= HeaderGridShuffleSpec.StableCoverWindowMs &&
+            completedSteps >= HeaderGridShuffleSpec.MinPhasesPerRefresh - 1
 
     private fun startShuffleSession() {
         active = true
         completedSteps = 0
         stepIndex = 0
-        postRefreshWaitMs = 0f
+        stableMs = 0f
         landingTargetGeneration = targetGeneration
         fillGridWithGeneration(targetGeneration)
         beginStep(landing = false, initialElapsedMs = 0f)
@@ -350,7 +316,6 @@ internal class HeaderGridShuffleEngine(
         initialElapsedMs: Float,
     ) {
         isLandingStep = landing
-        promotedLanding = false
         stepElapsedMs = initialElapsedMs
         landingTargetGeneration = targetGeneration
         axis = if (stepIndex % 2 == 0) HeaderShuffleAxis.COLUMNS else HeaderShuffleAxis.ROWS
@@ -431,9 +396,8 @@ internal class HeaderGridShuffleEngine(
     private fun snapToRestTarget() {
         active = false
         isLandingStep = false
-        promotedLanding = false
         stepElapsedMs = 0f
-        postRefreshWaitMs = 0f
+        stableMs = 0f
         landingTargetGeneration = targetGeneration
         lastSettledGeneration = targetGeneration
         fillGridWithGeneration(targetGeneration)
@@ -452,13 +416,11 @@ internal class HeaderGridShuffleEngine(
         }
     }
 
-    private fun useLandingCurve(): Boolean = isLandingStep && !promotedLanding
-
     private fun currentStepDurationMs(): Float =
-        if (useLandingCurve()) HeaderGridShuffleSpec.LandingStepDurationMs else HeaderGridShuffleSpec.ActiveStepDurationMs
+        if (isLandingStep) HeaderGridShuffleSpec.LandingStepDurationMs else HeaderGridShuffleSpec.ActiveStepDurationMs
 
     private fun currentLaneStaggerMs(): Float =
-        if (useLandingCurve()) HeaderGridShuffleSpec.LandingLaneStaggerMs else HeaderGridShuffleSpec.ActiveLaneStaggerMs
+        if (isLandingStep) HeaderGridShuffleSpec.LandingLaneStaggerMs else HeaderGridShuffleSpec.ActiveLaneStaggerMs
 
     private fun syncFrame() {
         frame.active = active
@@ -483,7 +445,7 @@ internal class HeaderGridShuffleEngine(
         val stepDuration = currentStepDurationMs()
         val stagger = currentLaneStaggerMs()
         val laneDuration = (stepDuration - stagger * (HeaderGridShuffleSpec.GridDim - 1)).coerceAtLeast(1f)
-        val landingCurve = useLandingCurve()
+        val landingCurve = isLandingStep
         for (lane in 0 until HeaderGridShuffleSpec.GridDim) {
             frame.laneDirections[lane] = laneDirections[lane]
             frame.incomingTiles[lane] = incomingTiles[lane]

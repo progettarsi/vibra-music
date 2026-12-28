@@ -14,6 +14,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.home.HomeUiState
@@ -164,8 +165,11 @@ class ForYouViewModel @Inject constructor(
     private val bag = ForYouBag()
     private var selecting = false
     private var lastPreviewSignature: Int = 0
+    private var refreshStartSignature: Int? = null
     @Volatile private var lastHomeUi: HomeUiState? = null
     private var previewJob: Job? = null
+    private val _preparingPreview = MutableStateFlow(false)
+    val preparingPreview = _preparingPreview.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -193,33 +197,41 @@ class ForYouViewModel @Inject constructor(
         lastHomeUi = ui
         val offline = !online.value
         val sig = previewSignature(ui, offline)
-        if (!forceRegenerate && sig == lastPreviewSignature && _preparedSession.value != null) return
+        // Even an unchanged feed gets a new session on pull, keeping artwork and Play in sync.
+        val refreshing = ui?.isRefreshing == true
+        if (refreshing && refreshStartSignature == null) refreshStartSignature = lastPreviewSignature
+        val reshuffle = !refreshing && refreshStartSignature == sig && lastPreviewSignature == sig
+        if (!refreshing) refreshStartSignature = null
+        if (!forceRegenerate && !reshuffle && sig == lastPreviewSignature &&
+            (previewJob?.isActive == true || _preparedSession.value?.signature == sig)
+        ) return
         lastPreviewSignature = sig
         previewJob?.cancel()
+        _preparingPreview.value = true
         previewJob =
-            viewModelScope.launch(Dispatchers.Default) {
-                val session =
-                    buildSession(
-                        ui = ui,
-                        offline = offline,
-                        signature = sig,
-                        currentMediaId = null,
-                    )
-                if (session == null) {
-                    val fallbackCovers =
-                        ui?.let { state ->
-                            buildList {
-                                state.keepListening.mapNotNullTo(this) { it.coverUrl }
-                                state.homePage?.sections.orEmpty().flatMap { it.items }.mapNotNullTo(this) { it.thumbnail }
-                            }.filter { it.isNotBlank() }.distinct().take(ForYouSessionComposer.MAX_PREVIEW_COVERS)
-                        }.orEmpty()
-                    if (fallbackCovers.isNotEmpty() && _preview.value.coverUrls.isEmpty()) {
-                        _preview.value = ForYouPreview(fallbackCovers.toImmutableItems(), emptyImmutableItems())
+            viewModelScope.launch {
+                try {
+                    val session = withContext(Dispatchers.Default) {
+                        buildSession(ui, offline, sig, currentMediaId = null)
                     }
-                    return@launch
+                    if (session != null) {
+                        _preparedSession.value = session
+                        _preview.value = session.preview
+                    } else if (ui != null && _preview.value.coverUrls.isEmpty()) {
+                        val fallbackCovers = withContext(Dispatchers.Default) {
+                            buildList {
+                                ui.keepListening.mapNotNullTo(this) { it.coverUrl }
+                                ui.homePage?.sections.orEmpty().flatMap { it.items }.mapNotNullTo(this) { it.thumbnail }
+                            }.filter { it.isNotBlank() }.distinct().take(ForYouSessionComposer.MAX_PREVIEW_COVERS)
+                        }
+                        if (fallbackCovers.isNotEmpty() && _preview.value.coverUrls.isEmpty()) {
+                            _preview.value = ForYouPreview(fallbackCovers.toImmutableItems(), emptyImmutableItems())
+                        }
+                    }
+                } finally {
+                    // A cancelled predecessor must not release the replacement preview's landing gate.
+                    if (isActive) _preparingPreview.value = false
                 }
-                _preparedSession.value = session
-                _preview.value = session.preview
             }
     }
 

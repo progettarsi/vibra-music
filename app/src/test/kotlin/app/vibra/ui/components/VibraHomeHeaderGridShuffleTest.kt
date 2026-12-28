@@ -148,7 +148,7 @@ class VibraHomeHeaderGridShuffleTest {
     }
 
     @Test
-    fun pendingCoverGraceWaitsBrieflyBeforeLandingThenConverges() {
+    fun pendingCoverLoadKeepsMovingUntilDecodeCompletes() {
         val engine = HeaderGridShuffleEngine(initialGeneration = 1)
         engine.onRefreshStateChanged(isRefreshing = true, hasPendingCoverLoad = true)
 
@@ -156,9 +156,9 @@ class VibraHomeHeaderGridShuffleTest {
         repeat(24) { engine.advance(16f) }
         assertEquals(HeaderShuffleAxis.ROWS, engine.frame.axis)
 
-        // Refresh ends, but new cover bitmaps are still decoding for another 120 ms.
+        // Refresh ends, but new cover bitmaps are still decoding for another 3.2 seconds.
         engine.onRefreshStateChanged(isRefreshing = false, hasPendingCoverLoad = true)
-        repeat(8) { engine.advance(16f) }
+        repeat(200) { engine.advance(16f) }
         assertTrue(engine.isActive)
 
         // Covers arrive -> generation 2, pending load clears.
@@ -200,6 +200,44 @@ class VibraHomeHeaderGridShuffleTest {
         engine.advance(16f)
         assertTrue(engine.isActive)
         assertTrue(engine.frame.laneProgress[0] >= progressBeforeRetrigger - 0.05f)
+    }
+
+    @Test
+    fun rapidGenerationsEnterMovingLanesAndRestartTheQuietWindow() {
+        val engine = HeaderGridShuffleEngine(1)
+        engine.onRefreshStateChanged(true, false)
+        engine.onRefreshStateChanged(false, false)
+        for (generation in 2..6) {
+            repeat(20) { engine.advance(16f) }
+            assertTrue(engine.isActive)
+            assertFalse(engine.frame.isLanding)
+            engine.onTargetGenerationChanged(generation)
+        }
+        repeat(15) { engine.advance(16f) }
+        assertTrue(engine.frame.incomingTiles.all { HeaderTileRef.generation(it) == 6 })
+        repeat(100) { engine.advance(16f) }
+        assertFalse(engine.isActive)
+        assertEquals(6, engine.settledGeneration)
+    }
+
+    @Test
+    fun lateDecodeDuringDecelerationContinuesWithoutShowingAnObsoleteRestFrame() {
+        val engine = HeaderGridShuffleEngine(1)
+        engine.onRefreshStateChanged(true, false)
+        engine.onRefreshStateChanged(false, false)
+        repeat(42) { engine.advance(16f) }
+        assertTrue(engine.frame.isLanding)
+        engine.onRefreshStateChanged(false, true)
+        repeat(35) { assertTrue(engine.advance(16f)) }
+        engine.onTargetGenerationChanged(2)
+        engine.onRefreshStateChanged(false, false)
+        repeat(20) { assertTrue(engine.advance(16f)) }
+        engine.onTargetGenerationChanged(3)
+        repeat(100) { engine.advance(16f) }
+        assertFalse(engine.isActive)
+        engine.frame.gridTiles.forEachIndexed { index, tile ->
+            assertEquals(HeaderTileRef.pack(3, index), tile)
+        }
     }
 
     @Test

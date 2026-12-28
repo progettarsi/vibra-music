@@ -503,6 +503,7 @@ fun VibraHomeScreen(
                         ) {
                             VibraMobileHeroBackdropScope(
                                 forYou = forYou,
+                                sourcesInFlight = viewModel.forYouSourcesInFlight,
                                 algoHome = algoHome,
                                 headerHeight = headerHeight,
                                 scrollProgress = scrollProgress,
@@ -672,6 +673,7 @@ private fun VibraClassicHomeRoute(
 
 @Composable
 private fun VibraMobileHeroBackdropScope(
+    sourcesInFlight: kotlinx.coroutines.flow.StateFlow<Int>,
     forYou: ForYouViewModel,
     algoHome: AlgoHomeViewModel,
     headerHeight: Dp,
@@ -693,6 +695,8 @@ private fun VibraMobileHeroBackdropScope(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = algoHome.composedFeed.value?.ambientCoverUrls ?: emptyImmutableItems())
 
+    val pendingSources by sourcesInFlight.collectAsStateWithLifecycle()
+    val preparingPreview by forYou.preparingPreview.collectAsStateWithLifecycle()
     val headerCoverUrls = if (previewCovers.isNotEmpty()) previewCovers else ambientCovers
 
     // Layer 0.25: Tilted (-20°) progressive-blur For You cover grid (dissolves cleanly to alpha=0)
@@ -703,6 +707,7 @@ private fun VibraMobileHeroBackdropScope(
         scrollOffsetPx = scrollOffsetPx,
         pullProgress = pullProgress,
         isRefreshing = isRefreshing,
+        preparingPreview = preparingPreview || pendingSources > 0,
         rotationDegrees = -20f,
         pureBlackCanvas = true,
         showLegacyEdgeGlows = false,

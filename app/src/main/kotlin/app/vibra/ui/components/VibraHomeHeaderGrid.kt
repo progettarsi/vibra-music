@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,6 +74,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 
@@ -129,6 +131,7 @@ fun VibraHomeHeaderGrid(
     rotationDegrees: Float = -30f,
     pureBlackCanvas: Boolean = false,
     showLegacyEdgeGlows: Boolean = true,
+    preparingPreview: Boolean = false,
 ) {
     val context = LocalContext.current
     val cleanedUrls = remember(coverUrls) { coverUrls.filterNotNull().filter { it.isNotBlank() }.distinct().take(9) }
@@ -148,7 +151,6 @@ fun VibraHomeHeaderGrid(
     val cacheKey = remember(cleanedUrls, tierTag, bgTag, glowTag) { "$tierTag|$bgTag|$glowTag|${cleanedUrls.joinToString("|")}" }
     var cached by remember { mutableStateOf(if (cleanedUrls.isNotEmpty()) HeaderGridCache.get(cacheKey) else null) }
     var previousCached by remember { mutableStateOf<CachedHeaderGrid?>(null) }
-    var isLoadingGrid by remember { mutableStateOf(false) }
     val crossfade = remember { Animatable(1f) }
     val reducedMotion = rememberReducedMotion()
     val backdropColor = if (pureBlackCanvas) Color.Black else VibraNoir.Back
@@ -198,19 +200,25 @@ fun VibraHomeHeaderGrid(
         previousCached = null
     }
 
-    LaunchedEffect(cacheKey) {
-        if (cleanedUrls.isEmpty()) {
-            isLoadingGrid = false
-            return@LaunchedEffect
-        }
-        val existing = HeaderGridCache.get(cacheKey)
-        if (existing != null) {
-            isLoadingGrid = false
-            adoptLoadedGrid(existing)
-            return@LaunchedEffect
-        }
-        isLoadingGrid = true
+    // With motion disabled keep the previous grid until all refresh sources have settled.
+    val holdStill = reducedMotion && cached != null && (isRefreshing || preparingPreview)
+    var loadingGrid by remember(cacheKey, holdStill) { mutableStateOf(cleanedUrls.isNotEmpty()) }
+    // A changed key is pending even before the loader starts, including cache hits.
+    val pending = preparingPreview || loadingGrid
+    SideEffect {
+        shuffleEngine.setReducedMotion(reducedMotion)
+        shuffleActiveState = cached != null && shuffleEngine.onRefreshStateChanged(isRefreshing, pending)
+    }
+
+    LaunchedEffect(cacheKey, holdStill) {
+        if (cleanedUrls.isEmpty() || holdStill) return@LaunchedEffect
+        if (reducedMotion && cached != null) delay(HeaderGridShuffleSpec.StableCoverWindowMs.toLong())
         try {
+            val existing = HeaderGridCache.get(cacheKey)
+            if (existing != null) {
+                adoptLoadedGrid(existing)
+                return@LaunchedEffect
+            }
             val appContext = context.applicationContext
             val built =
                 withContext(Dispatchers.IO) {
@@ -337,20 +345,7 @@ fun VibraHomeHeaderGrid(
                 adoptLoadedGrid(built)
             }
         } finally {
-            isLoadingGrid = false
-        }
-    }
-
-    LaunchedEffect(isRefreshing, isLoadingGrid, reducedMotion, cached != null) {
-        shuffleEngine.setReducedMotion(reducedMotion)
-        if (cached != null) {
-            shuffleActiveState =
-                shuffleEngine.onRefreshStateChanged(
-                    isRefreshing = isRefreshing,
-                    hasPendingCoverLoad = isLoadingGrid,
-                )
-        } else {
-            shuffleActiveState = false
+            loadingGrid = false
         }
     }
 
@@ -366,14 +361,6 @@ fun VibraHomeHeaderGrid(
             val stillActive = shuffleEngine.advance(deltaMs)
             shuffleFrameTick = nowNanos
             if (!stillActive) {
-                val settledGen = shuffleEngine.settledGeneration
-                val settledGrid = generationGrids[settledGen]
-                val latestGrid = cached
-                if (settledGen != currentGeneration && settledGrid != null && latestGrid != null && !reducedMotion) {
-                    crossfade.snapTo(0f)
-                    previousCached = settledGrid
-                    crossfadeTrigger++
-                }
                 shuffleActiveState = false
                 generationGrids.keys.retainAll(setOf(currentGeneration))
                 break
