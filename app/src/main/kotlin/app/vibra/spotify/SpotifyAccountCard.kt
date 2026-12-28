@@ -178,6 +178,7 @@ fun SpotifyAccountCard(
                             if (sync.running) {
                                 append(stringResource(R.string.vibra_spotify_sync_running))
                                 if (sync.phase.isNotBlank() && sync.phase != "idle") append(" [${sync.phase}]")
+                                if (!sync.currentPlaylist.isNullOrBlank()) append(" · ${sync.currentPlaylist}")
                                 if (sync.total > 0) append(" (${sync.processed}/${sync.total})")
                                 append(" · ")
                             }

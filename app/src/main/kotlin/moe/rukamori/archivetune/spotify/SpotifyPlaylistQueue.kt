@@ -99,7 +99,7 @@ class SpotifyPlaylistQueue internal constructor(
 
     private suspend fun resolveNextNonEmptyWindow(windowSize: Int): List<MediaItem> {
         while (true) {
-            if (resolveOffset >= allTracks.size && apiHasMore) {
+            while (resolveOffset >= allTracks.size && apiHasMore) {
                 fetchNextApiPage()
             }
             if (resolveOffset >= allTracks.size) return emptyList()
@@ -137,8 +137,10 @@ class SpotifyPlaylistQueue internal constructor(
         apiTotal = result.total
         val fetched = result.items.mapNotNull { it.track?.takeUnless(SpotifyTrack::isLocal) }
         allTracks += fetched
-        apiFetchOffset += result.items.size
-        apiHasMore = result.items.isNotEmpty() && apiFetchOffset < apiTotal
+        // Vibra: advance using rawCount so filtered/local items never shift or prematurely truncate pagination.
+        val step = result.rawCount.coerceAtLeast(result.items.size)
+        apiFetchOffset += step
+        apiHasMore = step > 0 && apiFetchOffset < apiTotal
     }
 
     companion object {

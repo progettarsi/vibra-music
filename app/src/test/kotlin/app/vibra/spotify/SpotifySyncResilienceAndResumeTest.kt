@@ -452,4 +452,158 @@ class SpotifySyncResilienceAndResumeTest {
         val nowMs = java.time.ZonedDateTime.parse("Wed, 21 Oct 2026 07:28:00 GMT", java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
         assertEquals(30L, Spotify.parseRetryAfterSeconds("Wed, 21 Oct 2026 07:28:30 GMT", attempt = 0, nowMs = nowMs))
     }
+
+    @Test
+    fun `350-track playlist with filtered local items, duplicates and multi-playlist progress completes without 100-track cap`() =
+        runTest {
+            val store = FakeSpotifySyncStore()
+            val small50 = (0 until 50).map { i -> SpotifyPlaylistTrack(track = buildTrack(10_000 + i), uid = "small_uid_$i") }
+            val smallPlaylist =
+                SpotifyPlaylist(
+                    id = "sp_pl_small_50",
+                    name = "Warmup 50",
+                    owner = SpotifyPlaylistOwner(id = accountId),
+                    tracks = SpotifyPlaylistTracksRef(total = 50),
+                    snapshotId = "snap_small_50",
+                )
+
+            // 350 raw slots:
+            // - indices 20, 120, 220 are local tracks (filtered inside SpotifySyncEngine)
+            // - indices 40, 140, 240 are omitted from parsed `items` while `rawCount` still counts them (filtered in GQL parser)
+            // - indices 215 and 330 duplicate tracks 5 and 110 with distinct playlist item UIDs
+            val localIndices = setOf(20, 120, 220)
+            val parserSkippedIndices = setOf(40, 140, 240)
+            val duplicateSourceByIndex = mapOf(215 to 5, 330 to 110)
+
+            val expectedOrderedIds = mutableListOf<String>()
+            val rawSlots350 =
+                (0 until 350).map { i ->
+                    when {
+                        i in parserSkippedIndices -> null
+                        i in localIndices ->
+                            SpotifyPlaylistTrack(
+                                track = buildTrack(i).copy(isLocal = true),
+                                isLocal = true,
+                                uid = "local_uid_$i",
+                            )
+                        else -> {
+                            val trackIdx = duplicateSourceByIndex[i] ?: i
+                            val track = buildTrack(trackIdx)
+                            expectedOrderedIds += "yt_${track.id}"
+                            SpotifyPlaylistTrack(track = track, uid = "mega_uid_$i")
+                        }
+                    }
+                }
+            assertEquals(344, expectedOrderedIds.size)
+
+            val megaPlaylist =
+                SpotifyPlaylist(
+                    id = "sp_pl_mega_350",
+                    name = "Mega Mix 350",
+                    owner = SpotifyPlaylistOwner(id = accountId),
+                    tracks = SpotifyPlaylistTracksRef(total = 350),
+                    snapshotId = "snap_mega_350",
+                )
+
+            val megaOffsets = mutableListOf<Int>()
+            val transport =
+                object : BaseFakeSpotifyTransport() {
+                    override suspend fun myPlaylists(limit: Int, offset: Int): Result<SpotifyPaging<SpotifyPlaylist>> =
+                        Result.success(
+                            SpotifyPaging(
+                                items = if (offset == 0) listOf(smallPlaylist, megaPlaylist) else emptyList(),
+                                total = 2,
+                                limit = limit,
+                                offset = offset,
+                                rawCount = if (offset == 0) 2 else 0,
+                            ),
+                        )
+
+                    override suspend fun playlistTracks(
+                        playlistId: String,
+                        limit: Int,
+                        offset: Int,
+                    ): Result<SpotifyPaging<SpotifyPlaylistTrack>> {
+                        if (playlistId == smallPlaylist.id) {
+                            val slice = small50.drop(offset).take(limit)
+                            return Result.success(
+                                SpotifyPaging(
+                                    items = slice,
+                                    total = small50.size,
+                                    limit = limit,
+                                    offset = offset,
+                                    rawCount = slice.size,
+                                ),
+                            )
+                        }
+                        megaOffsets += offset
+                        val rawSlice = rawSlots350.drop(offset).take(limit)
+                        return Result.success(
+                            SpotifyPaging(
+                                items = rawSlice.filterNotNull(),
+                                total = rawSlots350.size,
+                                limit = limit,
+                                offset = offset,
+                                rawCount = rawSlice.size,
+                            ),
+                        )
+                    }
+                }
+
+            val resolver =
+                object : SpotifyExternalResolver {
+                    override suspend fun resolveTrack(track: SpotifyTrack): MediaMetadata = buildMetadata(track)
+                    override suspend fun resolveAlbum(album: SpotifyAlbum): AlbumPage? = null
+                    override suspend fun resolveArtist(artist: SpotifyArtist): ArtistEntity? = null
+                }
+
+            val engine =
+                SpotifySyncEngine(
+                    store = store,
+                    transport = transport,
+                    externalResolver = resolver,
+                    now = { 6_000_000L },
+                    resolveConcurrency = 3,
+                    drainerSearchPacingMs = 0L,
+                )
+
+            val playlistProgressEvents = mutableListOf<SpotifySyncProgress>()
+            val outcome =
+                engine.runSync(
+                    accountId = accountId,
+                    cursors = SpotifySyncCursors(retroactiveFusionDone = true, matcherVersion = SpotifySyncEngine.CURRENT_MATCHER_VERSION),
+                    options = SpotifySyncOptions(includeTopTracks = false),
+                    onProgress = { p ->
+                        if (p.phase == "playlists" && p.currentPlaylist != null) {
+                            playlistProgressEvents += p
+                        }
+                    },
+                )
+
+            assertTrue("Expected full sync completion", outcome.complete)
+            assertEquals(0, outcome.errors)
+            assertEquals(listOf(0, 100, 200, 300), megaOffsets)
+
+            val megaLink = store.playlistLinkBySpotifyId(accountId, megaPlaylist.id)
+            assertNotNull(megaLink)
+            assertEquals("snap_mega_350", megaLink!!.snapshotId)
+            assertEquals(344, megaLink.lastSyncedTrackCount)
+            assertEquals(expectedOrderedIds, store.playlistSongIds(megaLink.localPlaylistId))
+
+            // Verify duplicates across distant pages were both preserved.
+            val importedSongs = store.playlistSongIds(megaLink.localPlaylistId)
+            assertEquals(2, importedSongs.count { it == "yt_sp_tr_5" })
+            assertEquals(2, importedSongs.count { it == "yt_sp_tr_110" })
+
+            // Verify progress counter never exceeds total and reports playlist names cleanly.
+            assertTrue("Expected playlist progress callbacks", playlistProgressEvents.size >= 5)
+            for (event in playlistProgressEvents) {
+                assertTrue(
+                    "Progress processed (${event.processed}) exceeded total (${event.total}) for ${event.currentPlaylist}",
+                    event.processed <= event.total,
+                )
+            }
+            assertTrue(playlistProgressEvents.any { it.currentPlaylist == "Warmup 50" })
+            assertTrue(playlistProgressEvents.any { it.currentPlaylist == "Mega Mix 350" })
+        }
 }

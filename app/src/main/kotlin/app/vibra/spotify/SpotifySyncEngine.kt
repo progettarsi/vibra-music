@@ -1498,9 +1498,13 @@ class SpotifySyncEngine internal constructor(
             onCursorCheckpoint(workingCursors)
         }
 
+        val expectedTrackTotals =
+            IntArray(distinctPlaylists.size) { i ->
+                (distinctPlaylists[i].tracks?.total ?: 0).coerceAtLeast(0)
+            }
+
         for ((playlistIndex, source) in distinctPlaylists.withIndex()) {
             currentCoroutineContext().ensureActive()
-            onPlaylistProgress(processed, distinctPlaylists.size, imported, unmatched, source.name)
             if (budgetExceeded()) {
                 return CategoryResult(
                     processed = processed,
@@ -1515,6 +1519,7 @@ class SpotifySyncEngine internal constructor(
 
             val existingLink = store.playlistLinkBySpotifyId(accountId, source.id)
             if (existingLink?.unlinkedByUser == true) {
+                expectedTrackTotals[playlistIndex] = 0
                 clearPlaylistCheckpoint(source.id)
                 continue
             }
@@ -1539,6 +1544,7 @@ class SpotifySyncEngine internal constructor(
                     (remoteTrackCount < 0 || existingLink.lastSyncedTrackCount == remoteTrackCount) &&
                     existingLocal.playlist.name == source.name
             if (canSkipTracks) {
+                expectedTrackTotals[playlistIndex] = 0
                 store.upsertPlaylistLink(
                     existingLink.copy(
                         writable = writable,
@@ -1561,9 +1567,19 @@ class SpotifySyncEngine internal constructor(
                 }
 
             var itemOffset = resumableCheckpoint?.lastCompletedOffset ?: 0
+            val initialResumeOffset = itemOffset
             var expectedTotal =
                 resumableCheckpoint?.expectedTotal?.coerceAtLeast(remoteTrackCount.coerceAtLeast(0))
                     ?: remoteTrackCount.coerceAtLeast(0)
+            var playlistProcessedThisRun = 0
+            expectedTrackTotals[playlistIndex] = (expectedTotal - initialResumeOffset).coerceAtLeast(0)
+            onPlaylistProgress(
+                processed,
+                expectedTrackTotals.sum().coerceAtLeast(processed),
+                imported,
+                unmatched,
+                source.name,
+            )
             val accumulatedItems =
                 resumableCheckpoint?.resolvedItems?.toMutableList() ?: mutableListOf()
             val occurrenceCounter = HashMap<String, Int>()
@@ -1683,6 +1699,7 @@ class SpotifySyncEngine internal constructor(
 
                     for (item in pageResolved) {
                         processed++
+                        playlistProcessedThisRun++
                         if (item.hadTransientError) {
                             playlistErrors++
                         } else if (item.localSongId == null) {
@@ -1703,6 +1720,15 @@ class SpotifySyncEngine internal constructor(
 
                     // Persist IN_PROGRESS checkpoint immediately after every page so 429 / app-kill / Doze resumes seamlessly!
                     val isFinalPage = expectedTotal > 0 && itemOffset >= expectedTotal
+                    expectedTrackTotals[playlistIndex] =
+                        if (isFinalPage) {
+                            playlistProcessedThisRun
+                        } else {
+                            maxOf(
+                                playlistProcessedThisRun,
+                                (expectedTotal - initialResumeOffset).coerceAtLeast(0),
+                            )
+                        }
                     if (!isFinalPage) {
                         savePlaylistCheckpoint(
                             SpotifyPlaylistCheckpoint(
@@ -1722,7 +1748,7 @@ class SpotifySyncEngine internal constructor(
 
                     onPlaylistProgress(
                         processed,
-                        expectedTotal.coerceAtLeast(itemOffset).coerceAtLeast(distinctPlaylists.size),
+                        expectedTrackTotals.sum().coerceAtLeast(processed),
                         imported,
                         unmatched,
                         source.name,

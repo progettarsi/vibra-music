@@ -181,4 +181,52 @@ class SpotifyPlaylistQueueTest {
             assertEquals(1, fetchCalls)
             assertFalse(queue.hasNextPage())
         }
+
+    @Test
+    fun `paginates 320-track playlist using rawCount even when pages contain filtered non-track items`() =
+        runBlocking {
+            val fetchedOffsets = mutableListOf<Int>()
+            val queue =
+                SpotifyPlaylistQueue(
+                    playlistId = "pl_320",
+                    title = "Roadtrip 320",
+                    startIndex = 0,
+                    trackResolver = { mediaItem(it) },
+                    pageFetcher = { _, limit, offset ->
+                        fetchedOffsets += offset
+                        val remaining = (320 - offset).coerceAtLeast(0).coerceAtMost(limit)
+                        val items =
+                            when (offset) {
+                                // Entire page of 50 filtered items (e.g. episodes/unavailable wrappers)
+                                50 -> emptyList()
+                                // 5 filtered items inside page starting at 150
+                                150 -> (5 until remaining).map { i -> SpotifyPlaylistTrack(track = track(offset + i)) }
+                                else -> (0 until remaining).map { i -> SpotifyPlaylistTrack(track = track(offset + i)) }
+                            }
+                        SpotifyPaging(
+                            items = items,
+                            total = 320,
+                            limit = limit,
+                            offset = offset,
+                            rawCount = remaining,
+                        )
+                    },
+                    ioDispatcher = Dispatchers.Unconfined,
+                )
+
+            val allResolved = mutableListOf<String>()
+            val initial = queue.getInitialStatus()
+            allResolved += initial.items.map { it.mediaId }
+            while (queue.hasNextPage()) {
+                val page = queue.nextPage()
+                if (page.isEmpty()) break
+                allResolved += page.map { it.mediaId }
+            }
+
+            assertEquals(listOf(0, 50, 100, 150, 200, 250, 300), fetchedOffsets)
+            assertEquals(265, allResolved.size)
+            assertEquals("yt_sp_0", allResolved.first())
+            assertEquals("yt_sp_319", allResolved.last())
+            assertFalse(queue.hasNextPage())
+        }
 }
