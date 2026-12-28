@@ -6,6 +6,7 @@
 package app.vibra.search
 
 import androidx.compose.runtime.Immutable
+import app.vibra.metadata.MetadataNormalization
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
@@ -71,10 +72,14 @@ fun isConfidentLiveTopResult(
     candidate: YTItem,
 ): Boolean {
     val normalizedQuery = normalizeQuery(query)
-    if (normalizedQuery.length < 2) return false
+    val compactQuery = normalizedQuery.replace(" ", "")
+    if (compactQuery.length < 2) return false
 
     val normalizedTitle = normalizeQuery(candidate.title)
     if (normalizedTitle == normalizedQuery) return true
+
+    val compactTitle = normalizedTitle.replace(" ", "")
+    if (compactTitle == compactQuery) return true
 
     val titleWords = WordRegex.findAll(normalizedTitle).map { it.value }.toList()
     if (normalizedQuery.length >= 3 && titleWords.any { it == normalizedQuery }) return true
@@ -188,18 +193,31 @@ fun buildSearchOverview(
 }
 
 /**
- * Merges quick direct matches while typing (recommended items from suggestions + summary items),
- * filtering out podcasts/episodes and deduplicating by class + id.
+ * Merges quick direct matches while typing, prioritizing the Top Result from [summaryItems]
+ * ahead of [recommendedItems] before capping at [limit], filtering out podcasts/episodes
+ * and deduplicating by class + id.
  */
 fun buildTypingQuickMatches(
     recommendedItems: List<YTItem>,
     summaryItems: List<YTItem>,
     limit: Int = 4,
-): List<YTItem> =
-    (recommendedItems + summaryItems)
+): List<YTItem> {
+    val supportedSummary =
+        summaryItems.filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+    val topSummaryItem = supportedSummary.firstOrNull()
+    val ordered =
+        buildList {
+            if (topSummaryItem != null) add(topSummaryItem)
+            addAll(recommendedItems)
+            if (topSummaryItem != null) {
+                addAll(supportedSummary.drop(1))
+            }
+        }
+    return ordered
         .filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
         .distinctBy { it::class to it.id }
         .take(limit)
+}
 
 /**
  * Formats contextual metadata for a search item row or top result card:
@@ -213,4 +231,5 @@ fun formatSearchSubtitle(
     return if (detail.isEmpty()) kindLabel else "$kindLabel · $detail"
 }
 
-private fun normalizeQuery(raw: String): String = raw.trim().replace(Regex("\\s+"), " ").lowercase()
+/** Unicode NFKD normalization stripping diacritics and punctuation/symbols with Locale.ROOT. */
+internal fun normalizeQuery(raw: String): String = MetadataNormalization.normalizeArtist(raw)

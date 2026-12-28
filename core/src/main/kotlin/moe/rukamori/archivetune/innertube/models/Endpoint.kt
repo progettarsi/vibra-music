@@ -65,6 +65,11 @@ data class BrowseEndpoint(
         get() = browseId.startsWith(PODCAST_EPISODE_BROWSE_PREFIX)
     val isArtistEndpoint: Boolean
         get() = browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType == MUSIC_PAGE_TYPE_ARTIST
+    // Vibra: support user channel profiles in search and artist parsers.
+    val isUserChannelEndpoint: Boolean
+        get() =
+            browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType ==
+                BrowseEndpointContextSupportedConfigs.BrowseEndpointContextMusicConfig.MUSIC_PAGE_TYPE_USER_CHANNEL
     val isAlbumEndpoint: Boolean
         get() =
             browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType == MUSIC_PAGE_TYPE_ALBUM ||

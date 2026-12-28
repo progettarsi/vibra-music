@@ -168,7 +168,7 @@ data class HomePage(
                         ?.runs
                         ?.joinToString(separator = "") { it.text }
                         ?.takeIf(String::isNotBlank)
-                        ?: renderer.title.runs
+                        ?: renderer.title?.runs
                             ?.joinToString(separator = "") { it.text }
                             ?.takeIf(String::isNotBlank)
                         ?: return null
@@ -193,21 +193,22 @@ data class HomePage(
                 if (items.isEmpty()) return null
 
                 val title =
-                    title.runs
+                    title?.runs
                         ?.joinToString(separator = "") { it.text }
                         ?.takeIf(String::isNotBlank)
                         ?: return null
                 val endpoint =
-                    onTap.browseEndpoint
+                    onTap?.browseEndpoint
                         ?.takeIf { browseEndpoint ->
                             browseEndpoint.isPlaylistEndpoint || browseEndpoint.browseId.startsWith("VL")
                         } ?: return null
                 val buttonEndpoints =
-                    buttons.associate { button ->
-                        button.buttonRenderer.icon?.iconType to
-                            (button.buttonRenderer.command?.anyWatchEndpoint
-                                ?: button.buttonRenderer.navigationEndpoint?.anyWatchEndpoint)
-                    }
+                    buttons.mapNotNull { button ->
+                        val br = button.buttonRenderer ?: return@mapNotNull null
+                        br.icon?.iconType to
+                            (br.command?.anyWatchEndpoint
+                                ?: br.navigationEndpoint?.anyWatchEndpoint)
+                    }.toMap()
                 val playEndpoint = buttonEndpoints["PLAY_ARROW"]
                 val shuffleEndpoint = buttonEndpoints["MUSIC_SHUFFLE"]
                 val radioEndpoint = buttonEndpoints["MIX"]
@@ -218,8 +219,8 @@ data class HomePage(
                         FeaturedCard(
                             id = id,
                             title = title,
-                            subtitle = sanitizeSubtitleRuns(subtitle.runs),
-                            thumbnail = thumbnail.musicThumbnailRenderer?.getThumbnailUrl(),
+                            subtitle = sanitizeSubtitleRuns(subtitle?.runs),
+                            thumbnail = thumbnail?.getBestThumbnail()?.normalizedUrl,
                             endpoint = endpoint,
                             playEndpoint = playEndpoint,
                             shuffleEndpoint = shuffleEndpoint,

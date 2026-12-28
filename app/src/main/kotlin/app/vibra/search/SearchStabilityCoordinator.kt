@@ -55,19 +55,23 @@ data class SearchAllSnapshot(
 /**
  * Pure, deterministic, thread-safe Anti-CLS coordinator for Search results.
  *
- * Enforces:
- * 1. Atomic initial snapshot commit (Top Result + initial sections emitted together).
- * 2. Strict Sticky Top-Stability on late async arrivals (category filters, hybrid Spotify/Apple
- *    albums, late summary updates):
- *    - Never injects a Top Result above already-rendered rows.
- *    - Never replaces or reorders items at indices `0..n-1` of an already-committed section.
- *    - Never inserts a newly populated section above already-rendered sections; appends at bottom
- *      only (and defers even bottom appends while the user is actively interacting/scrolling if
- *      requested).
+ * Enforces two phases per query:
+ * 1. **Pre-interaction hydration** (before the user touches or scrolls the committed list):
+ *    - Allows a late-arriving `searchSummary` (past the initial coalesce timeout) to promote
+ *      `topResult` from `null` to non-null instead of freezing `topResult = null` forever.
+ *    - Allows dedicated category filter results (`FILTER_SONG`, `FILTER_ARTIST`, `FILTER_ALBUM`,
+ *      playlists) to upgrade/re-rank top-N positions over an initial `seedSummary` so the best
+ *      YouTube Music matches are not hidden past `.take(4)` / `.take(3)`.
+ * 2. **Post-interaction Anti-CLS lock** (once the user touches or scrolls the results):
+ *    - Never injects or replaces `topResult` above already-interacted rows.
+ *    - Never reorders items at indices `0..n-1` of an already-committed section (append-only).
+ *    - Never inserts a newly populated section above already-rendered sections (append-only),
+ *      and defers appends while the user is actively touching/scrolling.
  */
 class SearchStabilityCoordinator {
     private var current: SearchAllSnapshot = SearchAllSnapshot.EMPTY
     private var pendingDeferredUpdate: ResolvedSearchOverview? = null
+    private var interactionLocked: Boolean = false
 
     @Synchronized
     fun snapshot(): SearchAllSnapshot = current
@@ -77,7 +81,16 @@ class SearchStabilityCoordinator {
         val normalized = normalizeSearchQuery(query)
         current = SearchAllSnapshot(query = normalized)
         pendingDeferredUpdate = null
+        interactionLocked = false
         return current
+    }
+
+    /** Latches strict anti-CLS append-only mode once the user interacts with or scrolls committed results. */
+    @Synchronized
+    fun lockOnUserInteraction() {
+        if (current.hasInitialCommit) {
+            interactionLocked = true
+        }
     }
 
     @Synchronized
@@ -86,13 +99,7 @@ class SearchStabilityCoordinator {
         overview: ResolvedSearchOverview,
     ): SearchAllSnapshot {
         val normalized = normalizeSearchQuery(query)
-        val initialOrder =
-            buildList {
-                if (overview.songs.isNotEmpty()) add(SearchOverviewSectionKind.SONGS)
-                if (overview.artists.isNotEmpty()) add(SearchOverviewSectionKind.ARTISTS)
-                if (overview.albums.isNotEmpty()) add(SearchOverviewSectionKind.ALBUMS)
-                if (overview.playlists.isNotEmpty()) add(SearchOverviewSectionKind.PLAYLISTS)
-            }
+        val initialOrder = canonicalSectionOrder(overview)
         current =
             SearchAllSnapshot(
                 query = normalized,
@@ -101,6 +108,7 @@ class SearchStabilityCoordinator {
                 hasInitialCommit = true,
             )
         pendingDeferredUpdate = null
+        interactionLocked = false
         return current
     }
 
@@ -118,10 +126,15 @@ class SearchStabilityCoordinator {
             return commitInitial(normalized, incoming)
         }
         if (userInteractingOrScrolled) {
+            interactionLocked = true
             pendingDeferredUpdate = incoming
             return current
         }
-        return applyStableAppend(incoming)
+        return if (interactionLocked) {
+            applyStableAppend(incoming)
+        } else {
+            applyPreInteractionUpgrade(incoming)
+        }
     }
 
     /** Flushes any deferred late update once the user stops touching/scrolling the list. */
@@ -130,11 +143,45 @@ class SearchStabilityCoordinator {
         if (userInteractingOrScrolled) return current
         val deferred = pendingDeferredUpdate ?: return current
         pendingDeferredUpdate = null
-        return applyStableAppend(deferred)
+        return if (interactionLocked) {
+            applyStableAppend(deferred)
+        } else {
+            applyPreInteractionUpgrade(deferred)
+        }
+    }
+
+    private fun applyPreInteractionUpgrade(incoming: ResolvedSearchOverview): SearchAllSnapshot {
+        // Before user interaction/scroll: promote late Top Result from null -> non-null,
+        // and let dedicated filter rankings upgrade top-N indices over seedSummary.
+        val resolvedTop = current.overview.topResult ?: incoming.topResult
+
+        fun matchesTop(item: YTItem): Boolean =
+            resolvedTop != null && item::class == resolvedTop::class && item.id == resolvedTop.id
+
+        val mergedSongs = upgradeUnique(current.overview.songs, incoming.songs, ::matchesTop)
+        val mergedArtists = upgradeUnique(current.overview.artists, incoming.artists, ::matchesTop)
+        val mergedAlbums = upgradeUnique(current.overview.albums, incoming.albums, ::matchesTop)
+        val mergedPlaylists = upgradeUnique(current.overview.playlists, incoming.playlists, ::matchesTop)
+
+        val upgradedOverview =
+            ResolvedSearchOverview(
+                topResult = resolvedTop,
+                songs = mergedSongs,
+                artists = mergedArtists,
+                albums = mergedAlbums,
+                playlists = mergedPlaylists,
+            )
+
+        current =
+            current.copy(
+                overview = upgradedOverview,
+                sectionOrder = canonicalSectionOrder(upgradedOverview),
+            )
+        return current
     }
 
     private fun applyStableAppend(incoming: ResolvedSearchOverview): SearchAllSnapshot {
-        // 1. NEVER inject or replace Top Result after initial commit (prevents 120dp downward shift).
+        // 1. NEVER inject or replace Top Result after user interaction (prevents downward shift).
         val lockedTop = current.overview.topResult
 
         fun YTItem.matchesLockedTop(): Boolean =
@@ -176,6 +223,30 @@ class SearchStabilityCoordinator {
         return current
     }
 
+    private fun canonicalSectionOrder(overview: ResolvedSearchOverview): List<SearchOverviewSectionKind> =
+        buildList {
+            if (overview.songs.isNotEmpty()) add(SearchOverviewSectionKind.SONGS)
+            if (overview.artists.isNotEmpty()) add(SearchOverviewSectionKind.ARTISTS)
+            if (overview.albums.isNotEmpty()) add(SearchOverviewSectionKind.ALBUMS)
+            if (overview.playlists.isNotEmpty()) add(SearchOverviewSectionKind.PLAYLISTS)
+        }
+
+    private fun <T : YTItem> upgradeUnique(
+        existing: List<T>,
+        incoming: List<T>,
+        isTop: (T) -> Boolean,
+    ): List<T> {
+        val primary = incoming.filterNot(isTop)
+        val fallback = existing.filterNot(isTop)
+        if (primary.isEmpty()) return fallback
+        if (fallback.isEmpty()) return primary.distinctBy { it.id }
+        val seen = HashSet<String>(primary.size + fallback.size)
+        return buildList(primary.size + fallback.size) {
+            primary.forEach { if (seen.add(it.id)) add(it) }
+            fallback.forEach { if (seen.add(it.id)) add(it) }
+        }
+    }
+
     private fun <T : YTItem> appendUnique(
         existing: List<T>,
         incoming: List<T>,
@@ -188,5 +259,9 @@ class SearchStabilityCoordinator {
     }
 
     private fun normalizeSearchQuery(raw: String): String =
-        raw.trim().replace(Regex("\\s+"), " ")
+        raw.trim().replace(WHITESPACE_REGEX, " ")
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
+    }
 }

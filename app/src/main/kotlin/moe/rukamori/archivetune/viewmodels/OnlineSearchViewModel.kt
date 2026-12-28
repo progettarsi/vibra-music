@@ -130,7 +130,17 @@ class OnlineSearchViewModel
         // here and from the pages above is still loading.
         private val failedLoads = mutableStateMapOf<String, Int>()
 
-        private val allModeFilters =
+        // Vibra: VibraSearchLayer omits Videos/Podcasts in "All" mode to avoid unnecessary InnerTube fan-out,
+        // while VibraOnlineSearchResultScreen (opened via SavedStateHandle) keeps the full browse filter set.
+        private val overlayAllModeFilters =
+            listOf(
+                FILTER_SONG,
+                FILTER_ARTIST,
+                FILTER_ALBUM,
+                FILTER_FEATURED_PLAYLIST,
+                FILTER_COMMUNITY_PLAYLIST,
+            )
+        private val browseAllModeFilters =
             listOf(
                 FILTER_SONG,
                 FILTER_VIDEO,
@@ -140,6 +150,9 @@ class OnlineSearchViewModel
                 FILTER_COMMUNITY_PLAYLIST,
                 FILTER_FEATURED_PLAYLIST,
             )
+        private var includeMediaTypeFiltersInAllMode = query.isNotBlank()
+        private val activeAllModeFilters: List<YouTube.SearchFilter>
+            get() = if (includeMediaTypeFiltersInAllMode) browseAllModeFilters else overlayAllModeFilters
         private var isSummaryLoading = false
         private val loadingFilters = mutableSetOf<String>()
 
@@ -160,7 +173,9 @@ class OnlineSearchViewModel
         /** Updates whether the user is actively touching/scrolling or scrolled below index 0. */
         fun setViewportBusy(busy: Boolean) {
             viewportBusy.set(busy)
-            if (!busy) {
+            if (busy) {
+                stabilityCoordinator.lockOnUserInteraction()
+            } else {
                 val flushed = stabilityCoordinator.flushDeferredIfIdle(userInteractingOrScrolled = false)
                 if (flushed != _allSnapshot.value) {
                     _allSnapshot.value = flushed
@@ -173,9 +188,11 @@ class OnlineSearchViewModel
             rawQuery: String,
             seedSummary: SearchSummaryPage? = null,
             debounceMs: Long = 0L,
+            includeMediaTypeFilters: Boolean = false,
         ) {
             val trimmed = rawQuery.trim()
             if (trimmed.isEmpty()) return
+            includeMediaTypeFiltersInAllMode = includeMediaTypeFilters
             if (trimmed == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
                 return
             }
@@ -214,11 +231,43 @@ class OnlineSearchViewModel
                 loadExternalIfNeeded(targetQuery)
                 return
             }
+            if (selectedFilter?.value == COMBINED_PLAYLISTS_FILTER_VALUE) {
+                loadCombinedPlaylistsIfNeeded(targetQuery)
+                return
+            }
             if (selectedFilter == null) {
                 loadAllModeAtomically(targetQuery)
             } else {
                 loadFilterIfNeeded(targetQuery, selectedFilter)
             }
+        }
+
+        // Vibra: loads both Featured (editorial) and Community playlists in parallel for the unified Playlists chip.
+        private suspend fun loadCombinedPlaylistsIfNeeded(targetQuery: String) =
+            supervisorScope {
+                val featuredJob = async { loadFilterIfNeeded(targetQuery, FILTER_FEATURED_PLAYLIST) }
+                val communityJob = async { loadFilterIfNeeded(targetQuery, FILTER_COMMUNITY_PLAYLIST) }
+                featuredJob.await()
+                communityJob.await()
+            }
+
+        /** Combined Featured + Community playlists (Featured first, deduplicated by id) for the Playlists chip. */
+        fun combinedPlaylistItems(): List<YTItem> {
+            val featured = viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty()
+            val community = viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty()
+            if (featured.isEmpty() && community.isEmpty()) return emptyList()
+            return (featured + community).distinctBy { it.id }
+        }
+
+        /** True once at least one playlist source has data or both Featured and Community sources have settled. */
+        fun isCombinedPlaylistsLoaded(): Boolean {
+            val featuredSettled =
+                viewStateMap.containsKey(FILTER_FEATURED_PLAYLIST.value) ||
+                    failedLoads.containsKey(FILTER_FEATURED_PLAYLIST.value)
+            val communitySettled =
+                viewStateMap.containsKey(FILTER_COMMUNITY_PLAYLIST.value) ||
+                    failedLoads.containsKey(FILTER_COMMUNITY_PLAYLIST.value)
+            return combinedPlaylistItems().isNotEmpty() || (featuredSettled && communitySettled)
         }
 
         /**
@@ -231,7 +280,7 @@ class OnlineSearchViewModel
                 // Vibra: bound parallel InnerTube search fan-out to prevent self-inflicted 429 bursts on submit.
                 val concurrencyGate = Semaphore(MAX_CONCURRENT_SEARCH_REQUESTS)
                 val primaryFilters = listOf(FILTER_SONG, FILTER_ARTIST, FILTER_ALBUM)
-                val secondaryFilters = allModeFilters.filterNot { it in primaryFilters }
+                val secondaryFilters = activeAllModeFilters.filterNot { it in primaryFilters }
 
                 val summaryDeferred =
                     async {
@@ -304,10 +353,10 @@ class OnlineSearchViewModel
             val community = viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty()
             val featured = viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty()
             val playlists =
-                if (community.isEmpty() && featured.isEmpty()) {
+                if (featured.isEmpty() && community.isEmpty()) {
                     emptyList()
                 } else {
-                    (community + featured).distinctBy { it.id }
+                    (featured + community).distinctBy { it.id }
                 }
             val currentSummary = summaryPage
             val topResult = resolveTopResult(targetQuery, currentSummary, requireLiveConfidence = false)
@@ -335,16 +384,29 @@ class OnlineSearchViewModel
 
         /** The message for a selected filter that failed to load, or null. */
         @StringRes
-        fun failureOf(selectedFilter: YouTube.SearchFilter): Int? = failedLoads[selectedFilter.value]
+        fun failureOf(selectedFilter: YouTube.SearchFilter): Int? {
+            if (selectedFilter.value == COMBINED_PLAYLISTS_FILTER_VALUE) {
+                if (combinedPlaylistItems().isNotEmpty()) return null
+                val featuredSettled =
+                    viewStateMap.containsKey(FILTER_FEATURED_PLAYLIST.value) ||
+                        failedLoads.containsKey(FILTER_FEATURED_PLAYLIST.value)
+                val communitySettled =
+                    viewStateMap.containsKey(FILTER_COMMUNITY_PLAYLIST.value) ||
+                        failedLoads.containsKey(FILTER_COMMUNITY_PLAYLIST.value)
+                if (!featuredSettled || !communitySettled) return null
+                return failedLoads[FILTER_FEATURED_PLAYLIST.value] ?: failedLoads[FILTER_COMMUNITY_PLAYLIST.value]
+            }
+            return failedLoads[selectedFilter.value]
+        }
 
         /** The message when the "all" view has settled with a failure and nothing to show, or null. */
         @StringRes
         fun allModeFailure(): Int? {
             val summarySettled = summaryPage != null || failedLoads.containsKey(SUMMARY_LOAD)
-            val filtersSettled = allModeFilters.all { viewStateMap.containsKey(it.value) || failedLoads.containsKey(it.value) }
+            val filtersSettled = activeAllModeFilters.all { viewStateMap.containsKey(it.value) || failedLoads.containsKey(it.value) }
             if (!summarySettled || !filtersSettled) return null
             // Filters that all answered empty are a real "no results", whatever the summary did.
-            return allModeFilters.firstNotNullOfOrNull { failedLoads[it.value] }
+            return activeAllModeFilters.firstNotNullOfOrNull { failedLoads[it.value] }
         }
 
         fun retry() {
@@ -373,6 +435,7 @@ class OnlineSearchViewModel
 
         companion object {
             const val EXTERNAL_FILTER_VALUE = "VIBRA_EXTERNAL"
+            const val COMBINED_PLAYLISTS_FILTER_VALUE = "VIBRA_PLAYLISTS"
             private const val HYBRID_SEARCH_COALESCE_WINDOW_MS = 150L
             private const val SUMMARY_ATOMIC_WAIT_MS = 1_400L
             private const val FILTER_COALESCE_WINDOW_MS = 120L
@@ -461,6 +524,8 @@ class OnlineSearchViewModel
                         .onSuccess { result ->
                             if (query != currentQuery) return@onSuccess
                             val aiContentFilterPolicy = loadAiContentFilterPolicy()
+                            // Vibra: never filter out videos when the user explicitly selected FILTER_VIDEO.
+                            val hideVideo = filter != FILTER_VIDEO && context.dataStore.get(HideVideoKey, false)
                             val baseItems =
                                 filterAiContent(
                                     result.items
@@ -470,7 +535,7 @@ class OnlineSearchViewModel
                                                 HideExplicitKey,
                                                 false,
                                             ),
-                                        ).filterVideo(context.dataStore.get(HideVideoKey, false)),
+                                        ).filterVideo(hideVideo),
                                     aiContentFilterPolicy,
                                 )
                             val existingYtmAlbums = baseItems.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
@@ -486,11 +551,10 @@ class OnlineSearchViewModel
                             val mergedInitial =
                                 if (!coalescedHybrid.isNullOrEmpty()) {
                                     val missing =
-                                        coalescedHybrid.filter { cand ->
-                                            existingYtmAlbums.none { ytm ->
-                                                app.vibra.metadata.MetadataNormalization.titlesMatchSafely(cand.title, ytm.title)
-                                            }
-                                        }
+                                        app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
+                                            external = coalescedHybrid,
+                                            existingYtmAlbums = existingYtmAlbums,
+                                        )
                                     (baseItems + missing).distinctBy { it.id }
                                 } else {
                                     baseItems
@@ -507,11 +571,10 @@ class OnlineSearchViewModel
                                     val latestPage = viewStateMap[filterKey] ?: return@launch
                                     val currentAlbums = latestPage.items.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
                                     val missing =
-                                        lateHybrid.filter { cand ->
-                                            currentAlbums.none { ytm ->
-                                                app.vibra.metadata.MetadataNormalization.titlesMatchSafely(cand.title, ytm.title)
-                                            }
-                                        }
+                                        app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
+                                            external = lateHybrid,
+                                            existingYtmAlbums = currentAlbums,
+                                        )
                                     if (missing.isNotEmpty()) {
                                         viewStateMap[filterKey] =
                                             latestPage.copy(
@@ -532,10 +595,25 @@ class OnlineSearchViewModel
         }
 
         fun loadMore() {
-            val filter = filter.value?.value
+            val selectedKey = filter.value?.value
             viewModelScope.launch {
-                if (filter == null) return@launch
-                val viewState = viewStateMap[filter] ?: return@launch
+                val filterKey =
+                    when (selectedKey) {
+                        null -> return@launch
+                        COMBINED_PLAYLISTS_FILTER_VALUE ->
+                            when {
+                                // Paginate the tail source (Community) so new items append at the bottom without
+                                // splicing above already-visible Community rows; paginate Featured only if Community is empty.
+                                viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.continuation != null ->
+                                    FILTER_COMMUNITY_PLAYLIST.value
+                                viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.isNullOrEmpty() &&
+                                    viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.continuation != null ->
+                                    FILTER_FEATURED_PLAYLIST.value
+                                else -> return@launch
+                            }
+                        else -> selectedKey
+                    }
+                val viewState = viewStateMap[filterKey] ?: return@launch
                 val continuation = viewState.continuation
                 if (continuation != null) {
                     val searchResult =
@@ -545,20 +623,21 @@ class OnlineSearchViewModel
                                 val classified = error.classifyInnerTubeError()
                                 VibraHealthLogger.warn(
                                     category = "SEARCH",
-                                    message = "OnlineSearchViewModel loadMore failed filter=$filter category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                                    message = "OnlineSearchViewModel loadMore failed filter=$filterKey category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
                                     throwable = error,
                                 )
                                 reportException(error)
                             }.getOrNull() ?: return@launch
                     val aiContentFilterPolicy = loadAiContentFilterPolicy()
+                    val hideVideo = filterKey != FILTER_VIDEO.value && context.dataStore.get(HideVideoKey, false)
                     val continuedItems =
                         filterAiContent(
                             searchResult.items
                                 .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-                                .filterVideo(context.dataStore.get(HideVideoKey, false)),
+                                .filterVideo(hideVideo),
                             aiContentFilterPolicy,
                         )
-                    viewStateMap[filter] =
+                    viewStateMap[filterKey] =
                         ItemsPage(
                             (viewState.items + continuedItems).distinctBy { it.id },
                             searchResult.continuation,

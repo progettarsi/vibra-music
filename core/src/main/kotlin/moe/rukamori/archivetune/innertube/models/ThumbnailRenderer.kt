@@ -19,14 +19,20 @@ data class ThumbnailRenderer(
     val musicAnimatedThumbnailRenderer: MusicAnimatedThumbnailRenderer? = null,
     val croppedSquareThumbnailRenderer: MusicThumbnailRenderer? = null,
 ) {
+    // Vibra: resolve static thumbnail with fallback to cropped square or animated thumbnail backupRenderer.
+    fun getBestThumbnail(): Thumbnail? =
+        musicThumbnailRenderer?.getBestThumbnail()
+            ?: croppedSquareThumbnailRenderer?.getBestThumbnail()
+            ?: musicAnimatedThumbnailRenderer?.backupRenderer?.getBestThumbnail()
+
     @Serializable
     data class MusicThumbnailRenderer(
-        val thumbnail: Thumbnails,
-        val thumbnailCrop: String?,
-        val thumbnailScale: String?,
+        val thumbnail: Thumbnails? = null,
+        val thumbnailCrop: String? = null,
+        val thumbnailScale: String? = null,
     ) {
         fun getBestThumbnail(): Thumbnail? {
-            val thumbnails = thumbnail.thumbnails
+            val thumbnails = thumbnail?.thumbnails.orEmpty()
             return thumbnails
                 .filter { candidate ->
                     candidate.normalizedUrl.isNotBlank() &&
@@ -44,7 +50,7 @@ data class ThumbnailRenderer(
 
     @Serializable
     data class MusicAnimatedThumbnailRenderer(
-        val animatedThumbnail: Thumbnails,
-        val backupRenderer: MusicThumbnailRenderer,
+        val animatedThumbnail: Thumbnails? = null,
+        val backupRenderer: MusicThumbnailRenderer? = null,
     )
 }

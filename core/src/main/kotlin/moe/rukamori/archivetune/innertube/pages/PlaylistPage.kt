@@ -136,7 +136,8 @@ private fun MusicResponsiveListItemRenderer.metadataGroups(): List<List<Run>> =
     flexColumns
         .drop(1)
         .flatMap {
-            it.musicResponsiveListItemFlexColumnRenderer.text
+            it.musicResponsiveListItemFlexColumnRenderer
+                ?.text
                 ?.runs
                 ?.splitBySeparator()
                 .orEmpty()

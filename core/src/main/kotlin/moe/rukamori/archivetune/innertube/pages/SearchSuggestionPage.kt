@@ -12,84 +12,79 @@ import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.Artist
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.MusicResponsiveListItemRenderer
+import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
+import moe.rukamori.archivetune.innertube.models.clean
+import moe.rukamori.archivetune.innertube.models.extractArtists
 import moe.rukamori.archivetune.innertube.models.oddElements
 import moe.rukamori.archivetune.innertube.models.splitBySeparator
-import moe.rukamori.archivetune.innertube.models.toArtists
 
 object SearchSuggestionPage {
+    // Vibra: tolerant suggestion parser (no non-local return on optional album, optional album shuffle button, playlist support).
     fun fromMusicResponsiveListItemRenderer(renderer: MusicResponsiveListItemRenderer): YTItem? {
+        val title =
+            renderer.flexColumns
+                .firstOrNull()
+                ?.musicResponsiveListItemFlexColumnRenderer
+                ?.text
+                ?.runs
+                ?.joinToString(separator = "") { it.text }
+                ?.takeIf(String::isNotBlank)
+                ?: return null
+        val thumbnail = renderer.thumbnail?.getBestThumbnail()
         return when {
             renderer.isSong -> {
-                val thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getBestThumbnail() ?: return null
+                val itemThumbnail = thumbnail ?: return null
+                val watchEndpoint = renderer.resolvedWatchEndpoint
+                val metadataGroups =
+                    renderer.flexColumns
+                        .drop(1)
+                        .flatMap {
+                            it.musicResponsiveListItemFlexColumnRenderer
+                                ?.text
+                                ?.runs
+                                ?.splitBySeparator()
+                                .orEmpty()
+                        }.clean()
                 SongItem(
-                    id = renderer.playlistItemData?.videoId ?: return null,
-                    title =
+                    id = renderer.playlistItemData?.videoId ?: watchEndpoint?.videoId ?: return null,
+                    title = title,
+                    artists = metadataGroups.extractArtists(),
+                    album =
                         renderer.flexColumns
-                            .firstOrNull()
+                            .getOrNull(2)
                             ?.musicResponsiveListItemFlexColumnRenderer
                             ?.text
                             ?.runs
                             ?.firstOrNull()
-                            ?.text ?: return null,
-                    artists =
-                        renderer.flexColumns
-                            .drop(1)
-                            .flatMap {
-                                it.musicResponsiveListItemFlexColumnRenderer.text
-                                    ?.runs
-                                    .orEmpty()
-                            }.toArtists(),
-                    album =
-                        renderer.flexColumns
-                            .getOrNull(
-                                2,
-                            )?.musicResponsiveListItemFlexColumnRenderer
-                            ?.text
-                            ?.runs
-                            ?.firstOrNull()
-                            ?.let {
-                                Album(
-                                    name = it.text,
-                                    id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                                )
+                            ?.let { run ->
+                                run.navigationEndpoint?.browseEndpoint?.browseId?.let { browseId ->
+                                    Album(
+                                        name = run.text,
+                                        id = browseId,
+                                    )
+                                }
                             },
                     duration = null,
-                    thumbnail = thumbnail.normalizedUrl,
-                    thumbnailWidth = thumbnail.width,
-                    thumbnailHeight = thumbnail.height,
+                    thumbnail = itemThumbnail.normalizedUrl,
+                    thumbnailWidth = itemThumbnail.width,
+                    thumbnailHeight = itemThumbnail.height,
                     explicit =
                         renderer.badges?.find {
                             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
                         } != null,
-                    endpoint =
-                        renderer.navigationEndpoint?.anyWatchEndpoint
-                            ?: renderer.overlay
-                                ?.musicItemThumbnailOverlayRenderer
-                                ?.content
-                                ?.musicPlayButtonRenderer
-                                ?.playNavigationEndpoint
-                                ?.anyWatchEndpoint,
+                    endpoint = watchEndpoint,
                 )
             }
 
             renderer.isArtist -> {
-                val thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getBestThumbnail() ?: return null
                 ArtistItem(
                     id = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                    title =
-                        renderer.flexColumns
-                            .firstOrNull()
-                            ?.musicResponsiveListItemFlexColumnRenderer
-                            ?.text
-                            ?.runs
-                            ?.firstOrNull()
-                            ?.text
-                            ?: return null,
-                    thumbnail = thumbnail.normalizedUrl,
-                    thumbnailWidth = thumbnail.width,
-                    thumbnailHeight = thumbnail.height,
+                    title = title,
+                    thumbnail = thumbnail?.normalizedUrl,
+                    thumbnailWidth = thumbnail?.width,
+                    thumbnailHeight = thumbnail?.height,
                     shuffleEndpoint =
                         renderer.menu
                             ?.menuRenderer
@@ -110,18 +105,19 @@ object SearchSuggestionPage {
             }
 
             renderer.isAlbum -> {
-                val thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getBestThumbnail() ?: return null
+                val itemThumbnail = thumbnail ?: return null
+                val browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null
                 val secondaryLine =
                     renderer.flexColumns
                         .getOrNull(1)
                         ?.musicResponsiveListItemFlexColumnRenderer
                         ?.text
                         ?.runs
-                        ?.splitBySeparator() ?: return null
-                AlbumItem(
-                    browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                    playlistId =
-                        renderer.menu
+                        ?.splitBySeparator()
+                        .orEmpty()
+                val playlistId =
+                    renderer.resolvedWatchEndpoint?.playlistId
+                        ?: renderer.menu
                             ?.menuRenderer
                             ?.items
                             ?.find {
@@ -129,35 +125,115 @@ object SearchSuggestionPage {
                             }?.menuNavigationItemRenderer
                             ?.navigationEndpoint
                             ?.watchPlaylistEndpoint
-                            ?.playlistId ?: return null,
-                    title =
-                        renderer.flexColumns
-                            .firstOrNull()
-                            ?.musicResponsiveListItemFlexColumnRenderer
-                            ?.text
-                            ?.runs
-                            ?.firstOrNull()
-                            ?.text ?: return null,
-                    artists =
-                        secondaryLine.getOrNull(1)?.oddElements()?.map {
-                            Artist(
-                                name = it.text,
-                                id = it.navigationEndpoint?.browseEndpoint?.browseId,
-                            )
-                        } ?: return null,
+                            ?.playlistId
+                        ?: renderer.menu
+                            ?.menuRenderer
+                            ?.items
+                            .orEmpty()
+                            .firstNotNullOfOrNull { item ->
+                                item.menuNavigationItemRenderer
+                                    ?.navigationEndpoint
+                                    ?.watchPlaylistEndpoint
+                                    ?.playlistId
+                            }
+                        ?: browseId.removePrefix("MPREb_").let { "OLAK5uy_$it" }
+                val artists =
+                    secondaryLine
+                        .extractArtists()
+                        .takeIf { it.isNotEmpty() }
+                        ?: secondaryLine
+                            .getOrNull(1)
+                            ?.oddElements()
+                            ?.mapNotNull { run ->
+                                run.text.trim().takeIf(String::isNotBlank)?.let { name ->
+                                    Artist(
+                                        name = name,
+                                        id = run.navigationEndpoint?.browseEndpoint?.browseId,
+                                    )
+                                }
+                            }?.takeIf { it.isNotEmpty() }
+                AlbumItem(
+                    browseId = browseId,
+                    playlistId = playlistId,
+                    title = title,
+                    artists = artists,
                     year =
                         secondaryLine
-                            .lastOrNull()
-                            ?.firstOrNull()
-                            ?.text
-                            ?.toIntOrNull(),
-                    thumbnail = thumbnail.normalizedUrl,
-                    thumbnailWidth = thumbnail.width,
-                    thumbnailHeight = thumbnail.height,
+                            .asReversed()
+                            .asSequence()
+                            .flatten()
+                            .firstNotNullOfOrNull { run ->
+                                run.text.trim().toIntOrNull()?.takeIf { it in 1900..2100 }
+                            },
+                    thumbnail = itemThumbnail.normalizedUrl,
+                    thumbnailWidth = itemThumbnail.width,
+                    thumbnailHeight = itemThumbnail.height,
                     explicit =
                         renderer.badges?.find {
                             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
                         } != null,
+                )
+            }
+
+            renderer.isPlaylist -> {
+                val id =
+                    renderer.navigationEndpoint
+                        ?.browseEndpoint
+                        ?.browseId
+                        ?.removePrefix("VL")
+                        ?: renderer.resolvedWatchEndpoint?.playlistId?.removePrefix("VL")
+                        ?: return null
+                val secondaryLine =
+                    renderer.flexColumns
+                        .getOrNull(1)
+                        ?.musicResponsiveListItemFlexColumnRenderer
+                        ?.text
+                        ?.runs
+                        ?.splitBySeparator()
+                        .orEmpty()
+                val cleanedSecondary = secondaryLine.clean()
+                val author =
+                    cleanedSecondary
+                        .firstOrNull()
+                        ?.firstOrNull()
+                        ?.let { run ->
+                            run.text.trim().takeIf(String::isNotBlank)?.let { name ->
+                                Artist(
+                                    name = name,
+                                    id = run.navigationEndpoint?.browseEndpoint?.browseId,
+                                )
+                            }
+                        }
+                PlaylistItem(
+                    id = id,
+                    title = title,
+                    author = author,
+                    songCountText =
+                        secondaryLine
+                            .lastOrNull()
+                            ?.joinToString(separator = "") { it.text }
+                            ?.trim()
+                            ?.takeIf(String::isNotBlank),
+                    thumbnail = thumbnail?.normalizedUrl,
+                    thumbnailWidth = thumbnail?.width,
+                    thumbnailHeight = thumbnail?.height,
+                    playEndpoint = renderer.resolvedWatchEndpoint,
+                    shuffleEndpoint =
+                        renderer.menu
+                            ?.menuRenderer
+                            ?.items
+                            ?.find { it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE" }
+                            ?.menuNavigationItemRenderer
+                            ?.navigationEndpoint
+                            ?.watchPlaylistEndpoint,
+                    radioEndpoint =
+                        renderer.menu
+                            ?.menuRenderer
+                            ?.items
+                            ?.find { it.menuNavigationItemRenderer?.icon?.iconType == "MIX" }
+                            ?.menuNavigationItemRenderer
+                            ?.navigationEndpoint
+                            ?.watchPlaylistEndpoint,
                 )
             }
 

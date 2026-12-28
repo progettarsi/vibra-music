@@ -10,12 +10,13 @@ package moe.rukamori.archivetune.innertube.models.response
 import kotlinx.serialization.Serializable
 import moe.rukamori.archivetune.innertube.models.SearchSuggestionsSectionRenderer
 
+// Vibra: nullable fields with defaults for suggestion schema resilience.
 @Serializable
 data class GetSearchSuggestionsResponse(
-    val contents: List<Content>?,
+    val contents: List<Content>? = null,
 ) {
     @Serializable
     data class Content(
-        val searchSuggestionsSectionRenderer: SearchSuggestionsSectionRenderer,
+        val searchSuggestionsSectionRenderer: SearchSuggestionsSectionRenderer? = null,
     )
 }

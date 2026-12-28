@@ -1151,13 +1151,22 @@ private fun SearchClassicResultsContent(
     val isAllMode = selectedFilter == null
     val activeCategoryItems: List<YTItem> =
         if (!isAllMode && selectedFilter?.value != OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
-            val fromVm = if (vmMatchesQuery) viewModel.viewStateMap[selectedFilter?.value]?.items else null
-            fromVm ?: when (selectedFilter) {
-                YouTube.SearchFilter.FILTER_SONG -> overview.songs
-                YouTube.SearchFilter.FILTER_ARTIST -> overview.artists
-                YouTube.SearchFilter.FILTER_ALBUM -> overview.albums
-                YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> overview.playlists
-                else -> emptyList()
+            if (selectedFilter?.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) {
+                val fromVm = if (vmMatchesQuery) viewModel.combinedPlaylistItems() else emptyList()
+                if (fromVm.isNotEmpty() || (vmMatchesQuery && viewModel.isCombinedPlaylistsLoaded())) {
+                    fromVm
+                } else {
+                    overview.playlists
+                }
+            } else {
+                val fromVm = if (vmMatchesQuery) viewModel.viewStateMap[selectedFilter?.value]?.items else null
+                fromVm ?: when (selectedFilter) {
+                    YouTube.SearchFilter.FILTER_SONG -> overview.songs
+                    YouTube.SearchFilter.FILTER_ARTIST -> overview.artists
+                    YouTube.SearchFilter.FILTER_ALBUM -> overview.albums
+                    YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> overview.playlists
+                    else -> emptyList()
+                }
             }
         } else {
             emptyList()
@@ -1212,7 +1221,14 @@ private fun SearchClassicResultsContent(
 
             else -> {
                 val activeFilter = selectedFilter
-                val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
+                val filterLoaded =
+                    vmMatchesQuery &&
+                        activeFilter != null &&
+                        if (activeFilter.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) {
+                            viewModel.isCombinedPlaylistsLoaded()
+                        } else {
+                            viewModel.viewStateMap.containsKey(activeFilter.value)
+                        }
                 val loadingCat = activeCategoryItems.isEmpty() && !filterLoaded
                 "flt_${activeFilter?.value}_${if (loadingCat) "loading" else "ready"}"
             }
@@ -1328,7 +1344,11 @@ private fun SearchClassicResultsContent(
                                         items = overview.playlists.take(4),
                                         showSeeAll = overview.playlists.size > 3 || isSubmitted,
                                         currentId = currentId,
-                                        onSeeAll = { onSelectFilter(YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST) },
+                                        onSeeAll = {
+                                            onSelectFilter(
+                                                YouTube.SearchFilter(OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE),
+                                            )
+                                        },
                                         onItemClick = onItemClick,
                                         onItemLongClick = onItemLongClick,
                                     )
@@ -1396,7 +1416,14 @@ private fun SearchClassicResultsContent(
                 val activeFilter = selectedFilter
                 val isSongsOnlyFilter = activeFilter == YouTube.SearchFilter.FILTER_SONG
                 val filterFailure = if (vmMatchesQuery && activeFilter != null) viewModel.failureOf(activeFilter) else null
-                val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
+                val filterLoaded =
+                    vmMatchesQuery &&
+                        activeFilter != null &&
+                        if (activeFilter.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) {
+                            viewModel.isCombinedPlaylistsLoaded()
+                        } else {
+                            viewModel.viewStateMap.containsKey(activeFilter.value)
+                        }
 
                 if (filterFailure != null && activeCategoryItems.isEmpty()) {
                     item(key = "flt_error", contentType = "message") {
@@ -1458,11 +1485,12 @@ private fun SearchClassicResultsContent(
                     }
                 } else {
                     val categoryTitleRes =
-                        when (activeFilter) {
-                            YouTube.SearchFilter.FILTER_SONG -> R.string.songs
-                            YouTube.SearchFilter.FILTER_ARTIST -> R.string.artists
-                            YouTube.SearchFilter.FILTER_ALBUM -> R.string.albums
-                            YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> R.string.playlists
+                        when {
+                            activeFilter == YouTube.SearchFilter.FILTER_SONG -> R.string.songs
+                            activeFilter == YouTube.SearchFilter.FILTER_ARTIST -> R.string.artists
+                            activeFilter == YouTube.SearchFilter.FILTER_ALBUM -> R.string.albums
+                            activeFilter == YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST ||
+                                activeFilter?.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE -> R.string.playlists
                             else -> R.string.vibra_filter_all
                         }
                     item(key = "flt_card_hdr_${activeFilter?.value}", contentType = "filtered_header") {
@@ -1574,7 +1602,7 @@ private fun SearchClassicResultsContent(
                         YouTube.SearchFilter.FILTER_SONG to R.string.songs,
                         YouTube.SearchFilter.FILTER_ARTIST to R.string.artists,
                         YouTube.SearchFilter.FILTER_ALBUM to R.string.albums,
-                        YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST to R.string.playlists,
+                        YouTube.SearchFilter(OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) to R.string.playlists,
                     )
                 items(filters, key = { it.first.value }) { (filter, labelRes) ->
                     VibraChip(

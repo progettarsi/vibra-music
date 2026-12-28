@@ -130,12 +130,31 @@ class VibraItemActions internal constructor(
             is AlbumItem -> {
                 if (!guardOfflinePlay(mediaId = null)) return
                 haptics.press()
-                player.playQueue(YouTubeAlbumRadio(item.playlistId))
+                if (app.vibra.hybrid.HybridIds.isHybridAlbumId(item.browseId) || item.playlistId.isBlank()) {
+                    open(item)
+                } else {
+                    player.playQueue(YouTubeAlbumRadio(item.playlistId))
+                }
             }
             is ArtistItem -> {
                 if (!guardOfflinePlay(mediaId = null)) return
                 haptics.press()
-                item.radioEndpoint?.let { player.playQueue(YouTubeQueue(it)) }
+                val endpoint = item.radioEndpoint ?: item.shuffleEndpoint
+                if (endpoint != null) {
+                    player.playQueue(YouTubeQueue(endpoint))
+                } else {
+                    scope.launch {
+                        val remoteEndpoint =
+                            withContext(Dispatchers.IO) {
+                                YouTube.artist(item.id).getOrNull()?.artist?.let { it.radioEndpoint ?: it.shuffleEndpoint }
+                            }
+                        if (remoteEndpoint != null) {
+                            player.playQueue(YouTubeQueue(remoteEndpoint))
+                        } else {
+                            open(item)
+                        }
+                    }
+                }
             }
             is PlaylistItem -> {
                 if (!guardOfflinePlay(mediaId = null)) return
@@ -143,7 +162,11 @@ class VibraItemActions internal constructor(
                 val queue =
                     item.playEndpoint?.let { YouTubeQueue.playlist(it) }
                         ?: (item.radioEndpoint ?: item.shuffleEndpoint)?.let { YouTubeQueue(it) }
-                queue?.let { player.playQueue(it) }
+                if (queue != null) {
+                    player.playQueue(queue)
+                } else {
+                    open(item)
+                }
             }
             is EpisodeItem -> {
                 if (!guardOfflinePlay(mediaId = item.id)) return
@@ -166,7 +189,13 @@ class VibraItemActions internal constructor(
         haptics.press()
         when (item) {
             is SongItem -> player.playQueue(YouTubeQueue.radio(item.toMediaMetadata()))
-            is AlbumItem -> player.playQueue(YouTubeAlbumRadio(item.playlistId))
+            is AlbumItem -> {
+                if (app.vibra.hybrid.HybridIds.isHybridAlbumId(item.browseId) || item.playlistId.isBlank()) {
+                    open(item)
+                } else {
+                    player.playQueue(YouTubeAlbumRadio(item.playlistId))
+                }
+            }
             is ArtistItem -> {
                 val endpoint = item.radioEndpoint ?: item.shuffleEndpoint
                 if (endpoint != null) {
