@@ -58,11 +58,14 @@ internal class BotGuardMintCoordinator<N>(
 
     private val cooldownUntilMs = AtomicLong(0L)
 
+    @Volatile
     private var engine: BotGuardEngineHandle? = null
     private var engineSessionId: String? = null
+    @Volatile
     private var engineNetwork: N? = null
     private var engineCookie: String? = null
     private var cachedSessionToken: String? = null
+    @Volatile
     private var engineReady: Boolean = false
     private var engineGeneration: Long = 0L
 
@@ -78,6 +81,16 @@ internal class BotGuardMintCoordinator<N>(
     }
 
     fun isInCooldown(): Boolean = remainingCooldownMs() > 0L
+
+    // Vibra: lock-free warm check so foreground stream resolution can accelerate the anonymous hedge on cold start.
+    fun isEngineWarm(): Boolean {
+        val activeEngine = engine ?: return false
+        return engineReady &&
+            !activeEngine.isExpired &&
+            !permanentlyBroken &&
+            !isInCooldown() &&
+            engineNetwork == currentSessionContext().network
+    }
 
     suspend fun mintRequired(
         videoId: String,

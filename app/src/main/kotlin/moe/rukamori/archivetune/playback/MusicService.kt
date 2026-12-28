@@ -426,8 +426,10 @@ class MusicService :
     private val cacheBypassMediaIds = ConcurrentHashMap.newKeySet<String>()
     private val castMimeTypeCache = LruCache<String, String>(128)
     private val mediaOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient
-            .Builder()
+        // Vibra: share baseClient & ConnectionPool with PlaybackFallbackResolver.probeHttpClient
+        // so ExoPlayer reuses the already-warmed TLS/HTTP2 socket to googlevideo.com.
+        moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp.baseClient
+            .newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -488,7 +490,13 @@ class MusicService :
             }.build()
     }
     private val playbackHttpClient: PlaybackHttpClient by lazy {
-        PlaybackHttpClient(this, mediaOkHttpClient)
+        PlaybackHttpClient(
+            context = this,
+            baseClient = mediaOkHttpClient,
+            connectionPool = { moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp.connectionPool },
+            onSharedConfigurationChanged = moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp::onConfigurationChanged,
+            onSharedEvictAll = moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp::evictAll,
+        )
     }
 
     private var currentQueue: Queue = EmptyQueue

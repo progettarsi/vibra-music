@@ -28,6 +28,7 @@ import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind
 import moe.rukamori.archivetune.playback.stream.AudioStreamRequest
 import moe.rukamori.archivetune.playback.stream.PlaybackHttpClient
 import moe.rukamori.archivetune.playback.stream.ResolvedAudioStream
+import moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp
 import moe.rukamori.archivetune.playback.stream.StreamResolutionPriority
 import moe.rukamori.archivetune.playback.stream.StreamSource
 import moe.rukamori.archivetune.playback.stream.YoutubeiStreamRepository
@@ -172,12 +173,15 @@ class PlaybackFallbackResolver @Inject constructor(
         PlaybackHttpClient(
             context = context,
             baseClient =
-                OkHttpClient
-                    .Builder()
+                SharedPlaybackMediaHttp.baseClient
+                    .newBuilder()
                     .connectTimeout(5, TimeUnit.SECONDS)
                     .readTimeout(5, TimeUnit.SECONDS)
                     .callTimeout(7, TimeUnit.SECONDS)
                     .build(),
+            connectionPool = { SharedPlaybackMediaHttp.connectionPool },
+            onSharedConfigurationChanged = SharedPlaybackMediaHttp::onConfigurationChanged,
+            onSharedEvictAll = SharedPlaybackMediaHttp::evictAll,
         )
     }
 
@@ -208,11 +212,12 @@ class PlaybackFallbackResolver @Inject constructor(
                 else -> {
                     resetNativeSessionIfRequired()
                     val auth = effectivePlaybackAuthForStage(attempt.stage, request.authState)
+                    val hedgeDelayMs = effectiveAnonymousHedgeDelayMs()
                     BotGuardFallbackPolicy.resolveWithFallback(
                         mediaId = request.mediaId,
                         primary = {
                             StreamResolutionHedge.raceWithHedge(
-                                hedgeDelayMs = ANONYMOUS_HEDGE_DELAY_MS,
+                                hedgeDelayMs = hedgeDelayMs,
                                 enableHedge = priority == StreamResolutionPriority.FOREGROUND,
                                 primary = {
                                     resolvePrimaryNativeWithProbe(
@@ -227,13 +232,14 @@ class PlaybackFallbackResolver @Inject constructor(
                                 hedge = {
                                     resolveAnonymousHedge(
                                         request = request,
+                                        visitorData = auth.visitorData,
                                         onNativeStreamRejected = onNativeStreamRejected,
                                     )
                                 },
                                 onHedgeTriggered = {
                                     Timber.tag(TAG).w(
                                         "Primary resolution stalled >%dms; launching anonymous hedge mediaId=%s stage=%s",
-                                        ANONYMOUS_HEDGE_DELAY_MS,
+                                        hedgeDelayMs,
                                         request.mediaId,
                                         attempt.stage.name,
                                     )
@@ -241,6 +247,15 @@ class PlaybackFallbackResolver @Inject constructor(
                                 onHedgeWon = {
                                     Timber.tag(TAG).w(
                                         "Anonymous hedge won race mediaId=%s stage=%s; cancelling stalled primary",
+                                        request.mediaId,
+                                        attempt.stage.name,
+                                    )
+                                    BotGuardTokenGenerator.scheduleBackgroundPreWarm()
+                                },
+                                onHedgeFailed = { error ->
+                                    Timber.tag(TAG).w(
+                                        error,
+                                        "Anonymous hedge failed mediaId=%s stage=%s",
                                         request.mediaId,
                                         attempt.stage.name,
                                     )
@@ -292,11 +307,12 @@ class PlaybackFallbackResolver @Inject constructor(
         onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)? = null,
     ): ResolvedAudioStream {
         var effectiveAuth = request.authState
+        val hedgeDelayMs = effectiveAnonymousHedgeDelayMs()
         return BotGuardFallbackPolicy.resolveWithFallback(
             mediaId = request.mediaId,
             primary = {
                 StreamResolutionHedge.raceWithHedge(
-                    hedgeDelayMs = ANONYMOUS_HEDGE_DELAY_MS,
+                    hedgeDelayMs = hedgeDelayMs,
                     enableHedge = priority == StreamResolutionPriority.FOREGROUND,
                     primary = {
                         try {
@@ -343,19 +359,28 @@ class PlaybackFallbackResolver @Inject constructor(
                     hedge = {
                         resolveAnonymousHedge(
                             request = request,
+                            visitorData = effectiveAuth.visitorData,
                             onNativeStreamRejected = onNativeStreamRejected,
                         )
                     },
                     onHedgeTriggered = {
                         Timber.tag(TAG).w(
                             "Untracked primary resolution stalled >%dms; launching anonymous hedge mediaId=%s",
-                            ANONYMOUS_HEDGE_DELAY_MS,
+                            hedgeDelayMs,
                             request.mediaId,
                         )
                     },
                     onHedgeWon = {
                         Timber.tag(TAG).w(
                             "Anonymous hedge won untracked race mediaId=%s; cancelling stalled primary",
+                            request.mediaId,
+                        )
+                        BotGuardTokenGenerator.scheduleBackgroundPreWarm()
+                    },
+                    onHedgeFailed = { error ->
+                        Timber.tag(TAG).w(
+                            error,
+                            "Anonymous hedge failed on untracked race mediaId=%s",
                             request.mediaId,
                         )
                     },
@@ -457,6 +482,7 @@ class PlaybackFallbackResolver @Inject constructor(
      */
     private suspend fun resolveAnonymousHedge(
         request: AudioStreamRequest,
+        visitorData: String?,
         onNativeStreamRejected: ((mediaId: String, stream: ResolvedAudioStream, httpStatus: Int?) -> Unit)?,
     ): ResolvedAudioStream {
         var lastRejection: NativeStreamRejectedException? = null
@@ -469,6 +495,7 @@ class PlaybackFallbackResolver @Inject constructor(
                         audioQuality = request.quality,
                         networkMetered = request.networkMetered,
                         pinnedFormatId = request.pinnedFormatId,
+                        visitorData = visitorData,
                     )
                 }
             val stream = playbackData.toFallbackResolvedAudioStream(runtimeVersion = "anonymous-hedge")
@@ -737,12 +764,16 @@ class PlaybackFallbackResolver @Inject constructor(
             }
         }
 
+    private fun effectiveAnonymousHedgeDelayMs(): Long =
+        if (BotGuardTokenGenerator.isEngineWarm()) ANONYMOUS_HEDGE_DELAY_MS else COLD_ANONYMOUS_HEDGE_DELAY_MS
+
     private companion object {
         const val TAG = "AudioStreamResolver"
         const val UNTRACKED_RESOLUTION_TIMEOUT_MS = 30_000L
         const val FALLBACK_CLIENT_TIMEOUT_MS = 15_000L
         const val MAX_FALLBACK_CLIENT_ATTEMPTS = 3
         const val ANONYMOUS_HEDGE_DELAY_MS = StreamResolutionHedge.DEFAULT_HEDGE_DELAY_MS
+        const val COLD_ANONYMOUS_HEDGE_DELAY_MS = StreamResolutionHedge.COLD_START_HEDGE_DELAY_MS
         const val ANONYMOUS_HEDGE_ATTEMPT_TIMEOUT_MS = 8_000L
         const val MAX_ANONYMOUS_HEDGE_ATTEMPTS = 3
         val RETRYABLE_FALLBACK_REJECTION_CODES = setOf(403, 404, 410, 416)

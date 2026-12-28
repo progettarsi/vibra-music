@@ -372,4 +372,45 @@ class BotGuardHardeningTest {
             assertEquals(2, createdEngines.size)
             assertTrue(createdEngines.first().closed.get())
         }
+
+    @Test
+    fun isEngineWarmReflectsLiveLifecycleNetworkSwitchAndCooldown() =
+        runTest {
+            val clock = AtomicLong(1_000L)
+            var currentNetwork = "wifi"
+            val createdEngines = mutableListOf<FakeEngine>()
+
+            val coordinator =
+                BotGuardMintCoordinator(
+                    coldStartTimeoutMs = 5_000L,
+                    warmTimeoutMs = 4_500L,
+                    lockWaitTimeoutMs = 6_000L,
+                    failureCooldownMs = 15_000L,
+                    nowMs = { clock.get() + testScheduler.currentTime },
+                    currentSessionContext = { BotGuardSessionContext(currentNetwork, null) },
+                    createEngine = {
+                        FakeEngine { id -> "tok-$id" }.also { createdEngines += it }
+                    },
+                )
+
+            assertFalse("Cold coordinator must not report warm", coordinator.isEngineWarm())
+
+            assertTrue(coordinator.preWarmEngine())
+            assertTrue("Pre-warmed live engine must report warm", coordinator.isEngineWarm())
+
+            currentNetwork = "lte"
+            assertFalse("Engine bound to stale network must not report warm", coordinator.isEngineWarm())
+
+            coordinator.mintRequired("vid-net", "sess-1")
+            assertTrue("Rebuilt engine on new network must report warm", coordinator.isEngineWarm())
+
+            coordinator.onAppBackgrounded()
+            assertFalse("Backgrounded engine must not report warm", coordinator.isEngineWarm())
+
+            coordinator.mintRequired("vid-1", "sess-1")
+            assertTrue("Minted live engine must report warm", coordinator.isEngineWarm())
+
+            coordinator.onRenderProcessGone(createdEngines.last(), didCrash = true)
+            assertFalse("Engine after renderProcessGone must not report warm", coordinator.isEngineWarm())
+        }
 }

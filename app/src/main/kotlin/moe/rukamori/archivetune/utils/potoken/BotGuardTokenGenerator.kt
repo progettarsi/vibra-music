@@ -34,9 +34,11 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -83,11 +85,6 @@ object BotGuardTokenGenerator {
     /** Cooldown applied after BotGuard timeout / renderProcessGone to prevent repeated stalls. */
     internal const val FAILURE_COOLDOWN_MS = BotGuardMintCoordinator.DEFAULT_FAILURE_COOLDOWN_MS
 
-    private const val MAX_TRUSTED_ENGINE_ATTEMPTS = 6
-    // Vibra: strictly below BotGuardMintCoordinator.DEFAULT_COLD_START_TIMEOUT_MS (18s) so best candidate returns before outer timeout
-    private const val TRUSTED_ENGINE_SEARCH_BUDGET_MS = 13_000L
-    private const val UNTRUSTED_SEARCH_COOLDOWN_MS = 120_000L
-
     private val clientUserAgent: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val chromeMajorVersion =
             WebView
@@ -101,6 +98,8 @@ object BotGuardTokenGenerator {
     }
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val preWarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundPreWarmInFlight = AtomicBoolean(false)
 
     @Volatile
     private var appContext: Context? = null
@@ -113,9 +112,6 @@ object BotGuardTokenGenerator {
 
     @Volatile
     private var coordinator: BotGuardMintCoordinator<YoutubeiNetworkConfiguration>? = null
-
-    @Volatile
-    private var untrustedSearchFailedAt: Long? = null
 
     // ── public API ───────────────────────────────────────────────────
 
@@ -160,6 +156,9 @@ object BotGuardTokenGenerator {
 
     /** True while BotGuard is temporarily bypassed after a recent timeout or renderer death. */
     fun isInFailureCooldown(): Boolean = coordinator?.isInCooldown() == true
+
+    /** Vibra: true when a live WebView BotGuard minter is already warm and ready for ~10ms mints. */
+    fun isEngineWarm(): Boolean = coordinator?.isEngineWarm() == true
 
     /**
      * Mint a PoToken pair for the given [videoId] and [sessionId].
@@ -247,6 +246,23 @@ object BotGuardTokenGenerator {
     }
 
     /**
+     * Vibra: fire-and-forget single-flight pre-warm used after an anonymous hedge cancels a cold
+     * primary bootstrap, preventing consecutive tracks from repeatedly spawning and killing WebViews.
+     */
+    fun scheduleBackgroundPreWarm() {
+        val activeCoordinator = coordinator ?: return
+        if (activeCoordinator.isEngineWarm() || activeCoordinator.isInCooldown() || activeCoordinator.permanentlyBroken) return
+        if (!backgroundPreWarmInFlight.compareAndSet(false, true)) return
+        preWarmScope.launch {
+            try {
+                activeCoordinator.preWarmEngine()
+            } finally {
+                backgroundPreWarmInFlight.set(false)
+            }
+        }
+    }
+
+    /**
      * Clears cached session/video tokens on login/account switch while keeping the
      * login-independent WebView + BotGuard minter warm.
      */
@@ -275,84 +291,16 @@ object BotGuardTokenGenerator {
             }
         }
 
+    // Vibra: accept the first bootstrapped engine immediately instead of looping 6 WebViews
+    // sequentially (7-12s mutex stall when YouTube returns 67-70B integrity tokens).
     private suspend fun createTrustedEngine(ctx: Context): BotGuardEngine {
-        val searchStartedAt = SystemClock.elapsedRealtime()
-        val maxAttempts = if (isUntrustedSearchCoolingDown(searchStartedAt)) 1 else MAX_TRUSTED_ENGINE_ATTEMPTS
-        val held = ArrayList<BotGuardEngine>(2)
-        var handedOver = false
-        try {
-            var trusted: BotGuardEngine? = null
-            var created = 0
-            for (attempt in 1..maxAttempts) {
-                val candidate = createSearchCandidate(ctx, attempt, searchStartedAt) ?: break
-                created = attempt
-                held += candidate
-                Timber.tag(TAG).d(
-                    "Token generator candidate %d/%d has a %d byte integrity token (trusted=%s)",
-                    attempt,
-                    maxAttempts,
-                    candidate.integritySizeBytes,
-                    candidate.isTrusted,
-                )
-                if (candidate.isTrusted) {
-                    trusted = candidate
-                    break
-                }
-                retainSmallestIntegrityToken(held)
-            }
-            val chosen = trusted ?: held.first()
-            if (trusted != null) {
-                untrustedSearchFailedAt = null
-            } else {
-                if (maxAttempts > 1) untrustedSearchFailedAt = SystemClock.elapsedRealtime()
-                Timber.tag(TAG).w(
-                    "No trusted token generator among %d candidates; using the smallest integrity token (%d bytes)",
-                    created,
-                    chosen.integritySizeBytes,
-                )
-            }
-            closeEngines(held.filter { it !== chosen })
-            handedOver = true
-            return chosen
-        } finally {
-            if (!handedOver) closeEngines(held)
-        }
-    }
-
-    private suspend fun createSearchCandidate(
-        ctx: Context,
-        attempt: Int,
-        searchStartedAt: Long,
-    ): BotGuardEngine? {
-        if (attempt == 1) return createSingleEngine(ctx)
-        val remainingMillis = TRUSTED_ENGINE_SEARCH_BUDGET_MS - (SystemClock.elapsedRealtime() - searchStartedAt)
-        if (remainingMillis <= 0L) return null
-        return try {
-            withTimeoutOrNull(remainingMillis) { createSingleEngine(ctx) }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            Timber.tag(TAG).w(failure, "Token generator candidate %d failed", attempt)
-            null
-        }
-    }
-
-    private suspend fun retainSmallestIntegrityToken(held: MutableList<BotGuardEngine>) {
-        val smallest = held.minByOrNull(BotGuardEngine::integritySizeBytes) ?: return
-        closeEngines(held.filter { it !== smallest })
-        held.retainAll { it === smallest }
-    }
-
-    private suspend fun closeEngines(engines: List<BotGuardEngine>) {
-        if (engines.isEmpty()) return
-        withContext(NonCancellable + Dispatchers.Main) {
-            engines.forEach { it.close() }
-        }
-    }
-
-    private fun isUntrustedSearchCoolingDown(now: Long): Boolean {
-        val failedAt = untrustedSearchFailedAt ?: return false
-        return now - failedAt < UNTRUSTED_SEARCH_COOLDOWN_MS
+        val candidate = createSingleEngine(ctx)
+        Timber.tag(TAG).d(
+            "Token generator ready with %d byte integrity token (trusted=%s)",
+            candidate.integritySizeBytes,
+            candidate.isTrusted,
+        )
+        return candidate
     }
 
     // ── WebView wrapper ──────────────────────────────────────────────

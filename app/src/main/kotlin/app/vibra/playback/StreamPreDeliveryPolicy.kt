@@ -252,6 +252,7 @@ internal class StreamClientExclusionTracker(
  */
 internal object StreamResolutionHedge {
     const val DEFAULT_HEDGE_DELAY_MS: Long = 1_500L
+    const val COLD_START_HEDGE_DELAY_MS: Long = 400L
 
     private sealed interface BranchOutcome<out T> {
         data class Success<T>(val value: T, val fromHedge: Boolean) : BranchOutcome<T>
@@ -266,6 +267,7 @@ internal object StreamResolutionHedge {
         hedge: suspend () -> T,
         onHedgeTriggered: () -> Unit = {},
         onHedgeWon: () -> Unit = {},
+        onHedgeFailed: (Throwable) -> Unit = {},
     ): T {
         if (!enableHedge || hedgeDelayMs < 0L) return primary()
 
@@ -297,11 +299,13 @@ internal object StreamResolutionHedge {
                         outcomes.trySend(BranchOutcome.Success(hedge(), fromHedge = true))
                     } catch (cancellation: CancellationException) {
                         if (coroutineContext.isActive) {
+                            onHedgeFailed(cancellation)
                             outcomes.trySend(BranchOutcome.Failure(cancellation, fromHedge = true))
                         } else {
                             throw cancellation
                         }
                     } catch (failure: Throwable) {
+                        onHedgeFailed(failure)
                         outcomes.trySend(BranchOutcome.Failure(failure, fromHedge = true))
                     }
                 }

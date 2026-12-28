@@ -704,8 +704,13 @@ object YTPlayerUtils {
         audioQuality: AudioQuality,
         networkMetered: Boolean,
         pinnedFormatId: Int? = null,
+        visitorData: String? = null,
     ): PlaybackData {
-        val anonymousAuth = PlaybackAuthState.EMPTY
+        // Vibra: strictly anonymous (no cookies/dataSyncId), forwarding only visitorData when available.
+        val anonymousAuth =
+            PlaybackAuthState.EMPTY
+                .copy(visitorData = visitorData?.trim()?.takeIf(String::isNotBlank))
+                .normalized()
         val authFingerprint = anonymousAuth.streamCacheFingerprint
         val eligibleClients =
             streamClientExclusions.filterEligible(
@@ -744,12 +749,25 @@ object YTPlayerUtils {
             val failure = responseResult.exceptionOrNull()
             if (failure != null) {
                 if (failure is CancellationException) throw failure
+                Timber.tag(logTag).w(
+                    failure,
+                    "Anonymous hedge client %s request failed for %s",
+                    describeClient(client),
+                    videoId,
+                )
                 failedClients += describeClient(client)
                 lastError = failure
                 continue
             }
             val response = responseResult.getOrNull() ?: continue
             if (response.playabilityStatus.status != "OK") {
+                Timber.tag(logTag).w(
+                    "Anonymous hedge client %s unplayable for %s: status=%s reason=%s",
+                    describeClient(client),
+                    videoId,
+                    response.playabilityStatus.status,
+                    response.playabilityStatus.reason.orEmpty(),
+                )
                 failedClients += describeClient(client)
                 continue
             }
@@ -762,6 +780,11 @@ object YTPlayerUtils {
             val selectedFormat = candidates.firstOrNull()
             val selectedUrl = selectedFormat?.url?.takeIf { it.isNotBlank() }
             if (selectedFormat == null || selectedUrl == null) {
+                Timber.tag(logTag).w(
+                    "Anonymous hedge client %s returned no direct audio URL for %s",
+                    describeClient(client),
+                    videoId,
+                )
                 failedClients += describeClient(client)
                 continue
             }

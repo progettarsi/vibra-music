@@ -442,4 +442,46 @@ class StreamPreDeliveryProbeAndHedgeTest {
             assertTrue("Primary must be cancelled on outer cancellation", primaryCancelled.get())
             assertTrue("In-flight hedge must be cancelled on outer cancellation", hedgeCancelled.get())
         }
+
+    @Test
+    fun onHedgeFailedIsCalledOnlyOnRealHedgeFailureNotOnPrimaryWinCancellation() =
+        runTest {
+            val reportedErrors = mutableListOf<Throwable>()
+
+            val primaryWinsAfterHedgeFails =
+                StreamResolutionHedge.raceWithHedge(
+                    hedgeDelayMs = StreamResolutionHedge.COLD_START_HEDGE_DELAY_MS,
+                    primary = {
+                        delay(700L)
+                        "primary-ok"
+                    },
+                    hedge = {
+                        delay(50L)
+                        throw NativeStreamRejectedException(403)
+                    },
+                    onHedgeFailed = { reportedErrors += it },
+                )
+
+            assertEquals("primary-ok", primaryWinsAfterHedgeFails)
+            assertEquals(1, reportedErrors.size)
+            assertTrue(reportedErrors.single() is NativeStreamRejectedException)
+
+            reportedErrors.clear()
+            val primaryWinsBeforeHedgeFinishes =
+                StreamResolutionHedge.raceWithHedge(
+                    hedgeDelayMs = StreamResolutionHedge.COLD_START_HEDGE_DELAY_MS,
+                    primary = {
+                        delay(500L)
+                        "primary-fast"
+                    },
+                    hedge = {
+                        delay(5_000L)
+                        "hedge-slow"
+                    },
+                    onHedgeFailed = { reportedErrors += it },
+                )
+
+            assertEquals("primary-fast", primaryWinsBeforeHedgeFinishes)
+            assertTrue("Cancelling hedge after primary wins must not report a hedge failure", reportedErrors.isEmpty())
+        }
 }
