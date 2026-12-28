@@ -20,6 +20,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -147,6 +149,7 @@ fun ArtistScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val appleArt by viewModel.appleArt.collectAsStateWithLifecycle()
     val artistLogo by viewModel.artistLogo.collectAsStateWithLifecycle()
+    val hasCustomLogo by viewModel.hasCustomLogo.collectAsStateWithLifecycle()
     val upcomingRelease by viewModel.upcomingRelease.collectAsStateWithLifecycle()
     val popularTrackDurations by viewModel.popularTrackDurations.collectAsStateWithLifecycle()
     val reminderController = rememberUpcomingReleaseReminderController()
@@ -186,6 +189,11 @@ fun ArtistScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val itemActions = rememberVibraItemActions(navController)
     val openingPreview = LocalPageFlight.current?.openingMediaPreview()
+    // Vibra: image picker for custom local artist logo / signature
+    val pickCustomLogoLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let(viewModel::importCustomLogo)
+        }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -490,6 +498,7 @@ fun ArtistScreen(
                 canShare = canShare,
                 isBlocked = isArtistBlocked,
                 blockActionEnabled = blockEnabled,
+                hasCustomLogo = hasCustomLogo,
                 onRadio =
                     artistPage?.artist?.radioEndpoint?.takeUnless { showLocal }?.let { endpoint ->
                         {
@@ -497,6 +506,14 @@ fun ArtistScreen(
                             playerConnection.playQueue(YouTubeQueue(endpoint))
                         }
                     },
+                onImportCustomLogo = {
+                    menuState.dismiss()
+                    pickCustomLogoLauncher.launch(arrayOf("image/*"))
+                },
+                onRemoveCustomLogo = {
+                    menuState.dismiss()
+                    viewModel.removeCustomLogo()
+                },
                 onAction = { action ->
                     viewModel.onAction(action)
                     menuState.dismiss()
@@ -857,6 +874,9 @@ private fun ArtistOverflowSheet(
     canShare: Boolean,
     isBlocked: Boolean,
     blockActionEnabled: Boolean,
+    hasCustomLogo: Boolean,
+    onImportCustomLogo: () -> Unit,
+    onRemoveCustomLogo: () -> Unit,
     onAction: (ArtistAction) -> Unit,
     onRadio: (() -> Unit)? = null,
 ) {
@@ -909,6 +929,45 @@ private fun ArtistOverflowSheet(
         actions = quickActions,
     ) {
         Column {
+            MediaMenuRow(
+                headlineContent = {
+                    Text(
+                        text =
+                            stringResource(
+                                if (hasCustomLogo) {
+                                    R.string.vibra_artist_change_logo
+                                } else {
+                                    R.string.vibra_artist_import_logo
+                                },
+                            ),
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(VibraIcons.Gallery),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+                modifier = Modifier.clickable(onClick = onImportCustomLogo),
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+            if (hasCustomLogo) {
+                MediaMenuRow(
+                    headlineContent = {
+                        Text(text = stringResource(R.string.vibra_artist_remove_logo))
+                    },
+                    leadingContent = {
+                        Icon(
+                            painter = painterResource(VibraIcons.Trash),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    },
+                    modifier = Modifier.clickable(onClick = onRemoveCustomLogo),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
             if (canShare) {
                 MediaMenuRow(
                     headlineContent = { Text(text = stringResource(R.string.copy_link)) },
