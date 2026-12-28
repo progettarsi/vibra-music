@@ -322,5 +322,27 @@ fun formatSearchSubtitle(
     return if (detail.isEmpty()) kindLabel else "$kindLabel · $detail"
 }
 
+/** Stable type-scoped key for [app.vibra.ui.components.VibraArtwork] so recycled rows never reuse stale covers. */
+fun searchArtworkEntityKey(item: YTItem): String = "${item::class.simpleName}:${item.id}"
+
+/** Stable entity key for external audio catalog tracks rendered in Search. */
+fun searchArtworkEntityKey(track: app.vibra.modules.core.ExternalCatalogTrack): String =
+    "ext:${track.moduleId}:${track.trackId}"
+
+/** Stable entity key for recently opened search media items. */
+fun searchArtworkEntityKey(item: RecentSearchMediaItem): String =
+    "recent:${item.kind.name}:${item.id}"
+
+/**
+ * Mood discovery cards appear in Idle and All overview modes only — never at the bottom of
+ * paginated filtered tabs where `loadMore()` would repeatedly jump them downward.
+ */
+fun shouldShowSearchMoodGrid(
+    mode: SearchPresentationMode,
+    hasActiveCategoryFilter: Boolean,
+): Boolean =
+    mode == SearchPresentationMode.Idle ||
+        (mode == SearchPresentationMode.ClassicResults && !hasActiveCategoryFilter)
+
 /** Unicode NFKD normalization stripping diacritics and punctuation/symbols with Locale.ROOT. */
 internal fun normalizeQuery(raw: String): String = MetadataNormalization.normalizeArtist(raw)

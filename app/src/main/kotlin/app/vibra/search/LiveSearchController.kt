@@ -4,10 +4,12 @@
  */
 package app.vibra.search
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 /** Every published value is tagged with the query that produced it. */
+@Immutable
 data class LiveSearchState<H, L, I>(
     val query: String = "",
     val history: List<H> = emptyList(),

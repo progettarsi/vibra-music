@@ -6,13 +6,18 @@
 package app.vibra.search
 
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import app.vibra.ui.components.MediaCardKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
@@ -152,36 +157,141 @@ fun YTItem.toRecentSearchMediaItem(nowMs: Long = System.currentTimeMillis()): Re
         else -> null
     }
 
-/** Lightweight process-wide store for recently opened search media items. */
-class RecentSearchItemsStore private constructor(
-    private val prefs: SharedPreferences,
+/**
+ * Lightweight process-wide store for recently opened search media items.
+ *
+ * Performs zero disk I/O on the Main Thread: initial [SharedPreferences] read and subsequent JSON
+ * persistence run serially on [Dispatchers.IO]. Any [record], [remove], [clearAll], or [restore]
+ * invoked before the initial disk read finishes is queued and replayed over the loaded list so
+ * stale disk data can never resurrect cleared items or drop newly recorded items.
+ */
+class RecentSearchItemsStore internal constructor(
+    private val loadItems: suspend () -> List<RecentSearchMediaItem>,
+    private val saveItems: suspend (List<RecentSearchMediaItem>) -> Unit,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    private val _items = MutableStateFlow(RecentSearchMediaCodec.decode(prefs.getString(KEY_ITEMS, null)))
+    private sealed interface PendingOp {
+        data class Upsert(val item: RecentSearchMediaItem) : PendingOp
+
+        data class Remove(val kind: MediaCardKind, val id: String) : PendingOp
+
+        data class Replace(val items: List<RecentSearchMediaItem>) : PendingOp
+    }
+
+    private val stateLock = Any()
+    private val pendingOps = mutableListOf<PendingOp>()
+    private var diskLoaded = false
+    private val saveChannel = Channel<Unit>(Channel.CONFLATED)
+    private val _items = MutableStateFlow<List<RecentSearchMediaItem>>(emptyList())
     val items: StateFlow<List<RecentSearchMediaItem>> = _items.asStateFlow()
 
+    init {
+        scope.launch {
+            val loaded =
+                try {
+                    loadItems()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            val itemsToPersist: List<RecentSearchMediaItem>? =
+                synchronized(stateLock) {
+                    var merged = loaded
+                    val hadPendingOps = pendingOps.isNotEmpty()
+                    for (op in pendingOps) {
+                        merged =
+                            when (op) {
+                                is PendingOp.Upsert -> RecentSearchMediaCodec.upsert(merged, op.item)
+                                is PendingOp.Remove -> RecentSearchMediaCodec.remove(merged, op.kind, op.id)
+                                is PendingOp.Replace -> op.items
+                            }
+                    }
+                    pendingOps.clear()
+                    diskLoaded = true
+                    _items.value = merged
+                    if (hadPendingOps) merged else null
+                }
+            if (itemsToPersist != null) {
+                try {
+                    saveItems(itemsToPersist)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    // Best-effort persistence; next mutation retries with latest snapshot.
+                }
+            }
+            for (trigger in saveChannel) {
+                val snapshot = synchronized(stateLock) { _items.value }
+                try {
+                    saveItems(snapshot)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    // Keep the IO persistence loop alive across transient storage failures.
+                }
+            }
+        }
+    }
+
     fun record(item: RecentSearchMediaItem) {
-        val updated = RecentSearchMediaCodec.upsert(_items.value, item)
-        persist(updated)
+        val shouldScheduleSave: Boolean =
+            synchronized(stateLock) {
+                _items.value = RecentSearchMediaCodec.upsert(_items.value, item)
+                if (!diskLoaded) {
+                    pendingOps += PendingOp.Upsert(item)
+                    false
+                } else {
+                    true
+                }
+            }
+        if (shouldScheduleSave) saveChannel.trySend(Unit)
     }
 
     fun remove(item: RecentSearchMediaItem) {
-        val updated = RecentSearchMediaCodec.remove(_items.value, item.kind, item.id)
-        persist(updated)
+        val shouldScheduleSave: Boolean =
+            synchronized(stateLock) {
+                _items.value = RecentSearchMediaCodec.remove(_items.value, item.kind, item.id)
+                if (!diskLoaded) {
+                    pendingOps += PendingOp.Remove(item.kind, item.id)
+                    false
+                } else {
+                    true
+                }
+            }
+        if (shouldScheduleSave) saveChannel.trySend(Unit)
     }
 
     fun clearAll(): List<RecentSearchMediaItem> {
-        val snapshot = _items.value
-        persist(emptyList())
+        val (snapshot, shouldScheduleSave) =
+            synchronized(stateLock) {
+                val previous = _items.value
+                _items.value = emptyList()
+                if (!diskLoaded) {
+                    pendingOps.clear()
+                    pendingOps += PendingOp.Replace(emptyList())
+                    previous to false
+                } else {
+                    previous to true
+                }
+            }
+        if (shouldScheduleSave) saveChannel.trySend(Unit)
         return snapshot
     }
 
     fun restore(snapshot: List<RecentSearchMediaItem>) {
-        persist(snapshot)
-    }
-
-    private fun persist(list: List<RecentSearchMediaItem>) {
-        _items.value = list
-        prefs.edit { putString(KEY_ITEMS, RecentSearchMediaCodec.encode(list)) }
+        val shouldScheduleSave: Boolean =
+            synchronized(stateLock) {
+                _items.value = snapshot
+                if (!diskLoaded) {
+                    pendingOps.clear()
+                    pendingOps += PendingOp.Replace(snapshot)
+                    false
+                } else {
+                    true
+                }
+            }
+        if (shouldScheduleSave) saveChannel.trySend(Unit)
     }
 
     companion object {
@@ -193,9 +303,17 @@ class RecentSearchItemsStore private constructor(
 
         fun get(context: Context): RecentSearchItemsStore =
             instance ?: synchronized(this) {
-                instance ?: RecentSearchItemsStore(
-                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-                ).also { instance = it }
+                instance ?: run {
+                    val appContext = context.applicationContext
+                    val prefsLazy =
+                        lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+                            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        }
+                    RecentSearchItemsStore(
+                        loadItems = { RecentSearchMediaCodec.decode(prefsLazy.value.getString(KEY_ITEMS, null)) },
+                        saveItems = { list -> prefsLazy.value.edit { putString(KEY_ITEMS, RecentSearchMediaCodec.encode(list)) } },
+                    ).also { instance = it }
+                }
             }
     }
 }

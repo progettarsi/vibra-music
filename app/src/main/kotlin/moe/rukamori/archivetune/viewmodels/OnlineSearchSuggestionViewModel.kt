@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -36,6 +37,7 @@ import moe.rukamori.archivetune.utils.dataStore
 import javax.inject.Inject
 
 // Vibra: structured live-search extras (recommended quick matches + summary shelves) keyed by normalized query.
+@Immutable
 data class LiveSearchExtras(
     val query: String = "",
     val recommendedItems: List<YTItem> = emptyList(),

@@ -53,6 +53,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.navigation.NavController
 import app.vibra.modules.ui.ExternalCatalogTrackRow
+import app.vibra.search.searchArtworkEntityKey
 import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
@@ -68,6 +69,7 @@ import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
@@ -555,12 +557,19 @@ private fun LazyItemScope.OnlineSearchResultItemRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val hairlineStroke = VibraTheme.colors.cardHairlineStroke
             Box(
                 modifier =
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .border(0.75.dp, VibraNoir.SurfaceStroke, CircleShape),
+                        .then(
+                            if (hairlineStroke.alpha > 0f) {
+                                Modifier.border(0.75.dp, hairlineStroke, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 VibraArtwork(
@@ -568,6 +577,7 @@ private fun LazyItemScope.OnlineSearchResultItemRow(
                     shape = CircleShape,
                     sizePx = SmallArtworkPx,
                     fallbackIcon = VibraIcons.User,
+                    entityKey = searchArtworkEntityKey(item),
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -630,7 +640,12 @@ private fun LazyItemScope.OnlineSearchResultItemRow(
     VibraDetailTrackRow(
         title = item.title,
         subtitle = subtitleText,
-        leading = DetailTrackLeading.Thumbnail(item.thumbnail, fallbackIcon = fallbackIcon),
+        leading =
+            DetailTrackLeading.Thumbnail(
+                artworkUrl = item.thumbnail,
+                fallbackIcon = fallbackIcon,
+                entityKey = searchArtworkEntityKey(item),
+            ),
         position = position,
         songId = (item as? SongItem)?.id,
         durationText = durationText,

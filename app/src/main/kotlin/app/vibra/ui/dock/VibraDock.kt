@@ -1607,6 +1607,41 @@ private fun DockSearch(
             Spacer(Modifier.weight(1f))
         }
 
+        if (searching && state.query.text.isNotEmpty()) {
+            val clearDesc = stringResource(R.string.vibra_clear_search)
+            val clearInteractionSource = remember { MutableInteractionSource() }
+            Box(
+                modifier =
+                    Modifier
+                        .size(width = 48.dp, height = VibraDimens.DockHeight)
+                        .graphicsLayer {
+                            alpha =
+                                if (reducedMotion) {
+                                    1f
+                                } else {
+                                    DockTransitionMath.searchFieldRevealAlpha(searchProgress())
+                                }
+                        }.interactiveSurface(
+                            shape = CircleShape,
+                            enabled = enabled,
+                            interactionSource = clearInteractionSource,
+                        ) {
+                            haptics.press()
+                            state.onQueryChanged(androidx.compose.ui.text.input.TextFieldValue())
+                            runCatching { focusRequester.requestFocus() }
+                            keyboard?.show()
+                        }.semantics { contentDescription = clearDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(VibraIcons.Close),
+                    contentDescription = null,
+                    tint = VibraNoir.Secondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
         val actionDesc = stringResource(R.string.search)
         DockIcon(
             icon = VibraIcons.Search,

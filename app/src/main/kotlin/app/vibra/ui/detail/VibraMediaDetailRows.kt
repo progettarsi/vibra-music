@@ -88,6 +88,7 @@ sealed interface DetailTrackLeading {
     data class Thumbnail(
         val artworkUrl: String?,
         @DrawableRes val fallbackIcon: Int = VibraIcons.MusicNote,
+        val entityKey: String? = null,
     ) : DetailTrackLeading
 
     /** Album / chart row: fixed-width centered track number (`1`, `2`, `3`…). */
@@ -240,6 +241,7 @@ fun VibraDetailTrackRowContent(
                         shape = thumbShape,
                         sizePx = SmallArtworkPx,
                         fallbackIcon = leading.fallbackIcon,
+                        entityKey = leading.entityKey,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (isActive) {

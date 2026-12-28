@@ -498,6 +498,7 @@ fun VibraAppShell(
             }
             val renderMode = rememberVibraRenderMode()
             val searchBackColor = VibraTheme.colors.back
+            val searchScrimColor = Color.Black.copy(alpha = 0.84f)
             val searchBackdropMod =
                 if (renderMode == VibraRenderMode.LITE) {
                     // LITE mode: opaque Noir backdrop with a subtle static vertical ambient wash
@@ -514,25 +515,31 @@ fun VibraAppShell(
                         }
                     Modifier.background(searchAmbientBrush)
                 } else {
-                    Modifier.background(Color.Black.copy(alpha = 0.94f))
+                    Modifier.background(searchScrimColor)
                 }
             Box(
                 Modifier
                     .fillMaxSize()
                     .then(searchBackdropMod),
             ) {
-                app.vibra.ui.search.VibraSearchLayer(
-                    dock = dock,
-                    navController = navController,
-                    onSubmitQuery = submitSearch,
-                    onDismiss = dock::closeSearch,
-                    bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
-                    isActive = dock.mode == DockMode.Search,
-                    searchFeedHaze = searchFeedHaze,
-                    searchBackdropBlur = searchBackdropBlur,
-                    searchFeedSharedBlur = searchFeedSharedBlur,
-                    suggestionViewModel = liveSearch,
-                )
+                app.vibra.ui.components.ProvideVibraBlurStack(
+                    addedBlur = 0.dp,
+                    addedTint = if (renderMode == VibraRenderMode.LITE) Color.Transparent else searchScrimColor,
+                    backgroundColor = searchBackColor,
+                ) {
+                    app.vibra.ui.search.VibraSearchLayer(
+                        dock = dock,
+                        navController = navController,
+                        onSubmitQuery = submitSearch,
+                        onDismiss = dock::closeSearch,
+                        bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
+                        isActive = dock.mode == DockMode.Search,
+                        searchFeedHaze = searchFeedHaze,
+                        searchBackdropBlur = searchBackdropBlur,
+                        searchFeedSharedBlur = searchFeedSharedBlur,
+                        suggestionViewModel = liveSearch,
+                    )
+                }
             }
         }
 
