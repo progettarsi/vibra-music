@@ -77,6 +77,9 @@ import dagger.hilt.android.EntryPointAccessors
 import app.vibra.widget.VibraWidgetConfigActivity
 import app.vibra.widget.VibraWidgetStore
 import app.vibra.widget.VibraWidgetSurfaceMode
+import app.vibra.ui.components.VibraRenderMode
+import app.vibra.ui.components.VibraRenderModePreference
+import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
@@ -98,6 +101,7 @@ import moe.rukamori.archivetune.constants.HomeStyleKey
 import moe.rukamori.archivetune.constants.PlayerStyle
 import moe.rukamori.archivetune.constants.PlayerStyleKey
 import moe.rukamori.archivetune.constants.PureBlackKey
+import moe.rukamori.archivetune.constants.RenderModePreferenceKey
 import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
 import moe.rukamori.archivetune.constants.UseSystemLanguageKey
 import moe.rukamori.archivetune.settings.AppLocaleApplier
@@ -148,7 +152,15 @@ fun VibraAppearanceSettingsScreen(
     val (useSystemLanguage, setUseSystemLanguage) = rememberPreference(UseSystemLanguageKey, true)
     val (appLanguage, setAppLanguage) = rememberPreference(AppLanguageKey, "en")
     val (pureBlack, setPureBlack) = rememberPreference(PureBlackKey, false)
-    val (surfaceStrokeEnabled, setSurfaceStrokeEnabled) = rememberPreference(SurfaceStrokeEnabledKey, false)
+    val (renderModePrefRaw, setRenderModePrefRaw) =
+        rememberPreference(RenderModePreferenceKey, VibraRenderModePreference.AUTO.name)
+    val renderModePref =
+        remember(renderModePrefRaw) {
+            VibraRenderModePreference.fromStoredValue(renderModePrefRaw)
+        }
+    val renderMode = rememberVibraRenderMode()
+    val (surfaceStrokeEnabled, setSurfaceStrokeEnabled) =
+        rememberPreference(SurfaceStrokeEnabledKey, defaultValue = renderMode == VibraRenderMode.LITE)
     val (roundingMode, setRoundingMode) = rememberEnumPreference(RoundingModeKey, RoundingMode.AUTOMATIC)
     val (disableAnimations, setDisableAnimations) = rememberPreference(DisableAnimationsKey, context.isLowRamDevice())
     val (enableHaptics, setEnableHaptics) = rememberPreference(EnableHapticFeedbackKey, true)
@@ -282,6 +294,50 @@ fun VibraAppearanceSettingsScreen(
                         checked = pureBlack,
                         onCheckedChange = setPureBlack,
                     )
+                }
+                row {
+                    val renderModeAutoLabel = stringResource(R.string.vibra_settings_render_mode_auto)
+                    val renderModeFullLabel = stringResource(R.string.vibra_settings_render_mode_full)
+                    val renderModeLiteLabel = stringResource(R.string.vibra_settings_render_mode_lite)
+                    val renderModeOptions =
+                        remember(renderModeAutoLabel, renderModeFullLabel, renderModeLiteLabel) {
+                            listOf(
+                                VibraRenderModePreference.AUTO to renderModeAutoLabel,
+                                VibraRenderModePreference.FULL to renderModeFullLabel,
+                                VibraRenderModePreference.LITE to renderModeLiteLabel,
+                            )
+                        }
+                    val renderModeDescription =
+                        when (renderModePref) {
+                            VibraRenderModePreference.AUTO ->
+                                stringResource(R.string.vibra_settings_render_mode_auto_desc)
+                            VibraRenderModePreference.FULL ->
+                                stringResource(R.string.vibra_settings_render_mode_full_desc)
+                            VibraRenderModePreference.LITE ->
+                                stringResource(R.string.vibra_settings_render_mode_lite_desc)
+                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(R.string.vibra_settings_render_mode_title),
+                            style = VibraSettingsTokens.RowTitleStyle,
+                            color = VibraTheme.colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier =
+                                Modifier.padding(
+                                    start = VibraSettingsTokens.RowPaddingStart,
+                                    end = VibraSettingsTokens.RowPaddingEnd,
+                                    top = VibraSettingsTokens.RowPaddingVertical,
+                                    bottom = 6.dp,
+                                ),
+                        )
+                        VibraSettingsSegmentedRow(
+                            options = renderModeOptions,
+                            selected = renderModePref,
+                            onSelect = { mode -> setRenderModePrefRaw(mode.name) },
+                            description = renderModeDescription,
+                        )
+                    }
                 }
                 row {
                     VibraSettingsSwitchRow(

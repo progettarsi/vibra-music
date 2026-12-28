@@ -473,6 +473,12 @@
     <!-- Dettaglio artista -->
     <string name="vibra_artist_follow">Segui</string>
     <string name="vibra_artist_following">Seguito</string>
+    <string name="vibra_artist_import_logo">Importa logo o firma</string>
+    <string name="vibra_artist_change_logo">Cambia logo o firma</string>
+    <string name="vibra_artist_remove_logo">Rimuovi logo personalizzato</string>
+    <string name="vibra_artist_logo_saved">Logo salvato su questo dispositivo</string>
+    <string name="vibra_artist_logo_removed">Logo personalizzato rimosso</string>
+    <string name="vibra_artist_logo_import_error">Impossibile importare l\'immagine selezionata</string>
     <string name="vibra_artist_latest_release">Ultima uscita</string>
     <string name="vibra_artist_upcoming_release">In arrivo</string>
     <string name="vibra_artist_upcoming_tomorrow">Domani</string>
@@ -676,6 +682,13 @@
     <string name="vibra_settings_pure_black_desc">Sfondo nero puro OLED</string>
     <string name="vibra_settings_surface_stroke_title">Contorno superfici</string>
     <string name="vibra_settings_surface_stroke_desc">Mostra il bordo vetro da 1 dp su card e controlli</string>
+    <string name="vibra_settings_render_mode_title">Modalità grafica</string>
+    <string name="vibra_settings_render_mode_auto">Auto</string>
+    <string name="vibra_settings_render_mode_full">Full</string>
+    <string name="vibra_settings_render_mode_lite">Lite</string>
+    <string name="vibra_settings_render_mode_auto_desc">Adatta blur ed effetti in tempo reale a prestazioni e risparmio energetico</string>
+    <string name="vibra_settings_render_mode_full_desc">Forza il vetro sfocato in tempo reale su Android 12+ salvo Riduci movimento</string>
+    <string name="vibra_settings_render_mode_lite_desc">Disattiva il blur live per massima fluidità a 120 Hz e minore consumo</string>
     <string name="vibra_settings_hide_videos_title">Nascondi video musicali</string>
     <string name="vibra_settings_hide_videos_desc">Mostra solo tracce audio in tutta l’app</string>
     <string name="vibra_settings_notif_playback">Controlli riproduzione</string>

@@ -29,7 +29,6 @@ import app.vibra.ui.components.VibraModalHost
 import app.vibra.ui.components.rememberVibraModalHostState
 import app.vibra.ui.theme.VibraTheme
 import dagger.hilt.android.AndroidEntryPoint
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel
 
 @AndroidEntryPoint
@@ -43,7 +42,7 @@ class RestoreBackupFileActivity : ComponentActivity() {
             return
         }
         setContent {
-            ArchiveTuneTheme(darkTheme = true) {
+            VibraTheme(darkTheme = true) {
                 val modalHostState = rememberVibraModalHostState()
                 val viewModel: BackupRestoreViewModel = hiltViewModel()
                 var pendingUri by rememberSaveable { mutableStateOf<Uri?>(uri) }

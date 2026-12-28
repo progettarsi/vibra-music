@@ -112,7 +112,7 @@ internal fun trimHomeHeaderGridCache() {
  * - **FULL (API 31–32)**: Two off-thread pre-baked StackBlur bitmaps (`restBitmap` vertical blur +
  *   `scrolledBitmap` heavy blur) crossfaded in `graphicsLayer` (`0.00 ms` GPU blur at rest), plus
  *   lightweight multi-tap directional slide during refresh.
- * - **LITE**: Single compact `240×240` pre-baked bitmap with soft vertical alpha dissolve
+ * - **LITE**: Single compact `320×320` pre-baked bitmap with progressive top-sharp -> bottom-bokeh dissolve
  *   (zero AGSL, zero `RenderEffect`, zero live blur).
  * - Zero `Modifier.blur()`, zero `CompositingStrategy.Offscreen`, zero `BlurMaskFilter`.
  */
@@ -215,7 +215,7 @@ fun VibraHomeHeaderGrid(
             val built =
                 withContext(Dispatchers.IO) {
                     val loader = SingletonImageLoader.get(appContext)
-                    val decodePx = if (!isFullRender) 112 else 200
+                    val decodePx = if (!isFullRender) 160 else 200
                     val bitmaps =
                         cleanedUrls
                             .map { url ->
@@ -248,7 +248,7 @@ fun VibraHomeHeaderGrid(
                     if (bitmaps.isEmpty()) return@withContext null
 
                     withContext(Dispatchers.Default) {
-                        val gridSize = if (!isFullRender) 240 else 480
+                        val gridSize = if (!isFullRender) 320 else 480
                         val metrics = computeHeaderGridMetrics(gridSize)
                         val srcPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -299,10 +299,12 @@ fun VibraHomeHeaderGrid(
                                 scrolledImage = sharpImage
                             }
                             !isFullRender -> {
-                                val lowBlur = sharp.copy(Bitmap.Config.ARGB_8888, true)
-                                applyStackBlur(lowBlur, radius = 8)
-                                val dissolved = bakeVerticalAlphaDissolve(lowBlur, lowBlur, strong = false).asImageBitmap()
-                                lowBlur.recycle()
+                                // LITE mode: pre-bake progressive top-sharp -> bottom-bokeh once off-thread
+                                // (0.00 ms GPU/frame) so the Home hero keeps its editorial look without AGSL.
+                                val peakBlur = sharp.copy(Bitmap.Config.ARGB_8888, true)
+                                applyStackBlur(peakBlur, radius = 14)
+                                val dissolved = bakeVerticalAlphaDissolve(sharp, peakBlur, strong = false).asImageBitmap()
+                                peakBlur.recycle()
                                 restImage = dissolved
                                 scrolledImage = dissolved
                             }
@@ -753,7 +755,7 @@ private class FallbackShufflePainter {
     private val tapAlphaScale = floatArrayOf(0.45f, 0.85f, 0.85f, 0.45f)
     private val dstRect = RectF()
     private val metricsFull = computeHeaderGridMetrics(480)
-    private val metricsLite = computeHeaderGridMetrics(240)
+    private val metricsLite = computeHeaderGridMetrics(320)
 
     fun draw(
         canvas: Canvas,

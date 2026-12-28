@@ -18,6 +18,7 @@ import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.VibraBlurPolicy
 import app.vibra.ui.components.VibraModalHost
 import app.vibra.ui.components.VibraRenderMode
+import app.vibra.ui.components.VibraRenderModePreference
 import app.vibra.ui.components.discardAllSharedBlurLayers
 import app.vibra.ui.components.rememberFrameProbeDowngraded
 import app.vibra.ui.components.rememberVibraModalHostState
@@ -27,6 +28,8 @@ import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.motion.vibraControlFeedback
 import app.vibra.ui.shell.LocalQueueFlight
 import app.vibra.ui.shell.QueueFlightController
+import app.vibra.ui.theme.LocalVibraColors
+import app.vibra.ui.theme.VibraDarkColors
 import dev.chrisbanes.haze.rememberHazeState
 import android.annotation.SuppressLint
 import android.content.ComponentName
@@ -189,8 +192,8 @@ import moe.rukamori.archivetune.spotify.SpotifyOnboardingLogin
 import app.vibra.ui.onboarding.VibraOnboarding
 import app.vibra.ui.onboarding.VibraOnboardingViewModel
 import app.vibra.widget.VibraWidgetActionReceiver
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.ui.screens.settings.DarkMode
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.ui.theme.DefaultThemeColor
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
@@ -598,7 +601,29 @@ class MainActivity : ComponentActivity() {
             val useDarkTheme = true
             val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
             val pureBlack = pureBlackEnabled && useDarkTheme
-            val surfaceStrokeEnabled by rememberPreference(SurfaceStrokeEnabledKey, defaultValue = false)
+            // Vibra: compute static render mode before VibraTheme so LITE defaults surface borders ON
+            // unless the user explicitly overrides SurfaceStrokeEnabledKey in Appearance settings.
+            val renderModePreferenceRaw by rememberPreference(
+                moe.rukamori.archivetune.constants.RenderModePreferenceKey,
+                defaultValue = VibraRenderModePreference.AUTO.name,
+            )
+            val renderModePreference =
+                remember(renderModePreferenceRaw) {
+                    VibraRenderModePreference.fromStoredValue(renderModePreferenceRaw)
+                }
+            val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
+            val staticRenderMode =
+                VibraBlurPolicy.resolveDeviceRenderMode(
+                    reducedMotion = disableAnimations,
+                    isLowRamDevice = isLowRamDevice,
+                    powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
+                    probeDowngraded = false,
+                    preference = renderModePreference,
+                )
+            val staticSurfaceStrokeEnabled by rememberPreference(
+                SurfaceStrokeEnabledKey,
+                defaultValue = staticRenderMode == VibraRenderMode.LITE,
+            )
 
             LaunchedEffect(legacyUseSystemFont) {
                 if (!legacyUseSystemFont) return@LaunchedEffect
@@ -608,10 +633,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            ArchiveTuneTheme(
+            VibraTheme(
                 darkTheme = useDarkTheme,
                 pureBlack = pureBlack,
-                surfaceStrokeEnabled = surfaceStrokeEnabled,
+                surfaceStrokeEnabled = staticSurfaceStrokeEnabled,
                 disableAnimations = disableAnimations,
                 fontPreference = fontPreference,
                 customFontUri = customFontUri,
@@ -624,7 +649,7 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background),
                     )
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
 
                 val navController = rememberNavController()
@@ -636,7 +661,7 @@ class MainActivity : ComponentActivity() {
                 // as a zero-flash fallback for API < 31 or timeout.
                 if (onboardingState == OnboardingScreenState.Loading) {
                     app.vibra.ui.components.VibraBrandLaunchPlaceholder()
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
                 val shouldShowOnboarding =
                     when (val state = onboardingState) {
@@ -675,23 +700,31 @@ class MainActivity : ComponentActivity() {
                         playerConnection?.let { app.vibra.domain.playback.PlayerConnectionPlaybackFacade(it) }
                     }
 
-                val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
-                val staticRenderMode =
-                    VibraBlurPolicy.resolveDeviceRenderMode(
-                        reducedMotion = disableAnimations,
-                        isLowRamDevice = isLowRamDevice,
-                        powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
-                        probeDowngraded = false,
-                    )
                 val probeDowngraded =
                     rememberFrameProbeDowngraded(
-                        enabled = staticRenderMode == VibraRenderMode.FULL && !shouldShowOnboarding,
+                        enabled =
+                            renderModePreference == VibraRenderModePreference.AUTO &&
+                                staticRenderMode == VibraRenderMode.FULL &&
+                                !shouldShowOnboarding,
                     )
                 val renderMode =
-                    if (probeDowngraded && staticRenderMode == VibraRenderMode.FULL) {
+                    if (
+                        renderModePreference == VibraRenderModePreference.AUTO &&
+                        probeDowngraded &&
+                        staticRenderMode == VibraRenderMode.FULL
+                    ) {
                         VibraRenderMode.LITE
                     } else {
                         staticRenderMode
+                    }
+                // Vibra: reflect runtime probeDowngraded LITE transition in surfaceStroke default too.
+                val effectiveSurfaceStrokeEnabled by rememberPreference(
+                    SurfaceStrokeEnabledKey,
+                    defaultValue = renderMode == VibraRenderMode.LITE,
+                )
+                val resolvedVibraColors =
+                    remember(pureBlack, effectiveSurfaceStrokeEnabled) {
+                        VibraDarkColors.pureBlack(pureBlack).surfaceStroke(effectiveSurfaceStrokeEnabled)
                     }
                 val blurTier = renderMode.toLegacyBlurTier()
                 val realBlurHardwareAllowed = renderMode == VibraRenderMode.FULL
@@ -731,6 +764,7 @@ class MainActivity : ComponentActivity() {
                             }
                     }
                     CompositionLocalProvider(
+                        LocalVibraColors provides resolvedVibraColors,
                         LocalVibraRenderMode provides renderMode,
                         LocalVibraBlurTier provides blurTier,
                         LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
@@ -891,7 +925,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
 
                 // ── Vibra shell ───────────────────────────────────────────────────────
@@ -989,6 +1023,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                 CompositionLocalProvider(
+                    LocalVibraColors provides resolvedVibraColors,
                     LocalVibraHazeState provides appHazeState,
                     LocalVibraRenderMode provides renderMode,
                     LocalVibraBlurTier provides blurTier,

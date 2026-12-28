@@ -496,6 +496,12 @@
     <!-- Artist detail -->
     <string name="vibra_artist_follow">Follow</string>
     <string name="vibra_artist_following">Following</string>
+    <string name="vibra_artist_import_logo">Import logo / signature</string>
+    <string name="vibra_artist_change_logo">Change logo / signature</string>
+    <string name="vibra_artist_remove_logo">Remove custom logo</string>
+    <string name="vibra_artist_logo_saved">Custom logo saved on this device</string>
+    <string name="vibra_artist_logo_removed">Custom logo removed</string>
+    <string name="vibra_artist_logo_import_error">Couldn\'t import the selected image</string>
     <string name="vibra_artist_latest_release">Latest release</string>
     <string name="vibra_artist_upcoming_release">Upcoming</string>
     <string name="vibra_artist_upcoming_tomorrow">Tomorrow</string>
@@ -699,6 +705,13 @@
     <string name="vibra_settings_pure_black_desc">True OLED black background</string>
     <string name="vibra_settings_surface_stroke_title">Surface borders</string>
     <string name="vibra_settings_surface_stroke_desc">Show 1 dp glass perimeter outline on cards and controls</string>
+    <string name="vibra_settings_render_mode_title">Graphics mode</string>
+    <string name="vibra_settings_render_mode_auto">Auto</string>
+    <string name="vibra_settings_render_mode_full">Full</string>
+    <string name="vibra_settings_render_mode_lite">Lite</string>
+    <string name="vibra_settings_render_mode_auto_desc">Adapts real-time blur and effects to device performance and power saver</string>
+    <string name="vibra_settings_render_mode_full_desc">Forces real-time glass blur on Android 12+ unless Reduce motion is enabled</string>
+    <string name="vibra_settings_render_mode_lite_desc">Disables live blur for maximum 120 Hz smoothness and battery efficiency</string>
     <string name="vibra_settings_hide_videos_title">Hide music videos</string>
     <string name="vibra_settings_hide_videos_desc">Show audio tracks only across the app</string>
     <string name="vibra_settings_notif_playback">Playback controls</string>

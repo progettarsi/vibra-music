@@ -633,15 +633,11 @@ class VibraBlurArchitectureGuardTest {
                 shapesCode.contains("val Pill:"),
         )
 
-        val themeCandidates =
-            listOf(
-                File("src/main/kotlin/moe/rukamori/archivetune/ui/theme/Theme.kt"),
-                File("app/src/main/kotlin/moe/rukamori/archivetune/ui/theme/Theme.kt"),
-            )
-        val themeFile = themeCandidates.firstOrNull { it.isFile } ?: error("Could not locate Theme.kt")
+        val themeFile = File(vibraUiDir(), "theme/VibraTheme.kt")
+        assertTrue("Expected file missing: theme/VibraTheme.kt", themeFile.isFile)
         val themeCode = stripComments(themeFile.readText())
         assertTrue(
-            "ArchiveTuneTheme must provide LocalVibraShapes so all screens read unified semantic shapes.",
+            "VibraTheme must provide LocalVibraShapes so all screens read unified semantic shapes.",
             themeCode.contains("LocalVibraShapes provides"),
         )
 

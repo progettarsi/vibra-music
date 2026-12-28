@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.rememberNavController
-import app.vibra.ui.RoundingQaTheme as ArchiveTuneTheme
 import app.vibra.ui.components.*
 import app.vibra.ui.motion.*
 import dagger.hilt.android.AndroidEntryPoint
@@ -155,7 +154,7 @@ class DialogRedesignQaActivity : ComponentActivity() {
         androidx.compose.ui.platform.LocalResources provides localizedResources,
         androidx.compose.ui.platform.LocalConfiguration provides localized,
       ) {
-        ArchiveTuneTheme(darkTheme = !intent.getBooleanExtra("light", false)) {
+        RoundingQaTheme(darkTheme = !intent.getBooleanExtra("light", false)) {
           if (mode == "play") PlaybackControls() else if (ready && connection != null) Menus(mode)
         }
       }

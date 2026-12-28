@@ -11,7 +11,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.vibra.ui.RoundingQaTheme as ArchiveTuneTheme
 import app.vibra.ui.blocks.*
 import app.vibra.ui.motion.VibraTextButton
 import app.vibra.ui.onboarding.*
@@ -26,7 +25,7 @@ class V140QaActivity : ComponentActivity() {
     val mode = intent.getStringExtra("mode") ?: "home"
     val count = intent.getIntExtra("count", 2)
     setContent {
-      ArchiveTuneTheme(
+      RoundingQaTheme(
         darkTheme = true,
         disableAnimations = intent.getBooleanExtra("reduced", false),
       ) {

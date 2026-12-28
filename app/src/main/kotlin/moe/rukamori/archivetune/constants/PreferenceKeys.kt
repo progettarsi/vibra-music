@@ -28,6 +28,8 @@ val DarkModeKey = stringPreferencesKey("darkMode")
 val DarkModeDefault = DarkMode.ON
 val PureBlackKey = booleanPreferencesKey("pureBlack")
 val SurfaceStrokeEnabledKey = booleanPreferencesKey("surfaceStrokeEnabled")
+// Vibra: explicit render-mode override (AUTO / FULL / LITE); defaults to AUTO.
+val RenderModePreferenceKey = stringPreferencesKey("renderModePreference")
 
 /** Vibra main colour chosen in the profile's edit mode ("#RRGGBB", or "default"). */
 val CustomThemeColorKey = stringPreferencesKey("customThemeColor")

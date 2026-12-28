@@ -29,7 +29,6 @@ import java.io.File
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.ui.component.PreferenceEntry
 import moe.rukamori.archivetune.ui.component.PreferenceGroup
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import org.json.JSONObject
 
 /** Same production theme/components; radius forcing is confined to debug source sets. */
@@ -46,7 +45,7 @@ internal fun RoundingQaTheme(
       .filterIsInstance<Activity>()
       .firstOrNull()
   val forced = activity?.intent?.getIntExtra("radius", -1) ?: -1
-  ArchiveTuneTheme(darkTheme = darkTheme, disableAnimations = disableAnimations) {
+  VibraTheme(darkTheme = darkTheme, disableAnimations = disableAnimations) {
     if (forced in 24..40) {
       val radii = remember(forced) { VibraRadii(forced.dp) }
       val shapes = remember(radii) { radii.materialShapes() }

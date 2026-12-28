@@ -90,7 +90,9 @@ import app.vibra.ui.components.VibraBlurRegion
 import app.vibra.ui.components.VibraBlurStackContext
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.dock.DockLeading
@@ -493,10 +495,30 @@ fun VibraAppShell(
                     dock.closeSearch()
                 }
             }
+            val renderMode = rememberVibraRenderMode()
+            val searchBackColor = VibraTheme.colors.back
+            val searchBackdropMod =
+                if (renderMode == VibraRenderMode.LITE) {
+                    // LITE mode: opaque Noir backdrop with a subtle static vertical ambient wash
+                    // (zero GPU blur, zero sharp Home ghosting behind Search).
+                    val topAmbient =
+                        if (searchBackColor == Color.Black) Color(0xFF0A0A0E) else Color(0xFF13131A)
+                    val searchAmbientBrush =
+                        remember(searchBackColor, topAmbient) {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0.00f to topAmbient,
+                                0.36f to searchBackColor,
+                                1.00f to searchBackColor,
+                            )
+                        }
+                    Modifier.background(searchAmbientBrush)
+                } else {
+                    Modifier.background(Color.Black.copy(alpha = 0.94f))
+                }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f)),
+                    .then(searchBackdropMod),
             ) {
                 app.vibra.ui.search.VibraSearchLayer(
                     dock = dock,

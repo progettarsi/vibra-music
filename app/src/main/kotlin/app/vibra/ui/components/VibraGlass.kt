@@ -1623,10 +1623,11 @@ fun Modifier.vibraOuterShadow(
 ): Modifier =
     composed {
         if (elevation == VibraElevation.None || elevation == VibraElevation.Level1) return@composed this
-        val isFullRender = rememberVibraRenderMode() == VibraRenderMode.FULL
+        // OuterShadowBitmapCache bakes the outer blur once into an LruCache texture and draws
+        // a single quad per frame (zero live BlurMaskFilter / RenderEffect), so it stays 120 Hz
+        // safe in LITE too and avoids the flat double-ring stroke fallback on the Dock.
         val canUseBakedShadow =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                isFullRender &&
                 !isMorphing
         val spec =
             remember(elevation) {
@@ -1818,25 +1819,34 @@ fun VibraEdgeFade(
             (sharedBlur != null || hazeState != null)
     val clampedTopScale = topScrimAlphaScale.coerceIn(0f, 1f)
     val clampedBottomScale = bottomScrimAlphaScale.coerceIn(0f, 1f)
+    val useLiteTopPlateau = edge == EdgePosition.Top && !realBlur && enableBlur && !fadeOuterEdge
+    val effectiveHeight =
+        if (useLiteTopPlateau && clampedTopScale > 0.001f) {
+            height + 20.dp
+        } else {
+            height
+        }
     val gradient =
-        remember(edge, backColor, aggressiveTopScrim, clampedTopScale, clampedBottomScale, bottomGlowTint, realBlur, enableBlur) {
+        remember(edge, backColor, aggressiveTopScrim, clampedTopScale, clampedBottomScale, bottomGlowTint, useLiteTopPlateau) {
             when (edge) {
                 EdgePosition.Top ->
                     if (clampedTopScale <= 0.001f) {
                         null
+                    } else if (useLiteTopPlateau) {
+                        // LITE mode top scrim: opaque plateau over status bar + TopBar rail so scrolled
+                        // text never collides behind buttons/titles without blur, followed by a soft feather.
+                        Brush.verticalGradient(
+                            0.00f to backColor.copy(alpha = 1.00f * clampedTopScale),
+                            0.62f to backColor.copy(alpha = 0.98f * clampedTopScale),
+                            0.80f to backColor.copy(alpha = 0.52f * clampedTopScale),
+                            0.92f to backColor.copy(alpha = 0.14f * clampedTopScale),
+                            1.00f to Color.Transparent,
+                        )
                     } else if (aggressiveTopScrim) {
                         Brush.verticalGradient(
                             0.00f to backColor.copy(alpha = 0.96f * clampedTopScale),
                             0.44f to backColor.copy(alpha = 0.78f * clampedTopScale),
                             0.76f to backColor.copy(alpha = 0.28f * clampedTopScale),
-                            1.00f to Color.Transparent,
-                        )
-                    } else if (!realBlur && enableBlur) {
-                        // LITE mode top scrim: slightly deeper smooth dissolve for full TopBar contrast with zero blur & zero seam.
-                        Brush.verticalGradient(
-                            0.00f to backColor.copy(alpha = 0.94f * clampedTopScale),
-                            0.44f to backColor.copy(alpha = 0.72f * clampedTopScale),
-                            0.78f to backColor.copy(alpha = 0.24f * clampedTopScale),
                             1.00f to Color.Transparent,
                         )
                     } else {
@@ -1985,7 +1995,7 @@ fun VibraEdgeFade(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(height)
+                .height(effectiveHeight)
                 .clearAndSetSemantics { }
                 .then(alphaMod)
                 .then(blurMod)

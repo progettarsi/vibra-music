@@ -88,7 +88,6 @@ import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.PureBlackKey
 import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.utils.PreferenceStore
 import moe.rukamori.archivetune.utils.rememberPreference
 import timber.log.Timber
@@ -138,7 +137,7 @@ class VibraWidgetConfigActivity : ComponentActivity() {
             val (pureBlack) = rememberPreference(PureBlackKey, false)
             val (surfaceStrokeEnabled) = rememberPreference(SurfaceStrokeEnabledKey, false)
 
-            ArchiveTuneTheme(
+            VibraTheme(
                 darkTheme = true,
                 pureBlack = pureBlack,
                 surfaceStrokeEnabled = surfaceStrokeEnabled,
