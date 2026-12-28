@@ -12,12 +12,14 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable as playbackClickable
 import androidx.compose.foundation.combinedClickable as playbackCombinedClickable
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.graphics.shapes.Morph
 import app.vibra.ui.motion.LiquidMorphShape
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,8 +41,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,9 +72,12 @@ import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.independentTapFeedback
 import app.vibra.ui.motion.rememberPlaybackSpin
+import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.VibraDimens
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 
 /**
@@ -130,12 +137,55 @@ fun VibraPlayButton(
             animationSpec = Liquid.spatial(LiquidSpeed.Default),
             label = "playCircleToCookie",
         )
-    val pressScaleState =
-        animateFloatAsState(
-            targetValue = if (pressed) VibraPressScale.Icon else 1f,
-            animationSpec = VibraMotion.press(),
-            label = "playPressScale",
-        )
+    val reducedMotion = rememberReducedMotion()
+    val currentReducedMotion by rememberUpdatedState(reducedMotion)
+    val pressBounceScale = remember { Animatable(1f) }
+    LaunchedEffect(interactionSource) {
+        var bounceJob: Job? = null
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    bounceJob?.cancel()
+                    bounceJob =
+                        launch {
+                            pressBounceScale.animateTo(
+                                targetValue = VibraPressScale.Icon,
+                                animationSpec = VibraMotion.playBouncePressSpec(currentReducedMotion),
+                            )
+                        }
+                }
+
+                is PressInteraction.Release -> {
+                    bounceJob?.cancel()
+                    bounceJob =
+                        launch {
+                            val reduced = currentReducedMotion
+                            if (!reduced && pressBounceScale.value > VibraPressScale.Icon + 0.015f) {
+                                pressBounceScale.animateTo(
+                                    targetValue = VibraPressScale.Icon,
+                                    animationSpec = VibraMotion.playBouncePressSpec(false),
+                                )
+                            }
+                            pressBounceScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = VibraMotion.playBounceReleaseSpec(reduced),
+                            )
+                        }
+                }
+
+                is PressInteraction.Cancel -> {
+                    bounceJob?.cancel()
+                    bounceJob =
+                        launch {
+                            pressBounceScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = VibraMotion.playBounceReleaseSpec(currentReducedMotion),
+                            )
+                        }
+                }
+            }
+        }
+    }
     val activeMorph = if (morphToCircleWhenPaused) playStateMorph else pressMorph
     val activeProgressState = if (morphToCircleWhenPaused) playShapeProgressState else pressProgressState
     val startShape = remember(activeMorph) { LiquidMorphShape(activeMorph, 0f) }
@@ -155,7 +205,7 @@ fun VibraPlayButton(
                 .size(size)
                 .independentTapFeedback()
                 .graphicsLayer {
-                    val s = pressScaleState.value
+                    val s = pressBounceScale.value
                     scaleX = s
                     scaleY = s
                     if (isStaticShape) {

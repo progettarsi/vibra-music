@@ -85,6 +85,14 @@ object VibraMotion {
     fun <T> press(): FiniteAnimationSpec<T> =
         if (rememberReducedMotion()) snap() else spring(dampingRatio = 0.65f, stiffness = 900f)
 
+    /** Fast critically damped squish spec for play-button press down (no bottom oscillation). */
+    fun playBouncePressSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 1800f, visibilityThreshold = 0.015f)
+
+    /** Light elastic rebound spec for play-button release (~1.6% subtle overshoot). */
+    fun playBounceReleaseSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.45f, stiffness = 520f)
+
     @Composable
     fun <T> screen(): FiniteAnimationSpec<T> =
         if (rememberReducedMotion()) snap() else spring(dampingRatio = 1.0f, stiffness = 420f)
