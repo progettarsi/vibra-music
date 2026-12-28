@@ -165,6 +165,7 @@ fun VibraPrivacySettingsScreen(
             severity = ConfirmSeverity.Moderate,
             onConfirm = {
                 showClearSearchDialog = false
+                app.vibra.search.RecentSearchItemsStore.get(context).clearAll()
                 database.query { clearSearchHistory() }
             },
             onDismiss = { showClearSearchDialog = false },

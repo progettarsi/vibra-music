@@ -259,9 +259,5 @@ class SearchStabilityCoordinator {
     }
 
     private fun normalizeSearchQuery(raw: String): String =
-        raw.trim().replace(WHITESPACE_REGEX, " ")
-
-    companion object {
-        private val WHITESPACE_REGEX = Regex("\\s+")
-    }
+        normalizeSearchWhitespace(raw)
 }

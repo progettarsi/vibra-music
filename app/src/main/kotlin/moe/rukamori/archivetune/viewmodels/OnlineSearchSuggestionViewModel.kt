@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.LiveSearchController
-import app.vibra.search.observeLocalSearchPreview
+import app.vibra.search.RecentSearchItemsStore
+import app.vibra.search.TimedLruCache
+import app.vibra.search.normalizeSearchWhitespace
 import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
@@ -47,23 +49,18 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
     private val loadAiContentFilterPolicy: LoadAiContentFilterPolicyUseCase,
     private val filterAiContent: FilterAiContentUseCase,
 ) : ViewModel() {
-    private val summaryCache =
-        object : LinkedHashMap<String, SearchSummaryPage>(20, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchSummaryPage>) = size > 20
-        }
-    private val recommendedCache =
-        object : LinkedHashMap<String, List<YTItem>>(20, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<YTItem>>) = size > 20
-        }
+    // Vibra: thread-safe 60s TTL caches aligned with LiveSearchController to avoid stale flashes.
+    private val summaryCache = TimedLruCache<SearchSummaryPage>(maxEntries = 20, ttlMs = LiveSearchController.CACHE_TTL_MS)
+    private val recommendedCache = TimedLruCache<List<YTItem>>(maxEntries = 20, ttlMs = LiveSearchController.CACHE_TTL_MS)
+    private var activeNormalizedQuery: String? = null
     private val mutableExtras = MutableStateFlow(LiveSearchExtras())
     val extras: StateFlow<LiveSearchExtras> = mutableExtras.asStateFlow()
-
-    private fun normalize(raw: String): String = raw.trim().replace(Regex("\\s+"), " ")
 
     private val search = LiveSearchController<SearchHistory, LocalItem, YTItem>(
         scope = viewModelScope,
         history = { query -> if (query.isEmpty()) database.searchHistory() else database.searchHistory(query).map { it.take(3) } },
-        localItems = { observeLocalSearchPreview(database, it) },
+        // Vibra: VibraSearchLayer does not render live localItems; skip dead 4-table Room queries on every keystroke.
+        localItems = null,
         suggestions = { query ->
             val response = YouTube.searchSuggestions(query).getOrThrow()
             val prefs = context.dataStore.data.first()
@@ -76,7 +73,7 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
                         .distinctBy { it::class to it.id },
                     policy,
                 )
-            synchronized(recommendedCache) { recommendedCache[query] = recommended }
+            recommendedCache.put(query, recommended)
             mutableExtras.update { current ->
                 if (current.query == query) current.copy(recommendedItems = recommended) else current
             }
@@ -98,7 +95,7 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
                             if (items.isEmpty()) null else SearchSummary(title = shelf.title, items = items)
                         },
                 )
-            synchronized(summaryCache) { summaryCache[query] = filteredPage }
+            summaryCache.put(query, filteredPage)
             mutableExtras.update { current ->
                 if (current.query == query) current.copy(summaryPage = filteredPage) else current
             }
@@ -120,20 +117,29 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
         // These values remain local; a change invalidates cached results and current requests.
         viewModelScope.launch {
             context.dataStore.data.map { prefs ->
-                prefs.asMap().filterKeys { key -> key in setOf(InnerTubeCookieKey, DataSyncIdKey, HideExplicitKey, HideVideoKey) ||
-                    key.name.contains("aiContent", ignoreCase = true) || key.name.contains("language", ignoreCase = true) }
+                prefs.asMap().filterKeys { key ->
+                    key in setOf(InnerTubeCookieKey, DataSyncIdKey, HideExplicitKey, HideVideoKey) ||
+                        key.name.contains("aiContent", ignoreCase = true) ||
+                        key.name.contains("language", ignoreCase = true) ||
+                        key.name.contains("country", ignoreCase = true)
+                }
             }.distinctUntilChanged().drop(1).collect {
-                synchronized(summaryCache) { summaryCache.clear() }
-                synchronized(recommendedCache) { recommendedCache.clear() }
+                summaryCache.clear()
+                recommendedCache.clear()
+                activeNormalizedQuery = null
                 mutableExtras.value = LiveSearchExtras(query = mutableExtras.value.query)
                 search.invalidate()
             }
         }
     }
     fun updateQuery(query: String) {
-        val normalized = normalize(query)
-        val cachedSummary = synchronized(summaryCache) { summaryCache[normalized] }
-        val cachedRecommended = synchronized(recommendedCache) { recommendedCache[normalized] }.orEmpty()
+        val normalized = normalizeSearchWhitespace(query)
+        // Vibra: mirror LiveSearchController's no-op early-return so whitespace-only edits
+        // after TTL expiry never wipe already-rendered live extras without triggering a refetch.
+        if (activeNormalizedQuery == normalized) return
+        activeNormalizedQuery = normalized
+        val cachedSummary = summaryCache.get(normalized)
+        val cachedRecommended = recommendedCache.get(normalized).orEmpty()
         mutableExtras.value =
             LiveSearchExtras(
                 query = normalized,
@@ -142,8 +148,22 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
             )
         search.updateQuery(query)
     }
-    fun retry() = search.retry()
-    fun cancel() = search.cancel()
+    fun retry() {
+        val current = mutableExtras.value.query
+        if (current.isNotEmpty()) {
+            summaryCache.remove(current)
+            recommendedCache.remove(current)
+            mutableExtras.value = LiveSearchExtras(query = current)
+        }
+        search.retry()
+    }
+    fun cancel() {
+        activeNormalizedQuery = null
+        search.cancel()
+    }
     fun deleteHistory(history: SearchHistory) { database.query { delete(history) } }
-    fun clearHistory() { database.query { clearSearchHistory() } }
+    fun clearHistory() {
+        RecentSearchItemsStore.get(context).clearAll()
+        database.query { clearSearchHistory() }
+    }
 }

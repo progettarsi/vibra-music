@@ -358,27 +358,7 @@ fun VibraOnlineSearchResultScreen(
                     ExternalCatalogTrackRow(
                         track = track,
                         onClick = {
-                            val mediaId = "extsrc:${track.moduleId}:${track.trackId}"
-                            val metadata =
-                                MediaMetadata
-                                    .Builder()
-                                    .setTitle(track.title)
-                                    .setArtist(track.artist)
-                                    .setAlbumTitle(track.album)
-                                    .build()
-                            val item =
-                                MediaItem
-                                    .Builder()
-                                    .setMediaId(mediaId)
-                                    .setUri(track.directStreamUrl ?: "https://vibra.local/$mediaId")
-                                    .setMediaMetadata(metadata)
-                                    .build()
-                            playerConnection.playQueue(
-                                ListQueue(
-                                    title = track.moduleName,
-                                    items = listOf(item),
-                                ),
-                            )
+                            playerConnection.playQueue(track.toExternalPlayQueue())
                         },
                     )
                 }
@@ -495,10 +475,24 @@ fun VibraOnlineSearchResultScreen(
                     )
                 }
 
+                val loadMoreFailure = viewModel.loadMoreFailureOf(searchFilter)
                 if (itemsPage?.continuation != null) {
-                    item(key = "loading", contentType = "loading") {
-                        Spacer(Modifier.height(8.dp))
-                        VibraBrowseListSkeleton(rows = 3)
+                    if (loadMoreFailure != null) {
+                        item(key = "load_more_error", contentType = "error") {
+                            Spacer(Modifier.height(8.dp))
+                            VibraBrowseStateCard(
+                                title = stringResource(R.string.browse_load_failed),
+                                body = stringResource(loadMoreFailure),
+                                iconRes = R.drawable.ic_solar_danger_triangle_bold,
+                                actionLabel = stringResource(R.string.retry),
+                                onAction = { viewModel.loadMore(isRetry = true) },
+                            )
+                        }
+                    } else {
+                        item(key = "loading", contentType = "loading") {
+                            Spacer(Modifier.height(8.dp))
+                            VibraBrowseListSkeleton(rows = 3)
+                        }
                     }
                 }
 

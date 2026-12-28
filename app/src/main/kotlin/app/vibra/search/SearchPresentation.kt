@@ -6,6 +6,8 @@
 package app.vibra.search
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import app.vibra.metadata.MetadataNormalization
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
@@ -58,6 +60,95 @@ data class ResolvedSearchOverview(
 
 private const val TOP_RESULTS_SHELF_TITLE = "Top results"
 private val WordRegex = Regex("[\\p{L}\\p{N}]+")
+private val MultiWhitespaceRegex = Regex("\\s+")
+private val NewlineRegex = Regex("\\r\\n|[\\r\\n]")
+
+/**
+ * Single shared whitespace normalizer for search queries across Dock, SearchLayer,
+ * ViewModels, StabilityCoordinator, and Room search history.
+ */
+fun normalizeSearchWhitespace(raw: String): String =
+    raw.trim().replace(MultiWhitespaceRegex, " ")
+
+/**
+ * Sanitizes typed or pasted search input: replaces line breaks with single spaces,
+ * truncates to [maxLength], and clamps selection/composition ranges safely.
+ */
+fun sanitizeSearchInput(
+    value: TextFieldValue,
+    maxLength: Int = 200,
+): TextFieldValue {
+    val raw = value.text
+    val hasLineBreak = raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0
+    if (!hasLineBreak && raw.length <= maxLength) return value
+
+    val cleaned = if (hasLineBreak) raw.replace(NewlineRegex, " ") else raw
+    val truncated = if (cleaned.length > maxLength) cleaned.take(maxLength) else cleaned
+    val maxIdx = truncated.length
+    val clampedSelection =
+        TextRange(
+            start = value.selection.start.coerceIn(0, maxIdx),
+            end = value.selection.end.coerceIn(0, maxIdx),
+        )
+    val clampedComposition =
+        value.composition?.let { comp ->
+            val start = comp.start.coerceIn(0, maxIdx)
+            val end = comp.end.coerceIn(0, maxIdx)
+            if (start < end) TextRange(start, end) else null
+        }
+    return value.copy(
+        text = truncated,
+        selection = clampedSelection,
+        composition = clampedComposition,
+    )
+}
+
+/** Thread-safe LRU cache with fixed TTL used by live-search caches. */
+internal class TimedLruCache<V>(
+    private val maxEntries: Int = 20,
+    private val ttlMs: Long = 60_000L,
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    private data class Entry<V>(val atMs: Long, val value: V)
+
+    private val lock = Any()
+    private val map =
+        object : LinkedHashMap<String, Entry<V>>(maxEntries, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<V>>) = size > maxEntries
+        }
+
+    fun get(key: String): V? =
+        synchronized(lock) {
+            val entry = map[key] ?: return null
+            if (nowMillis() - entry.atMs >= ttlMs) {
+                map.remove(key)
+                null
+            } else {
+                entry.value
+            }
+        }
+
+    fun put(
+        key: String,
+        value: V,
+    ) {
+        synchronized(lock) {
+            map[key] = Entry(nowMillis(), value)
+        }
+    }
+
+    fun remove(key: String) {
+        synchronized(lock) {
+            map.remove(key)
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            map.clear()
+        }
+    }
+}
 
 /**
  * Pure heuristic deciding whether a candidate from YouTube's "Top results" shelf is a

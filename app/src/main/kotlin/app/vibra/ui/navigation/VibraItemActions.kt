@@ -229,6 +229,19 @@ class VibraItemActions internal constructor(
         }
     }
 
+    /** Plays a track returned by an external audio catalog module via its pinned `extsrc:` route. */
+    fun playExternalTrack(track: app.vibra.modules.core.ExternalCatalogTrack) {
+        val player = connection ?: return
+        val mediaId = track.toExternalMediaId()
+        if (player.mediaMetadata.value?.id == mediaId) {
+            player.togglePlayPause()
+            return
+        }
+        if (!guardOfflinePlay(mediaId = mediaId)) return
+        haptics.press()
+        player.playQueue(track.toExternalPlayQueue())
+    }
+
     /** Plays an arbitrary YouTube watch endpoint (e.g. from Home featured cards). */
     fun playWatchEndpoint(endpoint: WatchEndpoint) {
         val player = connection ?: return

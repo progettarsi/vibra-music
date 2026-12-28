@@ -118,6 +118,7 @@ import app.vibra.search.SearchPresentationMode
 import app.vibra.search.buildSearchOverview
 import app.vibra.search.buildTypingQuickMatches
 import app.vibra.search.formatSearchSubtitle
+import app.vibra.search.normalizeSearchWhitespace
 import app.vibra.search.resolveSearchPresentationMode
 import app.vibra.search.resolveTopResult
 import app.vibra.search.searchErrorMessageRes
@@ -311,10 +312,18 @@ fun VibraSearchLayer(
     val view = LocalView.current
 
     val queryText = dock.query.text
-    val normalizedQuery = remember(queryText) { queryText.trim().replace(Regex("\\s+"), " ") }
+    val normalizedQuery = remember(queryText) { normalizeSearchWhitespace(queryText) }
     val isSubmitted = dock.searchPhase == SearchPhase.Results && dock.submittedQuery.isNotBlank()
 
-    LaunchedEffect(queryText) {
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            suggestionViewModel.cancel()
+            resultsViewModel.cancelSearch()
+        }
+    }
+
+    LaunchedEffect(isActive, queryText) {
+        if (!isActive) return@LaunchedEffect
         suggestionViewModel.updateQuery(queryText)
         if (dock.searchPhase != SearchPhase.Results && resultsViewModel.filter.value != null) {
             resultsViewModel.filter.value = null
@@ -333,8 +342,9 @@ fun VibraSearchLayer(
 
     LaunchedEffect(dock.searchPhase, dock.submittedQuery) {
         if (dock.searchPhase == SearchPhase.Results && dock.submittedQuery.isNotBlank()) {
-            val matchingSeed = liveExtras.summaryPage.takeIf { liveExtras.query.equals(dock.submittedQuery.trim(), ignoreCase = true) }
-            resultsViewModel.submitQuery(dock.submittedQuery, seedSummary = matchingSeed)
+            val normalizedSubmitted = normalizeSearchWhitespace(dock.submittedQuery)
+            val matchingSeed = liveExtras.summaryPage.takeIf { liveExtras.query.equals(normalizedSubmitted, ignoreCase = true) }
+            resultsViewModel.submitQuery(normalizedSubmitted, seedSummary = matchingSeed)
         }
     }
 
@@ -382,6 +392,11 @@ fun VibraSearchLayer(
         recordOpenedItem(item)
         actions.open(item)
         if (!(item is SongItem && item.id == currentId)) onDismiss()
+    }
+
+    val openExternalTrackAndDismiss: (app.vibra.modules.core.ExternalCatalogTrack) -> Unit = { track ->
+        actions.playExternalTrack(track)
+        if (track.toExternalMediaId() != currentId) onDismiss()
     }
 
     val playTopResult: (YTItem) -> Unit = { item ->
@@ -455,8 +470,9 @@ fun VibraSearchLayer(
     }
 
     val selectCategoryFilter: (YouTube.SearchFilter?) -> Unit = { filter ->
-        if (activeQueryForResults.isNotBlank() && resultsViewModel.query != activeQueryForResults) {
-            resultsViewModel.submitQuery(activeQueryForResults)
+        val normalizedTarget = normalizeSearchWhitespace(activeQueryForResults)
+        if (normalizedTarget.isNotBlank() && !resultsViewModel.query.equals(normalizedTarget, ignoreCase = true)) {
+            resultsViewModel.submitQuery(normalizedTarget)
         }
         resultsViewModel.filter.value = filter
     }
@@ -520,7 +536,7 @@ fun VibraSearchLayer(
                                         message = row.history.query,
                                         undoLabel = view.context.getString(R.string.vibra_undo),
                                         announcement = row.history.query,
-                                        onUndo = { database.query { insert(SearchHistory(query = row.history.query)) } },
+                                        onUndo = { database.query { upsertSearchHistory(row.history.query) } },
                                     )
                                 }
 
@@ -547,7 +563,7 @@ fun VibraSearchLayer(
                                     onUndo = {
                                         recentStore.restore(mediaSnapshot)
                                         database.query {
-                                            historySnapshot.forEach { insert(SearchHistory(query = it.query)) }
+                                            historySnapshot.forEach { upsertSearchHistory(it.query) }
                                         }
                                     },
                                 )
@@ -606,6 +622,7 @@ fun VibraSearchLayer(
                         searchFeedSharedBlur = searchFeedSharedBlur,
                         onSelectFilter = selectCategoryFilter,
                         onItemClick = openItemAndDismiss,
+                        onExternalTrackClick = openExternalTrackAndDismiss,
                         onPlayTopResult = playTopResult,
                         onItemLongClick = { item -> actions.showMenu(item, onDismissed = onDismiss) },
                         onMoodClick = onMoodClick,
@@ -1077,6 +1094,7 @@ private fun SearchClassicResultsContent(
     searchFeedSharedBlur: VibraSharedBlurLayer,
     onSelectFilter: (YouTube.SearchFilter?) -> Unit,
     onItemClick: (YTItem) -> Unit,
+    onExternalTrackClick: (app.vibra.modules.core.ExternalCatalogTrack) -> Unit,
     onPlayTopResult: (YTItem) -> Unit,
     onItemLongClick: (YTItem) -> Unit,
     onMoodClick: (NoirMoodSpec, Rect?, Rect?) -> Unit,
@@ -1105,7 +1123,7 @@ private fun SearchClassicResultsContent(
         }
     }
 
-    val normalizedActive = remember(activeQuery) { activeQuery.trim().replace(Regex("\\s+"), " ") }
+    val normalizedActive = remember(activeQuery) { normalizeSearchWhitespace(activeQuery) }
     val vmMatchesQuery = viewModel.query.equals(normalizedActive, ignoreCase = true)
     val snapshotMatchesQuery =
         allSnapshot.hasInitialCommit && allSnapshot.query.equals(normalizedActive, ignoreCase = true)
@@ -1172,10 +1190,16 @@ private fun SearchClassicResultsContent(
             emptyList()
         }
 
+    val loadMoreFailure = if (vmMatchesQuery) viewModel.loadMoreFailureOf(selectedFilter) else null
+    val isLoadingMore = if (vmMatchesQuery) viewModel.isLoadingMore(selectedFilter) else false
     val shouldLoadMore by
-        remember(listState, selectedFilter, activeCategoryItems.size) {
+        remember(listState, selectedFilter, activeCategoryItems.size, loadMoreFailure, isLoadingMore) {
             derivedStateOf {
-                if (selectedFilter == null || selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+                if (selectedFilter == null ||
+                    selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE ||
+                    loadMoreFailure != null ||
+                    isLoadingMore
+                ) {
                     false
                 } else {
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -1395,9 +1419,9 @@ private fun SearchClassicResultsContent(
                         key = { "ext_${it.moduleId}_${it.trackId}" },
                         contentType = { "vibra_search_naked_song" },
                     ) { ext ->
-                        val songItem =
+                        val displaySong =
                             SongItem(
-                                id = ext.trackId,
+                                id = ext.toExternalMediaId(),
                                 title = ext.title,
                                 artists = listOf(Artist(ext.artist, null)),
                                 duration = ext.durationMs?.let { (it / 1000L).toInt() },
@@ -1405,10 +1429,10 @@ private fun SearchClassicResultsContent(
                                 explicit = false,
                             )
                         SearchNakedMediaRow(
-                            item = songItem,
-                            isActive = songItem.id == currentId,
-                            onClick = { onItemClick(songItem) },
-                            onLongClick = { onItemLongClick(songItem) },
+                            item = displaySong,
+                            isActive = displaySong.id == currentId,
+                            onClick = { onExternalTrackClick(ext) },
+                            onLongClick = {},
                         )
                     }
                 }
@@ -1532,6 +1556,22 @@ private fun SearchClassicResultsContent(
                             isActive = item.id == currentId,
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) },
+                        )
+                    }
+                }
+
+                if (loadMoreFailure != null && activeCategoryItems.isNotEmpty()) {
+                    item(key = "flt_load_more_error_${activeFilter?.value}", contentType = "message") {
+                        Spacer(Modifier.height(12.dp))
+                        VibraMessageCard(
+                            title = stringResource(R.string.vibra_search_online_error),
+                            body = stringResource(loadMoreFailure),
+                            action = {
+                                VibraPrimaryWhiteButton(
+                                    text = stringResource(R.string.vibra_search_retry),
+                                    onClick = { viewModel.loadMore(isRetry = true) },
+                                )
+                            },
                         )
                     }
                 }

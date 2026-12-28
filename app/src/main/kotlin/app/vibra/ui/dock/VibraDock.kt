@@ -234,10 +234,10 @@ class VibraDockState {
     }
 
     fun submitSearch(rawQuery: String = query.text) {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return
-        query = TextFieldValue(trimmed, TextRange(trimmed.length))
-        submittedQuery = trimmed
+        val normalized = app.vibra.search.normalizeSearchWhitespace(rawQuery)
+        if (normalized.isEmpty()) return
+        query = TextFieldValue(normalized, TextRange(normalized.length))
+        submittedQuery = normalized
         searchPhase = SearchPhase.Results
     }
 
@@ -1561,7 +1561,7 @@ private fun DockSearch(
         if (showTextField) {
             BasicTextField(
                 value = state.query,
-                onValueChange = { if (searching && it.text.length <= MaxQueryLength) state.onQueryChanged(it) },
+                onValueChange = { if (searching) state.onQueryChanged(app.vibra.search.sanitizeSearchInput(it, MaxQueryLength)) },
                 enabled = searching && enabled,
                 readOnly = !searching,
                 singleLine = true,

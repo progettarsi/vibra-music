@@ -2046,6 +2046,18 @@ interface DatabaseDao {
     @Query("SELECT * FROM search_history WHERE `query` LIKE :query || '%' ORDER BY id DESC")
     fun searchHistory(query: String = ""): Flow<List<SearchHistory>>
 
+    // Vibra: atomic case-insensitive search history upsert (prevents "Bresh" vs "bresh" duplicates without schema migration).
+    @Query("DELETE FROM search_history WHERE LOWER(`query`) = LOWER(:query)")
+    fun deleteSearchHistoryIgnoreCase(query: String)
+
+    @Transaction
+    fun upsertSearchHistory(query: String) {
+        val normalized = app.vibra.search.normalizeSearchWhitespace(query)
+        if (normalized.isEmpty()) return
+        deleteSearchHistoryIgnoreCase(normalized)
+        insert(SearchHistory(query = normalized))
+    }
+
     @Transaction
     @Query("DELETE FROM search_history")
     fun clearSearchHistory()

@@ -146,7 +146,35 @@ data class ExternalCatalogTrack(
     val isDolbyAtmos: Boolean = false,
     val directStreamUrl: String? = null,
     val isrc: String? = null,
-)
+) {
+    /** Canonical external-source mediaId routed to [ExternalSourceRouter.resolvePinned]. */
+    fun toExternalMediaId(): String = "extsrc:$moduleId:$trackId"
+
+    /** Builds a playable Media3 [androidx.media3.common.MediaItem] for direct external playback. */
+    fun toExternalMediaItem(): androidx.media3.common.MediaItem {
+        val mediaId = toExternalMediaId()
+        val metadata =
+            androidx.media3.common.MediaMetadata
+                .Builder()
+                .setTitle(title)
+                .setArtist(artist)
+                .setAlbumTitle(album)
+                .build()
+        return androidx.media3.common.MediaItem
+            .Builder()
+            .setMediaId(mediaId)
+            .setUri(directStreamUrl ?: "https://vibra.local/$mediaId")
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    /** Builds a single-track [moe.rukamori.archivetune.playback.queues.ListQueue] for this external catalog item. */
+    fun toExternalPlayQueue(): moe.rukamori.archivetune.playback.queues.ListQueue =
+        moe.rukamori.archivetune.playback.queues.ListQueue(
+            title = moduleName,
+            items = listOf(toExternalMediaItem()),
+        )
+}
 
 enum class ExternalStreamFormat {
     PROGRESSIVE,

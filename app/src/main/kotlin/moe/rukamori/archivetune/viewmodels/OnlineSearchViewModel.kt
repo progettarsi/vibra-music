@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -19,29 +20,42 @@ import app.vibra.diagnostics.VibraHealthLogger
 import app.vibra.search.SearchAllSnapshot
 import app.vibra.search.SearchStabilityCoordinator
 import app.vibra.search.buildSearchOverview
+import app.vibra.search.normalizeSearchWhitespace
 import app.vibra.search.resolveTopResult
 import app.vibra.search.searchErrorMessageRes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.aicontentfilter.AiContentFilterPolicy
 import moe.rukamori.archivetune.aicontentfilter.FilterAiContentUseCase
 import moe.rukamori.archivetune.aicontentfilter.LoadAiContentFilterPolicyUseCase
+import moe.rukamori.archivetune.constants.DataSyncIdKey
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.constants.HideVideoKey
+import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.innertube.YouTube
-import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ALBUM
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_ARTIST
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_COMMUNITY_PLAYLIST
@@ -49,22 +63,21 @@ import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_PODCAST
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_SONG
 import moe.rukamori.archivetune.innertube.YouTube.SearchFilter.Companion.FILTER_VIDEO
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
+import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.models.filterExplicit
 import moe.rukamori.archivetune.innertube.models.filterVideo
+import moe.rukamori.archivetune.innertube.pages.SearchResult
 import moe.rukamori.archivetune.innertube.pages.SearchSummaryPage
-import androidx.annotation.StringRes
-import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.models.ItemsPage
 import moe.rukamori.archivetune.ui.screens.search.OnlineSearchResultArgument
 import moe.rukamori.archivetune.ui.screens.search.decodeOnlineSearchQuery
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.utils.reportException
-import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 
 private const val SUMMARY_LOAD = "summary"
 
@@ -73,25 +86,97 @@ enum class OnlineSearchSort {
     VIEWS,
 }
 
-@HiltViewModel
-class OnlineSearchViewModel
-    @Inject
-    constructor(
-        @ApplicationContext val context: Context,
-        savedStateHandle: SavedStateHandle,
-        private val loadAiContentFilterPolicy: LoadAiContentFilterPolicyUseCase,
-        private val filterAiContent: FilterAiContentUseCase,
-        // Vibra: external module catalog search.
-        private val externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
-        private val moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
-        // Vibra: hybrid album resolver for albums missing on YouTube Music (e.g. Casa Gospel).
-        private val hybridAlbumResolver: app.vibra.hybrid.HybridAlbumResolver,
-    ) : ViewModel() {
-        var query by mutableStateOf(
-            decodeOnlineSearchQuery(
-                savedStateHandle.get<String>(OnlineSearchResultArgument).orEmpty(),
-            ),
+// Vibra: injectable seams for deterministic JVM concurrency/pagination/invalidation tests without Hilt/Android.
+internal class OnlineSearchGateway(
+    val searchSummary: suspend (String) -> Result<SearchSummaryPage> = { YouTube.searchSummary(it) },
+    val search: suspend (String, YouTube.SearchFilter) -> Result<SearchResult> = { q, f -> YouTube.search(q, f) },
+    val searchContinuation: suspend (String) -> Result<SearchResult> = { YouTube.searchContinuation(it) },
+    val readHideExplicit: () -> Boolean = { false },
+    val readHideVideo: () -> Boolean = { false },
+    val loadAiPolicy: suspend () -> AiContentFilterPolicy = { AiContentFilterPolicy.Disabled },
+    val applyAiFilter: (List<YTItem>, AiContentFilterPolicy) -> List<YTItem> = { items, _ -> items },
+    val hasExternalModules: () -> Boolean = { false },
+    val searchExternalCatalogs: suspend (String) -> List<app.vibra.modules.core.ExternalCatalogTrack> = { emptyList() },
+    val findMissingSearchAlbums: suspend (String) -> List<AlbumItem> = { emptyList() },
+    val preferencesInvalidationFlow: Flow<Any> = emptyFlow(),
+    val logFailure: (String, Throwable) -> Unit = { key, error ->
+        val classified = error.classifyInnerTubeError()
+        VibraHealthLogger.warn(
+            category = "SEARCH",
+            message = "OnlineSearchViewModel failed key=$key category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+            throwable = error,
         )
+        reportException(error)
+    },
+    val logLoadMoreFailure: (String, Throwable) -> Unit = { filterKey, error ->
+        val classified = error.classifyInnerTubeError()
+        VibraHealthLogger.warn(
+            category = "SEARCH",
+            message = "OnlineSearchViewModel loadMore failed filter=$filterKey category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+            throwable = error,
+        )
+        reportException(error)
+    },
+)
+
+@HiltViewModel
+class OnlineSearchViewModel internal constructor(
+    initialQuery: String,
+    private val gateway: OnlineSearchGateway,
+    private val externalScope: CoroutineScope? = null,
+) : ViewModel() {
+        @Inject
+        constructor(
+            @ApplicationContext context: Context,
+            savedStateHandle: SavedStateHandle,
+            loadAiContentFilterPolicy: LoadAiContentFilterPolicyUseCase,
+            filterAiContent: FilterAiContentUseCase,
+            // Vibra: external module catalog search.
+            externalSourceRouter: app.vibra.modules.core.ExternalSourceRouter,
+            moduleRegistry: app.vibra.modules.core.VibraModuleRegistry,
+            // Vibra: hybrid album resolver for albums missing on YouTube Music (e.g. Casa Gospel).
+            hybridAlbumResolver: app.vibra.hybrid.HybridAlbumResolver,
+        ) : this(
+            initialQuery =
+                decodeOnlineSearchQuery(
+                    savedStateHandle.get<String>(OnlineSearchResultArgument).orEmpty(),
+                ),
+            gateway =
+                OnlineSearchGateway(
+                    readHideExplicit = { context.dataStore.get(HideExplicitKey, false) },
+                    readHideVideo = { context.dataStore.get(HideVideoKey, false) },
+                    loadAiPolicy = { loadAiContentFilterPolicy() },
+                    applyAiFilter = { items, policy -> filterAiContent(items, policy) },
+                    hasExternalModules = {
+                        moduleRegistry.entries.value.any {
+                            it.isActiveAudio && it.module is app.vibra.modules.core.CatalogSearchCapability
+                        }
+                    },
+                    searchExternalCatalogs = { targetQuery -> externalSourceRouter.searchCatalogs(targetQuery) },
+                    findMissingSearchAlbums = { currentQuery ->
+                        hybridAlbumResolver.findMissingSearchAlbums(
+                            query = currentQuery,
+                            existingYtmAlbums = emptyList(),
+                        )
+                    },
+                    preferencesInvalidationFlow =
+                        context.dataStore.data
+                            .map { prefs ->
+                                prefs.asMap().filterKeys { key ->
+                                    key in setOf(InnerTubeCookieKey, DataSyncIdKey, HideExplicitKey, HideVideoKey) ||
+                                        key.name.contains("aiContent", ignoreCase = true) ||
+                                        key.name.contains("language", ignoreCase = true) ||
+                                        key.name.contains("country", ignoreCase = true)
+                                }
+                            }.distinctUntilChanged()
+                            .drop(1),
+                ),
+        )
+
+        private val scope: CoroutineScope
+            get() = externalScope ?: viewModelScope
+
+        var query by mutableStateOf(normalizeSearchWhitespace(initialQuery))
             private set
 
         private data class SearchLoadRequest(
@@ -116,9 +201,7 @@ class OnlineSearchViewModel
 
         // Vibra: external catalog search state.
         val hasExternalSearchModules: Boolean
-            get() = moduleRegistry.entries.value.any {
-                it.isActiveAudio && it.module is app.vibra.modules.core.CatalogSearchCapability
-            }
+            get() = gateway.hasExternalModules()
         var externalTracks by mutableStateOf<List<app.vibra.modules.core.ExternalCatalogTrack>>(emptyList())
             private set
         var externalLoading by mutableStateOf(false)
@@ -129,6 +212,12 @@ class OnlineSearchViewModel
         // Vibra: what failed to load, with the message to show for it. A key absent from
         // here and from the pages above is still loading.
         private val failedLoads = mutableStateMapOf<String, Int>()
+
+        // Vibra: tracked pagination state & per-filter failure recovery (prevents duplicate/stale loadMore writes).
+        private var loadMoreJob: Job? = null
+        private var loadMoreNonce: Long = 0L
+        private val loadingMoreFilters = mutableStateMapOf<String, Boolean>()
+        private val loadMoreFailures = mutableStateMapOf<String, Int>()
 
         // Vibra: VibraSearchLayer omits Videos/Podcasts in "All" mode to avoid unnecessary InnerTube fan-out,
         // while VibraOnlineSearchResultScreen (opened via SavedStateHandle) keeps the full browse filter set.
@@ -153,20 +242,59 @@ class OnlineSearchViewModel
         private var includeMediaTypeFiltersInAllMode = query.isNotBlank()
         private val activeAllModeFilters: List<YouTube.SearchFilter>
             get() = if (includeMediaTypeFiltersInAllMode) browseAllModeFilters else overlayAllModeFilters
-        private var isSummaryLoading = false
-        private val loadingFilters = mutableSetOf<String>()
+
+        // Vibra: nonce-bound loading guards so cancelling an obsolete query never clears a newer query's flags.
+        private var summaryLoadingNonce: Long = -1L
+        private val loadingFilters = mutableSetOf<Pair<Long, String>>()
 
         init {
-            viewModelScope.launch {
+            scope.launch {
                 combine(loadRequests, filter) { req, selectedFilter ->
                     req?.copy(filter = selectedFilter)
                 }.collectLatest { req ->
+                    cancelLoadMore()
                     if (req == null || req.query.isBlank()) return@collectLatest
                     if (req.debounceMs > 0L) {
                         delay(req.debounceMs)
                     }
-                    load(req.query, req.filter)
+                    load(req.query, req.filter, req.nonce)
                 }
+            }
+            // Vibra: invalidate cached search results when content/filter/account/locale preferences change.
+            scope.launch {
+                gateway.preferencesInvalidationFlow.collect {
+                    invalidateForPreferencesChange()
+                }
+            }
+        }
+
+        private fun cancelLoadMore() {
+            ++loadMoreNonce
+            loadMoreJob?.cancel()
+            loadMoreJob = null
+            loadingMoreFilters.clear()
+            loadMoreFailures.clear()
+        }
+
+        private fun invalidateForPreferencesChange() {
+            val activeRequest = loadRequests.value
+            val activeQuery = query
+            cancelLoadMore()
+            summaryPage = null
+            viewStateMap.clear()
+            failedLoads.clear()
+            externalTracks = emptyList()
+            externalLoaded = false
+            externalLoading = false
+            summaryLoadingNonce = -1L
+            loadingFilters.clear()
+            if (activeRequest != null && activeQuery.isNotBlank()) {
+                _allSnapshot.value = stabilityCoordinator.reset(activeQuery)
+                loadRequests.value = SearchLoadRequest(query = activeQuery, filter = filter.value, nonce = ++requestNonce)
+            } else {
+                query = ""
+                _allSnapshot.value = stabilityCoordinator.reset("")
+                loadRequests.value = null
             }
         }
 
@@ -183,6 +311,26 @@ class OnlineSearchViewModel
             }
         }
 
+        // Vibra: cancels in-flight search & pagination jobs when closing the search overlay.
+        fun cancelSearch() {
+            ++requestNonce
+            cancelLoadMore()
+            loadRequests.value = null
+            query = ""
+            summaryPage = null
+            viewStateMap.clear()
+            failedLoads.clear()
+            externalTracks = emptyList()
+            externalLoaded = false
+            externalLoading = false
+            summaryLoadingNonce = -1L
+            loadingFilters.clear()
+            _allSnapshot.value = stabilityCoordinator.reset("")
+            if (filter.value != null) {
+                filter.value = null
+            }
+        }
+
         // Vibra: allows reusing the Search layer without pushing a new NavHost page.
         fun submitQuery(
             rawQuery: String,
@@ -190,63 +338,69 @@ class OnlineSearchViewModel
             debounceMs: Long = 0L,
             includeMediaTypeFilters: Boolean = false,
         ) {
-            val trimmed = rawQuery.trim()
-            if (trimmed.isEmpty()) return
+            val normalized = normalizeSearchWhitespace(rawQuery)
+            if (normalized.isEmpty()) return
             includeMediaTypeFiltersInAllMode = includeMediaTypeFilters
-            if (trimmed == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
+            if (normalized == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
                 return
             }
-            query = trimmed
+            cancelLoadMore()
+            query = normalized
             summaryPage = seedSummary
             viewStateMap.clear()
             failedLoads.clear()
             externalTracks = emptyList()
             externalLoaded = false
             externalLoading = false
-            isSummaryLoading = false
+            summaryLoadingNonce = -1L
             loadingFilters.clear()
 
             if (seedSummary != null) {
-                val top = resolveTopResult(trimmed, seedSummary, requireLiveConfidence = false)
+                val top = resolveTopResult(normalized, seedSummary, requireLiveConfidence = false)
                 val initialOverview = buildSearchOverview(topResult = top, summaryPage = seedSummary)
-                _allSnapshot.value = stabilityCoordinator.commitInitial(trimmed, initialOverview)
+                _allSnapshot.value = stabilityCoordinator.commitInitial(normalized, initialOverview)
             } else {
-                _allSnapshot.value = stabilityCoordinator.reset(trimmed)
+                _allSnapshot.value = stabilityCoordinator.reset(normalized)
             }
 
+            val nextNonce = ++requestNonce
             if (filter.value != null) {
-                loadRequests.value = SearchLoadRequest(query = trimmed, filter = null, debounceMs = debounceMs, nonce = ++requestNonce)
+                loadRequests.value = SearchLoadRequest(query = normalized, filter = null, debounceMs = debounceMs, nonce = nextNonce)
                 filter.value = null
             } else {
-                loadRequests.value = SearchLoadRequest(query = trimmed, filter = null, debounceMs = debounceMs, nonce = ++requestNonce)
+                loadRequests.value = SearchLoadRequest(query = normalized, filter = null, debounceMs = debounceMs, nonce = nextNonce)
             }
         }
 
         private suspend fun load(
             targetQuery: String,
             selectedFilter: YouTube.SearchFilter?,
+            nonce: Long,
         ) {
-            if (targetQuery.isBlank()) return
+            if (targetQuery.isBlank() || nonce != requestNonce) return
             if (selectedFilter?.value == EXTERNAL_FILTER_VALUE) {
-                loadExternalIfNeeded(targetQuery)
+                loadExternalIfNeeded(targetQuery, nonce)
                 return
             }
             if (selectedFilter?.value == COMBINED_PLAYLISTS_FILTER_VALUE) {
-                loadCombinedPlaylistsIfNeeded(targetQuery)
+                loadCombinedPlaylistsIfNeeded(targetQuery, nonce)
                 return
             }
             if (selectedFilter == null) {
-                loadAllModeAtomically(targetQuery)
+                loadAllModeAtomically(targetQuery, nonce)
             } else {
-                loadFilterIfNeeded(targetQuery, selectedFilter)
+                loadFilterIfNeeded(targetQuery, selectedFilter, nonce)
             }
         }
 
         // Vibra: loads both Featured (editorial) and Community playlists in parallel for the unified Playlists chip.
-        private suspend fun loadCombinedPlaylistsIfNeeded(targetQuery: String) =
+        private suspend fun loadCombinedPlaylistsIfNeeded(
+            targetQuery: String,
+            nonce: Long,
+        ) =
             supervisorScope {
-                val featuredJob = async { loadFilterIfNeeded(targetQuery, FILTER_FEATURED_PLAYLIST) }
-                val communityJob = async { loadFilterIfNeeded(targetQuery, FILTER_COMMUNITY_PLAYLIST) }
+                val featuredJob = async { loadFilterIfNeeded(targetQuery, FILTER_FEATURED_PLAYLIST, nonce) }
+                val communityJob = async { loadFilterIfNeeded(targetQuery, FILTER_COMMUNITY_PLAYLIST, nonce) }
                 featuredJob.await()
                 communityJob.await()
             }
@@ -270,12 +424,24 @@ class OnlineSearchViewModel
             return combinedPlaylistItems().isNotEmpty() || (featuredSettled && communitySettled)
         }
 
+        /** True while a continuation page request is currently in flight for [selectedFilter]. */
+        fun isLoadingMore(selectedFilter: YouTube.SearchFilter?): Boolean =
+            selectedFilter?.value?.let { loadingMoreFilters[it] == true } == true
+
+        /** Pagination error message resource for [selectedFilter], or null when healthy. */
+        @StringRes
+        fun loadMoreFailureOf(selectedFilter: YouTube.SearchFilter?): Int? =
+            selectedFilter?.value?.let { loadMoreFailures[it] }
+
         /**
          * Runs `searchSummary` + category filters in structured concurrency so cancelling on a new
          * query aborts ALL child network calls immediately, and commits the VERY FIRST visible
          * snapshot atomically with Top Result already resolved (zero late Top Result layout shift).
          */
-        private suspend fun loadAllModeAtomically(targetQuery: String) =
+        private suspend fun loadAllModeAtomically(
+            targetQuery: String,
+            nonce: Long,
+        ) =
             supervisorScope {
                 // Vibra: bound parallel InnerTube search fan-out to prevent self-inflicted 429 bursts on submit.
                 val concurrencyGate = Semaphore(MAX_CONCURRENT_SEARCH_REQUESTS)
@@ -285,7 +451,7 @@ class OnlineSearchViewModel
                 val summaryDeferred =
                     async {
                         concurrencyGate.withPermit {
-                            loadSummaryIfNeeded(targetQuery)
+                            loadSummaryIfNeeded(targetQuery, nonce)
                         }
                     }
                 val primaryJobs =
@@ -293,7 +459,7 @@ class OnlineSearchViewModel
                         allModeFilter to
                             async {
                                 concurrencyGate.withPermit {
-                                    loadFilterIfNeeded(targetQuery, allModeFilter)
+                                    loadFilterIfNeeded(targetQuery, allModeFilter, nonce)
                                 }
                             }
                     }
@@ -302,7 +468,7 @@ class OnlineSearchViewModel
                         allModeFilter to
                             async {
                                 concurrencyGate.withPermit {
-                                    loadFilterIfNeeded(targetQuery, allModeFilter)
+                                    loadFilterIfNeeded(targetQuery, allModeFilter, nonce)
                                 }
                             }
                     }
@@ -313,30 +479,30 @@ class OnlineSearchViewModel
                 withTimeoutOrNull(SUMMARY_ATOMIC_WAIT_MS) {
                     summaryDeferred.await()
                 }
-                if (query != targetQuery) return@supervisorScope
+                if (query != targetQuery || requestNonce != nonce) return@supervisorScope
 
                 // Brief coalesce window for fast category filters already close to finishing.
                 withTimeoutOrNull(FILTER_COALESCE_WINDOW_MS) {
                     primaryJobs.forEach { (_, job) -> job.await() }
                 }
-                if (query != targetQuery) return@supervisorScope
+                if (query != targetQuery || requestNonce != nonce) return@supervisorScope
 
                 // Commit the initial atomic snapshot (Top Result + initial sections together).
                 publishOverviewSnapshot(targetQuery, isInitialCommit = !_allSnapshot.value.hasInitialCommit)
 
-                // Let remaining slower filters finish in background; each appends strictly without
-                // shifting committed top items or injecting a late Top Result.
+                // Let remaining slower filters finish in background; each merges safely according to
+                // SearchStabilityCoordinator's pre/post-interaction phase.
                 filterJobs.forEach { (_, job) ->
                     launch {
                         job.await()
-                        if (query == targetQuery) {
+                        if (query == targetQuery && requestNonce == nonce) {
                             publishOverviewSnapshot(targetQuery, isInitialCommit = false)
                         }
                     }
                 }
                 launch {
                     summaryDeferred.await()
-                    if (query == targetQuery) {
+                    if (query == targetQuery && requestNonce == nonce) {
                         publishOverviewSnapshot(targetQuery, isInitialCommit = false)
                     }
                 }
@@ -410,6 +576,7 @@ class OnlineSearchViewModel
         }
 
         fun retry() {
+            cancelLoadMore()
             failedLoads.clear()
             if (filter.value?.value == EXTERNAL_FILTER_VALUE) {
                 externalLoaded = false
@@ -419,17 +586,22 @@ class OnlineSearchViewModel
             }
         }
 
-        private suspend fun loadExternalIfNeeded(targetQuery: String) {
-            if (externalLoaded || externalLoading) return
+        private suspend fun loadExternalIfNeeded(
+            targetQuery: String,
+            nonce: Long,
+        ) {
+            if (externalLoaded || externalLoading || nonce != requestNonce) return
             externalLoading = true
             try {
-                val results = externalSourceRouter.searchCatalogs(targetQuery)
-                if (query == targetQuery) {
+                val results = gateway.searchExternalCatalogs(targetQuery)
+                if (query == targetQuery && requestNonce == nonce) {
                     externalTracks = results
                     externalLoaded = true
                 }
             } finally {
-                externalLoading = false
+                if (requestNonce == nonce) {
+                    externalLoading = false
+                }
             }
         }
 
@@ -448,55 +620,55 @@ class OnlineSearchViewModel
             error: Throwable,
         ) {
             if (error is CancellationException) return
-            // Vibra: log classified search failure (offline/403/429/parsing) without logging user query text.
-            val classified = error.classifyInnerTubeError()
-            VibraHealthLogger.warn(
-                category = "SEARCH",
-                message = "OnlineSearchViewModel failed key=$key category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
-                throwable = error,
-            )
-            reportException(error)
+            gateway.logFailure(key, error)
             failedLoads[key] = searchErrorMessageRes(error)
         }
 
-        private suspend fun loadSummaryIfNeeded(targetQuery: String) {
-            if (summaryPage != null || isSummaryLoading) return
+        private suspend fun loadSummaryIfNeeded(
+            targetQuery: String,
+            nonce: Long,
+        ) {
+            if (summaryPage != null || summaryLoadingNonce == nonce || requestNonce != nonce) return
 
-            isSummaryLoading = true
+            summaryLoadingNonce = nonce
             failedLoads.remove(SUMMARY_LOAD)
             try {
-                YouTube
+                gateway
                     .searchSummary(targetQuery)
                     .onSuccess {
-                        if (query != targetQuery) return@onSuccess
-                        val aiContentFilterPolicy = loadAiContentFilterPolicy()
+                        if (query != targetQuery || requestNonce != nonce) return@onSuccess
+                        val aiContentFilterPolicy = gateway.loadAiPolicy()
                         val contentFilteredPage =
                             it
-                                .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-                                .filterVideo(context.dataStore.get(HideVideoKey, false))
+                                .filterExplicit(gateway.readHideExplicit())
+                                .filterVideo(gateway.readHideVideo())
                         summaryPage =
                             contentFilteredPage.copy(
                                 summaries =
                                     contentFilteredPage.summaries.mapNotNull { summary ->
                                         summary
-                                            .copy(items = filterAiContent(summary.items, aiContentFilterPolicy))
+                                            .copy(items = gateway.applyAiFilter(summary.items, aiContentFilterPolicy))
                                             .takeIf { filteredSummary -> filteredSummary.items.isNotEmpty() }
                                     },
                             )
                     }.onFailure {
-                        if (query == targetQuery) recordFailure(SUMMARY_LOAD, it)
+                        if (query == targetQuery && requestNonce == nonce) recordFailure(SUMMARY_LOAD, it)
                     }
             } finally {
-                isSummaryLoading = false
+                if (summaryLoadingNonce == nonce) {
+                    summaryLoadingNonce = -1L
+                }
             }
         }
 
         private suspend fun loadFilterIfNeeded(
             currentQuery: String,
             filter: YouTube.SearchFilter,
+            nonce: Long,
         ) {
             val filterKey = filter.value
-            if (viewStateMap.containsKey(filterKey) || !loadingFilters.add(filterKey)) return
+            val loadingToken = nonce to filterKey
+            if (requestNonce != nonce || viewStateMap.containsKey(filterKey) || !loadingFilters.add(loadingToken)) return
 
             failedLoads.remove(filterKey)
             try {
@@ -509,36 +681,29 @@ class OnlineSearchViewModel
                         if (filter == FILTER_ALBUM) {
                             async {
                                 runCatching {
-                                    hybridAlbumResolver.findMissingSearchAlbums(
-                                        query = currentQuery,
-                                        existingYtmAlbums = emptyList(),
-                                    )
+                                    gateway.findMissingSearchAlbums(currentQuery)
                                 }.getOrDefault(emptyList())
                             }
                         } else {
                             null
                         }
 
-                    YouTube
+                    gateway
                         .search(currentQuery, filter)
                         .onSuccess { result ->
-                            if (query != currentQuery) return@onSuccess
-                            val aiContentFilterPolicy = loadAiContentFilterPolicy()
+                            if (query != currentQuery || requestNonce != nonce) return@onSuccess
+                            val aiContentFilterPolicy = gateway.loadAiPolicy()
                             // Vibra: never filter out videos when the user explicitly selected FILTER_VIDEO.
-                            val hideVideo = filter != FILTER_VIDEO && context.dataStore.get(HideVideoKey, false)
+                            val hideVideo = filter != FILTER_VIDEO && gateway.readHideVideo()
                             val baseItems =
-                                filterAiContent(
+                                gateway.applyAiFilter(
                                     result.items
                                         .distinctBy { it.id }
-                                        .filterExplicit(
-                                            context.dataStore.get(
-                                                HideExplicitKey,
-                                                false,
-                                            ),
-                                        ).filterVideo(hideVideo),
+                                        .filterExplicit(gateway.readHideExplicit())
+                                        .filterVideo(hideVideo),
                                     aiContentFilterPolicy,
                                 )
-                            val existingYtmAlbums = baseItems.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
+                            val existingYtmAlbums = baseItems.filterIsInstance<AlbumItem>()
                             val coalescedHybrid =
                                 if (hybridDeferred != null) {
                                     withTimeoutOrNull(HYBRID_SEARCH_COALESCE_WINDOW_MS) {
@@ -560,16 +725,16 @@ class OnlineSearchViewModel
                                     baseItems
                                 }
 
-                            if (query != currentQuery) return@onSuccess
+                            if (query != currentQuery || requestNonce != nonce) return@onSuccess
                             viewStateMap[filterKey] = ItemsPage(mergedInitial, result.continuation)
 
                             // Late hybrid arrival after 150ms coalesce window: strictly APPEND at bottom (zero layout shift).
                             if (hybridDeferred != null && coalescedHybrid == null) {
                                 launch {
                                     val lateHybrid = runCatching { hybridDeferred.await() }.getOrDefault(emptyList())
-                                    if (lateHybrid.isEmpty() || query != currentQuery) return@launch
+                                    if (lateHybrid.isEmpty() || query != currentQuery || requestNonce != nonce) return@launch
                                     val latestPage = viewStateMap[filterKey] ?: return@launch
-                                    val currentAlbums = latestPage.items.filterIsInstance<moe.rukamori.archivetune.innertube.models.AlbumItem>()
+                                    val currentAlbums = latestPage.items.filterIsInstance<AlbumItem>()
                                     val missing =
                                         app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
                                             external = lateHybrid,
@@ -586,64 +751,78 @@ class OnlineSearchViewModel
                             }
                         }.onFailure {
                             hybridDeferred?.cancel()
-                            if (query == currentQuery) recordFailure(filterKey, it)
+                            if (query == currentQuery && requestNonce == nonce) recordFailure(filterKey, it)
                         }
                 }
             } finally {
-                loadingFilters.remove(filterKey)
+                loadingFilters.remove(loadingToken)
             }
         }
 
-        fun loadMore() {
-            val selectedKey = filter.value?.value
-            viewModelScope.launch {
-                val filterKey =
-                    when (selectedKey) {
-                        null -> return@launch
-                        COMBINED_PLAYLISTS_FILTER_VALUE ->
-                            when {
-                                // Paginate the tail source (Community) so new items append at the bottom without
-                                // splicing above already-visible Community rows; paginate Featured only if Community is empty.
-                                viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.continuation != null ->
-                                    FILTER_COMMUNITY_PLAYLIST.value
-                                viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.isNullOrEmpty() &&
-                                    viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.continuation != null ->
-                                    FILTER_FEATURED_PLAYLIST.value
-                                else -> return@launch
-                            }
-                        else -> selectedKey
-                    }
-                val viewState = viewStateMap[filterKey] ?: return@launch
-                val continuation = viewState.continuation
-                if (continuation != null) {
-                    val searchResult =
-                        YouTube
-                            .searchContinuation(continuation)
-                            .onFailure { error ->
-                                val classified = error.classifyInnerTubeError()
-                                VibraHealthLogger.warn(
-                                    category = "SEARCH",
-                                    message = "OnlineSearchViewModel loadMore failed filter=$filterKey category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
-                                    throwable = error,
-                                )
-                                reportException(error)
-                            }.getOrNull() ?: return@launch
-                    val aiContentFilterPolicy = loadAiContentFilterPolicy()
-                    val hideVideo = filterKey != FILTER_VIDEO.value && context.dataStore.get(HideVideoKey, false)
-                    val continuedItems =
-                        filterAiContent(
-                            searchResult.items
-                                .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-                                .filterVideo(hideVideo),
-                            aiContentFilterPolicy,
-                        )
-                    viewStateMap[filterKey] =
-                        ItemsPage(
-                            (viewState.items + continuedItems).distinctBy { it.id },
-                            searchResult.continuation,
-                        )
+        fun loadMore(isRetry: Boolean = false) {
+            val selectedKey = filter.value?.value ?: return
+            if (!isRetry && loadMoreFailures.containsKey(selectedKey)) return
+            if (loadingMoreFilters[selectedKey] == true) return
+            val filterKey =
+                when (selectedKey) {
+                    COMBINED_PLAYLISTS_FILTER_VALUE ->
+                        when {
+                            // Paginate the tail source (Community) so new items append at the bottom without
+                            // splicing above already-visible Community rows; paginate Featured only if Community is empty.
+                            viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.continuation != null ->
+                                FILTER_COMMUNITY_PLAYLIST.value
+                            viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.isNullOrEmpty() &&
+                                viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.continuation != null ->
+                                FILTER_FEATURED_PLAYLIST.value
+                            else -> return
+                        }
+                    else -> selectedKey
                 }
-            }
+            val viewState = viewStateMap[filterKey] ?: return
+            val continuation = viewState.continuation ?: return
+            val targetQuery = query
+            val targetNonce = requestNonce
+            val myLoadMoreNonce = ++loadMoreNonce
+
+            loadMoreFailures.remove(selectedKey)
+            loadingMoreFilters[selectedKey] = true
+            loadMoreJob?.cancel()
+            loadMoreJob =
+                scope.launch {
+                    try {
+                        val searchResult =
+                            gateway
+                                .searchContinuation(continuation)
+                                .onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    if (query == targetQuery && requestNonce == targetNonce && loadMoreNonce == myLoadMoreNonce) {
+                                        gateway.logLoadMoreFailure(filterKey, error)
+                                        loadMoreFailures[selectedKey] = searchErrorMessageRes(error)
+                                    }
+                                }.getOrNull() ?: return@launch
+                        if (query != targetQuery || requestNonce != targetNonce || loadMoreNonce != myLoadMoreNonce) return@launch
+                        val aiContentFilterPolicy = gateway.loadAiPolicy()
+                        val hideVideo = filterKey != FILTER_VIDEO.value && gateway.readHideVideo()
+                        val continuedItems =
+                            gateway.applyAiFilter(
+                                searchResult.items
+                                    .filterExplicit(gateway.readHideExplicit())
+                                    .filterVideo(hideVideo),
+                                aiContentFilterPolicy,
+                            )
+                        if (query != targetQuery || requestNonce != targetNonce || loadMoreNonce != myLoadMoreNonce) return@launch
+                        val latestState = viewStateMap[filterKey] ?: viewState
+                        viewStateMap[filterKey] =
+                            ItemsPage(
+                                (latestState.items + continuedItems).distinctBy { it.id },
+                                searchResult.continuation,
+                            )
+                    } finally {
+                        if (requestNonce == targetNonce && loadMoreNonce == myLoadMoreNonce) {
+                            loadingMoreFilters.remove(selectedKey)
+                        }
+                    }
+                }
         }
 
         fun sortedItems(

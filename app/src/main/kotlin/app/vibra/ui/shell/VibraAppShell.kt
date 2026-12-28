@@ -331,7 +331,7 @@ fun VibraAppShell(
 
     val submitSearch: (String) -> Unit = { raw ->
         liveSearch.cancel()
-        val query = raw.trim()
+        val query = app.vibra.search.normalizeSearchWhitespace(raw)
         if (query.isNotEmpty()) {
             if (!pauseSearchHistory) library.recordSearchQuery(query)
             playerSheet.collapse()
@@ -347,6 +347,7 @@ fun VibraAppShell(
     val searchFeedSharedBlur = rememberVibraSharedBlurLayer("SearchFeed", minCaptureIntervalMs = 32L)
     LaunchedEffect(dock.mode) {
         if (dock.mode != DockMode.Search) {
+            liveSearch.cancel()
             searchBackdropBlur.discard()
             searchFeedSharedBlur.discard()
         }
