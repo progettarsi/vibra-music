@@ -184,6 +184,7 @@ val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")
 val CrossfadeDurationKey = floatPreferencesKey("crossfadeDuration")
 val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
 val AutoDjEnabledKey = booleanPreferencesKey("autoDjEnabled")
+val AutoDjStyleKey = stringPreferencesKey("autoDjStyle") // Vibra: Auto DJ mixing personality
 val TransitionSectionsKey = stringSetPreferencesKey("transitionSections")
 val AutoLoadMoreKey = booleanPreferencesKey("autoLoadMore")
 val PauseOnDeviceMuteKey = booleanPreferencesKey("pauseOnDeviceMute")

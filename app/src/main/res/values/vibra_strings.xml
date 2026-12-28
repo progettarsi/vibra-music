@@ -324,6 +324,14 @@
     <string name="vibra_algo_inspector_empty">Play something: every track that ends shows up here.</string>
     <string name="vibra_auto_dj_title">Smart Crossfade</string>
     <string name="vibra_auto_dj_description">Context-aware mixing with dynamic length (2–50 s), vocal protection, harmonic matching, and beat-locked transitions.</string>
+    <string name="vibra_auto_dj_style_title">Mix style</string>
+    <string name="vibra_auto_dj_style_desc">Balance between gentle flow and club-style DJ impact</string>
+    <string name="vibra_auto_dj_style_smooth_title">Smooth</string>
+    <string name="vibra_auto_dj_style_smooth_desc">Transparent blends preserving full intros and outros with subtle EQ</string>
+    <string name="vibra_auto_dj_style_dynamic_title">Dynamic</string>
+    <string name="vibra_auto_dj_style_dynamic_desc">Phrase-locked drops, punchy bass swaps, resonant sweeps, and automatic outro loops</string>
+    <string name="vibra_auto_dj_style_impact_title">Impact</string>
+    <string name="vibra_auto_dj_style_impact_desc">Early post-chorus exits, dead-intro skips, drop cuts, echo freeze, and vinyl brake</string>
     <string name="vibra_transition_sections_title">Active transition sections</string>
     <string name="vibra_transition_sections_description">Choose where Smart Crossfade and Crossfade apply (off in albums by default).</string>
     <string name="vibra_transition_section_albums">Albums</string>

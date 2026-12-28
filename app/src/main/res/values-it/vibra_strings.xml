@@ -325,6 +325,14 @@
     <string name="vibra_algo_inspector_empty">Riproduci qualcosa: ogni brano che finisce compare qui.</string>
     <string name="vibra_auto_dj_title">Smart Crossfade</string>
     <string name="vibra_auto_dj_description">Mixaggio intelligente a durata variabile (2–50 s) con protezione delle voci, armonia e transizioni a tempo.</string>
+    <string name="vibra_auto_dj_style_title">Stile di mixaggio</string>
+    <string name="vibra_auto_dj_style_desc">Scegli l’equilibrio tra transizioni morbide e impatto da DJ set</string>
+    <string name="vibra_auto_dj_style_smooth_title">Fluido</string>
+    <string name="vibra_auto_dj_style_smooth_desc">Dissolvenze trasparenti che preservano intro e outro completi con EQ morbido</string>
+    <string name="vibra_auto_dj_style_dynamic_title">Dinamico</string>
+    <string name="vibra_auto_dj_style_dynamic_desc">Drop allineati alle frasi, scambi bassi decisi, filtri risonanti e loop automatico dell’outro</string>
+    <string name="vibra_auto_dj_style_impact_title">Impatto</string>
+    <string name="vibra_auto_dj_style_impact_desc">Uscite anticipate dopo il ritornello, salto degli intro vuoti, tagli sul drop, echo freeze e vinyl brake</string>
     <string name="vibra_transition_sections_title">Sezioni con transizioni attive</string>
     <string name="vibra_transition_sections_description">Scegli dove attivare Smart Crossfade e Crossfade (disattivati negli album per default).</string>
     <string name="vibra_transition_section_albums">Album</string>

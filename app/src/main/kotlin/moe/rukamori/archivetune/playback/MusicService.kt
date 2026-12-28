@@ -144,6 +144,7 @@ import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.constants.AutoLoadMoreKey
 import moe.rukamori.archivetune.constants.AutoStartOnBluetoothKey
 import moe.rukamori.archivetune.constants.AutoDjEnabledKey
+import moe.rukamori.archivetune.constants.AutoDjStyleKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
@@ -609,6 +610,7 @@ class MusicService :
     val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?> = _activePlaybackQuality.asStateFlow()
     private var crossfadeEnabled = false
     private var autoDjEnabled = false
+    private var autoDjStyle: app.vibra.dj.AutoDjStyle = app.vibra.dj.AutoDjStyle.DEFAULT
     private var userSkipSilenceEnabled = false
     private val transitionsEnabled: Boolean
         get() = crossfadeEnabled || autoDjEnabled
@@ -650,6 +652,7 @@ class MusicService :
     private data class CrossfadeConfig(
         val enabled: Boolean,
         val autoDj: Boolean,
+        val autoDjStyle: app.vibra.dj.AutoDjStyle,
         val durationSeconds: Float,
         val gapless: Boolean,
         val enabledSections: Set<app.vibra.dj.TransitionSection>,
@@ -1979,12 +1982,14 @@ class MusicService :
         dataStore.data.map { prefs ->
             val enabled = prefs[CrossfadeEnabledKey] ?: false
             val autoDj = prefs[AutoDjEnabledKey] ?: false
+            val djStyle = app.vibra.dj.AutoDjStyle.fromPreferenceKey(prefs[AutoDjStyleKey])
             val durationSeconds = prefs[CrossfadeDurationKey] ?: 5f
             val gapless = prefs[CrossfadeGaplessKey] ?: true
             val sections = app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(prefs[TransitionSectionsKey])
             CrossfadeConfig(
                 enabled = enabled,
                 autoDj = autoDj,
+                autoDjStyle = djStyle,
                 durationSeconds = durationSeconds,
                 gapless = gapless,
                 enabledSections = sections,
@@ -1992,6 +1997,7 @@ class MusicService :
         }.distinctUntilChanged()
             .collectLatest(scope) { config ->
                 autoDjEnabled = config.autoDj
+                autoDjStyle = config.autoDjStyle
                 crossfadeEnabled = config.enabled && !config.autoDj
                 enabledTransitionSections = config.enabledSections
                 updateAudioOffload(!transitionsEnabled)
@@ -2848,9 +2854,12 @@ class MusicService :
                 // Vibra: track incoming music-video cover preload once per AutoDJ target.
                 var preloadedIncomingCoverMediaId: String? = null
                 var djAnalysisAttempts = 0
+                var lastDjAnalysisAttemptMs = 0L
                 var djNeedsUpgrade = false
                 var djPlan: app.vibra.dj.DjTransitionPlan? = null
-                var djAnalysisJob: kotlinx.coroutines.Deferred<Pair<app.vibra.dj.DjTransitionPlan?, Boolean>>? = null
+                var djPlanOutOk = false
+                var djPlanInOk = false
+                var djAnalysisJob: kotlinx.coroutines.Deferred<Quadruple<app.vibra.dj.DjTransitionPlan?, Boolean, Boolean, Boolean>>? = null
                 val inItem = runCatching { player.getMediaItemAt(target.index) }.getOrNull()
                 val inUri = inItem?.localConfiguration?.uri
                 val inDur = inItem?.metadata?.duration?.takeIf { it > 0 }?.times(1_000L)
@@ -2870,6 +2879,8 @@ class MusicService :
                             djAnalysisJob = null
                             if (result?.first != null) {
                                 djPlan = result.first
+                                djPlanOutOk = result.third
+                                djPlanInOk = result.fourth
                             }
                             djNeedsUpgrade = result?.second == true
                             val cueMs = warmPreStartCueMs(djPlan)
@@ -2880,22 +2891,35 @@ class MusicService :
                                 }
                             }
                             if (djPlan != null) {
-                                Timber.tag("VibraAutoDJ").d(
-                                    "plan archetype=%s regime=%s mixMs=%d outStart=%d inStart=%d commit=%.2f vocalOverlapMs=%d harmony=%.2f outBpm=%s inBpm=%s fadeAware=%s echoOut=%s upgrade=%s",
-                                    djPlan.archetype.name,
-                                    djPlan.tempoRegime.name,
-                                    djPlan.mixDurationMs,
-                                    djPlan.outStartMs,
-                                    djPlan.inStartMs,
-                                    djPlan.commitProgress,
-                                    djPlan.vocalOverlapMs,
-                                    djPlan.harmonicScore,
-                                    djPlan.outgoingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                                    djPlan.incomingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                                    djPlan.isFadeAware,
-                                    djPlan.useEchoOut,
-                                    djNeedsUpgrade,
-                                )
+                                val logMsg =
+                                    String.format(
+                                        Locale.US,
+                                        "plan style=%s archetype=%s regime=%s mixMs=%d outStart=%d inStart=%d commit=%.2f vocalOverlapMs=%d harmony=%.2f outBpm=%s inBpm=%s outOk=%s inOk=%s fadeAware=%s echoOut=%s loop=%s brake=%s dropCue=%s earlyExit=%s upgrade=%s",
+                                        djPlan.style.name,
+                                        djPlan.archetype.name,
+                                        djPlan.tempoRegime.name,
+                                        djPlan.mixDurationMs,
+                                        djPlan.outStartMs,
+                                        djPlan.inStartMs,
+                                        djPlan.commitProgress,
+                                        djPlan.vocalOverlapMs,
+                                        djPlan.harmonicScore,
+                                        djPlan.outgoingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                        djPlan.incomingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                        djPlanOutOk,
+                                        djPlanInOk,
+                                        djPlan.isFadeAware,
+                                        djPlan.useEchoOut,
+                                        djPlan.useOutroLoop,
+                                        djPlan.useVinylBrake,
+                                        djPlan.dropAlignedCue,
+                                        djPlan.structuralExitUsed,
+                                        djNeedsUpgrade,
+                                    )
+                                Timber.tag("VibraAutoDJ").d(logMsg)
+                                if (BuildConfig.DEBUG || BuildConfig.VERSION_NAME.contains("beta")) {
+                                    android.util.Log.i("VibraAutoDJ", logMsg)
+                                }
                             }
                         }
 
@@ -2957,30 +2981,36 @@ class MusicService :
                         }
 
                         // Stage 2 (Auto DJ): wait briefly for head pre-warm (even when scrubbing near end!)
-                        // and allow upgrade retries whenever cached bytes arrive (> 2.5 s before trigger).
+                        // and allow spaced upgrade retries as cached bytes arrive (> 2.5 s before trigger).
+                        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
                         val headReadyForAnalysis =
                             isLocalIncoming || (djCachePreWarmer?.hasCachedHead(target.mediaId) == true)
                         val preWarmElapsedMs =
                             if (preWarmStartedAtMs > 0L) {
-                                android.os.SystemClock.elapsedRealtime() - preWarmStartedAtMs
+                                nowElapsedMs - preWarmStartedAtMs
                             } else {
                                 Long.MAX_VALUE
                             }
-                        val preWarmGraceExpired = preWarmElapsedMs >= 4_000L || remainingToTrigger <= 8_000L
+                        val preWarmGraceExpired = preWarmElapsedMs >= 3_500L || remainingToTrigger <= 6_000L
+                        val retryCooldownElapsed =
+                            lastDjAnalysisAttemptMs == 0L || (nowElapsedMs - lastDjAnalysisAttemptMs) >= 5_500L
                         val shouldStartInitialAnalysis =
                             djMode && djAnalysisAttempts == 0 && djAnalysisJob == null &&
                                 ((remainingToEnd <= 65_000L && headReadyForAnalysis) ||
                                     (remainingToEnd <= 54_000L && preWarmGraceExpired))
                         val shouldRetryUpgrade =
-                            djMode && djNeedsUpgrade && djAnalysisAttempts < 3 && djAnalysisJob == null &&
-                                remainingToTrigger > 2_500L && headReadyForAnalysis
+                            djMode && djNeedsUpgrade && djAnalysisAttempts < 5 && djAnalysisJob == null &&
+                                remainingToTrigger > 2_500L && retryCooldownElapsed &&
+                                (headReadyForAnalysis || remainingToEnd <= 32_000L)
                         if (shouldStartInitialAnalysis || shouldRetryUpgrade) {
                             djAnalysisAttempts++
+                            lastDjAnalysisAttemptMs = nowElapsedMs
                             djNeedsUpgrade = false
                             val decoder = djWindowDecoder
                             if (decoder != null) {
                                 val outUri = player.currentMediaItem?.localConfiguration?.uri
                                 val requestedMs = effectiveDuration
+                                val activeStyle = autoDjStyle
                                 djAnalysisJob =
                                     async(Dispatchers.Default) {
                                         val outAnalysis = decoder.analyzeTail(currentMediaId, outUri, duration)
@@ -2992,17 +3022,21 @@ class MusicService :
                                                 requestedDurationMs = requestedMs,
                                                 outgoing = outAnalysis,
                                                 incoming = inAnalysis,
+                                                style = activeStyle,
                                             )
                                         val incomplete =
                                             outAnalysis == null || !outAnalysis.isCompleteWindow ||
                                                 inAnalysis == null || !inAnalysis.isCompleteWindow
-                                        plan to incomplete
+                                        Quadruple(plan, incomplete, outAnalysis != null, inAnalysis != null)
                                     }
                             }
                         }
 
-                        // Stage 3 (@ -22 s before activeTriggerAt): cancelAndJoin CacheWriter BEFORE arming deckB!
-                        if (!hasPreparedStandby && remainingToTrigger <= prepareAheadMs) {
+                        // Stage 3 (@ -22 s before activeTriggerAt): give CachePreWarmer up to 3.5 s to fetch
+                        // incoming head bytes when scrubbing near the end before cancelling it to arm deckB!
+                        val canArmStandbyNow =
+                            !djMode || headReadyForAnalysis || preWarmGraceExpired || remainingToTrigger <= 6_000L
+                        if (!hasPreparedStandby && remainingToTrigger <= prepareAheadMs && canArmStandbyNow) {
                             djCachePreWarmer?.cancelAndJoinActive()
                             prepareStandbyDeckForTarget(target, cuePositionMs = warmPreStartCueMs(djPlan))
                             hasPreparedStandby = true
@@ -3028,14 +3062,41 @@ class MusicService :
                                             requestedDurationMs = effectiveDuration,
                                             outgoing = null,
                                             incoming = null,
+                                            style = autoDjStyle,
                                         )
                                     } else {
                                         null
                                     }
+                            val loopExtendMs =
+                                if (finalPlan?.useOutroLoop == true) {
+                                    app.vibra.dj.DjTransitionPlanner.MAX_OUTRO_LOOP_EXTEND_MS
+                                } else {
+                                    0L
+                                }
                             val adjustedDuration =
-                                (duration - player.currentPosition - CROSSFADE_END_GUARD_MS)
+                                (duration - player.currentPosition - CROSSFADE_END_GUARD_MS + loopExtendMs)
                                     .coerceAtMost(finalPlan?.mixDurationMs ?: activeDuration)
                             if (adjustedDuration >= MIN_CROSSFADE_DURATION_MS) {
+                                if (finalPlan != null && (BuildConfig.DEBUG || BuildConfig.VERSION_NAME.contains("beta"))) {
+                                    android.util.Log.i(
+                                        "VibraAutoDJ",
+                                        String.format(
+                                            Locale.US,
+                                            "trigger style=%s archetype=%s regime=%s mixMs=%d pos=%d dur=%d inStart=%d outOk=%s inOk=%s loop=%s brake=%s",
+                                            finalPlan.style.name,
+                                            finalPlan.archetype.name,
+                                            finalPlan.tempoRegime.name,
+                                            adjustedDuration,
+                                            player.currentPosition,
+                                            duration,
+                                            finalPlan.inStartMs,
+                                            djPlanOutOk,
+                                            djPlanInOk,
+                                            finalPlan.useOutroLoop,
+                                            finalPlan.useVinylBrake,
+                                        ),
+                                    )
+                                }
                                 startCrossfade(target, adjustedDuration, finalPlan)
                             }
                             return@launch
@@ -3291,10 +3352,16 @@ class MusicService :
                     }
 
                     val currentDuration = player.duration
+                    val loopExtendMs =
+                        if (djPlan?.useOutroLoop == true) {
+                            app.vibra.dj.DjTransitionPlanner.MAX_OUTRO_LOOP_EXTEND_MS
+                        } else {
+                            0L
+                        }
                     val remainingDurationMs =
                         (
                             if (currentDuration != C.TIME_UNSET) {
-                                (currentDuration - player.currentPosition).coerceAtLeast(0L)
+                                (currentDuration - player.currentPosition + loopExtendMs).coerceAtLeast(0L)
                             } else {
                                 durationMs
                             }
@@ -3429,6 +3496,8 @@ class MusicService :
                     var lastTickMs = android.os.SystemClock.elapsedRealtime()
                     var lastOutSpeed = 1.0f
                     var lastOutSpeedUpdateMs = -1L
+                    var lastLoopInSpeed = initialDjSpeed
+                    var lastLoopInSpeedUpdateMs = -1L
                     val visualTransitionId = if (emitAutoDjVisual) ++autoDjVisualSeq else 0L
                     if (emitAutoDjVisual) {
                         // Vibra: re-resolve covers right before frame 0 of active so any preload
@@ -3502,16 +3571,39 @@ class MusicService :
                                 }
                                 val baseInSpeed =
                                     app.vibra.dj.DjTransitionPlanner.incomingSpeedAtProgress(djPlan, crossfadeProgress)
+                                // Vibra: once outro beat looping locks, stop reading outgoingPlayer.currentPosition
+                                // for phase error since the looped audio is frozen to an exact bar period (and may pass EOF).
+                                val loopLocked =
+                                    djPlan.useOutroLoop && crossfadeProgress >= djPlan.outroLoopStartProgress
                                 val syncedInSpeed =
-                                    phaseSyncController?.update(
-                                        wallMs = nowMs,
-                                        outPosMs = outgoingPlayer.currentPosition.coerceAtLeast(0L),
-                                        inPosMs = incomingPlayer.currentPosition.coerceAtLeast(0L),
-                                        baseIncomingSpeed = baseInSpeed,
-                                        outgoingSpeed = lastOutSpeed,
-                                        progress = crossfadeProgress,
-                                        forceCommitSpeed = crossfadeProgress >= 0.98f,
-                                    )
+                                    if (loopLocked) {
+                                        val elapsedInUpdate =
+                                            if (lastLoopInSpeedUpdateMs < 0L) Long.MAX_VALUE else nowMs - lastLoopInSpeedUpdateMs
+                                        val shouldPushLoopSpeed =
+                                            (kotlin.math.abs(baseInSpeed - lastLoopInSpeed) >= app.vibra.dj.playback.PhaseSyncController.MIN_SPEED_DELTA &&
+                                                elapsedInUpdate >= app.vibra.dj.playback.PhaseSyncController.MIN_SONIC_UPDATE_INTERVAL_MS) ||
+                                                (crossfadeProgress >= 0.98f && kotlin.math.abs(baseInSpeed - lastLoopInSpeed) >= 0.001f)
+                                        if (shouldPushLoopSpeed) {
+                                            lastLoopInSpeed = baseInSpeed
+                                            lastLoopInSpeedUpdateMs = nowMs
+                                            baseInSpeed
+                                        } else {
+                                            null
+                                        }
+                                    } else {
+                                        phaseSyncController?.update(
+                                            wallMs = nowMs,
+                                            outPosMs = outgoingPlayer.currentPosition.coerceAtLeast(0L),
+                                            inPosMs = incomingPlayer.currentPosition.coerceAtLeast(0L),
+                                            baseIncomingSpeed = baseInSpeed,
+                                            outgoingSpeed = lastOutSpeed,
+                                            progress = crossfadeProgress,
+                                            forceCommitSpeed = crossfadeProgress >= 0.98f,
+                                        )?.also {
+                                            lastLoopInSpeed = it
+                                            lastLoopInSpeedUpdateMs = nowMs
+                                        }
+                                    }
                                 if (syncedInSpeed != null) {
                                     if (committed) {
                                         dualDeckPlayer.setActiveDjSpeedRatio(syncedInSpeed)
