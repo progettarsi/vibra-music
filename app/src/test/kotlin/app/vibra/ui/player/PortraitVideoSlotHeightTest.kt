@@ -97,4 +97,49 @@ class PortraitVideoSlotHeightTest {
         // titleTop = 1440; titleMid = 1494; +18 px = 1512
         assertEquals(1512, swipeZoneHeight)
     }
+
+    @Test
+    fun portraitVideoSlot_reachesBelowTitleMidpointWhileCoverStaysSquare() {
+        val coverHeight =
+            portraitCoverSlotHeightPx(
+                containerWidthPx = 1080,
+                containerHeightPx = 2400,
+                bottomColumnHeightPx = 960,
+                titleLineHeightPx = 108f,
+                videoBelowTitleMidPx = 18f,
+                expandedMotionMedia = true,
+            )
+        val videoHeight =
+            portraitVideoSlotHeightPx(
+                containerHeightPx = 2400,
+                bottomColumnHeightPx = 960,
+                titleLineHeightPx = 108f,
+                belowTitleMidPx = 18f,
+            )
+
+        assertEquals(1080, coverHeight)
+        // titleTop = 1440; titleMid = 1494; +18 px = 1512
+        assertEquals(1512, videoHeight)
+    }
+
+    @Test
+    fun portraitVideoSlot_clampsToViewportBounds() {
+        val clampedHigh =
+            portraitVideoSlotHeightPx(
+                containerHeightPx = 900,
+                bottomColumnHeightPx = 20,
+                titleLineHeightPx = 108f,
+                belowTitleMidPx = 40f,
+            )
+        val clampedLow =
+            portraitVideoSlotHeightPx(
+                containerHeightPx = 600,
+                bottomColumnHeightPx = 900,
+                titleLineHeightPx = 0f,
+                belowTitleMidPx = 0f,
+            )
+
+        assertEquals(900, clampedHigh)
+        assertEquals(1, clampedLow)
+    }
 }

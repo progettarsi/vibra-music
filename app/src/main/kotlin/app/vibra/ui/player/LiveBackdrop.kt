@@ -73,25 +73,49 @@ internal fun LiveCoverExtension(
     titleY: Float? = null,
     videoMix: () -> Float = { 1f },
     overlay: () -> Float = { 0f },
+    videoOnlyContent: Boolean = false,
+    mediaId: String? = null,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || rememberVibraRenderMode() == VibraRenderMode.LITE) return
     val playback = video.playback
     // The video shown, and the opacity left after it has gone.
     var shown by remember { mutableStateOf<ArtworkVideoPlayback?>(null) }
+    var fadeOutMediaId by remember { mutableStateOf<String?>(null) }
     val fadeOut = remember { Animatable(0f) }
     val animationsDisabled = rememberReducedMotion()
-    LaunchedEffect(playback) {
-        if (playback != null) {
+    LaunchedEffect(playback, mediaId) {
+        if (playback != null && (mediaId == null || playback.stream.mediaId == mediaId)) {
             shown = playback
+            fadeOutMediaId = playback.stream.mediaId
             return@LaunchedEffect
         }
-        val leaving = shown ?: return@LaunchedEffect
-        fadeOut.snapTo(leaving.reveal.value)
+        val leaving = shown
+        if (leaving == null) {
+            if (mediaId != null && fadeOutMediaId != null && fadeOutMediaId != mediaId) {
+                fadeOut.snapTo(0f)
+                fadeOutMediaId = null
+            }
+            return@LaunchedEffect
+        }
         shown = null
+        if (mediaId != null && leaving.stream.mediaId != mediaId) {
+            fadeOut.snapTo(0f)
+            fadeOutMediaId = null
+            return@LaunchedEffect
+        }
+        fadeOutMediaId = leaving.stream.mediaId
+        fadeOut.snapTo(leaving.reveal.value)
         if (!animationsDisabled) fadeOut.animateTo(0f, VibraMotion.dissolveSpec(animationsDisabled))
         fadeOut.snapTo(0f)
+        fadeOutMediaId = null
     }
-    val drawn by remember { derivedStateOf { shown != null || fadeOut.value > 0f } }
+    val drawn by remember(mediaId) {
+        derivedStateOf {
+            val activeMatches = shown != null && (mediaId == null || shown?.stream?.mediaId == mediaId)
+            val fadeMatches = fadeOut.value > 0f && (mediaId == null || fadeOutMediaId == mediaId)
+            activeMatches || fadeMatches
+        }
+    }
     if (!drawn || slot == null) return
     val crop = rememberCoverCrop(url)
     // Un piano di blur in più per ogni livello della sfumatura graduale (vedi drawBackdrop).
@@ -107,7 +131,16 @@ internal fun LiveCoverExtension(
         modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = visibility() * (if (shown != null) 1f else fadeOut.value)
+                val activeShown = shown?.takeIf { mediaId == null || it.stream.mediaId == mediaId }
+                val revealAlpha =
+                    if (activeShown != null) {
+                        if (videoOnlyContent) videoMix().coerceIn(0f, 1f) else 1f
+                    } else if (mediaId == null || fadeOutMediaId == mediaId) {
+                        fadeOut.value
+                    } else {
+                        0f
+                    }
+                alpha = visibility() * revealAlpha
                 translationX = offsetX()
             },
     ) {

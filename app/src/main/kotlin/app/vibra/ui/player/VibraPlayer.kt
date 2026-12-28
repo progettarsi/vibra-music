@@ -98,8 +98,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.media3.common.Player
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -1014,9 +1016,10 @@ fun VibraPlayerSheet(
             val queueProgress = { queueSheet.progress.coerceIn(0f, 1f) }
             val overlayMode = { maxOf(lyrics(), queueProgress()) }
             val lyricsComposed by remember { derivedStateOf { lyricsState.value > 0.001f } }
-            // The cover's content (image and video), drawn a second time, blurred, as the live
-            // backdrop (see LiveCoverExtension).
+            // The cover's content (image and video in landscape), drawn a second time, blurred,
+            // as the live backdrop (see LiveCoverExtension), plus the dedicated portrait video layer.
             val coverContent = rememberGraphicsLayer()
+            val videoContent = rememberGraphicsLayer()
             // Hoisted before FlyingCover and UnifiedCoverField so both share the exact GraphicsLayer
             // on Frame 0 without mutating a SnapshotStateMap during composition.
             val activeUrls =
@@ -1080,6 +1083,7 @@ fun VibraPlayerSheet(
             // switched track, but the page on screen must stay the one that slid in.
             val revealed = remember(swipeSide) { if (swipeSide < 0f) nextCover else if (swipeSide > 0f) previousCover else null }
             var coverSlot by remember { mutableStateOf<Rect?>(null) }
+            var videoSlot by remember { mutableStateOf<Rect?>(null) }
             var titleSlot by remember { mutableStateOf<Rect?>(null) }
             var dslCoverSlot by remember(activeDslPlayer?.skinId, landscape) {
                 mutableStateOf<MochyCoverSlot?>(null)
@@ -1096,6 +1100,7 @@ fun VibraPlayerSheet(
                 if (queueSheet.progress > 0.001f) return@measure
                 if (!isDslSkinActive) {
                     geometry.rectOf(geometry.cover)?.let { coverSlot = it }
+                    geometry.rectOf(geometry.video)?.let { videoSlot = it }
                     geometry.rectOf(geometry.title)?.let { titleSlot = it }
                 }
                 if (isDslSkinActive && !lyricsVisible) {
@@ -1496,7 +1501,9 @@ fun VibraPlayerSheet(
                         fadingUrl = fadingUrl,
                         fadingAlpha = coverCrossfade::fadingAlpha,
                         onCoverDrawn = coverCrossfade::onCoverDrawn,
-                        video = artworkVideo,
+                        // Portrait videos render in their own taller slot (below the title midpoint)
+                        // inside Slot 1 so static covers and CoverExtension stay invariant 1:1 square.
+                        video = artworkVideo.takeIf { landscape },
                         canvas = coverCanvas,
                         canvasLayer = { layerCanvas, current ->
                             CanvasSurface(
@@ -1657,13 +1664,15 @@ fun VibraPlayerSheet(
                                 )
                                 LiveCoverExtension(
                                     video = currentVideo,
-                                    content = coverContent,
+                                    content = videoContent,
                                     url = effectiveCoverUrl,
-                                    slot = coverSlot,
+                                    slot = videoSlot ?: coverSlot,
                                     titleY = titleSlot?.top,
-                                    visibility = { backdropVisibility() * canvasDjAlpha() },
-                                    videoMix = { videoVisibility() * canvasDjAlpha() * (currentVideo.playback?.reveal?.value ?: 0f) },
+                                    visibility = { backdropVisibility() * videoVisibility() * canvasDjAlpha() },
+                                    videoMix = { currentVideo.playback?.reveal?.value ?: 0f },
                                     overlay = overlayMode,
+                                    videoOnlyContent = true,
+                                    mediaId = metadata.id,
                                 )
                                 // No artwork (often a local file): the backdrop has nothing to continue,
                                 // so the cover's place gets a music note instead of staying empty.
@@ -1705,6 +1714,40 @@ fun VibraPlayerSheet(
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                                val portraitVideoRect = videoSlot ?: coverSlot
+                                if (artworkVideo != null && portraitVideoRect != null) {
+                                    key(artworkVideo.mediaId) {
+                                        PortraitArtworkVideoHost(
+                                            video = artworkVideo,
+                                            slot = portraitVideoRect,
+                                            videoContent = videoContent,
+                                            currentVideo = currentVideo,
+                                            pictureAspect = cachedCoverCrop(effectiveCoverUrl)?.contentAspectRatio,
+                                            masterKey = connection,
+                                            masterProvider = { connection.activePlayerOrNull },
+                                            active = {
+                                                videoActive() &&
+                                                    canvasDjAlpha() > 0.01f &&
+                                                    visualMachine.current.mediaId == artworkVideo.mediaId &&
+                                                    visualMachine.current.shouldPrepareVideo
+                                            },
+                                            prepareWhen = {
+                                                videoPrepare() &&
+                                                    visualMachine.current.mediaId == artworkVideo.mediaId &&
+                                                    visualMachine.current.shouldPrepareVideo
+                                            },
+                                            visibility = { videoVisibility() * canvasDjAlpha() },
+                                            displayed = visualState.displayedMode == PlayerVisualMode.VIDEO,
+                                            overlay = overlayMode,
+                                            blurRadius = timerBlurRadius,
+                                            rerecord = { timerBlurRadius() + canvasDjAlpha() },
+                                            onLoading = { visualMachine.onSurfaceLoading(artworkVideo.mediaId, PlayerVisualMode.VIDEO) },
+                                            onFirstFrame = { visualMachine.onFirstFrameRendered(artworkVideo.mediaId, PlayerVisualMode.VIDEO) },
+                                            onFailed = { visualMachine.onSurfaceFailed(artworkVideo.mediaId, PlayerVisualMode.VIDEO) },
+                                            onParked = { visualMachine.onSurfaceParked(artworkVideo.mediaId, PlayerVisualMode.VIDEO) },
+                                        )
                                     }
                                 }
                             }
@@ -1783,6 +1826,10 @@ fun VibraPlayerSheet(
                     }
                 }
                 if (!landscape) {
+                    PlayerBottomScrimGrain(
+                        slot = coverSlot,
+                        visibility = { ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) * (1f - smootherstep(overlayMode())) },
+                    )
                     // Unified adaptive OKLCH tint + light dark scrim shared identically by BOTH Queue and Lyrics
                     // over the live-blurred Canvas / artwork backdrop (degrades cleanly when realBlurEnabled == false).
                     val coverDim by animateFloatAsState(
@@ -1836,6 +1883,10 @@ fun VibraPlayerSheet(
                         },
                         onCoverSlot = { slot ->
                             geometry.cover = slot
+                            measureSlot()
+                        },
+                        onVideoSlot = { slot ->
+                            geometry.video = slot
                             measureSlot()
                         },
                         onTitleSlot = { slot ->
@@ -2084,6 +2135,7 @@ private data class MochyCoverSlot(
 private class SlotGeometry {
     var foreground: LayoutCoordinates? = null
     var cover: LayoutCoordinates? = null
+    var video: LayoutCoordinates? = null
     var title: LayoutCoordinates? = null
     var dslCover: LayoutCoordinates? = null
     var dslCoverExpectedWidthPx: Float = 0f
@@ -2459,6 +2511,7 @@ private fun PlayerContent(
     expandedMotionMedia: Boolean,
     onShowLyrics: () -> Unit,
     onCoverSlot: (LayoutCoordinates) -> Unit,
+    onVideoSlot: (LayoutCoordinates) -> Unit,
     onTitleSlot: (LayoutCoordinates) -> Unit,
     titleFlight: TitleFlight,
     titleScroll: MarqueeScroll,
@@ -2813,7 +2866,7 @@ private fun PlayerContent(
             modifier = Modifier.fillMaxSize(),
             content = {
                 Spacer(Modifier.onPlaced(onCoverSlot))
-                Spacer(coverGesture)
+                Spacer(coverGesture.onPlaced(onVideoSlot))
                 Column(
                     modifier =
                         Modifier
@@ -2846,7 +2899,7 @@ private fun PlayerContent(
                     expandedMotionMedia = expandedMotionMedia,
                 )
             val swipeZoneHeightPx =
-                portraitSwipeZoneHeightPx(
+                portraitVideoSlotHeightPx(
                     containerHeightPx = constraints.maxHeight,
                     bottomColumnHeightPx = bottomPlaceable.height,
                     titleLineHeightPx = titleLineHeightPx,
@@ -4587,6 +4640,157 @@ internal fun portraitCoverSlotHeightPx(
     val safeHeight = containerHeightPx.coerceAtLeast(1)
     return containerWidthPx.coerceIn(1, safeHeight)
 }
+
+/**
+ * Portrait music-video host positioned in [slot] (extending from y = 0 to just below the title's
+ * midpoint) while keeping static covers and [CoverExtension] invariant 1:1 square underneath.
+ * Records un-faded video frames into [videoContent] for [LiveCoverExtension] and dissolves the
+ * bottom edge smoothly into the backdrop via [coverOpacity].
+ */
+@Composable
+private fun PortraitArtworkVideoHost(
+    video: ArtworkVideoStream,
+    slot: Rect,
+    videoContent: GraphicsLayer,
+    currentVideo: CurrentArtworkVideo,
+    pictureAspect: Float?,
+    masterKey: Any?,
+    masterProvider: () -> Player?,
+    active: () -> Boolean,
+    prepareWhen: () -> Boolean,
+    visibility: () -> Float,
+    displayed: Boolean,
+    overlay: () -> Float,
+    blurRadius: () -> Float,
+    rerecord: () -> Float,
+    onLoading: () -> Unit,
+    onFirstFrame: () -> Unit,
+    onFailed: () -> Unit,
+    onParked: () -> Unit,
+) {
+    val focused = rememberGraphicsLayer()
+    val maskStops =
+        remember {
+            Array(65) { i ->
+                val f = i / 64f
+                f to Color.Black.copy(alpha = coverOpacity(f))
+            }
+        }
+    var cachedMaskHeight by remember { mutableFloatStateOf(Float.NaN) }
+    var cachedMaskBrush by remember { mutableStateOf<Brush?>(null) }
+    var lastPlayback by remember { mutableStateOf<ArtworkVideoPlayback?>(null) }
+    val activePlayback = currentVideo.playback
+    SideEffect {
+        if (activePlayback != null && activePlayback.stream.mediaId == video.mediaId) {
+            lastPlayback = activePlayback
+        }
+    }
+
+    Box(
+        modifier =
+            Modifier
+                .clearAndSetSemantics {}
+                .layout { measurable, _ ->
+                    val width = slot.width.roundToInt().coerceAtLeast(1)
+                    val height = slot.height.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(width, height))
+                    layout(width, height) {
+                        placeable.place(slot.left.roundToInt(), slot.top.roundToInt())
+                    }
+                }.graphicsLayer {
+                    clip = true
+                }.drawWithContent {
+                    rerecord()
+                    val canonical =
+                        IntSize(
+                            slot.width.roundToInt().coerceAtLeast(1),
+                            slot.height.roundToInt().coerceAtLeast(1),
+                        )
+                    val playbackRef =
+                        currentVideo.playback?.takeIf { it.stream.mediaId == video.mediaId }
+                            ?: lastPlayback
+                    val effectiveReveal = (playbackRef?.reveal?.value ?: 0f) * visibility()
+                    val overlayAmount = overlay().coerceIn(0f, 1f)
+                    val recordedLive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectiveReveal > 0.001f
+                    if (recordedLive) {
+                        videoContent.record(canonical) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    if (effectiveReveal <= 0.001f) {
+                        // Hidden warm-up pass (WarmupAlpha < 0.5/255): always draw directly without
+                        // an offscreen mask buffer so HWUI drains TextureView frames even behind Queue/Lyrics.
+                        drawContent()
+                    } else if (overlayAmount < 0.999f) {
+                        val maskBrush =
+                            if (cachedMaskBrush != null && cachedMaskHeight == size.height) {
+                                cachedMaskBrush!!
+                            } else {
+                                Brush.verticalGradient(
+                                    colorStops = maskStops,
+                                    startY = 0f,
+                                    endY = size.height,
+                                ).also {
+                                    cachedMaskHeight = size.height
+                                    cachedMaskBrush = it
+                                }
+                            }
+                        focused.compositingStrategy =
+                            androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+                        focused.alpha = 1f - overlayAmount
+                        focused.renderEffect = timerBlurEffect(blurRadius())
+                        focused.record(canonical) {
+                            if (recordedLive) {
+                                drawLayer(videoContent)
+                            } else {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawRect(
+                                brush = maskBrush,
+                                size = size,
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                        drawLayer(focused)
+                    }
+                },
+    ) {
+        ArtworkVideoSurface(
+            stream = video,
+            masterKey = masterKey,
+            masterProvider = masterProvider,
+            active = active,
+            prepareWhen = prepareWhen,
+            visibility = visibility,
+            current = currentVideo,
+            pictureAspect = pictureAspect,
+            displayed = displayed,
+            onLoading = onLoading,
+            onFirstFrame = onFirstFrame,
+            onFailed = onFailed,
+            onParked = onParked,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/**
+ * Computes the portrait music-video slot height in pixels.
+ * Extends from the top of the screen down to a few dp below the vertical midpoint of the title
+ * line while standard covers remain 1:1 square in [portraitCoverSlotHeightPx].
+ */
+internal fun portraitVideoSlotHeightPx(
+    containerHeightPx: Int,
+    bottomColumnHeightPx: Int,
+    titleLineHeightPx: Float,
+    belowTitleMidPx: Float,
+): Int =
+    portraitSwipeZoneHeightPx(
+        containerHeightPx = containerHeightPx,
+        bottomColumnHeightPx = bottomColumnHeightPx,
+        titleLineHeightPx = titleLineHeightPx,
+        belowTitleMidPx = belowTitleMidPx,
+    )
 
 /**
  * Computes the portrait horizontal-swipe hit zone height in pixels.
