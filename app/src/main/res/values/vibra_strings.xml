@@ -716,6 +716,10 @@
     <string name="vibra_settings_made_with_care">Made with care · 2026</string>
     <string name="vibra_home_style_vibra_short">For You bento mosaic</string>
     <string name="vibra_home_style_classic_short">Quick picks &amp; carousels</string>
+    <string name="vibra_player_style_vibra">vibra</string>
+    <string name="vibra_player_style_vibra_short">Wavy bar &amp; spinning cookie</string>
+    <string name="vibra_player_style_classic">Classic</string>
+    <string name="vibra_player_style_classic_short">Clean line &amp; circular play</string>
     <string name="vibra_home_kicker_your_mixes">Your mixes</string>
     <string name="vibra_home_kicker_your_favourites">Your favourites</string>
 
@@ -842,8 +846,41 @@
         <item quantity="one">%d item</item>
         <item quantity="other">%d items</item>
     </plurals>
-    <string name="vibra_play_video_as_official_audio">Play videos as official audio</string>
-    <string name="vibra_play_video_as_official_audio_desc">Automatically swap music videos in the queue for their official song version when available</string>
+    <string name="vibra_modules_origin_builtin">Built-in</string>
+    <string name="vibra_modules_skin_safe_notice">Declarative player skin rendered natively by vibra (no external code executed).</string>
+    <string name="vibra_modules_open_appearance">Select in Appearance</string>
+    <string name="vibra_player_mochy_mods_title">Mochy player mods</string>
+    <string name="vibra_player_mochy_mods_desc">Import declarative Mochy player skins from Modules</string>
+    <string name="vibra_player_mochy_mods_import">Import</string>
+    <string name="vibra_player_mochy_skin_default_subtitle">Mochy player skin</string>
+    <plurals name="vibra_player_mochy_skins_count">
+        <item quantity="one">%d skin</item>
+        <item quantity="other">%d skins</item>
+    </plurals>
+    <string name="vibra_modules_error_ui_blocked">“%1$s” only modifies unsupported global UI or framebuffer surfaces. vibra supports declarative player skins only.</string>
+    <string name="vibra_modules_error_audio_fx_blocked">“%1$s” only provides audio DSP effects, which are not supported yet.</string>
+    <string name="vibra_modules_ignored_features">Ignored unsupported features: %1$s</string>
+    <plurals name="vibra_modules_rejected_surfaces">
+        <item quantity="one">%d custom surface block blocked</item>
+        <item quantity="other">%d custom surface blocks blocked</item>
+    </plurals>
+    <string name="vibra_modules_cap_audio">Audio</string>
+    <string name="vibra_modules_cap_lyrics">Lyrics</string>
+    <string name="vibra_modules_cap_metadata">Metadata</string>
+    <string name="vibra_modules_cap_player_skin">Player skin</string>
+    <string name="vibra_player_skin_tag_wave">Wave</string>
+    <string name="vibra_player_skin_tag_capsule">Capsule</string>
+    <string name="vibra_player_skin_tag_line">Line</string>
+    <string name="vibra_player_skin_tag_minimal">Minimal</string>
+    <string name="vibra_player_skin_tag_cookie">Cookie</string>
+    <string name="vibra_player_skin_tag_circle">Circle</string>
+    <string name="vibra_player_skin_customise_subtitle">Skin layout options</string>
+    <string name="vibra_player_skin_reset_defaults">Reset to defaults</string>
+    <string name="vibra_player_skin_no_settings">This skin has no configurable options.</string>
+    <string name="vibra_player_skin_menu_settings">Skin settings</string>
+    <string name="vibra_player_skin_menu_more_options">More options</string>
+    <string name="vibra_play_video_as_official_audio">Prefer official audio</string>
+    <string name="vibra_play_video_as_official_audio_desc">Automatically swap music videos in the queue with their official audio track when available</string>
     <string name="vibra_settings_player_artwork_video_title">Play video in player</string>
     <string name="vibra_settings_player_artwork_video_desc">Show the track\u2019s music video in the player artwork independently from animated covers</string>
     <string name="vibra_settings_hide_player_status_bar_title">Hide status bar in player</string>
@@ -877,4 +914,14 @@
     <string name="vibra_local_match_empty">No scanned local files found</string>
     <string name="vibra_local_match_source_label">Local library</string>
     <string name="vibra_local_match_saved_toast">Local file match updated</string>
+    <string name="vibra_settings_experimental">Experimental</string>
+    <string name="vibra_settings_mochy_player_mods_title">Mochy Player modules (Beta)</string>
+    <string name="vibra_settings_mochy_player_mods_desc">Allow experimental Mochy player skin modules. When off, interface-only player modules are automatically disabled without making any UI changes.</string>
+    <string name="vibra_modules_skin_beta_off_preview_warning">This module only modifies the interface. Mochy Player modules (Beta) are turned off, so it will be disabled automatically without making any changes. Enable them in Settings &gt; Advanced to use it.</string>
+    <string name="vibra_modules_skin_beta_off_installed_title">Module disabled automatically</string>
+    <string name="vibra_modules_skin_beta_off_installed_body">“%1$s” only modifies the interface and has been disabled automatically without making any UI changes. Enable Mochy Player modules (Beta) in Settings &gt; Advanced to activate it.</string>
+    <string name="vibra_modules_skin_beta_off_banner">Mochy Player modules only modify the interface and are automatically disabled without making any changes. Enable Mochy Player modules (Beta) in Settings &gt; Advanced to activate them.</string>
+    <string name="vibra_modules_skin_beta_off_status">Disabled (Beta off)</string>
+    <string name="vibra_modules_skin_beta_off_hybrid_note">Included player skin ignored because Mochy Player modules (Beta) are off in Settings &gt; Advanced.</string>
+    <string name="vibra_modules_open_advanced_settings">Open Advanced settings</string>
 </resources>

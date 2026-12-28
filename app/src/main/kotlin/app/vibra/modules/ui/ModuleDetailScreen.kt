@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.modules.core.DeclarativePlayerSkinModule
 import app.vibra.modules.core.DiagnosticsCapability
 import app.vibra.modules.core.ExternalTrackQuery
 import app.vibra.modules.core.FieldKind
@@ -50,9 +51,11 @@ import app.vibra.modules.core.ModuleHealth
 import app.vibra.modules.core.ModuleOrigin
 import app.vibra.modules.core.ServerListCapability
 import app.vibra.modules.core.SignInCapability
+import app.vibra.modules.core.VibraModuleRegistry
 import app.vibra.modules.mochy.ModuleSignInActivity
 import app.vibra.modules.mochy.MochyDexLoader
 import app.vibra.modules.security.ModuleUrlGuard
+import app.vibra.ui.player.localizedSubtitle
 import app.vibra.ui.components.ConfirmSeverity
 import app.vibra.ui.components.VibraChip
 import app.vibra.ui.components.VibraConfirmDialog
@@ -87,6 +90,8 @@ fun ModuleDetailScreen(
     val colors = VibraTheme.colors
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val lastRouteNotes by viewModel.lastRouteNotes.collectAsStateWithLifecycle()
+    val allSkinSettings by viewModel.skinSettings.collectAsStateWithLifecycle()
+    val mochyPlayerModsEnabled by viewModel.mochyPlayerModsEnabled.collectAsStateWithLifecycle()
     val diagnosticSteps by viewModel.diagnosticSteps.collectAsStateWithLifecycle()
     val isDiagnosing by viewModel.isDiagnosing.collectAsStateWithLifecycle()
 
@@ -122,6 +127,10 @@ fun ModuleDetailScreen(
     val signInCap = mod as? SignInCapability
     val serverCap = mod as? ServerListCapability
     val diagCap = mod as? DiagnosticsCapability
+    val providedSkins =
+        remember(entry, moduleId) {
+            (mod as? DeclarativePlayerSkinModule)?.skins ?: viewModel.skinsForModule(moduleId)
+        }
 
     if (showRemoveConfirm) {
         VibraConfirmDialog(
@@ -177,10 +186,12 @@ fun ModuleDetailScreen(
                 }
                 val originDesc =
                     when (val o = entry.origin) {
+                        is ModuleOrigin.BuiltIn -> stringResource(R.string.vibra_modules_origin_builtin)
                         is ModuleOrigin.WebUrl -> ModuleUrlGuard.redactUrl(o.baseUrl)
                         is ModuleOrigin.QuickJsIndex -> ModuleUrlGuard.redactUrl(o.indexUrl)
                         is ModuleOrigin.MochyCodeZip ->
                             "${o.fileName} (${MochyDexLoader.formatFingerprint(o.certSha256).take(23)}…)"
+                        is ModuleOrigin.MochySkinZip -> o.fileName
                         is ModuleOrigin.GitHubRelease -> "github.com/${o.owner}/${o.repo} (${o.tag})"
                     }
                 Text(
@@ -197,12 +208,76 @@ fun ModuleDetailScreen(
                     )
                 }
 
-                if (entry.uiStripped) {
+                val skinMod = mod as? DeclarativePlayerSkinModule
+                if (skinMod != null && skinMod.ignoredFeatures.isNotEmpty()) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.vibra_modules_ignored_features,
+                                skinMod.ignoredFeatures.joinToString(", "),
+                            ),
+                        style = VibraSettingsTokens.FooterNoteStyle,
+                        color = colors.muted,
+                    )
+                } else if (entry.uiStripped) {
                     Text(
                         text = stringResource(R.string.vibra_modules_ui_stripped_notice),
                         style = VibraSettingsTokens.FooterNoteStyle,
                         color = colors.muted,
                     )
+                }
+            }
+        }
+
+        val isBetaGatedSkinModule = mod is DeclarativePlayerSkinModule && !mochyPlayerModsEnabled
+        if (isBetaGatedSkinModule) {
+            item(key = "beta_gate_notice", contentType = "notice") {
+                Spacer(Modifier.height(12.dp))
+                VibraSettingsInfoBanner(
+                    title = stringResource(R.string.vibra_modules_skin_beta_off_installed_title),
+                    text = stringResource(R.string.vibra_modules_skin_beta_off_banner),
+                    isError = true,
+                )
+                Spacer(Modifier.height(10.dp))
+                VibraSettingsActionButton(
+                    text = stringResource(R.string.vibra_modules_open_advanced_settings),
+                    primary = false,
+                    onClick = {
+                        haptics.press()
+                        navController.navigate("settings/advanced")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (providedSkins.isNotEmpty() && mochyPlayerModsEnabled) {
+            item(key = "player_skins", contentType = "section") {
+                VibraSettingsSectionHeader(title = stringResource(R.string.vibra_player_mochy_mods_title))
+                VibraSettingsCard {
+                    providedSkins.forEach { skin ->
+                        row {
+                            VibraSettingsRow(
+                                title = skin.displayName.ifBlank { skin.id },
+                                subtitle = skin.localizedSubtitle(),
+                                showChevron = false,
+                                onClick = {
+                                    haptics.press()
+                                    navController.navigate("settings/appearance")
+                                },
+                            )
+                        }
+                    }
+                    row {
+                        VibraSettingsRow(
+                            title = stringResource(R.string.vibra_modules_open_appearance),
+                            iconRes = VibraIcons.PaletteOutline,
+                            onClick = {
+                                haptics.press()
+                                navController.navigate("settings/appearance")
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -290,12 +365,18 @@ fun ModuleDetailScreen(
             }
         }
 
-        if (mod.fields.isNotEmpty()) {
+        if (mod.fields.isNotEmpty() && !isBetaGatedSkinModule) {
             item(key = "fields", contentType = "section") {
                 VibraSettingsSectionHeader(title = stringResource(R.string.settings))
                 VibraSettingsCard {
                     mod.fields.forEach { field ->
-                        val value = entry.fieldValues[field.id] ?: field.default
+                        val liveSkinValue =
+                            if (mod is DeclarativePlayerSkinModule) {
+                                allSkinSettings[moduleId]?.get(field.id)
+                            } else {
+                                null
+                            }
+                        val value = liveSkinValue ?: entry.fieldValues[field.id] ?: field.default
                         row {
                             when (field.kind) {
                                 FieldKind.TOGGLE -> {
@@ -341,17 +422,27 @@ fun ModuleDetailScreen(
                                     val r = field.range
                                     val num = value.toFloatOrNull() ?: r?.start ?: 0f
                                     if (r != null) {
+                                        val isIntStep = r.step == 1f
+                                        val fmt: (Float) -> String = { v ->
+                                            if (isIntStep) {
+                                                kotlin.math.round(v).toInt().toString()
+                                            } else {
+                                                val rounded = kotlin.math.round(v * 100f) / 100f
+                                                if (rounded % 1f == 0f) rounded.toInt().toString() else rounded.toString()
+                                            }
+                                        }
+                                        val clamped = num.coerceIn(r.start, r.end)
                                         VibraSettingsSliderRow(
                                             title = field.label,
-                                            valueLabel = value,
-                                            value = num.coerceIn(r.start, r.end),
+                                            valueLabel = fmt(clamped),
+                                            value = clamped,
                                             valueRange = r.start..r.end,
                                             onValueChange = { next ->
-                                                viewModel.setField(moduleId, field.id, next.toString())
+                                                viewModel.setField(moduleId, field.id, fmt(next))
                                             },
-                                            minLabel = r.start.toString(),
-                                            maxLabel = r.end.toString(),
-                                            snapToInt = false,
+                                            minLabel = fmt(r.start),
+                                            maxLabel = fmt(r.end),
+                                            snapToInt = isIntStep,
                                         )
                                     }
                                 }
@@ -526,15 +617,17 @@ fun ModuleDetailScreen(
             }
         }
 
-        item(key = "remove", contentType = "action") {
-            Spacer(Modifier.height(18.dp))
-            VibraSettingsActionButton(
-                text = stringResource(R.string.vibra_modules_remove),
-                iconRes = VibraIcons.Trash,
-                destructive = true,
-                onClick = { showRemoveConfirm = true },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        if (VibraModuleRegistry.isRemovableOrigin(entry.origin)) {
+            item(key = "remove", contentType = "action") {
+                Spacer(Modifier.height(18.dp))
+                VibraSettingsActionButton(
+                    text = stringResource(R.string.vibra_modules_remove),
+                    iconRes = VibraIcons.Trash,
+                    destructive = true,
+                    onClick = { showRemoveConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

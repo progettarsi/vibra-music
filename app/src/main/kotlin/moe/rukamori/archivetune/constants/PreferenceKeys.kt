@@ -86,6 +86,8 @@ val PlayerArtworkVideoEnabledKey = booleanPreferencesKey("playerArtworkVideoEnab
 val HidePlayerStatusBarKey = booleanPreferencesKey("hidePlayerStatusBar")
 // Vibra: automatically play matching device-local audio files for online/playlist tracks, prioritizing higher quality.
 val PreferLocalFilesForPlaybackKey = booleanPreferencesKey("preferLocalFilesForPlayback")
+// Vibra: experimental beta opt-in for declarative Mochy player skin modules (default off).
+val EnableMochyPlayerModsKey = booleanPreferencesKey("enableMochyPlayerMods")
 val AiContentFilterEnabledKey = booleanPreferencesKey("aiContentFilterEnabled")
 val AiContentFilterIncludeModerateKey = booleanPreferencesKey("aiContentFilterIncludeModerate")
 val AiContentFilterLastUpdatedKey = longPreferencesKey("aiContentFilterLastUpdated")

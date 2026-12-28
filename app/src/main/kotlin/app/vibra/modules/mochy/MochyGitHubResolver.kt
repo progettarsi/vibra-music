@@ -13,7 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 
 /** Resolves Mochy module releases from GitHub (`github.com/owner/repo` -> `*mochyymodule*.zip`). */
@@ -57,25 +56,42 @@ object MochyGitHubResolver {
         val asset = assets.firstOrNull { obj ->
             val name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase()
             name.endsWith(".zip") && "mochyymodule" in name
+        } ?: assets.firstOrNull { obj ->
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase()
+            name.endsWith(".zip")
         } ?: return DownloadOutcome.NoModuleAsset
 
         val downloadUrl = (asset["browser_download_url"] as? JsonPrimitive)?.contentOrNull
             ?.takeIf(ModuleUrlGuard::isSafeRemoteUrl) ?: return DownloadOutcome.Unreachable
-        val fileName = (asset["name"] as? JsonPrimitive)?.contentOrNull ?: "module.mochyymodule.zip"
+        val fileName = sanitizeAssetFileName((asset["name"] as? JsonPrimitive)?.contentOrNull)
 
         val outDir = File(context.cacheDir, "github_modules").apply {
             deleteRecursively()
             mkdirs()
         }
         val target = File(outDir, fileName)
+        if (target.canonicalFile.parentFile != outDir.canonicalFile) {
+            return DownloadOutcome.Unreachable
+        }
         return runCatching {
-            val req = Request.Builder().url(downloadUrl).build()
-            sandbox.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@runCatching DownloadOutcome.Unreachable
-                val bytes = ModuleUrlGuard.readCapped(res.body.byteStream(), MAX_ZIP_DOWNLOAD_BYTES)
-                target.writeBytes(bytes)
-                DownloadOutcome.ZipFile(target, tag)
-            }
+            // Follow SSRF-validated redirects (GitHub release asset URLs always 302 to objects.githubusercontent.com).
+            val response = ModuleUrlGuard.executeSandboxed(
+                client = sandbox,
+                moduleId = "github.${link.owner}.${link.repo}",
+                url = downloadUrl,
+                maxBytes = MAX_ZIP_DOWNLOAD_BYTES,
+            )
+            if (!response.isSuccessful) return@runCatching DownloadOutcome.Unreachable
+            target.writeBytes(response.body)
+            DownloadOutcome.ZipFile(target, tag)
         }.getOrDefault(DownloadOutcome.Unreachable)
+    }
+
+    internal fun sanitizeAssetFileName(raw: String?): String {
+        val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = base.replace(Regex("""[^A-Za-z0-9._-]"""), "_").trim('.', '_')
+        if (cleaned.isBlank()) return "module.mochyymodule.zip"
+        val capped = cleaned.take(96)
+        return if (capped.endsWith(".zip", ignoreCase = true)) capped else "$capped.zip"
     }
 }

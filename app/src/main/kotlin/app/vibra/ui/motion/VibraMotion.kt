@@ -110,6 +110,10 @@ object VibraMotion {
     fun <T> dissolveSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = 300, easing = FastOutSlowInEasing)
 
+    /** Critically damped spring for button-triggered cover+backdrop parallax skip transitions. */
+    fun skipParallaxSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.94f, stiffness = 360f)
+
     /** Unified list item enter fade spec for LazyColumn / LazyGrid `animateItem(...)`. */
     @Composable
     fun listFadeIn(): FiniteAnimationSpec<Float> =

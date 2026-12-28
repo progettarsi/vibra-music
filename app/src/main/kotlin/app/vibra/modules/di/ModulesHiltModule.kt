@@ -7,8 +7,8 @@ package app.vibra.modules.di
 
 import app.vibra.modules.core.AudioFxSlot
 import app.vibra.modules.core.BlockedAudioFxSlot
-import app.vibra.modules.core.BlockedUiExtensionSlot
 import app.vibra.modules.core.UiExtensionSlot
+import app.vibra.modules.core.VibraPlayerSkinRegistry
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -24,7 +24,7 @@ abstract class ModulesHiltModule {
 
     @Binds
     @Singleton
-    abstract fun bindUiExtensionSlot(impl: BlockedUiExtensionSlot): UiExtensionSlot
+    abstract fun bindUiExtensionSlot(impl: VibraPlayerSkinRegistry): UiExtensionSlot
 
     @Binds
     @Singleton

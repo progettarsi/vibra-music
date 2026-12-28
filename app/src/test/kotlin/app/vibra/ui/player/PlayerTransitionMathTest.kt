@@ -129,4 +129,71 @@ class PlayerTransitionMathTest {
         assertEquals(0f, PlayerTransitionMath.overlaySubScreenAlpha(0.14f), 0.0001f)
         assertEquals(1f, PlayerTransitionMath.overlaySubScreenAlpha(0.45f), 0.0001f)
     }
+
+    @Test
+    fun `flightCircularCornerRadiiPx stays isotropic across portrait bounds and lands on exact circle at tail equals 1`() {
+        // Portrait crop rect mid-flight: height > width, corner arcs must stay circular (rx == ry).
+        val width = 800f
+        val height = 1400f
+        val startCorner = 96f
+        var prevR = -1f
+        for (step in 0..20) {
+            val tail = step / 20f
+            val (rx, ry) =
+                PlayerTransitionMath.flightCircularCornerRadiiPx(
+                    tail = tail,
+                    boundsWidth = width,
+                    boundsHeight = height,
+                    startCornerPx = startCorner,
+                )
+            assertEquals("Isotropic circular corner at tail=$tail", rx, ry, 0.0001f)
+            assertTrue("Monotonic radius growth at tail=$tail", rx >= prevR - 0.0001f)
+            assertTrue("Never exceeds minDim / 2", rx <= width * 0.5f + 0.0001f)
+            prevR = rx
+        }
+
+        // At tail = 0f: starts cleanly at startCornerPx.
+        val (rStart, _) = PlayerTransitionMath.flightCircularCornerRadiiPx(0f, width, height, startCorner)
+        assertEquals(startCorner, rStart, 0.001f)
+
+        // At tail = 1f on the square MiniPlayer target: exact CircleShape radius (size / 2).
+        val (rxEnd, ryEnd) = PlayerTransitionMath.flightCircularCornerRadiiPx(1f, 132f, 132f, startCorner)
+        assertEquals(66f, rxEnd, 0.001f)
+        assertEquals(66f, ryEnd, 0.001f)
+
+        // Extreme / out-of-range inputs clamp safely without NaN.
+        val (rxClamp, ryClamp) = PlayerTransitionMath.flightCircularCornerRadiiPx(1.5f, 0f, 0f, 500f)
+        assertEquals(rxClamp, ryClamp, 0.0001f)
+        assertTrue(rxClamp.isFinite() && rxClamp >= 0f)
+    }
+
+    @Test
+    fun `DSL cover flight handoff hides CoverBlock during flight and prevents alpha dip at landing`() {
+        // Without a measured slot, CoverBlock remains visible (graceful fade fallback).
+        assertEquals(1f, PlayerTransitionMath.dslCoverHandoffAlpha(0f, hasSlot = false), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslCoverHandoffAlpha(0.5f, hasSlot = false), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslCoverHandoffAlpha(1f, hasSlot = false), 0.0001f)
+
+        // With a measured slot: atomic complementary swap at 0.999 (0 double-cover, 0 alpha dip).
+        assertEquals(0f, PlayerTransitionMath.dslCoverHandoffAlpha(0f, hasSlot = true), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslCoverHandoffAlpha(0.97f, hasSlot = true), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslCoverHandoffAlpha(0.998f, hasSlot = true), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslCoverHandoffAlpha(0.999f, hasSlot = true), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslCoverHandoffAlpha(1f, hasSlot = true), 0.0001f)
+
+        // Flying cover is invisible when parked in mini-player or settled open, visible mid-flight.
+        assertEquals(0f, PlayerTransitionMath.dslFlyingCoverAlpha(0f, overlayMode = 0f), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslFlyingCoverAlpha(0.001f, overlayMode = 0f), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslFlyingCoverAlpha(0.5f, overlayMode = 0f), 0.0001f)
+        assertEquals(1f, PlayerTransitionMath.dslFlyingCoverAlpha(0.98f, overlayMode = 0f), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslFlyingCoverAlpha(0.999f, overlayMode = 0f), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslFlyingCoverAlpha(1f, overlayMode = 0f), 0.0001f)
+        assertEquals(0f, PlayerTransitionMath.dslFlyingCoverAlpha(0.5f, overlayMode = 1f), 0.0001f)
+
+        // Circular MiniPlayer -> rounded DSL CoverBlock corner radius interpolation.
+        assertEquals(70f, PlayerTransitionMath.dslFlightCornerRadiusPx(0f, 140f, 22f, targetIsCircle = false), 0.001f)
+        assertEquals(46f, PlayerTransitionMath.dslFlightCornerRadiusPx(0.5f, 140f, 22f, targetIsCircle = false), 0.001f)
+        assertEquals(22f, PlayerTransitionMath.dslFlightCornerRadiusPx(1f, 140f, 22f, targetIsCircle = false), 0.001f)
+        assertEquals(70f, PlayerTransitionMath.dslFlightCornerRadiusPx(1f, 140f, 22f, targetIsCircle = true), 0.001f)
+    }
 }

@@ -560,6 +560,44 @@ private fun VibraLyricsControls(
     onNextClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Vibra: respect active PlayerStyleSpec (vibra, Classic, or declarative Mochy skin) in landscape/standalone lyrics.
+    val playerStyle = app.vibra.ui.player.LocalPlayerStyleSpec.current
+    val isWavy = playerStyle.seekBarStyle == app.vibra.ui.player.PlayerSeekBarStyle.WAVY_VIBRA
+    val isAppleLine = playerStyle.seekBarStyle == app.vibra.ui.player.PlayerSeekBarStyle.APPLE_LINE
+    val fixedAccent = playerStyle.fixedAccentColorArgb?.let { Color(it) }
+    val resolvedAccentColor = fixedAccent ?: accent.color
+    val resolvedAccentOn =
+        remember(fixedAccent, accent.on) {
+            fixedAccent?.let { app.vibra.ui.player.resolveHighContrastOnColor(it) } ?: accent.on
+        }
+    val isCookiePlay = playerStyle.usesCookiePlayButton
+    val isPlainPlay = playerStyle.playButtonStyle == app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH
+    val playContainerColor =
+        when (playerStyle.playButtonStyle) {
+            app.vibra.ui.player.PlayerPlayButtonStyle.COOKIE_ACCENT,
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_ACCENT -> resolvedAccentColor
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_CONTRAST -> Color.White
+            app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH -> Color.Transparent
+        }
+    val playContentColor =
+        when (playerStyle.playButtonStyle) {
+            app.vibra.ui.player.PlayerPlayButtonStyle.COOKIE_ACCENT,
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_ACCENT -> resolvedAccentOn
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_CONTRAST -> app.vibra.ui.theme.VibraNoir.OnAccent
+            app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH -> Color.White
+        }
+    val resolvedSeekFill =
+        remember(fixedAccent, isAppleLine, resolvedAccentColor) {
+            when {
+                fixedAccent != null ->
+                    app.vibra.ui.player.resolvePlainGlyphAccentTint(
+                        fixedAccent,
+                        app.vibra.ui.theme.VibraNoir.Back,
+                    )
+                isAppleLine -> Color.White
+                else -> resolvedAccentColor
+            }
+        }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val validDuration = { durationProvider().takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }
     Column(modifier = modifier) {
@@ -580,8 +618,9 @@ private fun VibraLyricsControls(
             },
             onSeek = onSeek,
             trackColor = Color.White.copy(alpha = 0.24f),
-            fillColor = accent.color,
-            wavy = isPlaying,
+            fillColor = resolvedSeekFill,
+            wavy = isWavy && isPlaying,
+            style = playerStyle.seekBarStyle,
         )
         VibraLyricsTimeRow(
             positionProvider = positionProvider,
@@ -608,9 +647,14 @@ private fun VibraLyricsControls(
                 isBuffering = isLoading,
                 onClick = onPlayPauseClick,
                 size = 68.dp,
-                containerColor = accent.color,
-                contentColor = accent.on,
-                morphToCircleWhenPaused = true,
+                containerColor = playContainerColor,
+                contentColor = playContentColor,
+                morphToCircleWhenPaused = isCookiePlay,
+                spinActive = { isCookiePlay },
+                circularStatic = !isCookiePlay,
+                plainGlyphOnly = isPlainPlay,
+                iconSize = if (isPlainPlay) 38.dp else 68.dp * 0.40f,
+                morphPlayPauseIcon = playerStyle.morphPlayPauseIcon,
             )
             VibraGlyphButton(
                 icon = VibraIcons.RewindForward,

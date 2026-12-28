@@ -62,6 +62,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Immutable
@@ -99,6 +100,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Paint
@@ -116,11 +118,16 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import dagger.hilt.android.EntryPointAccessors
+import app.vibra.modules.core.PlayerSkinsEntryPoint
+import app.vibra.ui.player.mochy.MochyPlayerDslHost
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -144,7 +151,14 @@ import androidx.compose.ui.zIndex
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
+import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.rectangle
+import androidx.graphics.shapes.toPath
+import android.graphics.Path as AndroidPath
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.asComposePath
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -366,6 +380,8 @@ fun VibraPlayerSheet(
         }
     }
     val enrichmentRegistry = LocalMetadataEnrichment.current
+    val coverSwipe = remember { CoverSwipeState() }
+    val coverHandoff = remember { CoverHandoff() }
     val metadata = optimisticSkip ?: rawMetadata
     val resolveSkipMetadata: (MediaMetadata) -> MediaMetadata = { target ->
         val preferredCover = resolvePreferredCoverUrl(target, enrichmentRegistry, fallbackUrl = target.thumbnailUrl)
@@ -380,7 +396,13 @@ fun VibraPlayerSheet(
             val nextIdx = connection.player.nextMediaItemIndex
             if (nextIdx != C.INDEX_UNSET && nextIdx < connection.player.mediaItemCount) {
                 connection.player.getMediaItemAt(nextIdx).metadata?.let { nextMeta ->
-                    if (nextMeta.id != metadata.id) optimisticSkip = resolveSkipMetadata(nextMeta)
+                    if (nextMeta.id != metadata.id) {
+                        if (!coverSwipe.isCommitting) {
+                            coverSwipe.cancelSettle()
+                            coverHandoff.skipDirection = 1
+                        }
+                        optimisticSkip = resolveSkipMetadata(nextMeta)
+                    }
                 }
             }
             connection.seekToNext()
@@ -393,7 +415,13 @@ fun VibraPlayerSheet(
             val willJumpToPrevious = player.currentPosition <= player.maxSeekToPreviousPosition
             if (willJumpToPrevious && prevIdx != C.INDEX_UNSET && prevIdx < player.mediaItemCount) {
                 player.getMediaItemAt(prevIdx).metadata?.let { prevMeta ->
-                    if (prevMeta.id != metadata.id) optimisticSkip = resolveSkipMetadata(prevMeta)
+                    if (prevMeta.id != metadata.id) {
+                        if (!coverSwipe.isCommitting) {
+                            coverSwipe.cancelSettle()
+                            coverHandoff.skipDirection = -1
+                        }
+                        optimisticSkip = resolveSkipMetadata(prevMeta)
+                    }
                 }
             }
             connection.seekToPrevious()
@@ -444,12 +472,61 @@ fun VibraPlayerSheet(
     }
 
     val modalHost = LocalVibraModalHost.current
+    val playerStyle = LocalPlayerStyleSpec.current
+    val appContext = LocalContext.current.applicationContext
+    val skinRegistry =
+        remember(appContext) {
+            EntryPointAccessors
+                .fromApplication(appContext, PlayerSkinsEntryPoint::class.java)
+                .playerSkinRegistry()
+        }
+    val skinRegistryRevision by skinRegistry.revision.collectAsState()
+    var activeDslDoc by remember(playerStyle.sourceModuleId, playerStyle.hasDslLayout) {
+        mutableStateOf(
+            if (playerStyle.hasDslLayout && playerStyle.sourceModuleId != null) {
+                skinRegistry.peekDslDocument(playerStyle.sourceModuleId)
+            } else {
+                null
+            },
+        )
+    }
+    LaunchedEffect(playerStyle.sourceModuleId, playerStyle.hasDslLayout, skinRegistryRevision) {
+        val modId = playerStyle.sourceModuleId
+        activeDslDoc =
+            if (playerStyle.hasDslLayout && modId != null) {
+                skinRegistry.loadDslDocument(modId)
+            } else {
+                null
+            }
+    }
+    val activeDslPlayer =
+        remember(activeDslDoc, playerStyle.id) {
+            activeDslDoc?.playerForSkinId(playerStyle.id)
+        }
+    val isDslSkinActive = activeDslDoc != null && activeDslPlayer != null
+    val dslBackgroundColor =
+        remember(activeDslPlayer?.background?.colorArgb) {
+            activeDslPlayer?.background?.colorArgb?.let(::Color) ?: Color(0xFF141414)
+        }
+
+    var dslOverlayOpen by remember { mutableStateOf(false) }
+    var dslScrollAtTop by remember(activeDslPlayer?.skinId) { mutableStateOf(true) }
+    LaunchedEffect(isDslSkinActive, sheet) {
+        if (!isDslSkinActive) {
+            dslScrollAtTop = true
+            return@LaunchedEffect
+        }
+        snapshotFlow { sheet.isOpenOrOpening }
+            .distinctUntilChanged()
+            .collect { open -> if (!open) dslScrollAtTop = true }
+    }
+
     PlayerBackHandlers(
         sheet = sheet,
         queueSheet = queueSheet,
         lyricsVisible = { lyricsVisible },
         timerOpen = { timerPanel.isOpen },
-        modalOpen = { modalHost?.isVisible == true },
+        modalOpen = { modalHost?.isVisible == true || dslOverlayOpen },
     )
     // A closing player takes the timer panel with it.
     LaunchedEffect(sheet.isExpanded) { if (!sheet.isExpanded) timerPanel.close() }
@@ -473,8 +550,6 @@ fun VibraPlayerSheet(
     // Hoisted ahead of backdrop/accent so a track skip keeps cover, baked extension, radial wash,
     // and accent strictly lockstep-synchronized until BOTH incoming artwork and bleed backdrop are ready.
     val backdropBaker = rememberBackdropBaker()
-    val coverSwipe = remember { CoverSwipeState() }
-    val coverHandoff = remember { CoverHandoff() }
     @Suppress("StateFlowValueCalledInComposition")
     val autoDjMeta by
         remember(connection) {
@@ -531,6 +606,7 @@ fun VibraPlayerSheet(
         )
     val coverCrossfade = crossfadeFrame.state
     val fadingUrl = crossfadeFrame.fadingUrl
+    val skipDirection = crossfadeFrame.skipDirection
     val useFadingBackdrop by
         remember(fadingUrl, coverCrossfade) {
             derivedStateOf { fadingUrl != null && coverCrossfade.fadingAlpha() >= 0.999f }
@@ -628,8 +704,18 @@ fun VibraPlayerSheet(
     val palette = rememberPlayerPalette(light = playerLight.bottom)
 
     val playerChromeBlurEnabled by
-        remember(sheet) {
-            derivedStateOf { sheet.isOpenOrOpening && sheet.progress > 0.35f }
+        remember(sheet, isDslSkinActive, queueSheet, lyricsVisible, lyricsState) {
+            derivedStateOf {
+                if (isDslSkinActive &&
+                    !queueSheet.isOpenOrOpening &&
+                    !lyricsVisible &&
+                    lyricsState.value <= 0.001f
+                ) {
+                    false
+                } else {
+                    sheet.isOpenOrOpening && sheet.progress > 0.35f
+                }
+            }
         }
 
     CompositionLocalProvider(
@@ -776,18 +862,21 @@ fun VibraPlayerSheet(
                                 val p = sheet.progress.coerceIn(0f, 1f)
                                 val fillAlpha = PlayerTransitionMath.backdropFillAlpha(p)
                                 if (fillAlpha > 0.001f) {
+                                    val targetBase = if (isDslSkinActive) dslBackgroundColor else detailPalette.baseColor
                                     val blendedBase =
                                         lerpColor(
                                             miniPlayerOpaqueColor,
-                                            detailPalette.baseColor,
+                                            targetBase,
                                             PlayerTransitionMath.surfaceColorBlend(p),
                                         )
                                     drawRect(color = blendedBase, alpha = fillAlpha)
-                                    val washAlpha = PlayerTransitionMath.radialWashAlpha(p) * fillAlpha
-                                    if (washAlpha > 0.001f) {
-                                        drawRect(brush = primaryGlow1, alpha = washAlpha)
-                                        drawRect(brush = secondaryGlow, alpha = washAlpha)
-                                        drawRect(brush = primaryGlow2, alpha = washAlpha)
+                                    if (!isDslSkinActive) {
+                                        val washAlpha = PlayerTransitionMath.radialWashAlpha(p) * fillAlpha
+                                        if (washAlpha > 0.001f) {
+                                            drawRect(brush = primaryGlow1, alpha = washAlpha)
+                                            drawRect(brush = secondaryGlow, alpha = washAlpha)
+                                            drawRect(brush = primaryGlow2, alpha = washAlpha)
+                                        }
                                     }
                                 }
                             }
@@ -810,13 +899,31 @@ fun VibraPlayerSheet(
                     onOptimisticSwipe = onOptimisticSwipe,
                 )
             // The pages a swipe reveals: the previous and next tracks' covers, prefetched.
+            // Keyed on raw player state (rawMetadata.id, currentWindowIndex, queueRows, repeat/shuffle)
+            // as well as optimistic metadata.id so optimistic skips during micro-fade never lock
+            // nextCover onto the current track.
             val metadataEnrichment = LocalMetadataEnrichment.current
+            val playerWindowIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
+            val playerQueueRows by connection.queueRows.collectAsStateWithLifecycle()
             val (previousCover, nextCover) =
-                remember(connection, metadataEnrichment, metadata.id, nowPlaying.canSkipNext, nowPlaying.canSkipPrevious, nowPlaying.shuffleEnabled) {
+                remember(
+                    connection,
+                    metadataEnrichment,
+                    rawMetadata.id,
+                    playerWindowIndex,
+                    playerQueueRows,
+                    metadata.id,
+                    nowPlaying.canSkipNext,
+                    nowPlaying.canSkipPrevious,
+                    nowPlaying.shuffleEnabled,
+                    nowPlaying.repeatMode,
+                ) {
                     if (connection.isDisposed) {
                         null to null
                     } else {
-                        connection.player.neighbourArtwork { key, alias -> metadataEnrichment?.peekImageUrl(key, alias) }
+                        connection.player.neighbourArtwork(activeMediaId = metadata.id) { key, alias ->
+                            metadataEnrichment?.peekImageUrl(key, alias)
+                        }
                     }
                 }
             PrefetchCovers(listOf(previousCover, nextCover, autoDjOutgoingUrl, autoDjIncomingUrl))
@@ -832,7 +939,7 @@ fun VibraPlayerSheet(
             val videoArtworkAllowed = playerArtworkVideoEnabled && !songsOnly
             val visualMachine = remember { PlayerVisualStateMachine() }
             val rawVisualState by visualMachine.state.collectAsStateWithLifecycle()
-            val canvasLookup = rememberCanvasLookup(metadata, enabled = sheet.isOpenOrOpening && ambient)
+            val canvasLookup = rememberCanvasLookup(metadata, enabled = !isDslSkinActive && sheet.isOpenOrOpening && ambient)
             val rawCanvasArtwork = canvasForSurface(canvas = canvasLookup.artwork, mediaId = metadata.id, ambientAllowed = ambient)
             val visualState =
                 if (rawVisualState.mediaId == metadata.id) {
@@ -848,7 +955,7 @@ fun VibraPlayerSheet(
             val rawArtworkVideo =
                 rememberArtworkVideoStream(
                     metadata = metadata,
-                    enabled = sheet.isOpenOrOpening && ambient && videoArtworkAllowed,
+                    enabled = !isDslSkinActive && sheet.isOpenOrOpening && ambient && videoArtworkAllowed,
                     request = connection::requestArtworkVideo,
                     allowFallbackRequest =
                         canvasLookup.settled &&
@@ -881,8 +988,19 @@ fun VibraPlayerSheet(
             val screenCanvasShowing = screenCanvas != null && visualState.displayedMode == PlayerVisualMode.CANVAS
             val lightCrop = rememberCoverCrop(visualBackdropUrl)
             val queueOpen = queueSheet.isExpanded
-            val lightTop = !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightTop == true
-            val lightBottom = !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightBottom == true
+            val dslLightBars = isDslSkinActive && dslBackgroundColor.luminance() > 0.55f
+            val lightTop =
+                if (isDslSkinActive) {
+                    !lyricsVisible && !queueOpen && dslLightBars
+                } else {
+                    !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightTop == true
+                }
+            val lightBottom =
+                if (isDslSkinActive) {
+                    !lyricsVisible && !queueOpen && dslLightBars
+                } else {
+                    !landscape && !screenCanvasShowing && !lyricsVisible && !queueOpen && lightCrop?.lightBottom == true
+                }
             SideEffect {
                 playerLight.top = lightTop
                 playerLight.bottom = lightBottom
@@ -895,6 +1013,7 @@ fun VibraPlayerSheet(
             val hasExpandedMotionMedia = false
             val queueProgress = { queueSheet.progress.coerceIn(0f, 1f) }
             val overlayMode = { maxOf(lyrics(), queueProgress()) }
+            val lyricsComposed by remember { derivedStateOf { lyricsState.value > 0.001f } }
             // The cover's content (image and video), drawn a second time, blurred, as the live
             // backdrop (see LiveCoverExtension).
             val coverContent = rememberGraphicsLayer()
@@ -929,11 +1048,17 @@ fun VibraPlayerSheet(
                     }
                 }
             val artworkFlight = remember { PlayerArtworkFlight() }
+            val isMiniCircular = playerStyle.isCircularMiniPlayer
             val unifiedFlight = !landscape && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             val flightFrame = {
-                artworkFlight.sample(sheet.progress, if (sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f)
+                artworkFlight.sample(sheet.progress, if (!isMiniCircular && sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f)
             }
-            val cropTail = remember { derivedStateOf(structuralEqualityPolicy()) { flightFrame().tail } }
+            val cropTail =
+                remember(sheet) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        closingCrop(1f - sheet.progress.coerceIn(0f, 1f))
+                    }
+                }
             val unifiedSurface = { unifiedFlight }
             val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
             val realBlurEnabled = app.vibra.ui.components.rememberRealBlurEnabled()
@@ -954,16 +1079,63 @@ fun VibraPlayerSheet(
             // Captured when the swipe starts: the neighbours change as soon as the swipe has
             // switched track, but the page on screen must stay the one that slid in.
             val revealed = remember(swipeSide) { if (swipeSide < 0f) nextCover else if (swipeSide > 0f) previousCover else null }
-            // The full-bleed cover is as wide as the player.
-            val revealedOffset = { coverSwipe.offsetPx + if (coverSwipe.offsetPx < 0f) fullWidthPx else -fullWidthPx }
             var coverSlot by remember { mutableStateOf<Rect?>(null) }
             var titleSlot by remember { mutableStateOf<Rect?>(null) }
+            var dslCoverSlot by remember(activeDslPlayer?.skinId, landscape) {
+                mutableStateOf<MochyCoverSlot?>(null)
+            }
+            SideEffect {
+                if (!isDslSkinActive) {
+                    geometry.dslCover = null
+                    if (dslCoverSlot != null) dslCoverSlot = null
+                }
+            }
             val measureSlot = measure@{
                 // The interface is scaled down while the queue is open: slots measured now would
                 // be the receded ones and the cover (which stays still) would follow them.
                 if (queueSheet.progress > 0.001f) return@measure
-                geometry.rectOf(geometry.cover)?.let { coverSlot = it }
-                geometry.rectOf(geometry.title)?.let { titleSlot = it }
+                if (!isDslSkinActive) {
+                    geometry.rectOf(geometry.cover)?.let { coverSlot = it }
+                    geometry.rectOf(geometry.title)?.let { titleSlot = it }
+                }
+                if (isDslSkinActive && !lyricsVisible) {
+                    val allowMeasure =
+                        dslCoverSlot == null ||
+                            (!sheet.isDragging && (sheet.progress <= 0.001f || sheet.progress >= 0.999f))
+                    if (allowMeasure) {
+                        geometry.rectOf(geometry.dslCover)?.let { rect ->
+                            val atFullOpen = !sheet.isDragging && sheet.progress >= 0.999f
+                            val expW = geometry.dslCoverExpectedWidthPx
+                            val expH = geometry.dslCoverExpectedHeightPx
+                            val matchesValidRect =
+                                rect.width >= 48f &&
+                                    rect.height >= 48f &&
+                                    (
+                                        atFullOpen ||
+                                            ((expW <= 1f || abs(rect.width - expW) <= 2f) && (expH <= 1f || abs(rect.height - expH) <= 2f))
+                                    )
+                            if (matchesValidRect) {
+                                val prev = dslCoverSlot
+                                val changed =
+                                    prev == null ||
+                                        abs(prev.rectInPlayer.left - rect.left) > 0.5f ||
+                                        abs(prev.rectInPlayer.top - rect.top) > 0.5f ||
+                                        abs(prev.rectInPlayer.width - rect.width) > 0.5f ||
+                                        abs(prev.rectInPlayer.height - rect.height) > 0.5f ||
+                                        abs(prev.cornerPx - geometry.dslCoverCornerPx) > 0.5f ||
+                                        prev.isCircle != geometry.dslCoverIsCircle
+                                if (changed) {
+                                    dslCoverSlot =
+                                        MochyCoverSlot(
+                                            rectInPlayer = rect,
+                                            cornerPx = geometry.dslCoverCornerPx,
+                                            isCircle = geometry.dslCoverIsCircle,
+                                        )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // A slot that moved while the queue was open (another track, another title length) is
             // measured again as soon as the interface is back at full size.
@@ -981,7 +1153,8 @@ fun VibraPlayerSheet(
                     bottom = o.bottom,
                 )
             }
-            LaunchedEffect(coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl) {
+            LaunchedEffect(isDslSkinActive, coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl) {
+                if (isDslSkinActive) return@LaunchedEffect
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
                 val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
@@ -991,7 +1164,8 @@ fun VibraPlayerSheet(
                 }
                 backdropBaker.bake(slot = slot, size = size, urls = listOf(effectiveCoverUrl), titleY = titleY)
             }
-            LaunchedEffect(coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl, previousCover, nextCover) {
+            LaunchedEffect(isDslSkinActive, coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl, previousCover, nextCover) {
+                if (isDslSkinActive) return@LaunchedEffect
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
                 val titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f)
@@ -1016,6 +1190,7 @@ fun VibraPlayerSheet(
             // Pre-bake outgoing & incoming backdrops as soon as an AutoDJ transition approaches so both
             // unified decks have their blurred full-screen backdrops ready at frame 0.
             LaunchedEffect(
+                isDslSkinActive,
                 coverSlot,
                 fullWidthPx,
                 fullHeightPx,
@@ -1025,6 +1200,7 @@ fun VibraPlayerSheet(
                 autoDjOutgoingUrl,
                 autoDjIncomingUrl,
             ) {
+                if (isDslSkinActive) return@LaunchedEffect
                 val slot = coverSlot ?: return@LaunchedEffect
                 if (!autoDjMeta.approaching && !autoDjMeta.active && !autoDjController.isVisible) return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
@@ -1092,7 +1268,39 @@ fun VibraPlayerSheet(
                     progress = { sheet.progress.coerceIn(0f, 1f) },
                     scale = scaledPlayerTitleSize / MaterialTheme.typography.titleMedium.fontSize.value,
                 )
-            val playerDragAllowed = { !queueSheet.isOpenOrOpening && !lyricsVisible }
+            val dslCollapseDragAllowed = { !queueSheet.isOpenOrOpening && !lyricsVisible && !dslOverlayOpen }
+            val playerDragAllowed = { dslCollapseDragAllowed() && (!isDslSkinActive || dslScrollAtTop) }
+            val menuState = LocalMenuState.current
+            val bottomSheetPageState = LocalBottomSheetPageState.current
+            val moreMorphTrigger =
+                rememberVibraModalMorphTrigger(
+                    triggerId = PlayerMoreMorphOriginId,
+                    triggerIcon = {
+                        Icon(
+                            painter = painterResource(VibraIcons.MenuDots),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
+            val showPlayerDetails = {
+                bottomSheetPageState.show { ShowMediaInfo(metadata.id) }
+            }
+            val showPlayerMenu = {
+                timerPanel.close()
+                menuState.show(morphOrigin = moreMorphTrigger.captureOrigin()) {
+                    PlayerMenu(
+                        mediaMetadata = metadata,
+                        navController = navController,
+                        onCollapsePlayer = sheet::collapse,
+                        onShowDetailsDialog = showPlayerDetails,
+                        onDismiss = menuState::dismiss,
+                        visualState = visualState,
+                        onSelectVisualPreference = visualMachine::selectPreference,
+                    )
+                }
+            }
             // Under the sleep timer the whole player softens a little (see SleepTimerOverlay). Each
             // part blurs on its own layer: the cover field, the Canvas, the interface, the bottom row.
             val timerBlur = with(density) { TimerBlur.toPx() }
@@ -1122,14 +1330,74 @@ fun VibraPlayerSheet(
                             .fillMaxSize()
                             .vibraSharedBlurSource(
                                 layer = playerSharedBlur,
-                                enabled = { sheet.isOpenOrOpening && playerChromeBlurEnabled },
+                                enabled = {
+                                    sheet.isOpenOrOpening &&
+                                        playerChromeBlurEnabled &&
+                                        coverSwipe.offsetPx == 0f &&
+                                        !coverCrossfade.isParallaxActive() &&
+                                        (
+                                            !isDslSkinActive ||
+                                                queueSheet.isOpenOrOpening ||
+                                                lyricsVisible ||
+                                                lyricsComposed
+                                        )
+                                },
                                 frozen = {
                                     sheet.progress < 0.995f ||
-                                        sheet.isDragging ||
-                                        coverSwipe.offsetPx != 0f
+                                        sheet.isDragging
                                 },
                             ),
                 ) {
+                val dslDoc = activeDslDoc
+                val dslPlayer = activeDslPlayer
+                if (dslDoc != null && dslPlayer != null) {
+                    VibraPlayerDslStage(
+                        document = dslDoc,
+                        player = dslPlayer,
+                        skinRegistry = skinRegistry,
+                        connection = connection,
+                        nowPlaying = nowPlaying,
+                        metadata = metadata,
+                        effectiveCoverUrl = effectiveCoverUrl,
+                        navController = navController,
+                        sheet = sheet,
+                        queueSheet = queueSheet,
+                        timerPanel = timerPanel,
+                        lyricsVisible = lyricsVisible,
+                        lyricsComposed = lyricsComposed,
+                        onToggleLyrics = {
+                            queueSheet.collapse()
+                            lyricsVisible = !lyricsVisible
+                        },
+                        onShowPlayerMenu = showPlayerMenu,
+                        onShowDetails = showPlayerDetails,
+                        onSkipPrevious = onSkipPreviousAtomic,
+                        onSkipNext = onSkipNextAtomic,
+                        accentColor = accent.color,
+                        realBlurEnabled = realBlurEnabled,
+                        timerBlurRadius = timerBlurRadius,
+                        overlayMode = overlayMode,
+                        cookieOrigin = cookieOrigin,
+                        dslCoverSlot = dslCoverSlot,
+                        spin = spin,
+                        isMiniCircular = isMiniCircular,
+                        onCoverSlotMeasured = { coords, expW, expH, cornerPx, isCircle ->
+                            geometry.dslCover = coords
+                            geometry.dslCoverExpectedWidthPx = expW
+                            geometry.dslCoverExpectedHeightPx = expH
+                            geometry.dslCoverCornerPx = cornerPx
+                            geometry.dslCoverIsCircle = isCircle
+                            measureSlot()
+                        },
+                        onClearCoverSlot = {
+                            geometry.dslCover = null
+                            if (dslCoverSlot != null) dslCoverSlot = null
+                        },
+                        onDslOverlayVisibleChange = { dslOverlayOpen = it },
+                        canCollapseByDrag = dslCollapseDragAllowed,
+                        onScrollAtTopChanged = { dslScrollAtTop = it },
+                    )
+                } else {
                 // Full-bleed closing backdrop spanning 100% of the unified PlayerContainerShape width
                 // while ArtworkFlightScene detaches leftward into the Miniplayer cookie (p < 0.55f),
                 // eliminating any right-side vertical cutoff band.
@@ -1174,58 +1442,47 @@ fun VibraPlayerSheet(
                     enabled = unifiedFlight,
                     startCornerRounding = flightStartRounding,
                     containerCornerPxAtHalf = containerCornerPxAtHalf,
+                    circularTarget = isMiniCircular,
                 ) {
-                    // The backdrop as the cover's own continuation (portrait, Android 12+); during
-                    // a swipe the neighbouring track's page comes in beside it.
-                    if (!landscape) {
-                        val backdropVisibility = { if (unifiedSurface()) 1f else ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) }
-                        CoverExtension(
-                            url = effectiveCoverUrl,
-                            baker = backdropBaker,
-                            visibility = backdropVisibility,
-                            offsetX = { coverSwipe.offsetPx },
-                            // After a completed swipe the new page is already on screen: no second fade.
-                            dissolve = { fadingUrl != null },
-                            overlay = overlayMode,
-                            fadingUrl = fadingUrl,
-                            fadingAlpha = coverCrossfade::fadingAlpha,
-                        )
-                        LiveCoverExtension(
-                            video = currentVideo,
-                            content = coverContent,
-                            url = effectiveCoverUrl,
-                            slot = coverSlot,
-                            titleY = titleSlot?.top,
-                            visibility = { backdropVisibility() * canvasDjAlpha() },
-                            videoMix = { videoVisibility() * canvasDjAlpha() * (currentVideo.playback?.reveal?.value ?: 0f) },
-                            overlay = overlayMode,
-                            offsetX = { coverSwipe.offsetPx },
-                        )
-                        revealed?.let { url ->
-                            CoverExtension(url = url, baker = backdropBaker, visibility = backdropVisibility, offsetX = revealedOffset, overlay = overlayMode)
-                        }
-                        // No artwork (often a local file): the backdrop has nothing to continue,
-                        // so the cover's place gets a music note instead of staying empty.
-                        if (effectiveCoverUrl == null) {
-                            coverSlot?.let { slot ->
-                                NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { coverSwipe.offsetPx })
-                            }
+                    val backdropVisibility = { if (unifiedSurface()) 1f else ((sheet.progress - 0.25f) / 0.6f).coerceIn(0f, 1f) }
+                    val canSwipeParallax =
+                        !landscape &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            revealed != null &&
+                            backdropBaker.bitmap(revealed) != null
+                    val isButtonSkipParallax =
+                        !landscape &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            skipDirection != 0 &&
+                            fadingUrl != null &&
+                            backdropBaker.bitmap(fadingUrl) != null &&
+                            backdropBaker.bitmap(effectiveCoverUrl) != null &&
+                            revealed == null
+                    val outgoingSwipeOffset: () -> Float = {
+                        if (canSwipeParallax) {
+                            val (p, dir) = PlayerSkipParallaxMath.swipeProgressAndDirection(coverSwipe.offsetPx, fullWidthPx)
+                            PlayerSkipParallaxMath.outgoingPose(p, dir, fullWidthPx, animationsDisabled).translationX
+                        } else {
+                            coverSwipe.offsetPx
                         }
                     }
 
                     // Until the slot is measured (first frame) the cover waits on the cookie itself.
+                    // On portrait API 31+ (`unifiedSurface == true`), FlyingCover records `artworkLayers`
+                    // and `contentLayer` at canonical 1:1 coordinates without drawing directly to screen.
                     FlyingCover(
                         url = effectiveCoverUrl,
                         from = cookieOrigin,
                         to = coverSlot ?: cookieOrigin(),
                         progress = { sheet.progress.coerceIn(0f, 1f) },
-                        // Parked, the spin is not read, so it does not redraw the hidden cover.
-                        startRotation = { if (sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f },
+                        // Parked or Classic circular, the spin is not read, so it does not redraw the cover.
+                        startRotation = { if (!isMiniCircular && sheet.isOpenOrOpening) spin?.degrees ?: 0f else 0f },
+                        circularTarget = isMiniCircular,
                         fullBleed = !landscape,
                         unifiedSurface = unifiedSurface,
                         cropProgress = { cropTail.value },
                         titleY = titleSlot?.top,
-                        swipeOffset = { coverSwipe.offsetPx },
+                        swipeOffset = outgoingSwipeOffset,
                         lyrics = overlayMode,
                         fadingUrl = fadingUrl,
                         fadingAlpha = coverCrossfade::fadingAlpha,
@@ -1294,76 +1551,208 @@ fun VibraPlayerSheet(
                         contentDescription = metadata.title,
                         rerecord = { timerBlurRadius() + canvasDjAlpha() },
                     )
-                    if (!landscape) {
-                        val slot = coverSlot
-                        if (slot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            // Each image keeps its own warp while the complete fields dissolve.
-                            activeUrls.forEach { layerUrl ->
-                                key(layerUrl) {
-                                    artworkLayers[layerUrl]?.let { layer ->
-                                        val readyState = artworkLayerReady[layerUrl]
-                                        UnifiedCoverField(
-                                            content = layer, slot = slot,
-                                            titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
-                                            crop = rememberCoverCrop(layerUrl),
-                                            visibility = {
-                                                val layerAlpha =
-                                                    if (layerUrl == effectiveCoverUrl) {
-                                                        if (fadingUrl != null) {
-                                                            smootherstep(((1f - coverCrossfade.fadingAlpha()) / 0.12f).coerceIn(0f, 1f))
-                                                        } else {
-                                                            1f
-                                                        }
-                                                    } else {
-                                                        coverCrossfade.fadingAlpha()
-                                                    }
-                                                layerAlpha * (1f - overlayMode())
-                                            },
-                                            offsetX = { coverSwipe.offsetPx },
-                                            blurRadius = timerBlurRadius,
-                                            ready = { readyState?.value != false },
-                                        )
+
+                    // ── Slot 0 (underneath): Outgoing page during a button-triggered parallax skip ──
+                    val parallaxOutgoingUrl = fadingUrl?.takeIf { isButtonSkipParallax }
+                    if (parallaxOutgoingUrl != null) {
+                        key(parallaxOutgoingUrl) {
+                            SkipParallaxOutgoingPage(
+                                outgoingUrl = parallaxOutgoingUrl,
+                                skipDirection = skipDirection,
+                                fullWidthPx = fullWidthPx,
+                                animationsDisabled = animationsDisabled,
+                                backdropBaker = backdropBaker,
+                                backdropVisibility = backdropVisibility,
+                                overlayMode = overlayMode,
+                                coverSlot = coverSlot,
+                                titleTop = titleSlot?.top,
+                                artworkLayer = artworkLayers[parallaxOutgoingUrl],
+                                ready = { artworkLayerReady[parallaxOutgoingUrl]?.value != false },
+                                fadingAlpha = coverCrossfade::fadingAlpha,
+                                timerBlurRadius = timerBlurRadius,
+                            )
+                        }
+                    }
+
+                    // ── Slot 1 (middle): Current track page (stable composition across rest / swipe / skip) ──
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    when {
+                                        isButtonSkipParallax -> {
+                                            val p = (1f - coverCrossfade.fadingAlpha()).coerceIn(0f, 1f)
+                                            val pose =
+                                                PlayerSkipParallaxMath.incomingPose(
+                                                    progress = p,
+                                                    direction = skipDirection,
+                                                    viewportWidthPx = fullWidthPx,
+                                                    reducedMotion = animationsDisabled,
+                                                )
+                                            translationX = pose.containerTranslationX
+                                            clip = true
+                                        }
+                                        canSwipeParallax -> {
+                                            val (p, dir) =
+                                                PlayerSkipParallaxMath.swipeProgressAndDirection(
+                                                    offsetPx = coverSwipe.offsetPx,
+                                                    viewportWidthPx = fullWidthPx,
+                                                )
+                                            translationX =
+                                                PlayerSkipParallaxMath
+                                                    .outgoingPose(p, dir, fullWidthPx, animationsDisabled)
+                                                    .translationX
+                                            clip = false
+                                        }
+                                        else -> {
+                                            translationX = coverSwipe.offsetPx
+                                            clip = false
+                                        }
+                                    }
+                                },
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (isButtonSkipParallax) {
+                                            val p = (1f - coverCrossfade.fadingAlpha()).coerceIn(0f, 1f)
+                                            val pose =
+                                                PlayerSkipParallaxMath.incomingPose(
+                                                    progress = p,
+                                                    direction = skipDirection,
+                                                    viewportWidthPx = fullWidthPx,
+                                                    reducedMotion = animationsDisabled,
+                                                )
+                                            transformOrigin = TransformOrigin(0.5f, PlayerSkipParallaxMath.INCOMING_ZOOM_PIVOT_Y)
+                                            scaleX = pose.contentScale
+                                            scaleY = pose.contentScale
+                                        } else {
+                                            scaleX = 1f
+                                            scaleY = 1f
+                                        }
+                                    },
+                        ) {
+                            if (!landscape) {
+                                CoverExtension(
+                                    url = effectiveCoverUrl,
+                                    baker = backdropBaker,
+                                    visibility = backdropVisibility,
+                                    // After a completed swipe or button parallax skip the incoming page is already on screen.
+                                    dissolve = { fadingUrl != null && !isButtonSkipParallax },
+                                    overlay = overlayMode,
+                                    fadingUrl = if (isButtonSkipParallax) null else fadingUrl,
+                                    fadingAlpha = if (isButtonSkipParallax) null else coverCrossfade::fadingAlpha,
+                                )
+                                LiveCoverExtension(
+                                    video = currentVideo,
+                                    content = coverContent,
+                                    url = effectiveCoverUrl,
+                                    slot = coverSlot,
+                                    titleY = titleSlot?.top,
+                                    visibility = { backdropVisibility() * canvasDjAlpha() },
+                                    videoMix = { videoVisibility() * canvasDjAlpha() * (currentVideo.playback?.reveal?.value ?: 0f) },
+                                    overlay = overlayMode,
+                                )
+                                // No artwork (often a local file): the backdrop has nothing to continue,
+                                // so the cover's place gets a music note instead of staying empty.
+                                if (effectiveCoverUrl == null) {
+                                    coverSlot?.let { slot ->
+                                        NoArtworkMark(slot = slot, visibility = backdropVisibility, offsetX = { 0f })
+                                    }
+                                }
+                                val slot = coverSlot
+                                if (slot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    // Each image keeps its own warp while the complete fields dissolve.
+                                    activeUrls.forEach { layerUrl ->
+                                        if (isButtonSkipParallax && layerUrl != effectiveCoverUrl) return@forEach
+                                        key(layerUrl) {
+                                            artworkLayers[layerUrl]?.let { layer ->
+                                                val readyState = artworkLayerReady[layerUrl]
+                                                UnifiedCoverField(
+                                                    content = layer,
+                                                    slot = slot,
+                                                    titleY = titleSlot?.top ?: (slot.bottom + slot.height * 0.06f),
+                                                    crop = rememberCoverCrop(layerUrl),
+                                                    visibility = {
+                                                        val layerAlpha =
+                                                            if (isButtonSkipParallax) {
+                                                                1f
+                                                            } else if (layerUrl == effectiveCoverUrl) {
+                                                                if (fadingUrl != null && fadingUrl != effectiveCoverUrl) {
+                                                                    smootherstep(((1f - coverCrossfade.fadingAlpha()) / 0.12f).coerceIn(0f, 1f))
+                                                                } else {
+                                                                    1f
+                                                                }
+                                                            } else {
+                                                                coverCrossfade.fadingAlpha()
+                                                            }
+                                                        layerAlpha * (1f - overlayMode())
+                                                    },
+                                                    blurRadius = timerBlurRadius,
+                                                    ready = { readyState?.value != false },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            // A vertical Canvas, in the scene: it shrinks into the mini-player and grows back with the
+                            // cover and the backdrop (the cover's still image takes over in the cookie).
+                            screenCanvas?.let { fullCanvas ->
+                                key(fullCanvas.mediaId) {
+                                    CanvasSurface(
+                                        canvas = fullCanvas,
+                                        portrait = true,
+                                        overlayProgress = overlayMode,
+                                        // Pause decoder immediately when player closes or mode switches (while keeping decoder warm until park delay).
+                                        active = {
+                                            sheet.isOpenOrOpening &&
+                                                videoAllowed() &&
+                                                canvasDjAlpha() > 0.01f &&
+                                                visualMachine.current.mediaId == fullCanvas.mediaId &&
+                                                visualMachine.current.shouldPrepareCanvas
+                                        },
+                                        prepareWhen = {
+                                            videoPrepare() &&
+                                                visualMachine.current.mediaId == fullCanvas.mediaId &&
+                                                visualMachine.current.shouldPrepareCanvas
+                                        },
+                                        // The scene already hides everything while the cookie is the mini-player.
+                                        visibility = { (if (unifiedFlight) 1f else videoVisibility()) * canvasDjAlpha() },
+                                        displayed = visualState.displayedMode == PlayerVisualMode.CANVAS,
+                                        onLoading = { visualMachine.onSurfaceLoading(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                        onFirstFrame = { visualMachine.onFirstFrameRendered(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                        onRevealed = { canvasOpaqueForMediaId = fullCanvas.mediaId },
+                                        onFailed = { visualMachine.onSurfaceFailed(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                        onParked = { visualMachine.onSurfaceParked(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
+                                        // Moves together with Slot 1 during swipe and button-skip parallax.
+                                        modifier =
+                                            Modifier.fillMaxSize().graphicsLayer {
+                                                renderEffect = timerBlurEffect(timerBlurRadius())
+                                            },
+                                    )
+                                }
+                            }
                         }
-                        if (revealed != null && slot != null) NeighbourCover(url = revealed, slot = slot, offsetX = revealedOffset, titleY = titleSlot?.top)
                     }
-                    // A vertical Canvas, in the scene: it shrinks into the mini-player and grows back with the
-                    // cover and the backdrop (the cover's still image takes over in the cookie).
-                    screenCanvas?.let { fullCanvas ->
-                        key(fullCanvas.mediaId) {
-                            CanvasSurface(
-                                canvas = fullCanvas,
-                                portrait = true,
-                                overlayProgress = overlayMode,
-                                // Pause decoder immediately when player closes or mode switches (while keeping decoder warm until park delay).
-                                active = {
-                                    sheet.isOpenOrOpening &&
-                                        videoAllowed() &&
-                                        canvasDjAlpha() > 0.01f &&
-                                        visualMachine.current.mediaId == fullCanvas.mediaId &&
-                                        visualMachine.current.shouldPrepareCanvas
-                                },
-                                prepareWhen = {
-                                    videoPrepare() &&
-                                        visualMachine.current.mediaId == fullCanvas.mediaId &&
-                                        visualMachine.current.shouldPrepareCanvas
-                                },
-                                // The scene already hides everything while the cookie is the mini-player.
-                                visibility = { (if (unifiedFlight) 1f else videoVisibility()) * canvasDjAlpha() },
-                                displayed = visualState.displayedMode == PlayerVisualMode.CANVAS,
-                                onLoading = { visualMachine.onSurfaceLoading(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
-                                onFirstFrame = { visualMachine.onFirstFrameRendered(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
-                                onRevealed = { canvasOpaqueForMediaId = fullCanvas.mediaId },
-                                onFailed = { visualMachine.onSurfaceFailed(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
-                                onParked = { visualMachine.onSurfaceParked(fullCanvas.mediaId, PlayerVisualMode.CANVAS) },
-                                // Like the cover page, it slides with a swipe.
-                                modifier =
-                                    Modifier.fillMaxSize().graphicsLayer {
-                                        translationX = coverSwipe.offsetPx
-                                        renderEffect = timerBlurEffect(timerBlurRadius())
-                                    },
+
+                    // ── Slot 2 (on top): Incoming neighbour page during an interactive swipe ──
+                    if (!landscape && revealed != null) {
+                        key(revealed) {
+                            SkipParallaxSwipeIncomingPage(
+                                revealedUrl = revealed,
+                                parallaxEnabled = canSwipeParallax,
+                                offsetPxProvider = { coverSwipe.offsetPx },
+                                fullWidthPx = fullWidthPx,
+                                animationsDisabled = animationsDisabled,
+                                backdropBaker = backdropBaker,
+                                backdropVisibility = backdropVisibility,
+                                overlayMode = overlayMode,
+                                coverSlot = coverSlot,
+                                titleTop = titleSlot?.top,
                             )
                         }
                     }
@@ -1411,9 +1800,11 @@ fun VibraPlayerSheet(
                             },
                     )
                 }
+                } // end else (native cover/backdrop branch)
                 }
 
                 // Foreground player interface + shared persistent SeekBar & Transport Deck.
+                if (!isDslSkinActive) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -1459,40 +1850,13 @@ fun VibraPlayerSheet(
 
                     FlyingMiniText(metadata = metadata, flight = titleFlight, sheet = sheet, scroll = miniTitleScroll)
                 }
+                }
             }
 
             // ── Queue: transparent glass overlay over the blurred cover backdrop ────────────
-            val menuState = LocalMenuState.current
-            val bottomSheetPageState = LocalBottomSheetPageState.current
             val queueTopEdgeFraction = remember { mutableFloatStateOf(0f) }
             val lyricsTopEdgeFraction = remember { mutableFloatStateOf(0f) }
             var lyricsMoreAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-            val moreMorphTrigger =
-                rememberVibraModalMorphTrigger(
-                    triggerId = PlayerMoreMorphOriginId,
-                    triggerIcon = {
-                        Icon(
-                            painter = painterResource(VibraIcons.MenuDots),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                )
-            val showPlayerMenu = {
-                timerPanel.close()
-                menuState.show(morphOrigin = moreMorphTrigger.captureOrigin()) {
-                    PlayerMenu(
-                        mediaMetadata = metadata,
-                        navController = navController,
-                        onCollapsePlayer = sheet::collapse,
-                        onShowDetailsDialog = { bottomSheetPageState.show { ShowMediaInfo(metadata.id) } },
-                        onDismiss = menuState::dismiss,
-                        visualState = visualState,
-                        onSelectVisualPreference = visualMachine::selectPreference,
-                    )
-                }
-            }
             if (queueSheet.isOpenOrOpening) {
                 val effectiveQueueNowPlaying =
                     if (optimisticSkip != null) nowPlaying.copy(metadata = metadata) else nowPlaying
@@ -1501,7 +1865,7 @@ fun VibraPlayerSheet(
                     nowPlaying = effectiveQueueNowPlaying,
                     queueSheet = queueSheet,
                     openProgress = queueProgress,
-                    bottomControlsInset = LyricsControlsInset,
+                    bottomControlsInset = if (isDslSkinActive) 0.dp else LyricsControlsInset,
                     shown = { sheet.isOpenOrOpening && queueSheet.isOpenOrOpening },
                     currentArtworkUrl = effectiveCoverUrl,
                     titleScroll = playerTitleScroll,
@@ -1517,7 +1881,7 @@ fun VibraPlayerSheet(
             }
 
             // Bottom row (Shuffle · Up next pill · Repeat), visible on the main Player screen.
-            if (!landscape) {
+            if (!landscape && !isDslSkinActive) {
                 val bottomRowGlassEnabled by
                     remember(queueSheet, lyricsState) {
                         derivedStateOf { maxOf(lyricsState.value, queueSheet.progress) < 0.98f }
@@ -1554,7 +1918,6 @@ fun VibraPlayerSheet(
                 )
             }
 
-            val lyricsComposed by remember { derivedStateOf { lyricsState.value > 0.001f } }
             if (lyricsVisible || lyricsComposed) {
                 var lyricsSyncOffset by rememberSaveable(metadata.id) { mutableIntStateOf(0) }
                 LyricsScreen(
@@ -1569,9 +1932,9 @@ fun VibraPlayerSheet(
                         lyricsVisible = false
                         queueSheet.expand()
                     },
-                    // Portrait reuses the player's own slider and transport (landscape keeps
-                    // the lyrics screen's, as the two-pane player has no room to share).
-                    embeddedControlsInset = if (landscape) null else LyricsControlsInset,
+                    // Portrait reuses the player's own slider and transport (landscape and DSL skins
+                    // keep the lyrics screen's own controls).
+                    embeddedControlsInset = if (landscape || isDslSkinActive) null else LyricsControlsInset,
                     showTopBar = false,
                     onRegisterMoreAction = { lyricsMoreAction = it },
                     onTopEdgeFractionChange = { lyricsTopEdgeFraction.floatValue = it },
@@ -1587,6 +1950,12 @@ fun VibraPlayerSheet(
             // ── Persistent unified TopBar across Player, Queue, and Lyrics ──────────────────
             // Isolated into its own recomposition scope so Queue/Lyrics scroll edge-blur steps
             // never recompose the full VibraPlayerSheet tree.
+            val showUnifiedTopBar =
+                !isDslSkinActive ||
+                    queueSheet.isOpenOrOpening ||
+                    lyricsVisible ||
+                    lyricsComposed
+            if (showUnifiedTopBar) {
             PlayerUnifiedTopBarHost(
                 queueEdgeFraction = { if (queueSheet.isOpenOrOpening) queueTopEdgeFraction.floatValue * queueProgress() else 0f },
                 lyricsEdgeFraction = { if (lyricsVisible || lyricsComposed) lyricsTopEdgeFraction.floatValue * lyrics() else 0f },
@@ -1631,6 +2000,7 @@ fun VibraPlayerSheet(
                             renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
                         },
             )
+            }
             } // end unified clipped Player container
 
             // ── Sleep timer: its button grows into the panel, over a softened, lightly dimmed player ──
@@ -1693,11 +2063,24 @@ private fun PlayerBackHandlers(
     }
 }
 
+/** Measured geometry of an active Mochy DSL skin's `CoverBlock` in player-foreground coordinates. */
+@Immutable
+private data class MochyCoverSlot(
+    val rectInPlayer: Rect,
+    val cornerPx: Float,
+    val isCircle: Boolean,
+)
+
 /** Layout coordinates of the slots the flying elements land in (set from onPlaced). */
 private class SlotGeometry {
     var foreground: LayoutCoordinates? = null
     var cover: LayoutCoordinates? = null
     var title: LayoutCoordinates? = null
+    var dslCover: LayoutCoordinates? = null
+    var dslCoverExpectedWidthPx: Float = 0f
+    var dslCoverExpectedHeightPx: Float = 0f
+    var dslCoverCornerPx: Float = 0f
+    var dslCoverIsCircle: Boolean = false
 
     /** [slot]'s rect in foreground space, once both are attached. */
     fun rectOf(slot: LayoutCoordinates?): Rect? {
@@ -1824,6 +2207,7 @@ private fun FlyingCover(
     to: Rect,
     progress: () -> Float,
     startRotation: () -> Float,
+    circularTarget: Boolean = false,
     fullBleed: Boolean,
     unifiedSurface: () -> Boolean,
     cropProgress: () -> Float,
@@ -1881,11 +2265,16 @@ private fun FlyingCover(
         } else {
             remember(coverCorner) { app.vibra.ui.theme.ContinuousRoundedCornerShape(coverCorner) }
         }
+    val circularFlightRing =
+        remember(cornerPx) {
+            CircularCoverFlightRing(targetCornerPx = cornerPx)
+        }
     val coverCrop = rememberCoverCrop(url)
 
     Box(
         modifier =
             Modifier
+                .clearAndSetSemantics {}
                 .layout { measurable, _ ->
                     val rect = if (unifiedSurface()) to else lerp(from(), to, progress())
                     val placeable =
@@ -1898,12 +2287,17 @@ private fun FlyingCover(
                 }.graphicsLayer {
                     // Nel volo comune questa superficie resta ferma e alla misura canonica.
                     val p = if (unifiedSurface()) 1f else progress()
-                    shape = if (p >= 0.999f) finalShape else {
-                        // Solo il percorso di apertura precedente usa il suo arco breve.
-                        val spun = startRotation() % 30f
-                        val unspin = if (spun > 15f) spun - 30f else spun
-                        LiquidMorphShape(morph, p, unspin * (1f - p))
-                    }
+                    shape =
+                        when {
+                            p >= 0.999f -> finalShape
+                            circularTarget -> circularFlightRing.next(p)
+                            else -> {
+                                // Solo il percorso di apertura precedente usa il suo arco breve.
+                                val spun = startRotation() % 30f
+                                val unspin = if (spun > 15f) spun - 30f else spun
+                                LiquidMorphShape(morph, p, unspin * (1f - p))
+                            }
+                        }
                     clip = true
                     // Cover and backdrop are one page: it slides whole, at full opacity.
                     translationX = swipeOffset()
@@ -2496,6 +2890,13 @@ private class CoverSwipeState {
         return true
     }
 
+    fun cancelSettle() {
+        if (isCommitting) return
+        settleJob?.cancel()
+        settleJob = null
+        offsetPx = 0f
+    }
+
     fun dragTo(value: Float) {
         if (isCommitting) return
         offsetPx = value
@@ -2576,6 +2977,7 @@ private fun rememberCoverSwipeGesture(
             onDragStart = {
                 activeDrag = swipe.startDrag()
                 if (activeDrag) {
+                    crossfade.cancelActiveTransition()
                     tracker.resetTracking()
                     crossed = false
                 }
@@ -2630,6 +3032,173 @@ private fun rememberCoverSwipeGesture(
                 if (beyond) haptics.threshold()
             }
             swipe.dragTo(next)
+        }
+    }
+}
+
+/** Outgoing cover + backdrop page (underneath) during a button-triggered parallax skip. */
+@Composable
+private fun SkipParallaxOutgoingPage(
+    outgoingUrl: String,
+    skipDirection: Int,
+    fullWidthPx: Float,
+    animationsDisabled: Boolean,
+    backdropBaker: BackdropBaker,
+    backdropVisibility: () -> Float,
+    overlayMode: () -> Float,
+    coverSlot: Rect?,
+    titleTop: Float?,
+    artworkLayer: GraphicsLayer?,
+    ready: () -> Boolean,
+    fadingAlpha: () -> Float,
+    timerBlurRadius: () -> Float,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = (1f - fadingAlpha()).coerceIn(0f, 1f)
+                    translationX =
+                        PlayerSkipParallaxMath
+                            .outgoingPose(p, skipDirection, fullWidthPx, animationsDisabled)
+                            .translationX
+                },
+    ) {
+        CoverExtension(
+            url = outgoingUrl,
+            baker = backdropBaker,
+            visibility = backdropVisibility,
+            dissolve = { false },
+            overlay = overlayMode,
+        )
+        if (coverSlot != null && artworkLayer != null) {
+            key(outgoingUrl) {
+                UnifiedCoverField(
+                    content = artworkLayer,
+                    slot = coverSlot,
+                    titleY = titleTop ?: (coverSlot.bottom + coverSlot.height * 0.06f),
+                    crop = rememberCoverCrop(outgoingUrl),
+                    visibility = { 1f - overlayMode() },
+                    blurRadius = timerBlurRadius,
+                    ready = ready,
+                )
+            }
+        }
+    }
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .clearAndSetSemantics {}
+                .drawBehind {
+                    val p = (1f - fadingAlpha()).coerceIn(0f, 1f)
+                    val dim =
+                        PlayerSkipParallaxMath
+                            .outgoingPose(p, skipDirection, fullWidthPx, animationsDisabled)
+                            .dimAlpha
+                    if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
+                },
+    )
+}
+
+/** Incoming neighbour cover + backdrop page (on top) during an interactive horizontal swipe. */
+@Composable
+private fun SkipParallaxSwipeIncomingPage(
+    revealedUrl: String,
+    parallaxEnabled: Boolean,
+    offsetPxProvider: () -> Float,
+    fullWidthPx: Float,
+    animationsDisabled: Boolean,
+    backdropBaker: BackdropBaker,
+    backdropVisibility: () -> Float,
+    overlayMode: () -> Float,
+    coverSlot: Rect?,
+    titleTop: Float?,
+) {
+    if (parallaxEnabled) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {}
+                    .drawBehind {
+                        val (p, dir) =
+                            PlayerSkipParallaxMath.swipeProgressAndDirection(
+                                offsetPx = offsetPxProvider(),
+                                viewportWidthPx = fullWidthPx,
+                            )
+                        val dim =
+                            PlayerSkipParallaxMath
+                                .outgoingPose(p, dir, fullWidthPx, animationsDisabled)
+                                .dimAlpha
+                        if (dim > 0.001f) drawRect(Color.Black, alpha = dim)
+                    },
+        )
+    }
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val (p, dir) =
+                        PlayerSkipParallaxMath.swipeProgressAndDirection(
+                            offsetPx = offsetPxProvider(),
+                            viewportWidthPx = fullWidthPx,
+                        )
+                    translationX =
+                        if (parallaxEnabled) {
+                            PlayerSkipParallaxMath
+                                .incomingPose(p, dir, fullWidthPx, animationsDisabled)
+                                .containerTranslationX
+                        } else {
+                            offsetPxProvider() + if (offsetPxProvider() < 0f) fullWidthPx else -fullWidthPx
+                        }
+                    clip = parallaxEnabled
+                },
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (parallaxEnabled) {
+                            val (p, dir) =
+                                PlayerSkipParallaxMath.swipeProgressAndDirection(
+                                    offsetPx = offsetPxProvider(),
+                                    viewportWidthPx = fullWidthPx,
+                                )
+                            val pose =
+                                PlayerSkipParallaxMath.incomingPose(
+                                    progress = p,
+                                    direction = dir,
+                                    viewportWidthPx = fullWidthPx,
+                                    reducedMotion = animationsDisabled,
+                                )
+                            transformOrigin = TransformOrigin(0.5f, PlayerSkipParallaxMath.INCOMING_ZOOM_PIVOT_Y)
+                            scaleX = pose.contentScale
+                            scaleY = pose.contentScale
+                        } else {
+                            scaleX = 1f
+                            scaleY = 1f
+                        }
+                    },
+        ) {
+            CoverExtension(
+                url = revealedUrl,
+                baker = backdropBaker,
+                visibility = backdropVisibility,
+                dissolve = { false },
+                overlay = overlayMode,
+            )
+            if (coverSlot != null) {
+                NeighbourCover(
+                    url = revealedUrl,
+                    slot = coverSlot,
+                    offsetX = { 0f },
+                    titleY = titleTop,
+                )
+            }
         }
     }
 }
@@ -2935,9 +3504,23 @@ private fun PlayerProgressSection(
     isPlaying: Boolean,
     mediaId: String?,
     fillColor: Color,
+    backdropColor: Color,
     fillBrushProvider: (() -> Brush?)? = null,
     shown: () -> Boolean,
 ) {
+    val playerStyle = LocalPlayerStyleSpec.current
+    val palette = LocalPlayerPalette.current
+    val isWavy = playerStyle.seekBarStyle == PlayerSeekBarStyle.WAVY_VIBRA
+    val isAppleLine = playerStyle.seekBarStyle == PlayerSeekBarStyle.APPLE_LINE
+    val fixedAccent = playerStyle.fixedAccentColorArgb?.let { Color(it) }
+    val resolvedFillColor =
+        remember(fixedAccent, backdropColor, isAppleLine, palette.onBackdrop, fillColor) {
+            when {
+                fixedAccent != null -> resolvePlainGlyphAccentTint(fixedAccent, backdropColor)
+                isAppleLine -> palette.onBackdrop
+                else -> fillColor
+            }
+        }
     val position = rememberPlaybackPosition(connection, isPlaying, mediaId, active = { shown() && !connection.isDisposed })
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
 
@@ -2950,11 +3533,12 @@ private fun PlayerProgressSection(
             position.updateOptimistic(targetMs)
             connection.seekTo(targetMs)
         },
-        trackColor = Color.Black.copy(alpha = 0.30f),
-        fillColor = fillColor,
-        fillBrushProvider = fillBrushProvider,
-        wavy = isPlaying,
+        trackColor = if (isWavy) Color.Black.copy(alpha = 0.30f) else palette.onBackdrop.copy(alpha = 0.24f),
+        fillColor = resolvedFillColor,
+        fillBrushProvider = if (isWavy && fixedAccent == null) fillBrushProvider else null,
+        wavy = isWavy && isPlaying,
         waveMoving = shown,
+        style = playerStyle.seekBarStyle,
     )
     PlaybackTimeRow(
         progress = { position.progress },
@@ -3005,7 +3589,20 @@ private fun PlayerControls(
     backdropColor: Color = app.vibra.ui.theme.VibraNoir.Back,
 ) {
     val haptics = rememberVibraHaptics()
-    val accent = LocalPlayerAccent.current
+    val rawAccent = LocalPlayerAccent.current
+    val palette = LocalPlayerPalette.current
+    val playerStyle = LocalPlayerStyleSpec.current
+    val accent =
+        remember(rawAccent, playerStyle.fixedAccentColorArgb) {
+            val fixedArgb = playerStyle.fixedAccentColorArgb
+            if (fixedArgb != null) {
+                val fixedColor = Color(fixedArgb)
+                ArtworkAccent(color = fixedColor, on = resolveHighContrastOnColor(fixedColor))
+            } else {
+                rawAccent
+            }
+        }
+    val plainTransport = playerStyle.transportButtonStyle == PlayerTransportButtonStyle.PLAIN_GLYPH
     val timerPanel = LocalSleepTimerPanel.current
     val librarySong by connection.currentSong.collectAsStateWithLifecycle(initialValue = null)
     val dbLiked = librarySong?.song?.liked ?: metadata.liked
@@ -3028,7 +3625,7 @@ private fun PlayerControls(
                 Icon(
                     painter = painterResource(VibraIcons.AddCircle),
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = if (plainTransport) palette.onBackdrop else Color.White,
                     modifier = Modifier.size(23.dp),
                 )
             },
@@ -3047,6 +3644,7 @@ private fun PlayerControls(
         isPlaying = nowPlaying.isPlaying,
         mediaId = metadata.id,
         fillColor = accent.color,
+        backdropColor = backdropColor,
         fillBrushProvider = autoDjAccentBrushProvider,
         shown = shown,
     )
@@ -3059,42 +3657,86 @@ private fun PlayerControls(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        PlayerCircleButton(
-            icon = VibraIcons.AddCircle,
-            contentDescription = stringResource(R.string.add_to_playlist),
-            onClick = {
-                haptics.press()
-                timerPanel?.close()
-                showAddToPlaylist()
-            },
-            size = TransportButton,
-            iconSize = 23.dp,
-            role = VibraGlassRole.Content,
-            modifier = addMorphTrigger.triggerModifier,
-        )
+        if (plainTransport) {
+            VibraGlyphButton(
+                icon = VibraIcons.AddCircle,
+                contentDescription = stringResource(R.string.add_to_playlist),
+                onClick = {
+                    timerPanel?.close()
+                    showAddToPlaylist()
+                },
+                size = TransportButton,
+                iconSize = 24.dp,
+                tint = palette.onBackdrop,
+                modifier = addMorphTrigger.triggerModifier,
+            )
+        } else {
+            PlayerCircleButton(
+                icon = VibraIcons.AddCircle,
+                contentDescription = stringResource(R.string.add_to_playlist),
+                onClick = {
+                    haptics.press()
+                    timerPanel?.close()
+                    showAddToPlaylist()
+                },
+                size = TransportButton,
+                iconSize = 23.dp,
+                role = VibraGlassRole.Content,
+                modifier = addMorphTrigger.triggerModifier,
+            )
+        }
         SkipButton(
             icon = VibraIcons.RewindBack,
             contentDescription = stringResource(R.string.vibra_skip_previous),
             enabled = nowPlaying.canSkipPrevious,
             towardsEnd = false,
+            plainGlyph = plainTransport,
+            plainTint = palette.onBackdrop,
             onClick = onSkipPrevious,
         )
+        val playContainerColor =
+            when (playerStyle.playButtonStyle) {
+                PlayerPlayButtonStyle.COOKIE_ACCENT,
+                PlayerPlayButtonStyle.CIRCLE_ACCENT -> accent.color
+                PlayerPlayButtonStyle.CIRCLE_CONTRAST -> palette.onBackdrop
+                PlayerPlayButtonStyle.PLAIN_GLYPH -> Color.Transparent
+            }
+        val playContentColor =
+            when (playerStyle.playButtonStyle) {
+                PlayerPlayButtonStyle.COOKIE_ACCENT,
+                PlayerPlayButtonStyle.CIRCLE_ACCENT -> accent.on
+                PlayerPlayButtonStyle.CIRCLE_CONTRAST -> palette.onBackdropContrast
+                PlayerPlayButtonStyle.PLAIN_GLYPH -> palette.onBackdrop
+            }
+        val isCookiePlay = playerStyle.usesCookiePlayButton
+        val isPlainPlay = playerStyle.playButtonStyle == PlayerPlayButtonStyle.PLAIN_GLYPH
         VibraPlayButton(
             isPlaying = nowPlaying.isPlaying,
             isBuffering = nowPlaying.isBuffering,
             onClick = connection::togglePlayPause,
             size = TransportPlayButton,
-            containerColor = accent.color,
-            containerBrushProvider = autoDjAccentBrushProvider,
-            contentColor = accent.on,
-            morphToCircleWhenPaused = true,
-            spinActive = shown,
+            containerColor = playContainerColor,
+            containerBrushProvider =
+                if (isCookiePlay && playerStyle.fixedAccentColorArgb == null) {
+                    autoDjAccentBrushProvider
+                } else {
+                    null
+                },
+            contentColor = playContentColor,
+            morphToCircleWhenPaused = isCookiePlay,
+            spinActive = { isCookiePlay && shown() },
+            circularStatic = !isCookiePlay,
+            plainGlyphOnly = isPlainPlay,
+            iconSize = if (isPlainPlay) 40.dp else TransportPlayButton * 0.40f,
+            morphPlayPauseIcon = playerStyle.morphPlayPauseIcon,
         )
         SkipButton(
             icon = VibraIcons.RewindForward,
             contentDescription = stringResource(R.string.vibra_skip_next),
             enabled = nowPlaying.canSkipNext,
             towardsEnd = true,
+            plainGlyph = plainTransport,
+            plainTint = palette.onBackdrop,
             onClick = onSkipNext,
         )
         val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
@@ -3108,26 +3750,47 @@ private fun PlayerControls(
                     liked = liked,
                 )
             }
-        PlayerCircleButton(
-            icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
-            contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
-            active = liked,
-            activeIconTint = favouriteColors.iconTint,
-            inactiveContainer = favouriteColors.containerFill,
-            size = TransportButton,
-            iconSize = 22.dp,
-            role = VibraGlassRole.Content,
-            onClick = {
-                val nextLiked = !liked
-                optimisticLiked = nextLiked
-                haptics.toggle(on = nextLiked)
-                connection.toggleLike()
-                toastHost?.show(
-                    text = if (nextLiked) likedToastMsg else unlikedToastMsg,
-                    iconRes = if (nextLiked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                )
-            },
-        )
+        val onToggleLike: () -> Unit = {
+            val nextLiked = !liked
+            optimisticLiked = nextLiked
+            haptics.toggle(on = nextLiked)
+            connection.toggleLike()
+            toastHost?.show(
+                text = if (nextLiked) likedToastMsg else unlikedToastMsg,
+                iconRes = if (nextLiked) VibraIcons.HeartFilled else VibraIcons.Heart,
+            )
+        }
+        if (plainTransport) {
+            val plainHeartTint =
+                remember(accent.color, backdropColor, liked, palette.onBackdrop) {
+                    if (liked) {
+                        resolvePlainGlyphAccentTint(accent.color, backdropColor)
+                    } else {
+                        palette.onBackdrop
+                    }
+                }
+            VibraGlyphButton(
+                icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
+                contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
+                size = TransportButton,
+                iconSize = 24.dp,
+                tint = plainHeartTint,
+                haptic = false,
+                onClick = onToggleLike,
+            )
+        } else {
+            PlayerCircleButton(
+                icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
+                contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
+                active = liked,
+                activeIconTint = favouriteColors.iconTint,
+                inactiveContainer = favouriteColors.containerFill,
+                size = TransportButton,
+                iconSize = 22.dp,
+                role = VibraGlassRole.Content,
+                onClick = onToggleLike,
+            )
+        }
     }
 }
 
@@ -3138,24 +3801,43 @@ private fun SkipButton(
     contentDescription: String,
     enabled: Boolean,
     towardsEnd: Boolean,
+    plainGlyph: Boolean = false,
+    plainTint: Color = OnBackdrop,
     onClick: () -> Unit,
 ) {
     val haptics = rememberVibraHaptics()
     val lean = rememberLiquidNudge()
-    PlayerCircleButton(
-        icon = icon,
-        contentDescription = contentDescription,
-        enabled = enabled,
-        size = TransportButton,
-        iconSize = 22.dp,
-        role = VibraGlassRole.Content,
-        modifier = Modifier.nudge(lean, shift = if (towardsEnd) SkipLean else -SkipLean),
-        onClick = {
-            haptics.press()
-            lean.kick()
-            onClick()
-        },
-    )
+    val nudgeModifier = Modifier.nudge(lean, shift = if (towardsEnd) SkipLean else -SkipLean)
+    if (plainGlyph) {
+        VibraGlyphButton(
+            icon = icon,
+            contentDescription = contentDescription,
+            enabled = enabled,
+            size = TransportButton,
+            iconSize = 28.dp,
+            tint = plainTint,
+            modifier = nudgeModifier,
+            onClick = {
+                lean.kick()
+                onClick()
+            },
+        )
+    } else {
+        PlayerCircleButton(
+            icon = icon,
+            contentDescription = contentDescription,
+            enabled = enabled,
+            size = TransportButton,
+            iconSize = 22.dp,
+            role = VibraGlassRole.Content,
+            modifier = nudgeModifier,
+            onClick = {
+                haptics.press()
+                lean.kick()
+                onClick()
+            },
+        )
+    }
 }
 
 /**
@@ -3441,6 +4123,7 @@ private val BackdropContainer = Color.White.copy(alpha = 0.14f)
 internal data class PlayerPalette(
     val onBackdrop: Color,
     val onBackdropMuted: Color,
+    val onBackdropContrast: Color = app.vibra.ui.theme.VibraNoir.OnAccent,
 )
 
 @Composable
@@ -3452,7 +4135,365 @@ private fun rememberPlayerPalette(light: Boolean): PlayerPalette {
         spec,
         label = "onBackdropMuted",
     )
-    return PlayerPalette(onBackdrop = onBackdrop, onBackdropMuted = onBackdropMuted)
+    val onBackdropContrast by animateColorAsState(
+        if (light) Color.White else app.vibra.ui.theme.VibraNoir.OnAccent,
+        spec,
+        label = "onBackdropContrast",
+    )
+    return PlayerPalette(
+        onBackdrop = onBackdrop,
+        onBackdropMuted = onBackdropMuted,
+        onBackdropContrast = onBackdropContrast,
+    )
+}
+
+/**
+ * Isolated DSL player stage extracted from `VibraPlayerSheet`'s `BoxWithConstraints` lambda to
+ * keep ART bytecode verification clean and isolate `dslSheetVisible` recompositions.
+ */
+@Composable
+private fun VibraPlayerDslStage(
+    document: app.vibra.modules.mochy.skin.MochySkinDocument,
+    player: app.vibra.modules.mochy.skin.MochySkinPlayer,
+    skinRegistry: app.vibra.modules.core.VibraPlayerSkinRegistry,
+    connection: app.vibra.domain.playback.PlaybackFacade,
+    nowPlaying: NowPlaying,
+    metadata: MediaMetadata,
+    effectiveCoverUrl: String?,
+    navController: NavController,
+    sheet: LiquidSheetState,
+    queueSheet: LiquidSheetState,
+    timerPanel: SleepTimerPanelState,
+    lyricsVisible: Boolean,
+    lyricsComposed: Boolean,
+    onToggleLyrics: () -> Unit,
+    onShowPlayerMenu: () -> Unit,
+    onShowDetails: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    accentColor: Color,
+    realBlurEnabled: Boolean,
+    timerBlurRadius: () -> Float,
+    overlayMode: () -> Float,
+    cookieOrigin: () -> Rect,
+    dslCoverSlot: MochyCoverSlot?,
+    spin: app.vibra.ui.motion.PlaybackSpin?,
+    isMiniCircular: Boolean,
+    onCoverSlotMeasured: (LayoutCoordinates, Float, Float, Float, Boolean) -> Unit,
+    onClearCoverSlot: () -> Unit,
+    onDslOverlayVisibleChange: (Boolean) -> Unit,
+    canCollapseByDrag: () -> Boolean,
+    onScrollAtTopChanged: (Boolean) -> Unit,
+) {
+    MochyPlayerDslHost(
+        document = document,
+        player = player,
+        registry = skinRegistry,
+        connection = connection,
+        nowPlaying = nowPlaying,
+        metadata = metadata,
+        effectiveCoverUrl = effectiveCoverUrl,
+        navController = navController,
+        sheet = sheet,
+        queueSheet = queueSheet,
+        timerPanel = timerPanel,
+        onShowLyrics = onToggleLyrics,
+        onShowPlayerMenu = onShowPlayerMenu,
+        onShowDetails = onShowDetails,
+        onSkipPrevious = onSkipPrevious,
+        onSkipNext = onSkipNext,
+        accentColor = accentColor,
+        isCoveredByOverlay = queueSheet.isOpenOrOpening || lyricsVisible || timerPanel.isOpen,
+        onCoverSlotMeasured = onCoverSlotMeasured,
+        onClearCoverSlot = onClearCoverSlot,
+        coverVisibilityAlpha = {
+            PlayerTransitionMath.dslCoverHandoffAlpha(
+                progress = sheet.progress,
+                hasSlot = dslCoverSlot != null,
+            )
+        },
+        onDslOverlayVisibleChange = onDslOverlayVisibleChange,
+        canCollapseByDrag = canCollapseByDrag,
+        onScrollAtTopChanged = onScrollAtTopChanged,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = PlayerTransitionMath.overlaySubScreenAlpha(sheet.progress)
+                    renderEffect = if (realBlurEnabled) timerBlurEffect(timerBlurRadius()) else null
+                },
+    )
+    dslCoverSlot?.let { targetSlot ->
+        DslFlyingCover(
+            url = effectiveCoverUrl,
+            from = cookieOrigin,
+            to = targetSlot,
+            progress = { sheet.progress.coerceIn(0f, 1f) },
+            overlayMode = overlayMode,
+            startRotation = { if (!isMiniCircular) spin?.degrees ?: 0f else 0f },
+            circularMiniPlayer = isMiniCircular,
+        )
+    }
+    if (queueSheet.isOpenOrOpening || lyricsVisible || lyricsComposed) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = smootherstep(overlayMode()) }
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = if (realBlurEnabled) 0.52f else 0.84f))
+                },
+        )
+    }
+}
+
+/**
+ * Zero-allocation 120 Hz flying cover overlay for Mochy DSL skins: morphs continuously from the
+ * MiniPlayer's Cookie/Circle silhouette into the DSL `CoverBlock`'s exact measured rect and corner
+ * radius during open/close, reading `spin?.degrees` strictly while in flight (`0.001f < p < 0.999f`).
+ */
+@Composable
+private fun DslFlyingCover(
+    url: String?,
+    from: () -> Rect,
+    to: MochyCoverSlot,
+    progress: () -> Float,
+    overlayMode: () -> Float,
+    startRotation: () -> Float,
+    circularMiniPlayer: Boolean,
+) {
+    val targetRect = to.rectInPlayer
+    val targetW = targetRect.width.roundToInt().coerceAtLeast(1)
+    val targetH = targetRect.height.roundToInt().coerceAtLeast(1)
+    val targetWFloat = targetW.toFloat()
+    val targetHFloat = targetH.toFloat()
+    val minSide = minOf(targetRect.width, targetRect.height).coerceAtLeast(1f)
+    val cookieRing =
+        remember(minSide, to.cornerPx, to.isCircle) {
+            val targetPolygon =
+                if (to.isCircle) {
+                    RoundedPolygon.circle(numVertices = 12, radius = 0.5f, centerX = 0.5f, centerY = 0.5f)
+                } else {
+                    val rounding = (to.cornerPx / minSide).coerceIn(0f, 0.5f)
+                    RoundedPolygon.rectangle(
+                        width = 1f,
+                        height = 1f,
+                        centerX = 0.5f,
+                        centerY = 0.5f,
+                        rounding = CornerRounding(rounding),
+                    )
+                }
+            DslCookieFlightRing(
+                morph = Morph(MaterialShapes.Cookie12Sided, targetPolygon),
+                startBounds = MaterialShapes.Cookie12Sided.calculateBounds(),
+                endBounds = targetPolygon.calculateBounds(),
+            )
+        }
+    val circularRing =
+        remember(to.cornerPx, to.isCircle) {
+            DslCircularFlightRing(targetCornerPx = to.cornerPx, targetIsCircle = to.isCircle)
+        }
+
+    // Measure VibraArtwork ONCE at canonical target size and drive flight purely via GPU
+    // graphicsLayer translation + scale (0 re-measures, 0 re-layouts, 0 shadow tessellation at 120 Hz).
+    Box(
+        modifier =
+            Modifier
+                .clearAndSetSemantics {}
+                .layout { measurable, _ ->
+                    val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                }
+                .graphicsLayer {
+                    val p = progress()
+                    val a = PlayerTransitionMath.dslFlyingCoverAlpha(p, overlayMode())
+                    alpha = a
+                    if (a <= 0.001f) {
+                        clip = false
+                        return@graphicsLayer
+                    }
+                    val rect = lerp(from(), targetRect, p)
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    translationX = rect.left
+                    translationY = rect.top
+                    scaleX = (rect.width / targetWFloat).coerceAtLeast(0.01f)
+                    scaleY = (rect.height / targetHFloat).coerceAtLeast(0.01f)
+                    shape =
+                        if (circularMiniPlayer) {
+                            circularRing.next(p)
+                        } else {
+                            val spun = startRotation() % 30f
+                            val unspin = if (spun > 15f) spun - 30f else spun
+                            cookieRing.next(p, unspin * (1f - p))
+                        }
+                    clip = true
+                },
+    ) {
+        VibraArtwork(
+            url = url,
+            shape = RectangleShape,
+            sizePx = PlayerArtworkPx,
+            placeholderSizePx = SmallArtworkPx,
+            entityKey = url,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** 3-slot pre-allocated `Outline.Generic` morph ring (0 Path/Matrix allocations per frame at 120 Hz). */
+private class DslCookieFlightRing(
+    morph: Morph,
+    startBounds: FloatArray,
+    endBounds: FloatArray,
+) {
+    private val slots = Array(3) { DslCookieFlightShape(morph, startBounds, endBounds) }
+    private var cursor = 0
+
+    fun next(
+        progress: Float,
+        rotationDeg: Float,
+    ): Shape {
+        cursor = (cursor + 1) % slots.size
+        return slots[cursor].apply {
+            this.progress = progress
+            this.rotationDeg = rotationDeg
+        }
+    }
+}
+
+private class DslCookieFlightShape(
+    private val morph: Morph,
+    private val startBounds: FloatArray,
+    private val endBounds: FloatArray,
+) : Shape {
+    private val androidPath = AndroidPath()
+    private val composePath = androidPath.asComposePath()
+    private val boundsScratch = FloatArray(4)
+    private val matrix = Matrix()
+
+    var progress: Float = 0f
+    var rotationDeg: Float = 0f
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val p = progress.coerceIn(0f, 1f)
+        androidPath.rewind()
+        morph.toPath(progress = p, path = androidPath)
+        for (i in 0..3) {
+            boundsScratch[i] = startBounds[i] + (endBounds[i] - startBounds[i]) * p
+        }
+        val bw = (boundsScratch[2] - boundsScratch[0]).coerceAtLeast(1e-3f)
+        val bh = (boundsScratch[3] - boundsScratch[1]).coerceAtLeast(1e-3f)
+        matrix.apply {
+            reset()
+            translate(size.width * 0.5f, size.height * 0.5f)
+            if (rotationDeg != 0f) rotateZ(rotationDeg)
+            translate(-size.width * 0.5f, -size.height * 0.5f)
+            scale(size.width / bw, size.height / bh)
+            translate(-boundsScratch[0], -boundsScratch[1])
+        }
+        composePath.transform(matrix)
+        return Outline.Generic(composePath)
+    }
+}
+
+/** 3-slot pre-allocated hardware `Outline.Rounded` flight ring for circular MiniPlayer → DSL cover. */
+private class DslCircularFlightRing(
+    targetCornerPx: Float,
+    targetIsCircle: Boolean,
+) {
+    private val slots = Array(3) { DslCircularFlightShape(targetCornerPx, targetIsCircle) }
+    private var cursor = 0
+
+    fun next(progress: Float): Shape {
+        cursor = (cursor + 1) % slots.size
+        return slots[cursor].apply { this.progress = progress }
+    }
+}
+
+private class DslCircularFlightShape(
+    private val targetCornerPx: Float,
+    private val targetIsCircle: Boolean,
+) : Shape {
+    var progress: Float = 0f
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val p = progress.coerceIn(0f, 1f)
+        val rx =
+            PlayerTransitionMath.dslFlightCornerRadiusPx(
+                progress = p,
+                rectMinDimPx = size.width,
+                targetCornerPx = targetCornerPx,
+                targetIsCircle = targetIsCircle,
+            )
+        val ry =
+            PlayerTransitionMath.dslFlightCornerRadiusPx(
+                progress = p,
+                rectMinDimPx = size.height,
+                targetCornerPx = targetCornerPx,
+                targetIsCircle = targetIsCircle,
+            )
+        return Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                cornerRadius = CornerRadius(rx, ry),
+            ),
+        )
+    }
+}
+
+/**
+ * 3-slot hardware-analytic `Outline.Rounded` fallback flight ring (Circle -> target corner) for
+ * Classic style. Rotating pre-allocated slots guarantees Compose's `OutlineResolver` observes a
+ * distinct `Shape` reference each frame with zero per-frame allocations.
+ */
+private class CircularCoverFlightRing(
+    targetCornerPx: Float,
+) {
+    private val slots = Array(3) { CircularCoverFlightShape(targetCornerPx) }
+    private var cursor = 0
+
+    fun next(progress: Float): Shape {
+        cursor = (cursor + 1) % slots.size
+        return slots[cursor].apply { this.progress = progress }
+    }
+}
+
+private class CircularCoverFlightShape(
+    private val targetCornerPx: Float,
+) : Shape {
+    var progress: Float = 0f
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val p = progress.coerceIn(0f, 1f)
+        val circleR = size.minDimension * 0.5f
+        val r = lerp(circleR, targetCornerPx.coerceIn(0f, circleR), p)
+        return Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                cornerRadius = CornerRadius(r, r),
+            ),
+        )
+    }
 }
 
 private val DarkBackdropInk = Color(0xFF141218)

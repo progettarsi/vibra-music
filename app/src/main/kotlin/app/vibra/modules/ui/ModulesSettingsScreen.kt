@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ fun ModulesSettingsScreen(
     val youtubeEnabled by viewModel.youtubeEnabled.collectAsStateWithLifecycle()
     val separateDownloadOrder by viewModel.separateDownloadOrder.collectAsStateWithLifecycle()
     val lastRouteNotes by viewModel.lastRouteNotes.collectAsStateWithLifecycle()
+    val mochyPlayerModsEnabled by viewModel.mochyPlayerModsEnabled.collectAsStateWithLifecycle()
     val addState by viewModel.addState.collectAsStateWithLifecycle()
 
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
@@ -105,18 +107,24 @@ fun ModulesSettingsScreen(
             }
         }
 
-    val audioModulesById =
+    val priorityAudioModulesById =
         remember(entries) {
-            entries.filter { ModuleCapability.AUDIO_SOURCE in it.module.capabilities }.associateBy { it.id }
+            entries
+                .filter {
+                    ModuleCapability.AUDIO_SOURCE in it.module.capabilities &&
+                        VibraModuleRegistry.shouldSlotAudioModule(it.origin, it.enabled)
+                }
+                .associateBy { it.id }
         }
     val orderedAudioIds =
-        remember(playbackOrder, audioModulesById) {
-            playbackOrder.filter { it == VibraModuleRegistry.YOUTUBE_ID || it in audioModulesById }
+        remember(playbackOrder, priorityAudioModulesById) {
+            playbackOrder.filter { it == VibraModuleRegistry.YOUTUBE_ID || it in priorityAudioModulesById }
         }
 
     if (showAddSheet) {
         AddModuleSheet(
             state = addState,
+            mochyPlayerModsEnabled = mochyPlayerModsEnabled,
             onDismiss = {
                 showAddSheet = false
                 viewModel.resetAddState()
@@ -137,6 +145,11 @@ fun ModulesSettingsScreen(
                 showAddSheet = false
                 viewModel.resetAddState()
             },
+            onOpenAdvancedSettings = {
+                showAddSheet = false
+                viewModel.resetAddState()
+                navController.navigate("settings/advanced")
+            },
         )
     }
 
@@ -144,7 +157,7 @@ fun ModulesSettingsScreen(
         title = stringResource(R.string.vibra_modules_title),
         onBack = navController::navigateUp,
     ) {
-        if (audioModulesById.isNotEmpty()) {
+        if (priorityAudioModulesById.isNotEmpty()) {
             item(key = "priority_section", contentType = "section") {
                 VibraSettingsSectionHeader(
                     title = stringResource(R.string.vibra_modules_priority_title),
@@ -153,7 +166,7 @@ fun ModulesSettingsScreen(
                 VibraSettingsCard {
                     orderedAudioIds.forEachIndexed { index, id ->
                         val isYoutube = id == VibraModuleRegistry.YOUTUBE_ID
-                        val name = if (isYoutube) "YouTube Music" else audioModulesById[id]?.module?.info?.name ?: id
+                        val name = if (isYoutube) "YouTube Music" else priorityAudioModulesById[id]?.module?.info?.name ?: id
                         row {
                             PriorityRow(
                                 name = name,
@@ -199,7 +212,7 @@ fun ModulesSettingsScreen(
         item(key = "installed_section", contentType = "section") {
             VibraSettingsSectionHeader(
                 title = stringResource(R.string.vibra_modules_installed_title),
-                topPadding = if (audioModulesById.isEmpty()) 2.dp else VibraSettingsTokens.SectionTopSpacing,
+                topPadding = if (priorityAudioModulesById.isEmpty()) 2.dp else VibraSettingsTokens.SectionTopSpacing,
             )
             if (entries.isEmpty()) {
                 val screenTint = LocalVibraContentSurfaceTint.current
@@ -241,11 +254,25 @@ fun ModulesSettingsScreen(
                     )
                 }
             } else {
+                val hasDisabledSkinModules =
+                    !mochyPlayerModsEnabled &&
+                        entries.any { it.module.info.ecosystem == ModuleEcosystem.MOCHY_SKIN }
+                if (hasDisabledSkinModules) {
+                    VibraSettingsInfoBanner(
+                        text = stringResource(R.string.vibra_modules_skin_beta_off_banner),
+                        isError = false,
+                        modifier =
+                            Modifier
+                                .padding(bottom = 12.dp)
+                                .clickable { navController.navigate("settings/advanced") },
+                    )
+                }
                 VibraSettingsCard {
                     entries.forEach { entry ->
                         row {
                             InstalledModuleRow(
                                 entry = entry,
+                                mochyPlayerModsEnabled = mochyPlayerModsEnabled,
                                 routeNote = lastRouteNotes[entry.id],
                                 onOpen = {
                                     haptics.press()
@@ -359,28 +386,36 @@ private fun PriorityRow(
 @Composable
 private fun InstalledModuleRow(
     entry: InstalledModuleEntry,
+    mochyPlayerModsEnabled: Boolean,
     routeNote: String?,
     onOpen: () -> Unit,
     onToggle: (Boolean) -> Unit,
 ) {
     val colors = VibraTheme.colors
+    val isBetaGatedSkin = entry.module.info.ecosystem == ModuleEcosystem.MOCHY_SKIN && !mochyPlayerModsEnabled
     val ecosystemLabel =
         when (entry.module.info.ecosystem) {
             ModuleEcosystem.MOCHY_CODE -> "Mochy Code"
             ModuleEcosystem.MOCHY_WEB -> "Mochy Web"
+            ModuleEcosystem.MOCHY_SKIN -> "Mochy Skin"
             ModuleEcosystem.BITCHORD_ADDON -> "BitChord Addon"
             ModuleEcosystem.BITCHORD_QUICKJS -> "BitChord JS"
+            ModuleEcosystem.BUILT_IN -> stringResource(R.string.vibra_modules_origin_builtin)
         }
     val statusText =
-        when (val h = entry.health) {
-            is ModuleHealth.Ok -> h.detail ?: stringResource(R.string.vibra_modules_status_ready)
-            ModuleHealth.SignInRequired -> stringResource(R.string.vibra_modules_status_signin)
-            is ModuleHealth.Expired -> h.reason
-            is ModuleHealth.Unreachable -> h.reason
-            is ModuleHealth.Rejected -> h.reason
-            ModuleHealth.BitChordExclusiveAuth -> stringResource(R.string.vibra_modules_status_bitchord_auth)
-            ModuleHealth.BlockedUiOnly -> stringResource(R.string.vibra_modules_ui_blocked_short)
-            ModuleHealth.BlockedAudioFxOnly -> stringResource(R.string.vibra_modules_audio_fx_blocked)
+        if (isBetaGatedSkin) {
+            stringResource(R.string.vibra_modules_skin_beta_off_status)
+        } else {
+            when (val h = entry.health) {
+                is ModuleHealth.Ok -> h.detail ?: stringResource(R.string.vibra_modules_status_ready)
+                ModuleHealth.SignInRequired -> stringResource(R.string.vibra_modules_status_signin)
+                is ModuleHealth.Expired -> h.reason
+                is ModuleHealth.Unreachable -> h.reason
+                is ModuleHealth.Rejected -> h.reason
+                ModuleHealth.BitChordExclusiveAuth -> stringResource(R.string.vibra_modules_status_bitchord_auth)
+                ModuleHealth.BlockedUiOnly -> stringResource(R.string.vibra_modules_ui_blocked_short)
+                ModuleHealth.BlockedAudioFxOnly -> stringResource(R.string.vibra_modules_audio_fx_blocked)
+            }
         }
 
     Row(
@@ -448,7 +483,8 @@ private fun InstalledModuleRow(
         }
 
         VibraSettingsSwitch(
-            checked = entry.enabled,
+            checked = if (isBetaGatedSkin) false else entry.enabled,
+            enabled = !isBetaGatedSkin,
             onCheckedChange = onToggle,
         )
     }
@@ -457,11 +493,13 @@ private fun InstalledModuleRow(
 @Composable
 private fun AddModuleSheet(
     state: AddModuleState,
+    mochyPlayerModsEnabled: Boolean,
     onDismiss: () -> Unit,
     onCheckUrl: (String) -> Unit,
     onPickZip: () -> Unit,
     onInstall: (FormatDetector.DetectionResult) -> Unit,
     onInstalledDone: () -> Unit,
+    onOpenAdvancedSettings: () -> Unit,
 ) {
     var urlInput by remember { mutableStateOf("") }
 
@@ -471,6 +509,45 @@ private fun AddModuleSheet(
         }
     }
     if (state is AddModuleState.Installed) return
+
+    if (state is AddModuleState.InstalledDisabledBeta) {
+        VibraSettingsModalSheet(
+            id = "add_module_sheet_beta_disabled",
+            title = stringResource(R.string.vibra_modules_skin_beta_off_installed_title),
+            onDismiss = onInstalledDone,
+            scrollable = false,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    VibraDialogButton(
+                        onClick = onOpenAdvancedSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            stringResource(R.string.vibra_modules_open_advanced_settings),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    VibraDialogButton(
+                        onClick = onInstalledDone,
+                        primary = true,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(android.R.string.ok), maxLines = 1)
+                    }
+                }
+            },
+        ) {
+            VibraSettingsInfoBanner(
+                text = stringResource(R.string.vibra_modules_skin_beta_off_installed_body, state.moduleName),
+                isError = true,
+            )
+        }
+        return
+    }
 
     VibraSettingsModalSheet(
         id = "add_module_sheet",
@@ -538,6 +615,7 @@ private fun AddModuleSheet(
         if (state is AddModuleState.Preview) {
             PreviewConfirmationCard(
                 detection = state.detection,
+                mochyPlayerModsEnabled = mochyPlayerModsEnabled,
                 onInstall = { onInstall(state.detection) },
             )
         }
@@ -547,6 +625,7 @@ private fun AddModuleSheet(
 @Composable
 private fun PreviewConfirmationCard(
     detection: FormatDetector.DetectionResult,
+    mochyPlayerModsEnabled: Boolean,
     onInstall: () -> Unit,
 ) {
     val colors = VibraTheme.colors
@@ -571,16 +650,33 @@ private fun PreviewConfirmationCard(
         when (detection) {
             is FormatDetector.DetectionResult.ReadyHttp -> {
                 Text(detection.name, style = VibraSettingsTokens.RowTitleStyle, color = colors.accent)
+                val capLabels = detection.capabilities.map { capabilityLabel(it) }.distinct().joinToString(", ")
                 Text(
-                    text = "v${detection.version} · ${detection.capabilities.joinToString(", ") { it.name }}",
+                    text = "v${detection.version} · $capLabels",
                     style = VibraSettingsTokens.RowSubtitleStyle,
                     color = colors.muted,
                 )
-                if (detection.strippedUi != null) {
+                val uiExt = detection.strippedUi
+                if (uiExt?.hasDeclarativePlayerSkin == true) {
                     Text(
-                        text = stringResource(R.string.vibra_modules_ui_stripped_notice),
+                        text =
+                            if (mochyPlayerModsEnabled) {
+                                pluralStringResource(
+                                    R.plurals.vibra_player_mochy_skins_count,
+                                    uiExt.playerSkins.size,
+                                    uiExt.playerSkins.size,
+                                )
+                            } else {
+                                stringResource(R.string.vibra_modules_skin_beta_off_hybrid_note)
+                            },
                         style = VibraSettingsTokens.FooterNoteStyle,
-                        color = colors.muted,
+                        color = if (mochyPlayerModsEnabled) colors.accent else colors.muted,
+                    )
+                }
+                if (uiExt?.hasIgnoredOrBlockedUi == true) {
+                    IgnoredUiDetailsNote(
+                        ignoredFeatures = uiExt.ignoredFeatures,
+                        rejectedSurfaceCount = uiExt.rejectedSurfaceCount,
                     )
                 }
                 if (detection.bitchordAuthRequired) {
@@ -588,6 +684,49 @@ private fun PreviewConfirmationCard(
                         text = stringResource(R.string.vibra_modules_status_bitchord_auth),
                         style = VibraSettingsTokens.FooterNoteStyle,
                         color = colors.danger,
+                    )
+                }
+            }
+
+            is FormatDetector.DetectionResult.ReadyPlayerSkin -> {
+                Text(detection.name, style = VibraSettingsTokens.RowTitleStyle, color = colors.accent)
+                val skinSummary =
+                    pluralStringResource(
+                        R.plurals.vibra_player_mochy_skins_count,
+                        detection.skins.size,
+                        detection.skins.size,
+                    )
+                Text(
+                    text = "v${detection.version} · $skinSummary",
+                    style = VibraSettingsTokens.RowSubtitleStyle,
+                    color = colors.muted,
+                )
+                val names = detection.skins.joinToString(", ") { it.displayName.ifBlank { it.id } }
+                if (names.isNotBlank()) {
+                    Text(
+                        text = names,
+                        style = VibraSettingsTokens.FooterNoteStyle,
+                        color = colors.accent.copy(alpha = 0.85f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!mochyPlayerModsEnabled) {
+                    VibraSettingsInfoBanner(
+                        text = stringResource(R.string.vibra_modules_skin_beta_off_preview_warning),
+                        isError = true,
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.vibra_modules_skin_safe_notice),
+                        style = VibraSettingsTokens.FooterNoteStyle,
+                        color = colors.muted,
+                    )
+                }
+                if (detection.ignoredFeatures.isNotEmpty() || detection.rejectedSurfaceCount > 0) {
+                    IgnoredUiDetailsNote(
+                        ignoredFeatures = detection.ignoredFeatures,
+                        rejectedSurfaceCount = detection.rejectedSurfaceCount,
                     )
                 }
             }
@@ -633,11 +772,27 @@ private fun PreviewConfirmationCard(
                         color = colors.muted,
                     )
                 }
-                if (detection.strippedUi != null) {
+                val codeUi = detection.strippedUi
+                if (codeUi?.hasDeclarativePlayerSkin == true) {
                     Text(
-                        text = stringResource(R.string.vibra_modules_ui_stripped_notice),
+                        text =
+                            if (mochyPlayerModsEnabled) {
+                                pluralStringResource(
+                                    R.plurals.vibra_player_mochy_skins_count,
+                                    codeUi.playerSkins.size,
+                                    codeUi.playerSkins.size,
+                                )
+                            } else {
+                                stringResource(R.string.vibra_modules_skin_beta_off_hybrid_note)
+                            },
                         style = VibraSettingsTokens.FooterNoteStyle,
-                        color = colors.muted,
+                        color = if (mochyPlayerModsEnabled) colors.accent else colors.muted,
+                    )
+                }
+                if (codeUi?.hasIgnoredOrBlockedUi == true) {
+                    IgnoredUiDetailsNote(
+                        ignoredFeatures = codeUi.ignoredFeatures,
+                        rejectedSurfaceCount = codeUi.rejectedSurfaceCount,
                     )
                 }
             }
@@ -650,6 +805,45 @@ private fun PreviewConfirmationCard(
             primary = true,
             onClick = onInstall,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun capabilityLabel(capability: ModuleCapability): String =
+    when (capability) {
+        ModuleCapability.AUDIO_SOURCE -> stringResource(R.string.vibra_modules_cap_audio)
+        ModuleCapability.LYRICS -> stringResource(R.string.vibra_modules_cap_lyrics)
+        ModuleCapability.METADATA -> stringResource(R.string.vibra_modules_cap_metadata)
+        ModuleCapability.PLAYER_SKIN -> stringResource(R.string.vibra_modules_cap_player_skin)
+        ModuleCapability.UI_MODIFICATION,
+        ModuleCapability.AUDIO_PROCESSOR -> capability.name
+    }
+
+@Composable
+private fun IgnoredUiDetailsNote(
+    ignoredFeatures: Set<String>,
+    rejectedSurfaceCount: Int,
+) {
+    val colors = VibraTheme.colors
+    if (rejectedSurfaceCount > 0) {
+        Text(
+            text = pluralStringResource(R.plurals.vibra_modules_rejected_surfaces, rejectedSurfaceCount, rejectedSurfaceCount),
+            style = VibraSettingsTokens.FooterNoteStyle,
+            color = colors.danger,
+        )
+    }
+    if (ignoredFeatures.isNotEmpty()) {
+        Text(
+            text = stringResource(R.string.vibra_modules_ignored_features, ignoredFeatures.joinToString(", ")),
+            style = VibraSettingsTokens.FooterNoteStyle,
+            color = colors.muted,
+        )
+    } else if (rejectedSurfaceCount == 0) {
+        Text(
+            text = stringResource(R.string.vibra_modules_ui_stripped_notice),
+            style = VibraSettingsTokens.FooterNoteStyle,
+            color = colors.muted,
         )
     }
 }

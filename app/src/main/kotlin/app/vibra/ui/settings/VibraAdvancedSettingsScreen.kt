@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.DnsOverHttpsProviderKey
 import moe.rukamori.archivetune.constants.EnableDnsOverHttpsKey
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.ProxyEnabledKey
 import moe.rukamori.archivetune.constants.ProxyHostKey
 import moe.rukamori.archivetune.constants.ProxyPasswordKey
@@ -70,6 +71,8 @@ fun VibraAdvancedSettingsScreen(navController: NavController) {
     val (proxyPassword, onProxyPasswordChange) = rememberPreference(key = ProxyPasswordKey, defaultValue = "")
     val (streamBypassProxy, onStreamBypassProxyChange) =
         rememberPreference(key = StreamBypassProxyKey, defaultValue = false)
+    val (mochyPlayerModsEnabled, onMochyPlayerModsEnabledChange) =
+        rememberPreference(key = EnableMochyPlayerModsKey, defaultValue = false)
 
     var showDnsProviderDialog by rememberSaveable { mutableStateOf(false) }
     var showCustomDnsDialog by rememberSaveable { mutableStateOf(false) }
@@ -247,6 +250,21 @@ fun VibraAdvancedSettingsScreen(navController: NavController) {
                     VibraSettingsRow(
                         title = stringResource(R.string.debug_logs),
                         onClick = { navController.navigate("settings/logcat") },
+                    )
+                }
+            }
+        }
+
+        item(key = "experimental_group", contentType = "section") {
+            VibraSettingsSectionHeader(title = stringResource(R.string.vibra_settings_experimental))
+            VibraSettingsCard(hasLeadingIcons = true) {
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_mochy_player_mods_title),
+                        subtitle = stringResource(R.string.vibra_settings_mochy_player_mods_desc),
+                        iconRes = VibraIcons.PaletteOutline,
+                        checked = mochyPlayerModsEnabled,
+                        onCheckedChange = onMochyPlayerModsEnabledChange,
                     )
                 }
             }

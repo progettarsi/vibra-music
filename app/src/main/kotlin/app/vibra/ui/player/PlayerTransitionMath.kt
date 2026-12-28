@@ -123,6 +123,25 @@ internal object PlayerTransitionMath {
     }
 
     /**
+     * Isotropic circular corner radii `(r, r)` in source-space pixels for Classic player flight
+     * across `tail ∈ [0, 1]`. Keeps true circular arcs on every frame (no vertical ellipse stretch
+     * while `bounds` is still portrait) and lands at `tail = 1f` on exact `CircleShape` (`minDim / 2`).
+     */
+    fun flightCircularCornerRadiiPx(
+        tail: Float,
+        boundsWidth: Float,
+        boundsHeight: Float,
+        startCornerPx: Float,
+    ): Pair<Float, Float> {
+        val minDim = minOf(boundsWidth.coerceAtLeast(1f), boundsHeight.coerceAtLeast(1f))
+        val targetRadius = minDim * 0.5f
+        val base = startCornerPx.coerceIn(0f, targetRadius)
+        val t = smootherstep(tail.coerceIn(0f, 1f))
+        val radius = (base + (targetRadius - base) * t).coerceIn(0f, targetRadius)
+        return radius to radius
+    }
+
+    /**
      * Full-bleed closing backdrop opacity inside the unified `PlayerContainerShape` while
      * `ArtworkFlightScene` detaches leftward into the Miniplayer cookie (`p < 0.55f`), preventing
      * any right-side vertical cutoff band while smoothly dissolving into the Miniplayer surface.
@@ -248,5 +267,47 @@ internal object PlayerTransitionMath {
         val translationY = (1f - alpha) * driftPx
         val scale = 0.92f + 0.08f * alpha
         return PlayerChromePose(alpha = alpha, translationYPx = translationY, scale = scale)
+    }
+
+    /**
+     * Opacity of the DSL skin's `CoverBlock` during open/close flight.
+     * When [hasSlot] is true, stays hidden while `DslFlyingCover` flies in and swaps atomically
+     * at `p >= 0.999f` on the exact same frame `dslFlyingCoverAlpha` drops to `0f` (zero double-cover,
+     * zero alpha dip). When [hasSlot] is false, remains `1f` so skins without a cover fade cleanly.
+     */
+    fun dslCoverHandoffAlpha(
+        progress: Float,
+        hasSlot: Boolean,
+    ): Float {
+        if (!hasSlot) return 1f
+        return if (progress >= 0.999f) 1f else 0f
+    }
+
+    /**
+     * Opacity of `DslFlyingCover` during open/close flight (`0f` while parked in the MiniPlayer
+     * or settled open on the DSL `CoverBlock`, and dimmed out when Queue/Lyrics overlay is active).
+     */
+    fun dslFlyingCoverAlpha(
+        progress: Float,
+        overlayMode: Float,
+    ): Float {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= HandoffProgress || p >= 0.999f) return 0f
+        return (1f - overlayMode.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Continuous hardware corner radius (px) for circular MiniPlayer → DSL `CoverBlock` flight.
+     */
+    fun dslFlightCornerRadiusPx(
+        progress: Float,
+        rectMinDimPx: Float,
+        targetCornerPx: Float,
+        targetIsCircle: Boolean,
+    ): Float {
+        val circleR = rectMinDimPx.coerceAtLeast(0f) * 0.5f
+        val endR = if (targetIsCircle) circleR else targetCornerPx.coerceIn(0f, circleR)
+        val p = progress.coerceIn(0f, 1f)
+        return circleR + (endR - circleR) * p
     }
 }

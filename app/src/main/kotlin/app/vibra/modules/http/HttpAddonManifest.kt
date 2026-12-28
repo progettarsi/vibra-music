@@ -26,6 +26,7 @@ import java.net.URI
 @Serializable
 data class HttpAddonManifest(
     @SerialName("id") val id: String = "",
+    @SerialName("packId") val packId: String? = null,
     @SerialName("name") val name: String = "",
     @SerialName("version") val version: String = "",
     @SerialName("description") val description: String = "",
@@ -36,10 +37,24 @@ data class HttpAddonManifest(
     @SerialName("settings") val settings: List<Setting> = emptyList(),
     @SerialName("url") val url: String? = null,
     @SerialName("code") val code: String? = null,
+    @SerialName("codePath") val codePath: String? = null,
+    @SerialName("capabilities") val capabilitiesBitmask: Int? = null,
+    @SerialName("providers") val providers: List<PackProvider> = emptyList(),
     @SerialName("allowDownloads") val allowDownloads: JsonElement? = null,
     @SerialName("checkValidLossless") val checkValidLossless: JsonElement? = null,
     @SerialName("bitchordAuth") val bitchordAuth: JsonElement? = null,
 ) {
+    @Serializable
+    data class PackProvider(
+        @SerialName("id") val id: String = "",
+        @SerialName("name") val name: String = "",
+        @SerialName("entryClass") val entryClass: String? = null,
+        @SerialName("capabilities") val capabilities: Int? = null,
+    )
+
+    val resolvedId: String get() = id.ifBlank { packId.orEmpty() }
+    val resolvedCode: String? get() = code?.takeIf { it.isNotBlank() } ?: codePath?.takeIf { it.isNotBlank() }
+    val primaryEntryClass: String? get() = providers.firstNotNullOfOrNull { it.entryClass?.takeIf(String::isNotBlank) }
     @Serializable
     data class Setting(
         @SerialName("key") val key: String = "",
@@ -115,12 +130,18 @@ data class HttpAddonManifest(
 
     val declaredCapabilities: Set<ModuleCapability>
         get() = buildSet {
-            val names = resourceNames
-            if (names.isEmpty() || "search" in names || "stream" in names) {
-                add(ModuleCapability.AUDIO_SOURCE)
+            val mask = capabilitiesBitmask ?: providers.fold(0) { acc, p -> acc or (p.capabilities ?: 0) }
+            if (mask != 0) {
+                // Mochy Pack v2 bitmask: 512 = lyrics, 1/2/4/8 = audio/search/stream, 16/32/64/128/256 = metadata/catalog
+                if ((mask and 512) != 0) add(ModuleCapability.LYRICS)
+                if ((mask and 0x0F) != 0) add(ModuleCapability.AUDIO_SOURCE)
+                if ((mask and 0x1F0) != 0) add(ModuleCapability.METADATA)
             }
+            val names = resourceNames
+            if ("search" in names || "stream" in names) add(ModuleCapability.AUDIO_SOURCE)
             if ("lyrics" in names) add(ModuleCapability.LYRICS)
             if ("metadata" in names) add(ModuleCapability.METADATA)
+            if (isEmpty() && names.isEmpty()) add(ModuleCapability.AUDIO_SOURCE)
         }
 
     fun setting(key: String): Setting? = settings.firstOrNull { it.key.equals(key, ignoreCase = true) }

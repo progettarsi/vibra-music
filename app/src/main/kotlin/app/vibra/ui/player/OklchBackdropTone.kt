@@ -302,6 +302,74 @@ internal fun resolveFavouriteButtonColors(
 }
 
 /**
+ * Picks high-contrast ink (`#14141A`, `Color.White`, or `Color.Black` in the narrow mid-luminance
+ * band `L ∈ (0.183, 0.208)`) over any solid [fill] colour, mathematically guaranteeing WCAG AA
+ * (`>= 4.5:1`, minimum `sqrt(21) ≈ 4.58:1`) for Mochy fixed-accent skins regardless of hue.
+ */
+internal fun resolveHighContrastOnColor(fill: Color): Color {
+    val opaque = fill.copy(alpha = 1f)
+    val darkInk = Color(0xFF14141A)
+    val whiteRatio = wcagContrastRatio(Color.White, opaque)
+    val darkRatio = wcagContrastRatio(darkInk, opaque)
+    if (maxOf(darkRatio, whiteRatio) >= FAVOURITE_MIN_ICON_CONTRAST) {
+        return if (darkRatio >= whiteRatio) darkInk else Color.White
+    }
+    val blackRatio = wcagContrastRatio(Color.Black, opaque)
+    return if (blackRatio >= whiteRatio) Color.Black else Color.White
+}
+
+/**
+ * Resolves a WCAG AA (`>= 4.5:1`) active icon tint (e.g. liked heart) rendered directly over
+ * [backdropColor] with no circular container (`PlayerTransportButtonStyle.PLAIN_GLYPH`),
+ * preserving accent hue via OKLab lightness adaptation.
+ */
+internal fun resolvePlainGlyphAccentTint(
+    accentColor: Color,
+    backdropColor: Color,
+): Color {
+    val bg = backdropColor.copy(alpha = 1f)
+    val raw = accentColor.copy(alpha = 1f)
+    if (wcagContrastRatio(raw, bg) >= FAVOURITE_MIN_ICON_CONTRAST) return raw
+
+    val lab = colorToOkLab(raw)
+    val searchUpward = wcagRelativeLuminance(bg) < 0.35f
+    var bestColor = raw
+    var bestContrast = wcagContrastRatio(raw, bg)
+
+    if (searchUpward) {
+        var candidateL = maxOf(lab.l, 0.56f)
+        while (candidateL <= 0.96f) {
+            val probe = okLabToColorSafe(candidateL, lab.a, lab.b)
+            val ratio = wcagContrastRatio(probe, bg)
+            if (ratio > bestContrast) {
+                bestContrast = ratio
+                bestColor = probe
+            }
+            if (ratio >= FAVOURITE_TARGET_ICON_CONTRAST) break
+            candidateL += 0.025f
+        }
+    } else {
+        var candidateL = minOf(lab.l, 0.45f)
+        while (candidateL >= 0.12f) {
+            val probe = okLabToColorSafe(candidateL, lab.a, lab.b)
+            val ratio = wcagContrastRatio(probe, bg)
+            if (ratio > bestContrast) {
+                bestContrast = ratio
+                bestColor = probe
+            }
+            if (ratio >= FAVOURITE_TARGET_ICON_CONTRAST) break
+            candidateL -= 0.025f
+        }
+    }
+
+    return if (bestContrast >= FAVOURITE_MIN_ICON_CONTRAST) {
+        bestColor
+    } else {
+        resolveHighContrastOnColor(bg)
+    }
+}
+
+/**
  * Unified adaptive tint + dark scrim parameters for the Player backdrop behind BOTH Queue and
  * Lyrics. Uses the track's dark OKLCH veil colour plus a calibrated black scrim so bright and
  * dark Canvases/covers both stay lush and effortlessly readable (and degrade safely without blur).

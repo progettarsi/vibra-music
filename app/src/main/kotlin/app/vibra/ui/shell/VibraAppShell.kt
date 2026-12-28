@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
@@ -74,6 +75,8 @@ import androidx.navigation.navArgument
 import app.vibra.domain.library.currentLibraryFacade
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.modules.core.PlayerSkinsEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalChromeBlurEnabled
 import app.vibra.ui.components.LocalScreenHazeSourceRegistry
@@ -106,6 +109,8 @@ import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.motion.rememberScreenCorners
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.PlayerSystemBarState
+import app.vibra.ui.player.LocalPlayerStyleSpec
+import app.vibra.ui.player.PlayerStyleSpec
 import app.vibra.ui.player.VibraPlayerSheet
 import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
@@ -125,8 +130,12 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.HomeStyle
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.HomeStyleKey
+import moe.rukamori.archivetune.constants.PlayerStyle
+import moe.rukamori.archivetune.constants.PlayerStyleKey
 import moe.rukamori.archivetune.constants.HidePlayerStatusBarKey
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
@@ -258,8 +267,32 @@ fun VibraAppShell(
         !isFullScreenRoute &&
             (!isCompactDockRoute || hasActiveMedia || dock.mode == DockMode.Search)
     val miniPlayerOnly = isCompactDockRoute && dock.mode != DockMode.Search
-    val spinActive by remember(dockVisible, playerSheet) {
-        derivedStateOf { dockVisible || playerSheet.isOpenOrOpening }
+    val shellContext = LocalContext.current.applicationContext
+    val playerSkinRegistry =
+        remember(shellContext) {
+            EntryPointAccessors
+                .fromApplication(shellContext, PlayerSkinsEntryPoint::class.java)
+                .playerSkinRegistry()
+        }
+    val mochyPlayerModsEnabled by rememberVibraSetting(EnableMochyPlayerModsKey, defaultValue = false)
+    val playerStyleName by rememberVibraSetting(PlayerStyleKey, defaultValue = PlayerStyle.VIBRA.name)
+    LaunchedEffect(mochyPlayerModsEnabled, playerStyleName, playerSkinRegistry) {
+        playerSkinRegistry.setBetaEnabled(mochyPlayerModsEnabled)
+        if (mochyPlayerModsEnabled && playerStyleName.startsWith(PlayerStyleSpec.MOCHY_PREFIX)) {
+            playerSkinRegistry.ensureHydrated()
+        }
+    }
+    val externalPlayerSkins by playerSkinRegistry.skins.collectAsStateWithLifecycle()
+    val effectiveExternalSkins = if (mochyPlayerModsEnabled) externalPlayerSkins else emptyList()
+    val playerStyleSpec =
+        remember(playerStyleName, effectiveExternalSkins) {
+            PlayerStyleSpec.fromStoredSelection(playerStyleName, effectiveExternalSkins)
+        }
+    val spinActive by remember(dockVisible, playerSheet, playerStyleSpec) {
+        derivedStateOf {
+            (!playerStyleSpec.isCircularMiniPlayer && dockVisible) ||
+                (playerStyleSpec.usesPlaybackSpin && playerSheet.isOpenOrOpening)
+        }
     }
     val spin = rememberPlaybackSpin(if (spinActive) connection?.isPlaying else null)
 
@@ -348,7 +381,8 @@ fun VibraAppShell(
         connection = connection,
     ) {
     CompositionLocalProvider(
-        LocalPlaybackSpin provides spin,
+        LocalPlaybackSpin provides if (playerStyleSpec.usesPlaybackSpin) spin else null,
+        LocalPlayerStyleSpec provides playerStyleSpec,
         LocalAvatarFlight provides avatarFlight,
         LocalMoodFlight provides moodFlight,
         LocalStatsFlight provides statsFlight,

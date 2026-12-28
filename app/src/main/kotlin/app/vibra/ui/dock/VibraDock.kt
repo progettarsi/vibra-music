@@ -146,6 +146,7 @@ import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.player.LocalPlayerStyleSpec
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.artworkInMiniPlayer
 import app.vibra.ui.shell.LocalAvatarFlight
@@ -1239,7 +1240,9 @@ private fun MiniPlayer(
                     )
                 }
             } else {
-                // Active media cover: keeps VibraPlayButton (Cookie12Sided) so untouched ArtworkFlightScene has 0 snap!
+                val playerStyle = LocalPlayerStyleSpec.current
+                val isCircularMini = playerStyle.isCircularMiniPlayer
+                // Active media cover: Vibra keeps Cookie12Sided, Classic uses static CircleShape matching ArtworkFlightScene.
                 VibraPlayButton(
                     isPlaying = nowPlaying.isPlaying,
                     isBuffering = showBuffering,
@@ -1250,7 +1253,9 @@ private fun MiniPlayer(
                     },
                     artworkUrl = metadata.thumbnailUrl,
                     size = MiniPlayerGeometry.CookieSize,
-                    spinActive = { artworkInMiniPlayer(playerProgress()) },
+                    spinActive = { !isCircularMini && artworkInMiniPlayer(playerProgress()) },
+                    circularStatic = isCircularMini,
+                    morphPlayPauseIcon = playerStyle.morphPlayPauseIcon,
                     modifier = Modifier.graphicsLayer { alpha = if (nowPlaying.isOfflineUnavailable) 0.45f else 1f },
                 )
                 when {

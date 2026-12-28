@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import app.vibra.ui.theme.SmoothCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,8 +42,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,7 +64,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.canvas.CanvasEnabledKey
+import app.vibra.modules.core.PlayerSkinsEntryPoint
+import app.vibra.ui.player.PlayerPlayButtonStyle
+import app.vibra.ui.player.PlayerSeekBarStyle
+import app.vibra.ui.player.PlayerSkinList
+import app.vibra.ui.player.PlayerStyleSpec
+import app.vibra.ui.player.PlayerTransportButtonStyle
+import app.vibra.ui.player.localizedSubtitle
+import app.vibra.ui.player.resolveHighContrastOnColor
 import app.vibra.widget.VibraWidgetConfig
+import dagger.hilt.android.EntryPointAccessors
 import app.vibra.widget.VibraWidgetConfigActivity
 import app.vibra.widget.VibraWidgetStore
 import app.vibra.widget.VibraWidgetSurfaceMode
@@ -70,12 +88,15 @@ import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.AppLanguageKey
 import moe.rukamori.archivetune.constants.DisableAnimationsKey
 import moe.rukamori.archivetune.constants.EnableHapticFeedbackKey
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.HidePlayerStatusBarKey
 import moe.rukamori.archivetune.constants.HideVideoKey
 import moe.rukamori.archivetune.constants.PlayerArtworkVideoEnabledKey
 import moe.rukamori.archivetune.constants.HomeShowSectionTitlesKey
 import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.HomeStyleKey
+import moe.rukamori.archivetune.constants.PlayerStyle
+import moe.rukamori.archivetune.constants.PlayerStyleKey
 import moe.rukamori.archivetune.constants.PureBlackKey
 import moe.rukamori.archivetune.constants.SurfaceStrokeEnabledKey
 import moe.rukamori.archivetune.constants.UseSystemLanguageKey
@@ -85,6 +106,7 @@ import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberPreference
 
 private val HomePreviewFrameShape = SmoothCornerShape(14.dp)
+private val PlayerPreviewFrameShape = RoundedCornerShape(14.dp)
 private val HomePreviewGlowViolet = Color(0xFF9E66FF)
 private val HomePreviewGlowBlue = Color(0xFF5379FF)
 
@@ -98,7 +120,29 @@ fun VibraAppearanceSettingsScreen(
     navController: NavController,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val playerSkinRegistry =
+        remember(appContext) {
+            EntryPointAccessors
+                .fromApplication(appContext, PlayerSkinsEntryPoint::class.java)
+                .playerSkinRegistry()
+        }
+    val (mochyPlayerModsEnabled, _) = rememberPreference(EnableMochyPlayerModsKey, false)
+    LaunchedEffect(playerSkinRegistry, mochyPlayerModsEnabled) {
+        playerSkinRegistry.setBetaEnabled(mochyPlayerModsEnabled)
+        if (mochyPlayerModsEnabled) {
+            playerSkinRegistry.ensureHydrated()
+        }
+    }
+    val externalPlayerSkins by playerSkinRegistry.skins.collectAsStateWithLifecycle()
+    val effectiveExternalSkins = if (mochyPlayerModsEnabled) externalPlayerSkins else emptyList()
+    val externalPlayerSkinList = remember(effectiveExternalSkins) { PlayerSkinList(effectiveExternalSkins) }
     val (homeStyle, setHomeStyle) = rememberEnumPreference(HomeStyleKey, HomeStyle.VIBRA)
+    val (playerStyleRaw, setPlayerStyleRaw) = rememberPreference(PlayerStyleKey, PlayerStyle.VIBRA.name)
+    val activePlayerStyle =
+        remember(playerStyleRaw, effectiveExternalSkins) {
+            PlayerStyleSpec.fromStoredSelection(playerStyleRaw, effectiveExternalSkins)
+        }
     val (showSectionTitles, setShowSectionTitles) = rememberPreference(HomeShowSectionTitlesKey, false)
 
     val (useSystemLanguage, setUseSystemLanguage) = rememberPreference(UseSystemLanguageKey, true)
@@ -275,7 +319,30 @@ fun VibraAppearanceSettingsScreen(
 
         item(key = "player_visuals_section", contentType = "section") {
             VibraSettingsSectionHeader(title = stringResource(R.string.player))
+            PlayerStyleVisualPicker(
+                selectedStorageKey = activePlayerStyle.storageKey,
+                externalSkins = externalPlayerSkinList,
+                onSelectStorageKey = setPlayerStyleRaw,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             VibraSettingsCard {
+                row(visible = mochyPlayerModsEnabled) {
+                    VibraSettingsRow(
+                        title = stringResource(R.string.vibra_player_mochy_mods_title),
+                        subtitle = stringResource(R.string.vibra_player_mochy_mods_desc),
+                        value =
+                            if (effectiveExternalSkins.isEmpty()) {
+                                stringResource(R.string.vibra_player_mochy_mods_import)
+                            } else {
+                                pluralStringResource(
+                                    R.plurals.vibra_player_mochy_skins_count,
+                                    effectiveExternalSkins.size,
+                                    effectiveExternalSkins.size,
+                                )
+                            },
+                        onClick = { navController.navigate("settings/modules") },
+                    )
+                }
                 row {
                     VibraSettingsSwitchRow(
                         title = stringResource(R.string.canvas_enabled),
@@ -729,6 +796,434 @@ private fun HomeLayoutWireframePreview(
                             color = dockFill,
                             radius = circleSize / 2f,
                             center = Offset(w - pad - circleSize / 2f, dockY + dockH / 2f),
+                        )
+                    }
+                },
+    )
+}
+
+@Composable
+private fun PlayerStyleVisualPicker(
+    selectedStorageKey: String,
+    externalSkins: PlayerSkinList,
+    onSelectStorageKey: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PlayerStylePreviewCard(
+                spec = PlayerStyleSpec.Vibra,
+                title = stringResource(R.string.vibra_player_style_vibra),
+                subtitle = stringResource(R.string.vibra_player_style_vibra_short),
+                isSelected = selectedStorageKey == PlayerStyleSpec.Vibra.storageKey,
+                onClick = { onSelectStorageKey(PlayerStyleSpec.Vibra.storageKey) },
+                modifier = Modifier.weight(1f),
+            )
+            PlayerStylePreviewCard(
+                spec = PlayerStyleSpec.Classic,
+                title = stringResource(R.string.vibra_player_style_classic),
+                subtitle = stringResource(R.string.vibra_player_style_classic_short),
+                isSelected = selectedStorageKey == PlayerStyleSpec.Classic.storageKey,
+                onClick = { onSelectStorageKey(PlayerStyleSpec.Classic.storageKey) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        externalSkins.items.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                pair.forEach { skin ->
+                    PlayerStylePreviewCard(
+                        spec = skin,
+                        title = skin.displayName.ifBlank { skin.id },
+                        subtitle = skin.localizedSubtitle(),
+                        isSelected = selectedStorageKey == skin.storageKey,
+                        onClick = { onSelectStorageKey(skin.storageKey) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerStylePreviewCard(
+    spec: PlayerStyleSpec,
+    title: String,
+    subtitle: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VibraTheme.colors
+    val haptics = rememberVibraHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val pressScaleState =
+        animateFloatAsState(
+            targetValue = if (pressed) 0.97f else 1f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "playerStyleCardPress",
+        )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) colors.accent.copy(alpha = 0.85f) else colors.surfaceStroke,
+        animationSpec = Liquid.effects(LiquidSpeed.Fast),
+        label = "playerStyleBorder",
+    )
+    val cardFill by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFF1E1E22).copy(alpha = 0.92f) else colors.surface,
+        animationSpec = Liquid.effects(LiquidSpeed.Fast),
+        label = "playerStyleFill",
+    )
+    val previewStrokeColor by animateColorAsState(
+        targetValue = if (isSelected) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = Liquid.effects(LiquidSpeed.Fast),
+        label = "playerStylePreviewStroke",
+    )
+
+    Column(
+        modifier =
+            modifier
+                .graphicsLayer {
+                    val s = pressScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }.clip(VibraSettingsTokens.CardShape)
+                .background(cardFill, VibraSettingsTokens.CardShape)
+                .border(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = borderColor,
+                    shape = VibraSettingsTokens.CardShape,
+                ).semantics { this.selected = isSelected }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.RadioButton,
+                ) {
+                    if (!isSelected) {
+                        haptics.confirm()
+                        onClick()
+                    } else {
+                        haptics.press()
+                    }
+                }.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
+    ) {
+        PlayerStyleWireframePreview(
+            spec = spec,
+            isSelected = isSelected,
+            strokeColor = previewStrokeColor,
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(150.dp),
+        )
+
+        Spacer(modifier = Modifier.height(11.dp))
+
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style =
+                    TextStyle(
+                        fontFamily = VibraSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.5.sp,
+                        lineHeight = 19.sp,
+                    ),
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            VibraSettingsRadio(selected = isSelected)
+        }
+
+        Text(
+            text = subtitle,
+            style =
+                TextStyle(
+                    fontFamily = VibraSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    lineHeight = 15.5.sp,
+                ),
+            color = colors.secondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 3.dp),
+        )
+    }
+}
+
+/**
+ * Miniature Noir wireframe preview of any [PlayerStyleSpec] (built-in `vibra`, `Classic`, or
+ * declarative Mochy player skins). Hybrid 1B compliant (`RoundedCornerShape`), `drawWithCache`
+ * pre-built static paths (0 alloc/frame, 0 live blur).
+ */
+@Composable
+private fun PlayerStyleWireframePreview(
+    spec: PlayerStyleSpec,
+    isSelected: Boolean,
+    strokeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val activeAlpha = if (isSelected) 1f else 0.72f
+    Box(
+        modifier =
+            modifier
+                .clearAndSetSemantics {}
+                .clip(PlayerPreviewFrameShape)
+                .background(Color(0xFF0A0A0D), PlayerPreviewFrameShape)
+                .border(0.75.dp, strokeColor, PlayerPreviewFrameShape)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val pad = w * 0.095f
+                    val innerW = w - pad * 2f
+                    val baseAccent = spec.fixedAccentColorArgb?.let { Color(it) } ?: HomePreviewGlowViolet
+                    val accentColor = baseAccent.copy(alpha = 0.92f * activeAlpha)
+                    val accentOnGlyph = resolveHighContrastOnColor(baseAccent).copy(alpha = activeAlpha)
+                    val whiteFill = Color.White.copy(alpha = 0.94f * activeAlpha)
+                    val darkGlyph = Color(0xFF14141A).copy(alpha = activeAlpha)
+                    val trackMuted = Color.White.copy(alpha = 0.22f * activeAlpha)
+                    val btnGlass = Color.White.copy(alpha = 0.13f * activeAlpha)
+                    val plainGlyphDot = Color.White.copy(alpha = 0.72f * activeAlpha)
+                    val lineBright = Color.White.copy(alpha = 0.80f * activeAlpha)
+                    val lineMuted = Color.White.copy(alpha = 0.34f * activeAlpha)
+
+                    val coverBrush =
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.0f to baseAccent.copy(alpha = 0.44f * activeAlpha),
+                                    0.42f to HomePreviewGlowBlue.copy(alpha = 0.24f * activeAlpha),
+                                    0.66f to Color(0xFF0A0A0D),
+                                    1.0f to Color(0xFF0A0A0D),
+                                ),
+                        )
+
+                    val seekY = h * 0.655f
+                    val seekEndX = pad + innerW
+                    val playedFrac = 0.56f
+                    val thumbX = pad + innerW * playedFrac
+                    val strokePx = (h * 0.024f).coerceAtLeast(2f)
+                    val waveStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+
+                    // Pre-build static wave & 12-lobe cookie paths only when used by this spec (0 alloc/frame).
+                    val playY = h * 0.815f
+                    val playR = h * 0.095f
+                    val playCx = w * 0.5f
+                    val wavePath =
+                        if (spec.seekBarStyle == PlayerSeekBarStyle.WAVY_VIBRA) {
+                            Path().apply {
+                                val endX = (thumbX - w * 0.045f).coerceAtLeast(pad + 2f)
+                                val amp = h * 0.017f
+                                val waveLen = innerW * 0.18f
+                                moveTo(pad, seekY)
+                                val steps = 28
+                                for (i in 1..steps) {
+                                    val x = pad + (endX - pad) * (i.toFloat() / steps)
+                                    val ramp = ((x - pad) / waveLen).coerceAtMost(1f)
+                                    val y = seekY + amp * ramp * sin(((x - pad) / waveLen) * 2f * PI.toFloat())
+                                    lineTo(x, y)
+                                }
+                            }
+                        } else {
+                            null
+                        }
+
+                    val cookiePath =
+                        if (spec.playButtonStyle == PlayerPlayButtonStyle.COOKIE_ACCENT) {
+                            Path().apply {
+                                val samples = 72
+                                for (i in 0 until samples) {
+                                    val theta = (i.toFloat() / samples) * (2f * PI.toFloat())
+                                    val r = playR * (0.91f + 0.09f * cos(12f * theta))
+                                    val px = playCx + r * cos(theta)
+                                    val py = playY + r * sin(theta)
+                                    if (i == 0) moveTo(px, py) else lineTo(px, py)
+                                }
+                                close()
+                            }
+                        } else {
+                            null
+                        }
+
+                    // Pre-build pause bars inside Play button.
+                    val isPlainPlay = spec.playButtonStyle == PlayerPlayButtonStyle.PLAIN_GLYPH
+                    val barW = playR * if (isPlainPlay) 0.30f else 0.24f
+                    val barH = playR * if (isPlainPlay) 0.90f else 0.72f
+                    val barGap = playR * if (isPlainPlay) 0.22f else 0.18f
+                    val barCorner = CornerRadius(barW * 0.5f)
+                    val playGlyphColor =
+                        when (spec.playButtonStyle) {
+                            PlayerPlayButtonStyle.COOKIE_ACCENT,
+                            PlayerPlayButtonStyle.CIRCLE_ACCENT -> accentOnGlyph
+                            PlayerPlayButtonStyle.CIRCLE_CONTRAST -> darkGlyph
+                            PlayerPlayButtonStyle.PLAIN_GLYPH -> whiteFill
+                        }
+                    val seekFill =
+                        if (spec.fixedAccentColorArgb != null) {
+                            accentColor
+                        } else if (spec.seekBarStyle == PlayerSeekBarStyle.APPLE_LINE) {
+                            whiteFill
+                        } else {
+                            accentColor
+                        }
+
+                    onDrawBehind {
+                        // Full-bleed atmospheric artwork top dissolving into Noir canvas
+                        drawRect(brush = coverBrush)
+
+                        // Subtle top-left & top-right mini TopBar dots
+                        val topBarY = h * 0.10f
+                        val topDotR = h * 0.035f
+                        drawCircle(color = btnGlass, radius = topDotR, center = Offset(pad + topDotR, topBarY))
+                        drawCircle(color = btnGlass, radius = topDotR, center = Offset(w - pad - topDotR, topBarY))
+
+                        // Track title & artist lines
+                        drawRoundRect(
+                            color = lineBright,
+                            topLeft = Offset(pad, h * 0.46f),
+                            size = Size(innerW * 0.62f, h * 0.040f),
+                            cornerRadius = CornerRadius(h * 0.02f),
+                        )
+                        drawRoundRect(
+                            color = lineMuted,
+                            topLeft = Offset(pad, h * 0.525f),
+                            size = Size(innerW * 0.40f, h * 0.028f),
+                            cornerRadius = CornerRadius(h * 0.014f),
+                        )
+
+                        // Progress bar: WAVY_VIBRA, APPLE_LINE, or SLIM_LINE
+                        when (spec.seekBarStyle) {
+                            PlayerSeekBarStyle.WAVY_VIBRA -> {
+                                if (wavePath != null) {
+                                    drawPath(path = wavePath, color = seekFill, style = waveStroke)
+                                }
+                                val thumbW = w * 0.024f
+                                val thumbH = h * 0.072f
+                                drawRoundRect(
+                                    color = seekFill,
+                                    topLeft = Offset(thumbX - thumbW * 0.5f, seekY - thumbH * 0.5f),
+                                    size = Size(thumbW, thumbH),
+                                    cornerRadius = CornerRadius(thumbW * 0.5f),
+                                )
+                                val restStart = thumbX + w * 0.045f
+                                if (restStart < seekEndX) {
+                                    drawLine(
+                                        color = trackMuted,
+                                        start = Offset(restStart, seekY),
+                                        end = Offset(seekEndX, seekY),
+                                        strokeWidth = strokePx * 0.72f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
+
+                            PlayerSeekBarStyle.APPLE_LINE -> {
+                                val capsuleH = h * 0.036f
+                                val capsuleTop = seekY - capsuleH * 0.5f
+                                val capsuleR = CornerRadius(capsuleH * 0.5f)
+                                drawRoundRect(
+                                    color = trackMuted,
+                                    topLeft = Offset(pad, capsuleTop),
+                                    size = Size(innerW, capsuleH),
+                                    cornerRadius = capsuleR,
+                                )
+                                drawRoundRect(
+                                    color = seekFill,
+                                    topLeft = Offset(pad, capsuleTop),
+                                    size = Size(innerW * playedFrac, capsuleH),
+                                    cornerRadius = capsuleR,
+                                )
+                            }
+
+                            PlayerSeekBarStyle.SLIM_LINE -> {
+                                val slimH = h * 0.024f
+                                val slimTop = seekY - slimH * 0.5f
+                                val slimR = CornerRadius(slimH * 0.5f)
+                                drawRoundRect(
+                                    color = trackMuted,
+                                    topLeft = Offset(pad, slimTop),
+                                    size = Size(innerW, slimH),
+                                    cornerRadius = slimR,
+                                )
+                                drawRoundRect(
+                                    color = seekFill,
+                                    topLeft = Offset(pad, slimTop),
+                                    size = Size(innerW * playedFrac, slimH),
+                                    cornerRadius = slimR,
+                                )
+                                drawCircle(
+                                    color = seekFill,
+                                    radius = h * 0.034f,
+                                    center = Offset(thumbX, seekY),
+                                )
+                            }
+                        }
+
+                        // Flanking transport buttons (GLASS_CIRCLE vs PLAIN_GLYPH)
+                        val innerOffset = innerW * 0.25f
+                        val outerOffset = innerW * 0.44f
+                        if (spec.transportButtonStyle == PlayerTransportButtonStyle.PLAIN_GLYPH) {
+                            val dotR = h * 0.030f
+                            drawCircle(color = plainGlyphDot, radius = dotR, center = Offset(playCx - outerOffset, playY))
+                            drawCircle(color = plainGlyphDot, radius = dotR * 1.15f, center = Offset(playCx - innerOffset, playY))
+                            drawCircle(color = plainGlyphDot, radius = dotR * 1.15f, center = Offset(playCx + innerOffset, playY))
+                            drawCircle(color = plainGlyphDot, radius = dotR, center = Offset(playCx + outerOffset, playY))
+                        } else {
+                            val sideR = h * 0.062f
+                            drawCircle(color = btnGlass, radius = sideR, center = Offset(playCx - outerOffset, playY))
+                            drawCircle(color = btnGlass, radius = sideR, center = Offset(playCx - innerOffset, playY))
+                            drawCircle(color = btnGlass, radius = sideR, center = Offset(playCx + innerOffset, playY))
+                            drawCircle(color = btnGlass, radius = sideR, center = Offset(playCx + outerOffset, playY))
+                        }
+
+                        // Central Play/Pause button
+                        when (spec.playButtonStyle) {
+                            PlayerPlayButtonStyle.COOKIE_ACCENT -> {
+                                if (cookiePath != null) drawPath(path = cookiePath, color = accentColor)
+                            }
+                            PlayerPlayButtonStyle.CIRCLE_CONTRAST -> {
+                                drawCircle(color = whiteFill, radius = playR, center = Offset(playCx, playY))
+                            }
+                            PlayerPlayButtonStyle.CIRCLE_ACCENT -> {
+                                drawCircle(color = accentColor, radius = playR, center = Offset(playCx, playY))
+                            }
+                            PlayerPlayButtonStyle.PLAIN_GLYPH -> Unit
+                        }
+
+                        // Contrasting Pause glyph inside Play button
+                        drawRoundRect(
+                            color = playGlyphColor,
+                            topLeft = Offset(playCx - barGap * 0.5f - barW, playY - barH * 0.5f),
+                            size = Size(barW, barH),
+                            cornerRadius = barCorner,
+                        )
+                        drawRoundRect(
+                            color = playGlyphColor,
+                            topLeft = Offset(playCx + barGap * 0.5f, playY - barH * 0.5f),
+                            size = Size(barW, barH),
+                            cornerRadius = barCorner,
                         )
                     }
                 },

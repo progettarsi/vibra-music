@@ -107,12 +107,49 @@ import moe.rukamori.archivetune.ui.utils.resize
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
+/**
+ * Pure resolution of `(previousIndex, nextIndex)` in a player timeline, accounting for a brief
+ * optimistic skip (`activeMediaId` already moved 1 step ahead/behind while ExoPlayer finishes its
+ * micro-fade). Prevents `nextCover` / `previousCover` from locking onto the current track.
+ */
+internal fun resolveNeighbourIndices(
+    currentMediaId: String?,
+    previousIndex: Int,
+    previousMediaId: String?,
+    nextIndex: Int,
+    nextMediaId: String?,
+    activeMediaId: String?,
+    previousOf: (Int) -> Int,
+    nextOf: (Int) -> Int,
+): Pair<Int, Int> {
+    if (activeMediaId == null || activeMediaId == currentMediaId) {
+        return previousIndex to nextIndex
+    }
+    if (nextIndex != C.INDEX_UNSET && activeMediaId == nextMediaId) {
+        return previousOf(nextIndex) to nextOf(nextIndex)
+    }
+    if (previousIndex != C.INDEX_UNSET && activeMediaId == previousMediaId) {
+        return previousOf(previousIndex) to nextOf(previousIndex)
+    }
+    return previousIndex to nextIndex
+}
+
+/** Maps Media3's `REPEAT_MODE_ONE` to `REPEAT_MODE_OFF` for track-skip neighbour navigation. */
+internal fun navigationRepeatMode(repeatMode: Int): Int =
+    if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+
 /** Covers of the tracks before and after the current one (null where there is none). */
 fun Player.neighbourArtwork(
+    activeMediaId: String? = null,
     peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String? = { _, _ -> null },
 ): Pair<String?, String?> {
+    fun mediaIdAt(index: Int): String? {
+        if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) return null
+        val item = getMediaItemAt(index)
+        return item.metadata?.id ?: item.mediaId
+    }
     fun at(index: Int): String? {
-        if (index == C.INDEX_UNSET) return null
+        if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) return null
         val item = getMediaItemAt(index)
         return app.vibra.player.resolvePreferredCoverUrl(
             metadata = item.metadata,
@@ -120,7 +157,32 @@ fun Player.neighbourArtwork(
             fallbackUrl = item.mediaMetadata.artworkUri?.toString(),
         )
     }
-    return at(previousMediaItemIndex) to at(nextMediaItemIndex)
+    val timeline = currentTimeline
+    val navRepeatMode = navigationRepeatMode(repeatMode)
+    val (prevIdx, nextIdx) =
+        resolveNeighbourIndices(
+            currentMediaId = mediaIdAt(currentMediaItemIndex),
+            previousIndex = previousMediaItemIndex,
+            previousMediaId = mediaIdAt(previousMediaItemIndex),
+            nextIndex = nextMediaItemIndex,
+            nextMediaId = mediaIdAt(nextMediaItemIndex),
+            activeMediaId = activeMediaId,
+            previousOf = { idx ->
+                if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
+                    timeline.getPreviousWindowIndex(idx, navRepeatMode, shuffleModeEnabled)
+                } else {
+                    C.INDEX_UNSET
+                }
+            },
+            nextOf = { idx ->
+                if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
+                    timeline.getNextWindowIndex(idx, navRepeatMode, shuffleModeEnabled)
+                } else {
+                    C.INDEX_UNSET
+                }
+            },
+        )
+    return at(prevIdx) to at(nextIdx)
 }
 
 /** Loads the neighbours' covers in both sizes the stage draws, so a change never waits. */
@@ -150,11 +212,14 @@ fun PrefetchCovers(urls: List<String?>) {
 }
 
 /**
- * Set by the swipe gesture right before it changes track: the incoming page is already
- * on screen, so the next cover change must not cross-fade again.
+ * Set by the swipe gesture or Next/Previous skip buttons right before changing track:
+ * - [fromSwipe]: the incoming page is already on screen, so the next cover change must not cross-fade again.
+ * - [skipDirection]: `+1` (Next) or `-1` (Previous) to animate the track change with horizontal
+ *   cover+backdrop parallax instead of a static cross-dissolve.
  */
 class CoverHandoff {
     var fromSwipe = false
+    var skipDirection = 0
 }
 
 /** Frame-0 snapshot of a cover crossfade returned by [rememberCoverCrossfade]. */
@@ -162,6 +227,7 @@ class CoverHandoff {
 data class CoverCrossfadeFrame(
     val state: CoverCrossfade,
     val fadingUrl: String?,
+    val skipDirection: Int = 0,
 )
 
 /** The previous cover while it dissolves after a track change, and its opacity. */
@@ -175,6 +241,7 @@ class CoverCrossfade internal constructor(
     internal var alphaOwnerToken: Int = 0
     internal var settledFadeToken by mutableIntStateOf(0)
     internal var activeIsSameTrackUpgrade: Boolean = false
+    internal var activeSkipDirection: Int = 0
     internal val alpha = Animatable(0f)
 
     /** The URL whose large cover is on screen (see [onCoverDrawn]). */
@@ -182,6 +249,18 @@ class CoverCrossfade internal constructor(
 
     /** 1 → 0 while the outgoing cover dissolves (read in draw); 1 until [LaunchedEffect] owns the new fade. */
     fun fadingAlpha(): Float = if (activeFadeToken != alphaOwnerToken) 1f else alpha.value
+
+    /** True while a button-triggered horizontal parallax skip transition is actively animating. */
+    fun isParallaxActive(): Boolean =
+        activeSkipDirection != 0 && settledFadeToken < activeFadeToken && fadingAlpha() > 0.001f
+
+    /** Immediately settles any active crossfade or button-skip parallax (e.g. when a swipe drag starts). */
+    fun cancelActiveTransition() {
+        settledFadeToken = activeFadeToken
+        activeFadingUrl = null
+        activeIsSameTrackUpgrade = false
+        activeSkipDirection = 0
+    }
 
     /** The player's cover reports that [url]'s image is on screen. */
     fun onCoverDrawn(url: String?) {
@@ -224,7 +303,17 @@ fun rememberCoverCrossfade(
     mediaId: String? = null,
 ): CoverCrossfadeFrame {
     val crossfade = remember { CoverCrossfade(url, mediaId) }
+    val reducedMotion = rememberReducedMotion()
     val urlChanged = url != crossfade.currentUrl
+    val mediaChanged = mediaId != null && mediaId != crossfade.currentMediaId
+    val sameUrlButtonSkip =
+        !urlChanged &&
+            mediaChanged &&
+            !suppressCrossfade &&
+            !reducedMotion &&
+            !handoff.fromSwipe &&
+            handoff.skipDirection != 0 &&
+            url != null
     val currentEffectiveFading =
         if (!suppressCrossfade && crossfade.settledFadeToken < crossfade.activeFadeToken) {
             crossfade.activeFadingUrl
@@ -245,11 +334,13 @@ fun rememberCoverCrossfade(
                 fromSwipe = handoff.fromSwipe,
                 suppressCrossfade = false,
             )
+        } else if (sameUrlButtonSkip) {
+            url
         } else {
             currentEffectiveFading
         }
     val effectiveToken =
-        if (urlChanged && effectiveFading != null) {
+        if ((urlChanged || sameUrlButtonSkip) && effectiveFading != null) {
             crossfade.activeFadeToken + 1
         } else {
             crossfade.activeFadeToken
@@ -257,8 +348,20 @@ fun rememberCoverCrossfade(
     val sameTrackUpgrade =
         if (urlChanged) {
             mediaId != null && mediaId == crossfade.currentMediaId && effectiveFading != null
+        } else if (sameUrlButtonSkip) {
+            false
         } else {
             crossfade.activeIsSameTrackUpgrade
+        }
+    val effectiveSkipDirection =
+        if (suppressCrossfade || reducedMotion || effectiveFading == null) {
+            0
+        } else if (urlChanged || sameUrlButtonSkip) {
+            if (!sameTrackUpgrade && !handoff.fromSwipe) handoff.skipDirection else 0
+        } else if (crossfade.settledFadeToken < crossfade.activeFadeToken) {
+            crossfade.activeSkipDirection
+        } else {
+            0
         }
 
     SideEffect {
@@ -266,8 +369,9 @@ fun rememberCoverCrossfade(
             crossfade.settledFadeToken = crossfade.activeFadeToken
             crossfade.activeFadingUrl = null
             crossfade.activeIsSameTrackUpgrade = false
+            crossfade.activeSkipDirection = 0
         }
-        if (urlChanged) {
+        if (urlChanged || sameUrlButtonSkip) {
             if (handoff.fromSwipe && crossfade.drawn != url) {
                 crossfade.drawn = null
             }
@@ -276,13 +380,16 @@ fun rememberCoverCrossfade(
             crossfade.activeFadingUrl = effectiveFading
             crossfade.activeFadeToken = effectiveToken
             crossfade.activeIsSameTrackUpgrade = sameTrackUpgrade
+            crossfade.activeSkipDirection = effectiveSkipDirection
             handoff.fromSwipe = false
-        } else if (mediaId != null && crossfade.currentMediaId != mediaId) {
+            handoff.skipDirection = 0
+        } else if (mediaChanged) {
             crossfade.currentMediaId = mediaId
+            handoff.fromSwipe = false
+            handoff.skipDirection = 0
         }
     }
 
-    val reducedMotion = rememberReducedMotion()
     LaunchedEffect(url, effectiveToken, reducedMotion, suppressCrossfade) {
         if (suppressCrossfade) {
             crossfade.alpha.snapTo(0f)
@@ -310,15 +417,23 @@ fun rememberCoverCrossfade(
                 }.first { it }
             }
         }
-        if (reducedMotion) {
+        val backdropReadyAfterWait = backdropBaker == null || url == null || backdropBaker.bitmap(url) != null
+        if (reducedMotion || (effectiveSkipDirection != 0 && !backdropReadyAfterWait)) {
             crossfade.alpha.snapTo(0f)
+        } else if (effectiveSkipDirection != 0) {
+            crossfade.alpha.animateTo(0f, VibraMotion.skipParallaxSpec(reducedMotion = false))
         } else {
             crossfade.alpha.animateTo(0f, VibraMotion.dissolveSpec(reducedMotion = false))
         }
         crossfade.settledFadeToken = effectiveToken
         crossfade.activeIsSameTrackUpgrade = false
+        crossfade.activeSkipDirection = 0
     }
-    return CoverCrossfadeFrame(state = crossfade, fadingUrl = effectiveFading)
+    return CoverCrossfadeFrame(
+        state = crossfade,
+        fadingUrl = effectiveFading,
+        skipDirection = effectiveSkipDirection,
+    )
 }
 
 /**
@@ -514,10 +629,12 @@ fun CoverExtension(
     var toBlurred by remember { mutableStateOf(bakedBlurred) }
     val mix = remember { Animatable(1f) }
     val animationsDisabled = rememberReducedMotion()
-    // Decided in the composition that changes the track: the baked image arrives later, when
-    // the signals behind [dissolve] (a swipe handoff) have already been reset.
+    // Decided in the composition that changes the track (a swipe handoff resets dissolve() right
+    // after), and also respects a live switch to direct handoff when button-skip parallax activates
+    // once the incoming backdrop finishes baking.
     val dissolveThisChange = remember(url) { dissolve() }
-    LaunchedEffect(baked, useSyncedClock) {
+    val shouldDissolve = dissolveThisChange && dissolve()
+    LaunchedEffect(baked, useSyncedClock, shouldDissolve) {
         if (baked == null || baked === to) return@LaunchedEffect
         if (useSyncedClock) {
             from = null
@@ -525,7 +642,7 @@ fun CoverExtension(
             to = baked
             toBlurred = baker.blurredBitmap(url)
             mix.snapTo(1f)
-        } else if (to != null && dissolveThisChange && !animationsDisabled) {
+        } else if (to != null && shouldDissolve && !animationsDisabled) {
             from = to
             fromBlurred = toBlurred
             mix.snapTo(0f)
@@ -542,7 +659,7 @@ fun CoverExtension(
             mix.snapTo(1f)
         }
     }
-    if (!useSyncedClock && to == null) return
+    if (!useSyncedClock && to == null && baked == null) return
     Canvas(
         modifier
             .fillMaxSize()
@@ -567,6 +684,13 @@ fun CoverExtension(
                 val inBlur = bakedBlurred
                 if (outBlur != null) drawStretched(outBlur, alpha = over)
                 if (inBlur != null && inAlpha > 0.001f) drawStretched(inBlur, alpha = over * inAlpha)
+            }
+        } else if (!shouldDissolve && baked != null) {
+            // Direct handoff (swipe or button parallax skip): draw the incoming baked backdrop
+            // on Frame 0 before LaunchedEffect updates `to`, avoiding a 1-frame flash of the old track.
+            drawStretched(baked)
+            if (over > 0.001f) {
+                bakedBlurred?.let { drawStretched(it, alpha = over) }
             }
         } else {
             // The new image fades in over the old one, which stays fully opaque below it.

@@ -9,11 +9,6 @@ package app.vibra.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable as playbackClickable
 import androidx.compose.foundation.combinedClickable as playbackCombinedClickable
@@ -106,10 +101,15 @@ fun VibraPlayButton(
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
     morphToCircleWhenPaused: Boolean = false,
     spinActive: () -> Boolean = { true },
+    circularStatic: Boolean = false,
+    plainGlyphOnly: Boolean = false,
+    iconSize: Dp = size * 0.40f,
+    morphPlayPauseIcon: Boolean = true,
 ) {
+    val isStaticShape = circularStatic || plainGlyphOnly
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val spin = LocalPlaybackSpin.current ?: rememberPlaybackSpin(isPlaying)
+    val spin = if (isStaticShape) null else (LocalPlaybackSpin.current ?: rememberPlaybackSpin(isPlaying))
     val pressed by interactionSource.collectIsPressedAsState()
     // One fixed morph is traversed in both directions: reversing a press must not
     // re-normalise the polygon correspondence and change the apparent angular phase.
@@ -117,11 +117,16 @@ fun VibraPlayButton(
     val playStateMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
     // Keep as State<Float> without `by` delegation so press & play-state morph animations
     // execute purely in graphicsLayer/draw phases with zero recompositions per frame.
+    // Freeze targets at 0f when isStaticShape so Classic/Plain modes launch zero unused morph animations.
     val pressProgressState =
-        animateFloatAsState(if (pressed) 1f else 0f, Liquid.spatial(LiquidSpeed.Fast), label = "playPressShape")
+        animateFloatAsState(
+            targetValue = if (!isStaticShape && pressed) 1f else 0f,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "playPressShape",
+        )
     val playShapeProgressState =
         animateFloatAsState(
-            targetValue = if (isPlaying) 1f else 0f,
+            targetValue = if (!isStaticShape && isPlaying) 1f else 0f,
             animationSpec = Liquid.spatial(LiquidSpeed.Default),
             label = "playCircleToCookie",
         )
@@ -153,17 +158,22 @@ fun VibraPlayButton(
                     val s = pressScaleState.value
                     scaleX = s
                     scaleY = s
-                    rotationZ = if (spinActive()) spin.degrees else 0f
-                    val p = activeProgressState.value
-                    shape =
-                        when {
-                            p <= 0.001f -> startShape
-                            p >= 0.999f -> endShape
-                            else -> LiquidMorphShape(activeMorph, p)
-                        }
-                    clip = true
+                    if (isStaticShape) {
+                        rotationZ = 0f
+                        shape = CircleShape
+                    } else {
+                        rotationZ = if (spinActive()) spin?.degrees ?: 0f else 0f
+                        val p = activeProgressState.value
+                        shape =
+                            when {
+                                p <= 0.001f -> startShape
+                                p >= 0.999f -> endShape
+                                else -> LiquidMorphShape(activeMorph, p)
+                            }
+                    }
+                    clip = !plainGlyphOnly || onArtwork
                 }.then(
-                    if (!onArtwork) {
+                    if (!onArtwork && !plainGlyphOnly) {
                         Modifier.drawBehind {
                             val brush = containerBrushProvider?.invoke() ?: containerBrush
                             if (brush != null) {
@@ -178,7 +188,7 @@ fun VibraPlayButton(
                 )
                 .shapeTracingLoader(
                     state = loader,
-                    shape = loaderShape,
+                    shape = if (isStaticShape) CircleShape else loaderShape,
                     color = if (onArtwork) Color.White else contentColor,
                     strokeWidth = if (size < 60.dp) 2.5.dp else 4.dp,
                 ).playbackClickable(
@@ -196,7 +206,9 @@ fun VibraPlayButton(
             modifier =
                 Modifier
                     .matchParentSize()
-                    .graphicsLayer { rotationZ = if (spinActive()) -spin.degrees else 0f },
+                    .graphicsLayer {
+                        rotationZ = if (!isStaticShape && spinActive()) -(spin?.degrees ?: 0f) else 0f
+                    },
             contentAlignment = Alignment.Center,
         ) {
             if (onArtwork) {
@@ -212,26 +224,12 @@ fun VibraPlayButton(
                         .background(Color.Black.copy(alpha = 0.32f)),
                 )
             }
-            val glyphEnter = Liquid.spatial<Float>(LiquidSpeed.Fast)
-            val glyphExit = Liquid.effects<Float>(LiquidSpeed.Fast)
-            AnimatedContent(
-                targetState = isPlaying,
-                transitionSpec = {
-                    (scaleIn(glyphEnter, initialScale = 0.4f) togetherWith scaleOut(glyphExit, targetScale = 0.4f))
-                        .using(SizeTransform(clip = false))
-                },
-                label = "playGlyph",
-            ) { playing ->
-                Icon(
-                    painter =
-                        painterResource(
-                            if (playing) app.vibra.ui.theme.VibraIcons.Pause else app.vibra.ui.theme.VibraIcons.Play,
-                        ),
-                    contentDescription = null,
-                    tint = glyphColor,
-                    modifier = Modifier.size(size * 0.40f),
-                )
-            }
+            PlayPauseMorphIcon(
+                isPlaying = isPlaying,
+                tint = glyphColor,
+                animateMorph = morphPlayPauseIcon,
+                modifier = Modifier.size(iconSize),
+            )
         }
     }
 }
@@ -360,6 +358,7 @@ fun VibraGlyphButton(
     iconSize: Dp = 28.dp,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
+    haptic: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -372,7 +371,7 @@ fun VibraGlyphButton(
                     enabled = enabled,
                     interactionSource = interactionSource,
                 ) {
-                    haptics.press()
+                    if (haptic) haptics.press()
                     onClick()
                 }.semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
