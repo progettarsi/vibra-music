@@ -96,7 +96,7 @@ import app.vibra.ui.components.VibraDialogTokens
 import app.vibra.ui.components.vibraDialogNaturalMaxHeight
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
-import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.player.LocalFileMatchDialog
 import app.vibra.ui.player.rememberLocalMatchStatusSummary
 import app.vibra.ui.theme.VibraDisplay
@@ -321,7 +321,9 @@ private fun TrackCard(
                     icon = sourceIcon,
                     iconTint = sourceIconTint,
                     strokeColor = colors.cardHairlineStroke,
-                    modifier = Modifier.copyValue(stringResource(R.string.vibra_media_info_source), sourceLabel, onCopy),
+                    copyLabel = stringResource(R.string.vibra_media_info_source),
+                    copyValue = sourceLabel,
+                    onCopy = onCopy,
                 )
                 overview.forEach { detail ->
                     val value = detail.value ?: return@forEach
@@ -332,7 +334,9 @@ private fun TrackCard(
                         textColor = colors.accent,
                         icon = if (duration) R.drawable.ic_solar_clock_circle else R.drawable.ic_solar_vinyl,
                         iconTint = colors.muted,
-                        modifier = Modifier.copyValue(stringResource(detail.labelRes), value, onCopy),
+                        copyLabel = stringResource(detail.labelRes),
+                        copyValue = value,
+                        onCopy = onCopy,
                     )
                 }
             }
@@ -387,8 +391,7 @@ private fun PersonalStatsCard(
                 val label = stringResource(labelRes)
                 Column(
                     modifier
-                        .copyValue(label, value, onCopy)
-                        .infoTile()
+                        .copyableInfoTile(label, value, onCopy)
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
                     Text(
@@ -411,8 +414,7 @@ private fun PersonalStatsCard(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .copyValue(label, lastPlayedText, onCopy)
-                    .infoTile()
+                    .copyableInfoTile(label, lastPlayedText, onCopy)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -478,8 +480,7 @@ private fun AudioAnalysisCard(
                 val label = stringResource(labelRes)
                 Column(
                     modifier
-                        .copyValue(label, copyText, onCopy)
-                        .infoTile()
+                        .copyableInfoTile(label, copyText, onCopy)
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
                     Text(
@@ -518,7 +519,9 @@ private fun AudioAnalysisCard(
                             color = colors.controlSurface,
                             textColor = colors.accent,
                             height = 30.dp,
-                            modifier = Modifier.copyValue(tagsLabel, tag, onCopy),
+                            copyLabel = tagsLabel,
+                            copyValue = tag,
+                            onCopy = onCopy,
                         )
                     }
                 }
@@ -537,11 +540,34 @@ private fun InfoPill(
     iconTint: Color = VibraTheme.colors.muted,
     strokeColor: Color = Color.Transparent,
     height: Dp = 34.dp,
+    copyLabel: String? = null,
+    copyValue: String? = null,
+    onCopy: ((String) -> Unit)? = null,
 ) {
+    val surfaceMod =
+        if (copyValue != null && onCopy != null) {
+            Modifier
+                .interactiveSurface(
+                    shape = CircleShape,
+                    containerColor = color,
+                    role = Role.Button,
+                    onClickLabel = stringResource(R.string.copy),
+                ) { onCopy(copyValue) }
+                .then(
+                    if (copyLabel != null) {
+                        Modifier.clearAndSetSemantics { contentDescription = "$copyLabel: $copyValue" }
+                    } else {
+                        Modifier
+                    },
+                )
+        } else {
+            Modifier
+                .clip(CircleShape)
+                .background(color)
+        }
     Row(
         modifier
-            .clip(CircleShape)
-            .background(color)
+            .then(surfaceMod)
             .then(if (strokeColor.alpha > 0f) Modifier.border(1.dp, strokeColor, CircleShape) else Modifier)
             .heightIn(min = height)
             .padding(horizontal = 10.dp),
@@ -581,8 +607,8 @@ private fun NumbersCard(
             state is MediaInfoState.Success -> InfoGrid(metrics) { metric, modifier ->
                 val label = stringResource(metric.labelRes)
                 Column(
-                    modifier.copyValue(label, metric.value, onCopy)
-                        .infoTile()
+                    modifier
+                        .copyableInfoTile(label, metric.value, onCopy)
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
                     Text(
@@ -640,7 +666,9 @@ private fun AudioCard(
                     textColor = colors.accent,
                     strokeColor = colors.cardHairlineStroke,
                     height = 24.dp,
-                    modifier = Modifier.copyValue(badgeLabel, externalSource ?: itag, onCopy),
+                    copyLabel = badgeLabel,
+                    copyValue = externalSource ?: itag,
+                    onCopy = onCopy,
                 )
             }
         },
@@ -651,7 +679,7 @@ private fun AudioCard(
                 .mapNotNull { label -> fields[label]?.let { label to it } }
             InfoGrid(grid) { (labelRes, value), modifier ->
                 val label = stringResource(labelRes)
-                Column(modifier.copyValue(label, value, onCopy).infoTile().padding(12.dp)) {
+                Column(modifier.copyableInfoTile(label, value, onCopy).padding(12.dp)) {
                     InfoLabel(label, 12.5.sp)
                     Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = VibraTheme.colors.accent)
                 }
@@ -662,8 +690,7 @@ private fun AudioCard(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .infoTile()
-                        .clickable(role = Role.Button, onClick = onOpenLocalMatch)
+                        .clickableInfoTile(onClick = onOpenLocalMatch)
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -777,7 +804,9 @@ private fun StatsForNerdsCard(
                 iconTint = colors.accent,
                 strokeColor = colors.cardHairlineStroke,
                 height = 26.dp,
-                modifier = Modifier.copyValue(copyAllLabel, fullReport, onCopy),
+                copyLabel = copyAllLabel,
+                copyValue = fullReport,
+                onCopy = onCopy,
             )
         },
     ) {
@@ -796,8 +825,7 @@ private fun StatsForNerdsCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .copyValue(stringResource(R.string.vibra_stats_for_nerds_decoder), decoderText, onCopy)
-                .infoTile()
+                .copyableInfoTile(stringResource(R.string.vibra_stats_for_nerds_decoder), decoderText, onCopy)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -814,8 +842,7 @@ private fun StatsForNerdsCard(
             val label = stringResource(labelRes)
             Column(
                 modifier
-                    .copyValue(label, value, onCopy)
-                    .infoTile()
+                    .copyableInfoTile(label, value, onCopy)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -857,8 +884,7 @@ private fun StatsForNerdsCard(
                 val label = stringResource(labelRes)
                 Column(
                     modifier
-                        .copyValue(label, value, onCopy)
-                        .infoTile()
+                        .copyableInfoTile(label, value, onCopy)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -905,8 +931,7 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
             val label = stringResource(R.string.codecs)
             Column(
                 Modifier.weight(1f)
-                    .clip(VibraDialogTokens.RowShape)
-                    .copyValue(label, codec, onCopy)
+                    .copySurface(VibraDialogTokens.RowShape, label, codec, onCopy)
                     .padding(6.dp),
             ) {
                 InfoLabel(label, 12.5.sp)
@@ -927,8 +952,8 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
             if (bitrate != null) {
                 Text(
                     bitrate,
-                    modifier = Modifier.clip(CircleShape)
-                        .copyValue(stringResource(R.string.bitrate), bitrate, onCopy)
+                    modifier = Modifier
+                        .copySurface(CircleShape, stringResource(R.string.bitrate), bitrate, onCopy)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     fontFamily = VibraDisplay,
                     fontSize = 16.sp,
@@ -940,8 +965,8 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
             if (sampleRate != null) {
                 Text(
                     sampleRate,
-                    modifier = Modifier.clip(CircleShape)
-                        .copyValue(stringResource(R.string.sample_rate), sampleRate, onCopy)
+                    modifier = Modifier
+                        .copySurface(CircleShape, stringResource(R.string.sample_rate), sampleRate, onCopy)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     fontSize = 13.5.sp,
                     color = VibraTheme.colors.muted,
@@ -955,7 +980,7 @@ private fun AudioSummary(fields: Map<Int, String>, onCopy: (String) -> Unit) {
 private fun CopyableIdTile(label: String, value: String, onCopy: (String) -> Unit) {
     val colors = VibraTheme.colors
     Row(
-        Modifier.fillMaxWidth().copyValue(label, value, onCopy).infoTile().padding(12.dp),
+        Modifier.fillMaxWidth().copyableInfoTile(label, value, onCopy).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1017,8 +1042,7 @@ private fun DescriptionCard(state: MediaInfoState<String>) {
                     val colors = VibraTheme.colors
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.controlSurface)
+                            .interactiveSurface(CircleShape, colors.controlSurface, role = Role.Button) { expanded = !expanded }
                             .then(
                                 if (colors.cardHairlineStroke.alpha > 0f) {
                                     Modifier.border(1.dp, colors.cardHairlineStroke, CircleShape)
@@ -1026,7 +1050,6 @@ private fun DescriptionCard(state: MediaInfoState<String>) {
                                     Modifier
                                 },
                             )
-                            .clickable(role = Role.Button) { expanded = !expanded }
                             .heightIn(min = 38.dp)
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1166,11 +1189,57 @@ private fun Modifier.infoTile(): Modifier {
 }
 
 @Composable
-private fun Modifier.copyValue(label: String, value: String?, onCopy: (String) -> Unit): Modifier {
-    if (value == null) return this
-    return clickable(role = Role.Button, onClickLabel = stringResource(R.string.copy)) { onCopy(value) }
+private fun Modifier.copyableInfoTile(label: String, value: String?, onCopy: (String) -> Unit): Modifier {
+    if (value == null) return infoTile()
+    val colors = VibraTheme.colors
+    val shape = VibraDialogTokens.RowShape
+    return interactiveSurface(
+        shape = shape,
+        containerColor = colors.nestedSurface,
+        role = Role.Button,
+        onClickLabel = stringResource(R.string.copy),
+    ) { onCopy(value) }
+        .then(
+            if (colors.cardHairlineStroke.alpha > 0f) {
+                Modifier.border(1.dp, colors.cardHairlineStroke, shape)
+            } else {
+                Modifier
+            },
+        )
         .clearAndSetSemantics { contentDescription = "$label: $value" }
 }
+
+@Composable
+private fun Modifier.clickableInfoTile(onClick: () -> Unit): Modifier {
+    val colors = VibraTheme.colors
+    val shape = VibraDialogTokens.RowShape
+    return interactiveSurface(
+        shape = shape,
+        containerColor = colors.nestedSurface,
+        role = Role.Button,
+        onClick = onClick,
+    ).then(
+        if (colors.cardHairlineStroke.alpha > 0f) {
+            Modifier.border(1.dp, colors.cardHairlineStroke, shape)
+        } else {
+            Modifier
+        },
+    )
+}
+
+@Composable
+private fun Modifier.copySurface(
+    shape: androidx.compose.ui.graphics.Shape,
+    label: String,
+    value: String,
+    onCopy: (String) -> Unit,
+): Modifier =
+    interactiveSurface(
+        shape = shape,
+        role = Role.Button,
+        onClickLabel = stringResource(R.string.copy),
+    ) { onCopy(value) }
+        .clearAndSetSemantics { contentDescription = "$label: $value" }
 
 @Composable
 private fun MediaInfoStatus(state: MediaInfoState<*>) {

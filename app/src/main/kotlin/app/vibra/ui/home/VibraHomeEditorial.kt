@@ -439,6 +439,7 @@ fun HomeHorizontalFadeCard(
                     indication = null,
                     role = Role.Button,
                     expansionShape = shape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         onClick()
@@ -632,6 +633,7 @@ fun HomeEditorialCoverTile(
                     indication = null,
                     role = Role.Button,
                     expansionShape = shape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         onClick()
@@ -804,6 +806,7 @@ fun HomeVerticalBecauseSection(
                                             indication = null,
                                             role = Role.Button,
                                             expansionShape = artistGlassShape,
+                                            bounce = false,
                                             onClick = {
                                                 haptics.press()
                                                 artist.onOpen()

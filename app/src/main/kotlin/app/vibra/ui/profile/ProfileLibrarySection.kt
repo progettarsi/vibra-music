@@ -127,10 +127,14 @@ import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.library.LibraryData
+import app.vibra.ui.motion.TapBounceHost
+import app.vibra.ui.motion.TapBounceHostContent
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.theme.LocalVibraRadii
@@ -533,6 +537,7 @@ private fun PinnedShelfTile(
                     enabled = enabled,
                     role = Role.Button,
                     expansionShape = cardShape,
+                    bounce = false,
                     onClick = {
                         if (editMode) {
                             haptics.tick()
@@ -635,8 +640,15 @@ private fun PinnedShelfTile(
                         modifier =
                             Modifier
                                 .systemGestureExclusion()
-                                .clip(CircleShape)
-                                .background(Color(0xE61C1C20), CircleShape)
+                                .interactiveSurface(
+                                    shape = CircleShape,
+                                    containerColor = Color(0xE61C1C20),
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptics.tick()
+                                        onToggleSize()
+                                    },
+                                )
                                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
                                 .pointerInput(placed.entry.stableKey, placed.entry.size) {
                                     var accumX = 0f
@@ -663,13 +675,6 @@ private fun PinnedShelfTile(
                                         },
                                     )
                                 }
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = {
-                                        haptics.tick()
-                                        onToggleSize()
-                                    },
-                                )
                                 .semantics { contentDescription = resizeCd }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -714,10 +719,14 @@ private fun PinnedInlineIconChip(
         modifier =
             Modifier
                 .size(28.dp)
-                .clip(CircleShape)
-                .background(containerColor.copy(alpha = if (enabled) containerColor.alpha else 0.45f), CircleShape)
+                .interactiveSurface(
+                    shape = CircleShape,
+                    containerColor = containerColor.copy(alpha = if (enabled) containerColor.alpha else 0.45f),
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .border(1.dp, Color.White.copy(alpha = if (enabled) 0.24f else 0.10f), CircleShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -1132,9 +1141,9 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 Box(
                     modifier =
                         Modifier
-                            .clip(CircleShape)
-                            .background(VibraNoir.Accent, CircleShape)
-                            .clickable(
+                            .interactiveSurface(
+                                shape = CircleShape,
+                                containerColor = VibraNoir.Accent,
                                 enabled = pinnedEnabled,
                                 role = Role.Button,
                                 onClick = {
@@ -1850,47 +1859,52 @@ private fun LazyGridScope.profileUtilityShortcutsSection(
         val pos = GroupedItemPosition.of(index, shortcuts.size)
         val radii = LocalVibraRadii.current
         val (labelRes, route) = labelAndRoute
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .animateItem(
-                        fadeInSpec = itemFadeSpec,
-                        placementSpec = itemPlacementSpec,
-                        fadeOutSpec = itemFadeSpec,
+        TapBounceHost { rowBounce ->
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = itemFadeSpec,
+                            placementSpec = itemPlacementSpec,
+                            fadeOutSpec = itemFadeSpec,
+                        )
+                        .statsLowerLayer(contentDimAlpha, lowerExitProgress)
+                        .tapBounceLayer(if (enabled) rowBounce else null)
+                        .vibraGroupedGlassItem(pos)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Button,
+                            expansionShape = groupedGlassRowShape(pos, radii.glassCard),
+                            onClick = { navController.navigate(route) },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TapBounceHostContent {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = VibraNoir.Accent,
+                        modifier = Modifier.size(20.dp),
                     )
-                    .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos)
-                    .clickable(
-                        enabled = enabled,
-                        role = Role.Button,
-                        expansionShape = groupedGlassRowShape(pos, radii.glassCard),
-                        onClick = { navController.navigate(route) },
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = VibraNoir.Accent,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = stringResource(labelRes),
-                style = MaterialTheme.typography.titleSmall,
-                color = VibraNoir.Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                painter = painterResource(VibraIcons.ChevronRight),
-                contentDescription = null,
-                tint = VibraNoir.Secondary,
-                modifier = Modifier.size(16.dp),
-            )
+                    Icon(
+                        painter = painterResource(VibraIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = VibraNoir.Secondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }

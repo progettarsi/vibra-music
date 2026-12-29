@@ -6,6 +6,7 @@
 package app.vibra.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +30,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.vibra.ui.motion.rememberTapBounce
+import app.vibra.ui.motion.tapBounceInput
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDisplay
 import app.vibra.ui.theme.VibraNoir
@@ -53,12 +58,23 @@ fun StatsKpiTile(
     valueColor: Color = VibraTheme.colors.accent,
     compact: Boolean = false,
     showContainer: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    clickEnabled: Boolean = true,
 ) {
     val cardShape = LocalVibraRadii.current.glassCardShape
     val colors = VibraTheme.colors
+    val bounce = if (onClick != null) rememberTapBounce() else null
     val containerMod =
         if (showContainer) {
             Modifier.vibraGlassCard(shape = cardShape)
+        } else {
+            Modifier
+        }
+    val clickMod =
+        if (onClick != null && bounce != null) {
+            Modifier
+                .tapBounceInput(bounce, enabled = clickEnabled)
+                .clickable(enabled = clickEnabled, role = Role.Button, onClick = onClick)
         } else {
             Modifier
         }
@@ -66,7 +82,9 @@ fun StatsKpiTile(
     Box(
         modifier =
             modifier
+                .tapBounceLayer(if (clickEnabled) bounce else null)
                 .then(containerMod)
+                .then(clickMod)
                 .padding(
                     horizontal = if (compact) 10.dp else 16.dp,
                     vertical = if (compact) 8.dp else 12.dp,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.interactiveSurface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -942,15 +943,16 @@ fun LyricsV2(
                         Row(
                             modifier =
                                 Modifier
-                                    .background(
-                                        color =
+                                    .interactiveSurface(
+                                        shape = adaptiveRoundedCornerShape(24.dp),
+                                        containerColor =
                                             if (selectedIndices.isNotEmpty()) {
                                                 Color.White.copy(alpha = 0.9f)
                                             } else {
                                                 Color.White.copy(alpha = 0.5f)
                                             },
-                                        shape = adaptiveRoundedCornerShape(24.dp),
-                                    ).clickable(enabled = selectedIndices.isNotEmpty()) {
+                                        enabled = selectedIndices.isNotEmpty(),
+                                    ) {
                                         if (selectedIndices.isNotEmpty()) {
                                             val sortedIndices = selectedIndices.sorted()
                                             val selectedLyricsText =

@@ -149,10 +149,14 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.library.VibraLibraryViewModel
 import app.vibra.ui.library.rememberFullLibraryData
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.TapBounceHost
+import app.vibra.ui.motion.TapBounceHostContent
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberLiquidMorphShape
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.LocalPageFlight
@@ -1449,8 +1453,7 @@ private fun ProfileEditHeaderSection(
             color = VibraNoir.Accent.copy(alpha = 0.82f),
             modifier =
                 Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = interactive, role = Role.Button, onClick = launchPhotoPicker)
+                    .interactiveSurface(shape = CircleShape, enabled = interactive, role = Role.Button, onClick = launchPhotoPicker)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
         )
 
@@ -1516,18 +1519,21 @@ private fun ProfileEditHeaderSection(
                         modifier =
                             Modifier
                                 .size(48.dp)
-                                .clip(slotShape)
-                                .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                                .interactiveSurface(
+                                    shape = slotShape,
+                                    containerColor = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                                    enabled = interactive,
+                                ) {
+                                    haptics.press()
+                                    draftShape = shape
+                                }
                                 .then(
                                     if (selected) {
                                         Modifier.border(1.2.dp, Color.White.copy(alpha = 0.50f), slotShape)
                                     } else {
                                         Modifier
                                     },
-                                ).clickable(enabled = interactive) {
-                                    haptics.press()
-                                    draftShape = shape
-                                },
+                                ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1609,6 +1615,7 @@ private fun QuickStatisticsBento(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Left wide card: Your #1 (sole spatial protagonist handing off to StatsFlightOverlay)
+        TapBounceHost { heroBounce ->
         Box(
             modifier =
                 Modifier
@@ -1621,10 +1628,12 @@ private fun QuickStatisticsBento(
                     .graphicsLayer {
                         alpha = if (statsFlight?.isFlying() == true) 0f else 1f
                     }
+                    .tapBounceLayer(if (enabled) heroBounce else null)
                     .vibraGlassCard(shape = cardShape)
                     .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
             contentAlignment = Alignment.CenterStart,
         ) {
+            TapBounceHostContent {
             OrganicAccentBackdrop(
                 accentColor = { colors.accent },
                 fillAlpha = 0.05f,
@@ -1712,6 +1721,8 @@ private fun QuickStatisticsBento(
                     }
                 }
             }
+            }
+        }
         }
 
         // Right stacked: Listening + Streak (glide gently right & clear before Hero unfurls across)
@@ -1744,6 +1755,8 @@ private fun QuickStatisticsBento(
                 value = compactWeekDuration,
                 subtitle = stringResource(R.string.vibra_period_week),
                 compact = true,
+                onClick = openAction,
+                clickEnabled = enabled,
                 modifier =
                     Modifier
                         .weight(1f)
@@ -1751,8 +1764,7 @@ private fun QuickStatisticsBento(
                         .onGloballyPositioned { coords ->
                             boundsHolder[1] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             publishIfReady()
-                        }
-                        .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
+                        },
             )
 
             StatsKpiTile(
@@ -1762,6 +1774,8 @@ private fun QuickStatisticsBento(
                 leadingIcon = VibraIcons.Fire,
                 iconTint = if (streakDays > 0) colors.accent else colors.secondary,
                 compact = true,
+                onClick = openAction,
+                clickEnabled = enabled,
                 modifier =
                     Modifier
                         .weight(1f)
@@ -1769,8 +1783,7 @@ private fun QuickStatisticsBento(
                         .onGloballyPositioned { coords ->
                             boundsHolder[2] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             publishIfReady()
-                        }
-                        .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
+                        },
             )
         }
     }

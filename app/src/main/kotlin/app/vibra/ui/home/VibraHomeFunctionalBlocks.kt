@@ -162,6 +162,7 @@ private fun CompactMediaPill(
                     indication = null,
                     role = Role.Button,
                     expansionShape = pillShape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         card.onClick()
@@ -275,6 +276,7 @@ fun HomeSpotlightCard(
                     indication = null,
                     role = Role.Button,
                     expansionShape = cardShape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         entry.onOpen()
@@ -564,6 +566,7 @@ private fun ArtistOrbitItem(
                         indication = null,
                         role = Role.Button,
                         expansionShape = CircleShape,
+                        bounce = false,
                         onClick = {
                             haptics.press()
                             artist.onOpen()

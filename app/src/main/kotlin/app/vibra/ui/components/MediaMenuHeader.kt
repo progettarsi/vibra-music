@@ -149,7 +149,9 @@ fun MediaMenuHeader(
           )
           .then(
             if (onPlay != null) {
-              Modifier.clickable(role = Role.Button, onClickLabel = playLabel, onClick = onPlay)
+              Modifier
+                .clip(resolvedArtworkShape)
+                .clickable(role = Role.Button, onClickLabel = playLabel, onClick = onPlay)
             } else {
               Modifier
             }

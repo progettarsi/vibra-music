@@ -1925,12 +1925,14 @@ fun ArtistPopularGlassCard(
                     Modifier
                         .fillMaxWidth()
                         .height(52.dp)
+                        .vibraPressScale(pressed, VibraPressScale.Row)
                         .clip(rowShape)
                         .background(innerBg)
                         .combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
                             role = Role.Button,
+                            bounce = false,
                             onClick = {
                                 haptics.press()
                                 track.onClick()

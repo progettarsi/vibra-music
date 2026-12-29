@@ -64,7 +64,7 @@ import app.vibra.ui.components.VibraDialogTokens
 import app.vibra.ui.components.VibraFieldShape
 import app.vibra.ui.components.vibraOutlinedTextFieldColors
 import app.vibra.ui.haptics.rememberVibraHaptics
-import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import dagger.hilt.EntryPoint
@@ -401,8 +401,13 @@ private fun LocalCandidateRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(PickerRowShape)
-                .background(if (selected) colors.controlSurface else colors.nestedSurface, PickerRowShape)
+                .interactiveSurface(
+                    shape = PickerRowShape,
+                    containerColor = if (selected) colors.controlSurface else colors.nestedSurface,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .then(
                     if (selected) {
                         Modifier.border(1.dp, colors.accent.copy(alpha = 0.45f), PickerRowShape)
@@ -411,7 +416,7 @@ private fun LocalCandidateRow(
                     } else {
                         Modifier
                     },
-                ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                )
                 .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

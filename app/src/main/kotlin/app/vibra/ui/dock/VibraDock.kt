@@ -56,6 +56,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -144,11 +145,15 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSheetState
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.TapBounce
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.motion.rememberTapBounce
+import app.vibra.ui.motion.tapBounceInput
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.player.LocalPlayerStyleSpec
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.artworkInMiniPlayer
@@ -565,6 +570,7 @@ fun VibraDock(
                 val browseLeadingDesc =
                     stringResource(if (leading is DockLeading.Settings) R.string.settings else R.string.account)
                 val leadingInteractionSource = remember { MutableInteractionSource() }
+                val leadingBounce = rememberTapBounce()
                 Box(
                     modifier =
                         Modifier
@@ -586,7 +592,8 @@ fun VibraDock(
                                 scaleX = exitPose.scale
                                 scaleY = exitPose.scale
                                 alpha = layoutAlpha * exitPose.alpha
-                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            }.tapBounceLayer(leadingBounce)
+                            .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
                             .vibraGlassSurface(
                                 shape = CircleShape,
                                 blurRadius = VibraBlurTokens.DockBlur,
@@ -612,10 +619,13 @@ fun VibraDock(
                                 if (!searching && !hideSidePills && searchProgressState.value < 0.01f && coords.isAttached) {
                                     onLeadingButtonBounds(coords.boundsInWindow())
                                 }
-                            }.interactiveSurface(
-                                shape = CircleShape,
-                                enabled = !hideSidePills,
+                            }.clip(CircleShape)
+                            .tapBounceInput(leadingBounce, enabled = !hideSidePills)
+                            .clickable(
                                 interactionSource = leadingInteractionSource,
+                                indication = ripple(),
+                                enabled = !hideSidePills,
+                                role = Role.Button,
                             ) {
                                 haptics.press()
                                 if (searching) state.closeSearch() else onLeadingClick()
@@ -670,6 +680,7 @@ fun VibraDock(
 
                 // ── Mini-player pill (retracts into 60 dp Play/Pause circle during Search,
                 //    expands rightward over Search for Undo confirmation, or full width for Scrub) ──
+                val miniBounce = rememberTapBounce()
                 Box(
                     modifier =
                         Modifier
@@ -680,7 +691,8 @@ fun VibraDock(
                                 scaleX = impactScale
                                 scaleY = impactScale * (1f + ScrubVerticalScaleBoost * scrubExpandState.value)
                                 alpha = DockTransitionMath.dockMiniPlayerShellAlpha(playerProgress())
-                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            }.tapBounceLayer(miniBounce)
+                            .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
                             .vibraGlassSurface(
                                 shape = CircleShape,
                                 blurRadius = VibraBlurTokens.DockBlur,
@@ -714,6 +726,7 @@ fun VibraDock(
                             searchProgress = searchProgress,
                             swipe = swipe,
                             scrub = scrub,
+                            bounce = miniBounce,
                             canSeek = canSeek,
                             dockWidthPx = { dockWidthPx },
                             pillOriginInRoot = { miniPlayerOriginInRoot.value },
@@ -734,6 +747,7 @@ fun VibraDock(
 
                 // ── Search pill (expands leftward cleanly on searchProgress 0 -> 1;
                 //    slides smoothly off right at fixed 60 dp width during Undo / Scrub / Settings) ──
+                val searchBounce = rememberTapBounce()
                 Box(
                     modifier =
                         Modifier
@@ -758,7 +772,8 @@ fun VibraDock(
                                 scaleX = searchScale
                                 scaleY = searchScale
                                 alpha = layoutAlpha * exitPose.alpha
-                            }.vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
+                            }.tapBounceLayer(searchBounce)
+                            .vibraOuterShadow(VibraElevation.Level2, CircleShape, isMorphing = isMorphing)
                             .vibraGlassSurface(
                                 shape = CircleShape,
                                 blurRadius = VibraBlurTokens.DockBlur,
@@ -775,6 +790,7 @@ fun VibraDock(
                         haptics = haptics,
                         onSearch = onSearch,
                         searchProgress = searchProgress,
+                        pillBounce = searchBounce,
                         enabled = !searchPillHidden,
                     )
                 }
@@ -977,6 +993,7 @@ private fun MiniPlayer(
     searchProgress: () -> Float,
     swipe: MiniPlayerSwipe,
     scrub: MiniPlayerScrub,
+    bounce: TapBounce,
     canSeek: Boolean,
     dockWidthPx: () -> Float,
     pillOriginInRoot: () -> Offset,
@@ -1063,14 +1080,20 @@ private fun MiniPlayer(
             else -> stringResource(R.string.vibra_open_player)
         }
 
+    val miniInteractionSource = remember { MutableInteractionSource() }
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { pillWidthPx = it.width.toFloat() }
                 .clip(CircleShape)
-                .interactiveSurface(CircleShape) {
-                    if (scrub.active) return@interactiveSurface
+                .tapBounceInput(bounce, enabled = !scrub.active)
+                .clickable(
+                    interactionSource = miniInteractionSource,
+                    indication = if (scrub.active) null else ripple(),
+                    role = Role.Button,
+                ) {
+                    if (scrub.active) return@clickable
                     haptics.press()
                     when {
                         !hasMedia -> onStartForYouMix()
@@ -1591,6 +1614,7 @@ private fun DockSearch(
     haptics: VibraHaptics,
     onSearch: (String) -> Unit,
     searchProgress: () -> Float,
+    pillBounce: TapBounce,
     enabled: Boolean = true,
 ) {
     val searching = state.mode == DockMode.Search
@@ -1711,6 +1735,7 @@ private fun DockSearch(
             width = if (searching) 48.dp else VibraDimens.DockHeight,
             height = if (searching) 48.dp else VibraDimens.DockHeight,
             modifier = Modifier.padding(end = if (searching) 6.dp else 0.dp),
+            pillBounce = if (!searching) pillBounce else null,
             enabled = enabled,
             onClick = {
                 when {
@@ -1744,18 +1769,40 @@ private fun DockIcon(
     modifier: Modifier = Modifier,
     width: Dp = 44.dp,
     height: Dp = width,
+    pillBounce: TapBounce? = null,
     enabled: Boolean = true,
     hapticOnClick: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val clickAction = {
+        if (hapticOnClick) haptics.press()
+        onClick()
+    }
     Box(
         modifier =
             modifier
                 .size(width = width, height = height)
-                .interactiveSurface(CircleShape, enabled = enabled, interactionSource = interactionSource) {
-                    if (hapticOnClick) haptics.press()
-                    onClick()
-                }.semantics { contentDescription = description },
+                .then(
+                    if (pillBounce != null) {
+                        Modifier
+                            .clip(CircleShape)
+                            .tapBounceInput(pillBounce, enabled = enabled)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(),
+                                enabled = enabled,
+                                role = Role.Button,
+                                onClick = clickAction,
+                            )
+                    } else {
+                        Modifier.interactiveSurface(
+                            CircleShape,
+                            enabled = enabled,
+                            interactionSource = interactionSource,
+                            onClick = clickAction,
+                        )
+                    },
+                ).semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         val swap = rememberGlyphSwapSpecs()

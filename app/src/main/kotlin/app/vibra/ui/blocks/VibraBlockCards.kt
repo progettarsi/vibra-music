@@ -18,8 +18,11 @@ import app.vibra.ui.motion.ArtworkPressHighlight
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.vibra.ui.motion.artworkPressLayer
+import app.vibra.ui.motion.TapBounceHost
+import app.vibra.ui.motion.TapBounceHostContent
 import app.vibra.ui.motion.interactiveLongSurface
 import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.tapBounceLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -371,38 +374,43 @@ private fun MoodCookie(
     val haptics = rememberVibraHaptics()
     val shape = rememberMoodShape(mood.label)
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(1f)
-                    .clip(shape)
-                    .background(moodGradient(palette))
-                    .clickable(role = Role.Button) {
-                        haptics.toggle(on = !mood.selected)
-                        mood.onClick()
-                    },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = mood.label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (mood.selected) FontWeight.Bold else FontWeight.Medium,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(16.dp),
-            )
-            if (mood.selected) {
-                Box(
+        TapBounceHost { moodBounce ->
+            Box(
+                modifier =
                     Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
+                        .fillMaxHeight()
+                        .aspectRatio(1f)
+                        .tapBounceLayer(moodBounce)
+                        .clip(shape)
+                        .background(moodGradient(palette))
+                        .clickable(role = Role.Button) {
+                            haptics.toggle(on = !mood.selected)
+                            mood.onClick()
+                        },
+                contentAlignment = Alignment.Center,
+            ) {
+                TapBounceHostContent {
+                    Text(
+                        text = mood.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (mood.selected) FontWeight.Bold else FontWeight.Medium,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                    if (mood.selected) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 14.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color.White),
+                        )
+                    }
+                }
             }
         }
     }

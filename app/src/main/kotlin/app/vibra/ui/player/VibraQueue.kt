@@ -1400,6 +1400,7 @@ private fun QueueGlassRow(
                         .combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
+                            bounce = false,
                             onClick = {
                                 if (!isDismissing && offsetPx.value > -2f) {
                                     onClick()

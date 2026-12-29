@@ -369,6 +369,15 @@ class LiquidNudge internal constructor(
             }
         }
     }
+
+    /** Clears any in-flight value if this nudge was driven by [detachingScope] whose coroutines are being cancelled. */
+    internal fun resetIfBoundTo(detachingScope: CoroutineScope) {
+        if (scope !== detachingScope) return
+        ++activeToken
+        scope = null
+        animatable = null
+        isLayerActive = false
+    }
 }
 
 @Composable

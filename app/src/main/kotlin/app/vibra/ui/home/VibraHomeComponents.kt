@@ -297,6 +297,7 @@ private fun HomeQuickDialPill(
                     indication = null,
                     role = Role.Button,
                     expansionShape = pillShape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         item.onClick()

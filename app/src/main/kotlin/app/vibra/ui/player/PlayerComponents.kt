@@ -1173,8 +1173,8 @@ internal fun LiveLyricsPreviewSlot(
                         Modifier
                             .fillMaxWidth()
                             .padding(top = topSpacing)
-                            .clip(app.vibra.ui.theme.LocalVibraRadii.current.glassTileShape)
-                            .clickable(
+                            .interactiveSurface(
+                                shape = app.vibra.ui.theme.LocalVibraRadii.current.glassTileShape,
                                 enabled = visible && isClickable,
                                 role = Role.Button,
                                 onClick = {
