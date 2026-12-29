@@ -753,11 +753,25 @@ class AlgoHomeViewModel
                         ensureActive()
                         if (composedSessionNonce.get() != targetNonce) return@withLock
 
+                        val now = System.currentTimeMillis()
+                        val algoActive = algo.active
+                        if (algoActive) {
+                            loadPersistentImpressionsIfNeeded()
+                        }
+                        ensureActive()
+                        if (composedSessionNonce.get() != targetNonce) return@withLock
+                        val freshnessCtx = buildFreshnessContext(nowMs = now, refreshSeed = targetNonce.toLong(), algoActive = algoActive)
+
                         val (favoriteBundle, localQuickExtras) =
                             if (cachedLocalExtrasSession == sessionId) {
                                 cachedFavoriteBundle to cachedLocalQuickAccess
                             } else {
-                                loadLocalHomeExtras(labels.likedTitle, targetNonce).also { (fav, extras) ->
+                                loadLocalHomeExtras(
+                                    likedTitle = labels.likedTitle,
+                                    sessionNonce = targetNonce,
+                                    ignoredItemCounts = freshnessCtx.ignoredItemCounts,
+                                    ignoreCooldownThreshold = freshnessCtx.ignoreCooldownThreshold,
+                                ).also { (fav, extras) ->
                                     cachedLocalExtrasSession = sessionId
                                     cachedFavoriteBundle = fav
                                     cachedLocalQuickAccess = extras
@@ -774,9 +788,6 @@ class AlgoHomeViewModel
                                 context.dataStore.data.first()[InnerTubeCookieKey].orEmpty(),
                             )
                         val newReleasesTitle = context.getString(R.string.new_releases)
-                        val now = System.currentTimeMillis()
-                        val algoActive = algo.active
-                        val freshnessCtx = buildFreshnessContext(nowMs = now, refreshSeed = targetNonce.toLong(), algoActive = algoActive)
                         val allYtShelves = ytSimilarShelves + ytFeedShelves
                         val spShelvesCount = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it).size } ?: 0
                         val resolvedShelves =
@@ -857,6 +868,8 @@ class AlgoHomeViewModel
                                 isPodcastMode = isPodcastMode,
                                 labels = labels,
                                 forYouExposure = exposureSnap,
+                                ignoredItemCounts = freshnessCtx.ignoredItemCounts,
+                                ignoreCooldownThreshold = freshnessCtx.ignoreCooldownThreshold,
                                 nowMs = now,
                                 sessionSeed = seed,
                             )
@@ -905,16 +918,44 @@ class AlgoHomeViewModel
         private suspend fun loadLocalHomeExtras(
             likedTitle: String,
             sessionNonce: Int = 0,
+            ignoredItemCounts: Map<String, Int> = emptyMap(),
+            ignoreCooldownThreshold: Int = 3,
         ): Pair<HomeFavoritePlaylistBundle?, List<LocalItem>> =
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val playlists = database.playlistsBySongCountAsc().first().asReversed()
+                    val threshold = ignoreCooldownThreshold.coerceAtLeast(1)
+                    val playlists =
+                        database
+                            .playlistsByUpdatedDateAsc()
+                            .first()
+                            .asReversed()
+                            .filterNot { it.playlist.isHidden }
                     val topAlbums = database.albumsByPlayTimeAsc().first().asReversed().take(8)
                     val extras = ArrayList<LocalItem>(16)
                     topAlbums.forEach { extras += it }
-                    playlists.take(8).forEach { extras += it }
+                    playlists
+                        .filter { pl ->
+                            pl.playlist.isEditable ||
+                                pl.playlist.isLocal ||
+                                !HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(pl.title)
+                        }.take(8)
+                        .forEach { extras += it }
 
-                    val eligiblePlaylists = playlists.filter { it.songCount >= 3 }
+                    val nonIgnoredPlaylists =
+                        playlists.filter { pl ->
+                            pl.songCount >= 3 &&
+                                (
+                                    pl.playlist.isEditable ||
+                                        pl.playlist.isLocal ||
+                                        !HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(pl.title)
+                                ) &&
+                                (HomeFeedBlender.canonicalIdentityKey(pl)?.let { ignoredItemCounts[it] } ?: 0) < threshold
+                        }
+                    // Prefer user-owned/editable playlists over synced public/editorial playlists.
+                    val eligiblePlaylists =
+                        nonIgnoredPlaylists
+                            .filter { it.playlist.isEditable || it.playlist.isLocal }
+                            .ifEmpty { nonIgnoredPlaylists }
                     val candidate =
                         if (eligiblePlaylists.isNotEmpty()) {
                             eligiblePlaylists[sessionNonce.coerceAtLeast(0) % eligiblePlaylists.size.coerceAtMost(4)]

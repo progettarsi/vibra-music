@@ -181,7 +181,7 @@ object HomeFeedBlender {
     private const val NATIVE_POSITION_WEIGHT = 0.14
     private const val CORE_SPOTIFY_MIX_PRIOR = 0.38
     private const val MADE_FOR_SPOTIFY_PRIOR = 0.26
-    private const val EDITORIAL_SPOTIFY_PRIOR = 0.06
+    private const val EDITORIAL_SPOTIFY_PRIOR = 0.04
     private const val TOP_SPOTIFY_MIN_SLOT = 2
     private const val FRESH_UNSEEN_SHELF_BONUS = 0.28
     private const val MAX_SHELF_IMPRESSION_PENALTY = 0.46
@@ -209,13 +209,25 @@ object HomeFeedBlender {
             "global top",
         )
 
-    /** True when a shelf is a generic global chart / trending / editorial hits bucket. */
+    private val SEASONAL_HOLIDAY_PLAYLIST_REGEX =
+        Regex(
+            """(?iu)(?:^|[^\p{L}\p{N}])(?:christmas|xmas|x-mas|natale|nataliz[iaeo]|navidad|navideñ[ao]|weihnacht\p{L}*|babbo\s+natale|santa\s+claus|jingle\s+bells|happy\s+holidays?|holiday\s+(?:hits|classics|music|mix|party|playlist|favorites|favourites|cheer|vibes|songs|tunes|pop|jazz|rock|season|spirit)|festive\s+(?:hits|classics|music|mix|party|playlist|favorites|favourites|vibes|songs)|(?:canzoni|musiche|canti|classici|hit|hits|mix|playlist)\s+(?:di\s+|del\s+)?natale|(?:spirito|magia|musica|musiche|canzoni|playlist|classici|atmosfera)\s+delle\s+feste|(?:joyeux|chansons\s+de|musique\s+de|classiques\s+de)\s+no[eë]l)(?:$|[^\p{L}\p{N}])""",
+        )
+
+    /** True when a playlist title is a generic seasonal/holiday compilation (e.g. Christmas/Natale). */
+    fun isGenericSeasonalOrHolidayPlaylist(title: String?): Boolean {
+        if (title.isNullOrBlank()) return false
+        return SEASONAL_HOLIDAY_PLAYLIST_REGEX.containsMatchIn(title)
+    }
+
+    /** True when a shelf is a generic global chart / trending / seasonal / editorial hits bucket. */
     fun isGenericChartOrTrendingShelf(shelf: HomeShelf): Boolean {
         val browse = shelf.browseId?.lowercase(Locale.ROOT).orEmpty()
         if ("charts" in browse || "trending" in browse || "moods_and_genres" in browse) return true
         val title = shelf.title?.lowercase(Locale.ROOT).orEmpty()
         if (title.isEmpty()) return false
-        return GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS.any { it in title }
+        return GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS.any { it in title } ||
+            isGenericSeasonalOrHolidayPlaylist(title)
     }
 
     private val EXCLUDED_SPOTIFY_TYPENAMES =
@@ -451,8 +463,10 @@ object HomeFeedBlender {
                 item.artists.maxOfOrNull { artistScore(it.id, it.name) } ?: 0.0
             is SpotifyHomeFeedItem.Playlist -> {
                 val lowerName = item.name.lowercase(Locale.ROOT)
+                val isSeasonal = isGenericSeasonalOrHolidayPlaylist(item.name)
                 val prior =
                     when {
+                        isSeasonal -> 0.0
                         CORE_PERSONAL_MIX_KEYWORDS.any { it in lowerName } -> CORE_SPOTIFY_MIX_PRIOR
                         !item.madeForUsername.isNullOrBlank() || SECONDARY_PERSONAL_MIX_KEYWORDS.any { it in lowerName } ->
                             MADE_FOR_SPOTIFY_PRIOR
@@ -706,6 +720,7 @@ object HomeFeedBlender {
         if (limit <= 0) return emptyList()
         val ytCandidates =
             youtubeMixes
+                .filterNot { isGenericSeasonalOrHolidayPlaylist(it.title) }
                 .distinctBy { it.id }
                 .map { ForYouMixCandidate.YouTube(it) }
         val spCandidates =
@@ -755,9 +770,9 @@ object HomeFeedBlender {
                 val artist = SpotifyMapper.normalizeArtist(target.song.artists.firstOrNull()?.name.orEmpty())
                 if (title.isEmpty()) null else "song:$title|$artist"
             }
-            is HomeItemTarget.Browse,
-            is HomeItemTarget.LocalRoute,
-            -> null
+            is HomeItemTarget.Browse ->
+                target.browseId.removePrefix("VL").takeIf { it.isNotBlank() }?.let { "browse:$it" }
+            is HomeItemTarget.LocalRoute -> null
         }
 
     /** Canonical cross-source identity key for deduplicating YouTube and Spotify items. */
@@ -842,7 +857,17 @@ object HomeFeedBlender {
                 val filteredItems =
                     if (profile != null && minRelevanceThreshold > 0.0) {
                         shelf.items.filter { item ->
-                            shelfItemTaste(item, profile, bucket, now, artistLookup) >= NEGATIVE_ITEM_TASTE_CUTOFF
+                            val taste = shelfItemTaste(item, profile, bucket, now, artistLookup)
+                            if (taste < NEGATIVE_ITEM_TASTE_CUTOFF) return@filter false
+                            val seasonalPlaylistTitle =
+                                when (item) {
+                                    is HomeShelfItem.YouTube -> (item.item as? PlaylistItem)?.title
+                                    is HomeShelfItem.Spotify -> (item.item as? SpotifyHomeFeedItem.Playlist)?.name
+                                }
+                            if (isGenericSeasonalOrHolidayPlaylist(seasonalPlaylistTitle) && taste < minRelevanceThreshold) {
+                                return@filter false
+                            }
+                            true
                         }
                     } else {
                         shelf.items
@@ -1072,6 +1097,7 @@ object HomeFeedBlender {
     }
 
     private fun spotifyMixPriority(playlist: SpotifyHomeFeedItem.Playlist): Int {
+        if (isGenericSeasonalOrHolidayPlaylist(playlist.name)) return 0
         val lower = playlist.name.lowercase(Locale.ROOT)
         return when {
             "daylist" in lower -> 100
@@ -1087,6 +1113,7 @@ object HomeFeedBlender {
 
     private fun isPersonalMixSection(section: SpotifyHomeFeedSection): Boolean {
         val title = section.title?.lowercase(Locale.ROOT).orEmpty()
+        if (isGenericSeasonalOrHolidayPlaylist(title)) return false
         if (SECONDARY_PERSONAL_MIX_KEYWORDS.any { it in title } || CORE_PERSONAL_MIX_KEYWORDS.any { it in title }) {
             return true
         }
@@ -1094,8 +1121,11 @@ object HomeFeedBlender {
         if (playlists.isEmpty()) return false
         val personalCount =
             playlists.count { pl ->
-                !pl.madeForUsername.isNullOrBlank() ||
-                    CORE_PERSONAL_MIX_KEYWORDS.any { it in pl.name.lowercase(Locale.ROOT) }
+                !isGenericSeasonalOrHolidayPlaylist(pl.name) &&
+                    (
+                        !pl.madeForUsername.isNullOrBlank() ||
+                            CORE_PERSONAL_MIX_KEYWORDS.any { it in pl.name.lowercase(Locale.ROOT) }
+                    )
             }
         return personalCount * 2 >= section.items.size
     }
