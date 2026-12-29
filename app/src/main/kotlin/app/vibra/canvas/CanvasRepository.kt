@@ -189,12 +189,12 @@ class CanvasRepository(
         val persisted = runCatching { store.loadAll(now) }.getOrDefault(emptyMap())
         synchronized(lock) {
             if (diskHydrated) return
-            diskHydrated = true
             for ((k, item) in persisted) {
                 if (cache.containsKey(k) || item.isExpired(now)) continue
                 val mediaId = k.substringBefore('|')
                 cache[k] = Entry(item.toArtwork(mediaId), item.storedAtMs, item.ttlMs, item.withAlbum)
             }
+            diskHydrated = true
         }
     }
 
@@ -225,10 +225,13 @@ class CanvasRepository(
             scope.async {
                 val self = coroutineContext[Job]
                 try {
-                    // Check disk lazily if not hydrated yet (off Main Thread since we're in IO scope).
+                    // Check disk lazily if not hydrated yet (off Main Thread since we're in IO scope),
+                    // and always re-check cache in case background hydration completed after canvasFor().
                     val store = diskStore
-                    if (store != null && !diskHydrated) {
-                        hydrateFromDisk(store)
+                    if (store != null) {
+                        if (!diskHydrated) {
+                            hydrateFromDisk(store)
+                        }
                         synchronized(lock) {
                             usable(key, query)?.let { diskHit ->
                                 if (recordDiagnostics) {
