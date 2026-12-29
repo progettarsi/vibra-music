@@ -25,12 +25,15 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
@@ -72,6 +75,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -873,10 +878,11 @@ fun Modifier.vibraGroupedGlassItem(
     fill: Color = Color.Unspecified,
     stroke: Color = Color.Unspecified,
     showTopHairline: Boolean = position == GroupedItemPosition.Middle || position == GroupedItemPosition.Last,
+    enableSharedBlur: Boolean = false,
 ): Modifier =
     this
         .then(GroupedGlassClipElement(position, radius))
-        .then(GroupedGlassDrawElement(position, radius, fill, stroke, showTopHairline))
+        .then(GroupedGlassDrawElement(position, radius, fill, stroke, showTopHairline, enableSharedBlur))
 
 /** Helper to emit a virtualized grouped glass list inside any LazyColumn. */
 inline fun <T> LazyListScope.vibraGlassItems(
@@ -1162,22 +1168,25 @@ private data class GroupedGlassDrawElement(
     val fill: Color,
     val stroke: Color,
     val showTopHairline: Boolean,
+    val enableSharedBlur: Boolean,
 ) : ModifierNodeElement<GroupedGlassDrawNode>() {
     override fun create(): GroupedGlassDrawNode =
-        GroupedGlassDrawNode(position, radius, fill, stroke, showTopHairline)
+        GroupedGlassDrawNode(position, radius, fill, stroke, showTopHairline, enableSharedBlur)
 
     override fun update(node: GroupedGlassDrawNode) {
         if (node.position != position ||
             node.radius != radius ||
             node.fill != fill ||
             node.stroke != stroke ||
-            node.showTopHairline != showTopHairline
+            node.showTopHairline != showTopHairline ||
+            node.enableSharedBlur != enableSharedBlur
         ) {
             node.position = position
             node.radius = radius
             node.fill = fill
             node.stroke = stroke
             node.showTopHairline = showTopHairline
+            node.enableSharedBlur = enableSharedBlur
             node.invalidateDraw()
         }
     }
@@ -1187,6 +1196,7 @@ private data class GroupedGlassDrawElement(
         properties["position"] = position
         properties["radius"] = radius
         properties["showTopHairline"] = showTopHairline
+        properties["enableSharedBlur"] = enableSharedBlur
     }
 }
 
@@ -1196,9 +1206,13 @@ private class GroupedGlassDrawNode(
     var fill: Color,
     var stroke: Color,
     var showTopHairline: Boolean,
+    var enableSharedBlur: Boolean,
 ) : DrawModifierNode,
+    LayoutAwareModifierNode,
     CompositionLocalConsumerModifierNode,
     Modifier.Node() {
+    private var selfCoordinates: LayoutCoordinates? = null
+    private var lastWindowPos: Offset = Offset.Unspecified
     private var cachedCapSize: Size = Size.Unspecified
     private var cachedCapPos: GroupedItemPosition? = null
     private var cachedCapRadiusPx: Float = Float.NaN
@@ -1206,6 +1220,21 @@ private class GroupedGlassDrawNode(
     private var cachedCapPath: Path? = null
     private var cachedGroupStrokePx: Float = Float.NaN
     private var cachedGroupStroke: Stroke? = null
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        selfCoordinates = coordinates
+        if (!enableSharedBlur) return
+        val pos = if (coordinates.isAttached) coordinates.positionInWindow() else Offset.Unspecified
+        if (pos != lastWindowPos) {
+            lastWindowPos = pos
+            invalidateDraw()
+        }
+    }
+
+    override fun onDetach() {
+        selfCoordinates = null
+        lastWindowPos = Offset.Unspecified
+    }
 
     private fun resolveGroupStroke(strokePx: Float): Stroke {
         if (cachedGroupStrokePx != strokePx || cachedGroupStroke == null) {
@@ -1303,16 +1332,88 @@ private class GroupedGlassDrawNode(
         }
 
         val screenTint = currentValueOf(LocalVibraContentSurfaceTint)
-        val resolvedFill =
-            if (fill == Color.Unspecified) {
-                resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
-            } else {
-                fill
-            }
         val resolvedStroke = resolveContentSurfaceStroke(stroke, vibraColors, screenTint)
 
-        if (resolvedFill.alpha > 0f) {
-            drawRect(color = resolvedFill)
+        val sharedBlur =
+            if (enableSharedBlur && fill == Color.Unspecified && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                currentValueOf(LocalVibraSharedBlur)
+            } else {
+                null
+            }
+        val renderMode =
+            if (sharedBlur != null) {
+                currentValueOf(LocalVibraRenderMode)
+                    ?: currentValueOf(LocalVibraBlurTier)?.toRenderMode()
+                    ?: currentValueOf(LocalRealBlurHardwareAllowed)?.let { if (it) VibraRenderMode.FULL else VibraRenderMode.LITE }
+                    ?: VibraRenderMode.LITE
+            } else {
+                VibraRenderMode.LITE
+            }
+        val useSharedBlur =
+            sharedBlur != null &&
+                renderMode == VibraRenderMode.FULL &&
+                currentValueOf(LocalChromeBlurEnabled)
+
+        if (useSharedBlur) {
+            // Subscribe draw phase to source redraws and host position shifts (0 recompositions, 0 extra blur passes).
+            @Suppress("UNUSED_VARIABLE")
+            val sourceGen = sharedBlur.generation
+            @Suppress("UNUSED_VARIABLE")
+            val hostPosV = sharedBlur.hostPositionVersion
+
+            val stack = currentValueOf(LocalVibraBlurStack)
+            val effectiveBlur = VibraBlurTokens.stackedBlur(stack.accumulatedBlur, VibraBlurTokens.SurfaceBlur)
+            val resolvedTint = resolveContentGlassColor(vibraColors.contentGlassTint, screenTint)
+            val resolvedFallback = resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
+            val effectiveTint = compositeOverlayTint(stack.backdropTint, resolvedTint)
+            val effectiveFallback = compositeOverlayTint(stack.backdropTint, resolvedFallback)
+            val host = sharedBlur.hostCoordinates
+            val self = selfCoordinates
+            val baked =
+                if (drawContext.canvas.nativeCanvas.isHardwareAccelerated &&
+                    host != null &&
+                    self != null &&
+                    host.isAttached &&
+                    self.isAttached
+                ) {
+                    sharedBlur.getOrBakeBlurredTexture(
+                        radiusPx = effectiveBlur.toPx(),
+                        backgroundColor = stack.backgroundColor,
+                        vibrancy = VibraBlurVibrancy.Content,
+                    )
+                } else {
+                    null
+                }
+            if (baked != null) {
+                val rel = host!!.localPositionOf(self!!, Offset.Zero)
+                clipRect {
+                    translate(left = -rel.x, top = -(rel.y - baked.regionTopPx)) {
+                        scale(scaleX = baked.downscale.toFloat(), scaleY = baked.downscale.toFloat(), pivot = Offset.Zero) {
+                            drawIntoCanvas { canvas ->
+                                drawNativeRenderNode(canvas.nativeCanvas, baked.textureNode)
+                            }
+                        }
+                    }
+                    if (effectiveTint.alpha > 0f) {
+                        drawRect(color = effectiveTint)
+                    }
+                    if (VibraBlurTokens.ContentGrainAlpha > 0f) {
+                        drawRect(brush = VibraFrostGrain.brush, alpha = VibraBlurTokens.ContentGrainAlpha)
+                    }
+                }
+            } else if (effectiveFallback.alpha > 0f) {
+                drawRect(color = effectiveFallback)
+            }
+        } else {
+            val resolvedFill =
+                if (fill == Color.Unspecified) {
+                    resolveContentGlassColor(vibraColors.contentGlassFallback, screenTint)
+                } else {
+                    fill
+                }
+            if (resolvedFill.alpha > 0f) {
+                drawRect(color = resolvedFill)
+            }
         }
         if (position == GroupedItemPosition.Middle) {
             clipRect { this@draw.drawContent() }

@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -1037,7 +1038,6 @@ private fun LibraryInlineCreateButton(
         }
     }
     val label = stringResource(R.string.vibra_menu_create)
-    val fill = if (pressed && interactive) colors.tappedSurface else colors.surface
 
     Row(
         modifier =
@@ -1051,9 +1051,12 @@ private fun LibraryInlineCreateButton(
                     scaleY = s
                 }
                 .vibraPressScale(pressed && interactive, VibraPressScale.Card)
-                .clip(CircleShape)
-                .background(fill, CircleShape)
-                .border(1.dp, colors.surfaceStroke, CircleShape)
+                .vibraGlassCard(shape = CircleShape)
+                .drawBehind {
+                    if (pressed && interactive) {
+                        drawRect(Color.White.copy(alpha = 0.06f))
+                    }
+                }
                 .then(
                     if (interactive) {
                         Modifier.foundationClickable(
@@ -1607,7 +1610,7 @@ private fun LazyGridScope.profilePlaylistRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1673,7 +1676,7 @@ private fun LazyGridScope.profileAlbumRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1744,7 +1747,7 @@ private fun LazyGridScope.profileArtistRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1814,7 +1817,7 @@ private fun LazyGridScope.profileSavedSongRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1871,7 +1874,7 @@ private fun LazyGridScope.profileUtilityShortcutsSection(
                         )
                         .statsLowerLayer(contentDimAlpha, lowerExitProgress)
                         .tapBounceLayer(if (enabled) rowBounce else null)
-                        .vibraGroupedGlassItem(pos)
+                        .vibraGroupedGlassItem(pos, enableSharedBlur = true)
                         .clickable(
                             enabled = enabled,
                             role = Role.Button,
